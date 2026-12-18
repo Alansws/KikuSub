@@ -76,10 +76,13 @@ test('Stage 4A：侧栏三段导航（单一项的「原文」分组已并入「
     ['review', 'dual', 'polish'],
   );
   const sidebar = src('components/Sidebar.svelte');
-  // 计数与快捷键分轨：两者在同一个右侧元信息轨里各占一槽，不再 if/else 互斥
+  // 计数与快捷键同槽右对齐：两者在同一个右侧元信息轨里同格叠加，不再 if/else 互斥或隐形占宽
   assert.match(sidebar, /class="sb-meta"/);
   assert.match(sidebar, /class="sb-count"[\s\S]*class="sb-key"/);
   assert.doesNotMatch(sidebar, /\{:else\}\s*<kbd class="sb-key"/);
+  assert.match(sidebar, /grid-area:\s*1\s*\/\s*1/);
+  assert.match(sidebar, /class:has-key=\{Boolean\(keyOf\(item\.view\)\)\}/);
+  assert.match(sidebar, /\.sb-item\.has-key:hover \.sb-count/);
 });
 
 test('Stage 4A：标题栏只留全局动作，页面级操作回到核对台页头', () => {

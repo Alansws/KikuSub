@@ -12,7 +12,15 @@
   import ProxyGate from '../ProxyGate.svelte';
   import Icon from '../Icon.svelte';
   import { MacButton } from '../ui';
-  import { app } from '../../lib/store.svelte';
+  import ReviewFullscreenHud from './ReviewFullscreenHud.svelte';
+  import { app, play } from '../../lib/store.svelte';
+  import {
+    bindFullscreenSync,
+    exitStageFullscreen,
+    pingFullscreenHud,
+    stageFullscreen,
+    toggleStageFullscreen,
+  } from '../../lib/stageFullscreen.svelte';
 
   let {
     src = '',
@@ -61,6 +69,7 @@
     ondragbar?: (height: number) => void;
   } = $props();
 
+  let frameEl = $state<HTMLDivElement | null>(null);
   let videoEl = $state<HTMLVideoElement | null>(null);
   /** 封面图加载失败（被删 / 换盘 / 不是图片）：降级成占位提示，不留浏览器裂图。 */
   let posterBroken = $state(false);
@@ -80,18 +89,43 @@
     posterBroken = false;
   });
 
-  // 换片自动打开：上一部片关掉的画面不该把下一部片也藏起来。
+  // 换片自动打开：上一部片关掉的画面不该把下一部片也藏起来；同时退出全屏。
   $effect(() => {
     const id = app.media?.id ?? '';
     if (id !== lastMediaId) {
       lastMediaId = id;
       closed = false;
+      if (stageFullscreen.active) void exitStageFullscreen();
+    }
+  });
+
+  // 同步原生 fullscreenchange，并在组件卸载时退出全屏。
+  $effect(() => {
+    const unbind = bindFullscreenSync(frameEl);
+    return () => {
+      unbind();
+      if (stageFullscreen.active) void exitStageFullscreen();
+    };
+  });
+
+  // 切离核对台时自动退出全屏，避免剧场全屏态泄漏并吞掉其他页面的 Esc。
+  $effect(() => {
+    if (app.view !== 'review' && stageFullscreen.active) {
+      void exitStageFullscreen();
     }
   });
 
   function closeStage() {
+    if (stageFullscreen.active) void exitStageFullscreen();
     videoEl?.pause();
     closed = true;
+  }
+
+  function onFrameDblClick(e: MouseEvent) {
+    if (!src) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, .fs-hud, .proxy-gate')) return;
+    void toggleStageFullscreen(frameEl);
   }
 </script>
 
@@ -113,7 +147,16 @@
     class:off={closed}
     style={stageHeight ? `--stage-h:${stageHeight}px` : ''}
   >
-    <div class="frame">
+    <div
+      class="frame"
+      class:is-fullscreen={stageFullscreen.active}
+      class:hud-open={stageFullscreen.active && stageFullscreen.hudVisible}
+      bind:this={frameEl}
+      ondblclick={onFrameDblClick}
+      onpointermove={() => {
+        if (stageFullscreen.active) pingFullscreenHud(play.playing);
+      }}
+    >
   {#if src}
     <!-- 有封面图或关画面时 <video> 仍留在 DOM（声音要靠它），data-video-visible 供看门狗避让。 -->
     <video
@@ -179,7 +222,16 @@
       >
         <Icon name="close" size={11} />
       </button>
+      <button
+        class="frame-fullscreen"
+        onclick={() => void toggleStageFullscreen(frameEl)}
+        title="全屏观看（双击画面）"
+        aria-label="全屏观看"
+      >
+        <Icon name={stageFullscreen.active ? 'compress' : 'expand'} size={12} />
+      </button>
     {/if}
+    <ReviewFullscreenHud />
     </div>
   </div>
 
@@ -337,6 +389,57 @@
     opacity: 1;
     transform: scale(1.04);
   }
+  .frame-fullscreen {
+    position: absolute;
+    bottom: var(--sp-2);
+    right: var(--sp-2);
+    z-index: 3;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid var(--hud-border);
+    border-radius: var(--rad-pill);
+    background: var(--hud-bg);
+    color: var(--hud-ink);
+    display: grid;
+    place-items: center;
+    cursor: default;
+    opacity: 0;
+    pointer-events: none;
+    backdrop-filter: var(--hud-blur);
+    -webkit-backdrop-filter: var(--hud-blur);
+    transition: opacity var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+  }
+  .stage:hover .frame-fullscreen,
+  .frame:hover .frame-fullscreen,
+  .frame-fullscreen:focus-visible {
+    opacity: 0.92;
+    pointer-events: auto;
+  }
+  .frame-fullscreen:hover {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+
+  /* 全屏 / 剧场全屏容器：高特异性压过 `.player[style*='--stage-h'] .frame` */
+  .stage .player .frame:fullscreen,
+  .stage .player .frame.is-fullscreen {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    max-width: none;
+    aspect-ratio: auto;
+    z-index: 90;
+    background: var(--surface-stage);
+    box-shadow: none;
+  }
+  .stage .player .frame:fullscreen .frame-close,
+  .stage .player .frame.is-fullscreen .frame-close,
+  .stage .player .frame:fullscreen .frame-fullscreen,
+  .stage .player .frame.is-fullscreen .frame-fullscreen {
+    display: none;
+  }
   video {
     width: 100%;
     height: 100%;
@@ -430,6 +533,18 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .stage .player .frame:fullscreen .caption,
+  .stage .player .frame.is-fullscreen .caption {
+    font-size: clamp(18px, 2.6vh, 32px);
+    padding: var(--sp-2) var(--sp-5);
+    max-width: 86%;
+    bottom: 36px;
+    transition: bottom 180ms var(--ease);
+  }
+  .stage .player .frame.is-fullscreen.hud-open .caption,
+  .stage .player .frame:fullscreen.hud-open .caption {
+    bottom: 92px;
   }
 
   /* 高度分隔条：6px 命中区 + 1px 视觉线；hover / 拖动时亮起来 */

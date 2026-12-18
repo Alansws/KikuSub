@@ -1,15 +1,15 @@
 <script lang="ts">
   /**
-   * 单句 AI 多轮对话浮窗。
+   * 单句纠偏对话浮窗。
    *
-   * 右侧检查器太窄，长对话放不下；这里把「上下文 + 完整追问历史 + 每轮朗读/采用」
+   * 右侧检查器太窄，长对话放不下；这里把「当前句与前后文 + 完整追问历史 + Diff 高亮与朗读/采用」
    * 摊开。浮窗固定在打开时那一句（`arbitration.dialogIndex`），不随选中句跳动；
-   * 拖动 / 缩放参考质检浮窗，默认落点避开右侧「试听原声」按钮。
+   * 支持拖动标题栏、双击标题栏归位、右下角缩放与 Esc 关闭。
    */
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import CopyTextButton from './CopyTextButton.svelte';
-  import { MacButton } from './ui';
+  import { Badge, IconButton, MacButton } from './ui';
   import {
     arbitration,
     adoptArbitrationMessage,
@@ -18,24 +18,21 @@
     arbitrationMessages,
     arbitrationThread,
     arbitrationThreadStale,
-    canUndoArbitrationFollowUp,
     cancelArbitration,
     closeArbitrationDialog,
     copyArbitrationForExternal,
     loadArbitrationConfig,
-    rejudgeArbitration,
     resetArbitrationThread,
     runArbitration,
     sendArbitrationFollowUp,
     setArbitrationDraft,
     undoArbitrationFrom,
-    undoLastArbitrationFollowUp,
+    usesArbitrateOverride,
   } from '../lib/arbitration.svelte';
   import {
     MAX_HINT_CHARS,
+    classifyText,
     contextFor,
-    hasFollowUpHistory,
-    rejudgeButtonLabel,
     type ArbitrationMessage,
   } from '../lib/arbitration';
   import {
@@ -46,19 +43,21 @@
     type Viewport,
   } from '../lib/floatBox';
   import { alternativeText } from '../lib/secondOpinion.svelte';
+  import { openSettings } from '../lib/settings/nav.svelte';
   import {
     app,
     cloneEngineReady,
+    previewRange,
     speakTextTagged,
     stopTts,
     tts,
     ttsVoice,
   } from '../lib/store.svelte';
+  import { charDiff } from '../lib/textDiff';
   import { tcShort } from '../lib/time';
 
   const FLOAT_KEY = 'kikusub.arbitrationDialog.v1';
   const BOX_OPTIONS = { minW: 380, minH: 320, preferredW: 500, preferredH: 580 };
-  const EMPTY = '∅';
 
   function viewport(): Viewport {
     if (typeof window === 'undefined') return { w: 1440, h: 900 };
@@ -94,24 +93,71 @@
   );
   const error = $derived(arbitration.errors[index] || '');
   const cfg = $derived(arbitration.config);
+  const override = $derived(usesArbitrateOverride(cfg));
+  const configured = $derived(Boolean(cfg?.base_url && cfg?.model));
+  const keyReady = $derived(
+    override
+      ? arbitration.hasArbKey || arbitration.hasGlobalKey || Boolean(cfg?.arbitrate_key_optional)
+      : arbitration.hasGlobalKey || Boolean(cfg?.key_optional),
+  );
+  const setupHint = $derived.by(() => {
+    if (!cfg) return arbitration.configLoading ? '正在读取 AI 配置…' : arbitration.configError;
+    if (!cfg.enabled) return 'AI 优化未启用';
+    if (!configured) return '还没有配置 AI 服务';
+    if (!keyReady) return override ? '单句判定模型还没有配置 Key' : '还没有配置 API Key';
+    return '';
+  });
   const modelName = $derived(arbitrateModelName(cfg) || 'AI');
   const context = $derived(contextFor(app.cues, index));
+  const contextCount = $derived(context.before.length + context.after.length);
   const hasConversation = $derived(messages.length > 0);
-  const hasHistory = $derived(hasFollowUpHistory(messages));
-  const rejudgeLabel = $derived(rejudgeButtonLabel(hasHistory));
+  const primaryLabel = $derived(
+    busyElsewhere
+      ? '等待另一句…'
+      : hasConversation
+        ? '发送追问'
+        : draft.trim()
+          ? '带线索推断'
+          : '让 AI 推断',
+  );
   const canSend = $derived(
-    !stale &&
+    !setupHint &&
+      !stale &&
       !running &&
       !busyElsewhere &&
       (hasConversation ? Boolean(draft.trim()) : true),
   );
-  const canUndoLast = $derived(canUndoArbitrationFollowUp(index));
   const ttsBlocked = $derived(
     !tts.loaded || !tts.available || (ttsVoice()?.kind === 'clone' && !cloneEngineReady()),
   );
 
+  let copiedExt = $state(false);
+  let copyExtTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearCopyExtTimer() {
+    if (copyExtTimer !== null) {
+      clearTimeout(copyExtTimer);
+      copyExtTimer = null;
+    }
+  }
+
+  async function copyExternal() {
+    const ok = await copyArbitrationForExternal(index);
+    if (!ok) return;
+    copiedExt = true;
+    clearCopyExtTimer();
+    copyExtTimer = setTimeout(() => {
+      copiedExt = false;
+      copyExtTimer = null;
+    }, 1500);
+  }
+
+  onDestroy(() => {
+    clearCopyExtTimer();
+  });
+
   $effect(() => {
-    void loadArbitrationConfig();
+    void loadArbitrationConfig(true);
   });
 
   $effect(() => {
@@ -213,26 +259,16 @@
   });
 
   function send() {
-    if (!cue || stale || running || busyElsewhere) return;
+    if (!cue || !canSend) return;
     if (hasConversation) {
-      if (!draft.trim()) return;
       sendArbitrationFollowUp(index);
       return;
     }
     void runArbitration(index, { mode: 'initial' });
   }
 
-  function rejudge() {
-    if (!cue || stale || running || busyElsewhere) return;
-    rejudgeArbitration(index);
-  }
-
   function undoFrom(position: number) {
     undoArbitrationFrom(index, position);
-  }
-
-  function undoLast() {
-    undoLastArbitrationFollowUp(index);
   }
 
   function onInput(event: Event) {
@@ -248,6 +284,26 @@
 
   function reset() {
     resetArbitrationThread(index);
+  }
+
+  function goSettings() {
+    if (!cfg) {
+      void loadArbitrationConfig(true);
+      return;
+    }
+    openSettings('ai');
+  }
+
+  function playOriginal() {
+    if (cue) previewRange(cue.start, cue.end);
+  }
+
+  function diffOf(message: ArbitrationMessage) {
+    return charDiff(textA || '', message.text);
+  }
+
+  function matchOf(message: ArbitrationMessage) {
+    return classifyText(textA, textB, message.text);
   }
 
   function tagFor(pos: number): string {
@@ -290,7 +346,7 @@
   class:resizing
   style={panelStyle}
   role="dialog"
-  aria-label="AI 多轮对话"
+  aria-label="纠偏对话"
 >
   <header
     class="dlg-head"
@@ -301,24 +357,37 @@
   >
     <span class="dlg-mark"><Icon name="sparkle" size={13} /></span>
     <div class="dlg-title">
-      <b>AI 多轮对话</b>
+      <b>纠偏对话</b>
       <span>
         {#if cue}
-          第 {index + 1} 句 · {tcShort(cue.start)} · {app.cues.length} 条
+          #{index + 1} · {tcShort(cue.start)} · {modelName}
         {:else}
           这一句已不存在
         {/if}
       </span>
     </div>
     {#if running}
-      <span class="dlg-running" role="status"><span class="spin"></span>判定中</span>
+      <span class="dlg-running" role="status"><span class="spin"></span>思考中</span>
     {/if}
-    <MacButton variant="ghost" size="sm" icon class="dlg-icon" onclick={resetPosition} title="归位（双击标题栏同效）" ariaLabel="归位">
-      <Icon name="target" size={12} />
+    <MacButton
+      variant="secondary"
+      size="sm"
+      class="dlg-listen"
+      onclick={playOriginal}
+      disabled={!cue}
+      title="试听这一句的原声"
+    >
+      <Icon name="play" size={10} /><span>试听原声</span>
     </MacButton>
-    <MacButton variant="ghost" size="sm" icon class="dlg-icon" onclick={close} title="关闭浮窗（Esc）" ariaLabel="关闭">
+    <IconButton
+      label="关闭浮窗"
+      hint="Esc"
+      size="sm"
+      class="dlg-icon"
+      onclick={close}
+    >
       <Icon name="close" size={12} />
-    </MacButton>
+    </IconButton>
   </header>
 
   {#if !cue}
@@ -328,51 +397,63 @@
   {:else}
     <div class="dlg-body">
       <details class="ctx">
-        <summary>上下文与 A/B 文本</summary>
+        <summary class="ctx-summary">
+          <span class="ctx-chevron" aria-hidden="true">▸</span>
+          <span class="ctx-tag">当前句</span>
+          <span class="ctx-current" class:blank={!textA}>{textA || '（空字幕）'}</span>
+          <span class="ctx-more">前后文 ({contextCount})</span>
+        </summary>
         <div class="ctx-body">
-          <div class="ctx-row">
-            <span class="ctx-label">前文</span>
-            <span class="ctx-text">
-              {#if context.before.length}
+          {#if context.before.length}
+            <div class="ctx-row">
+              <span class="ctx-label">前文</span>
+              <span class="ctx-text">
                 {#each context.before as line, i (i)}<span class="ctx-line">{line}</span>{/each}
-              {:else}
-                {EMPTY}
-              {/if}
-            </span>
+              </span>
+            </div>
+          {/if}
+          <div class="ctx-row is-current">
+            <span class="ctx-label">当前稿</span>
+            <span class="ctx-text" class:blank={!textA}>{textA || '（空字幕）'}</span>
           </div>
-          <div class="ctx-row">
-            <span class="ctx-label">A 版</span>
-            <span class="ctx-text" class:blank={!textA}>{textA || EMPTY}</span>
-          </div>
-          <div class="ctx-row">
-            <span class="ctx-label">B 版</span>
-            <span class="ctx-text" class:blank={!textB}>{textB || EMPTY}</span>
-          </div>
-          <div class="ctx-row">
-            <span class="ctx-label">后文</span>
-            <span class="ctx-text">
-              {#if context.after.length}
+          {#if textB.trim()}
+            <div class="ctx-row">
+              <span class="ctx-label">另一引擎</span>
+              <span class="ctx-text">{textB}</span>
+            </div>
+          {/if}
+          {#if context.after.length}
+            <div class="ctx-row">
+              <span class="ctx-label">后文</span>
+              <span class="ctx-text">
                 {#each context.after as line, i (i)}<span class="ctx-line">{line}</span>{/each}
-              {:else}
-                {EMPTY}
-              {/if}
-            </span>
-          </div>
+              </span>
+            </div>
+          {/if}
         </div>
       </details>
 
       {#if stale}
         <div class="dlg-stale">
           <p>这一句的时间或文本已改动，之前的对话已失效。</p>
-          <MacButton variant="ghost" size="sm" onclick={reset}>重置对话</MacButton>
+          <MacButton variant="ghost" size="sm" onclick={reset}>清空重来</MacButton>
         </div>
       {/if}
 
       <div class="thread" bind:this={listEl}>
         {#if !messages.length}
           <p class="thread-empty">
-            还没有对话。可以在下方直接输入听音线索（空耳 / 罗马音），或让 AI 结合上下文先推断。
+            输入空耳或罗马音线索，或直接让 AI 结合上下文推断。
           </p>
+        {/if}
+        {#if setupHint && !messages.length}
+          <div class="dlg-setup">
+            <p class="dlg-setup-tip">{setupHint}</p>
+            <MacButton variant="ghost" size="sm" onclick={goSettings} title="打开设置 → AI 优化">
+              <Icon name="gear" size={11} />
+              <span>{cfg ? '去设置' : '重试读取配置'}</span>
+            </MacButton>
+          </div>
         {/if}
         {#each messages as message, pos (pos)}
           {#if message.role === 'user'}
@@ -389,9 +470,18 @@
               <p>{message.text}</p>
             </div>
           {:else}
+            {@const match = matchOf(message)}
+            {@const diff = diffOf(message)}
             <article class="msg ai">
               <div class="msg-head">
                 <span class="msg-model" title={message.model || modelName}>{message.model || modelName}</span>
+                {#if match === 'a'}
+                  <Badge tone="ok" class="msg-badge">与当前稿一致</Badge>
+                {:else if match === 'b'}
+                  <Badge tone="ok" class="msg-badge">与 B 版相同</Badge>
+                {:else}
+                  <Badge tone="info" class="msg-badge">{diff.hunks} 处不同</Badge>
+                {/if}
                 <button
                   class="msg-tts"
                   class:on={isPlaying(pos)}
@@ -410,12 +500,20 @@
                 <CopyTextButton
                   text={message.text}
                   compact
-                  title="复制这一轮 AI 回复（与当前稿一致时也可复制）"
+                  title="复制这一轮 AI 回复"
                 />
               </div>
-              <p class="msg-text">{message.text}</p>
+              <div class="msg-text">
+                {#each diff.ops as op, i (i)}
+                  {#if op.op === 'eq'}
+                    {op.text}
+                  {:else if op.op === 'ins'}
+                    <mark class="ins" title="相对当前稿的改动">{op.text}</mark>
+                  {/if}
+                {/each}
+              </div>
               {#if message.note}
-                <p class="msg-note">理由：{message.note}</p>
+                <p class="msg-note">推理：{message.note}</p>
               {/if}
               <div class="msg-actions">
                 <MacButton
@@ -424,12 +522,12 @@
                   onclick={() => adopt(message)}
                   disabled={stale || sameAsCurrent(message)}
                   title={stale
-                    ? '这一句已改动，先重置对话再采用'
+                    ? '这一句已改动，先清空重来再采用'
                     : sameAsCurrent(message)
                       ? '这一轮与当前稿一致'
                       : '写回当前字幕（可 ⌘Z 撤销）'}
                 >
-                  {stale ? '已失效' : sameAsCurrent(message) ? '当前稿' : '采用这一轮'}
+                  {stale ? '已失效' : sameAsCurrent(message) ? '当前稿' : '采用此版'}
                 </MacButton>
               </div>
             </article>
@@ -443,63 +541,61 @@
         <p class="dlg-error">{error}</p>
       {/if}
       <textarea
-        rows="3"
+        rows="2"
         maxlength={MAX_HINT_CHARS}
         value={draft}
-        placeholder="补充听音线索（空耳 / 罗马音）或继续追问；⌘↩ 发送"
+        placeholder="补充空耳 / 罗马音线索或继续追问…（⌘↩ 发送）"
         oninput={onInput}
         onkeydown={onKeydown}
         disabled={stale}
       ></textarea>
       <div class="dlg-actions">
-        <div class="dlg-links">
-          <button
-            class="link"
-            type="button"
-            onclick={rejudge}
-            disabled={stale || running || busyElsewhere}
-            title={hasHistory
-              ? '清空这一句的追问历史与 AI 回复，按原始 A/B 与上下文重新判定；输入框里的新线索会作为本次线索'
-              : '按原始 A/B 与上下文重新判定；输入框里的新线索会作为本次线索'}
-          >{rejudgeLabel}</button>
-          {#if canUndoLast}
-            <button
-              class="link"
-              type="button"
-              onclick={undoLast}
-              title="只截断前端内存里的上一轮追问与回复，不重新请求模型"
-            >↩ 撤回上一轮追问</button>
-          {/if}
-          <button class="link" type="button" onclick={reset} title="清掉这一句的临时对话与结果">
-            重置对话
-          </button>
-          <button
-            class="link"
-            type="button"
-            onclick={() => void copyArbitrationForExternal(index)}
+        <div class="dlg-foot-left">
+          <MacButton
+            variant="ghost"
+            size="sm"
+            onclick={copyExternal}
             title="复制上下文与线索给外部 AI"
           >
-            复制到外部
-          </button>
-        </div>
-        <span class="dlg-budget">{draft.length}/{MAX_HINT_CHARS} · 只发送文本</span>
-        {#if running}
-          <MacButton variant="ghost" size="md" onclick={() => cancelArbitration()}>取消</MacButton>
-        {:else}
-          <MacButton
-            variant="primary"
-            size="md"
-            onclick={send}
-            disabled={!canSend}
-            title={busyElsewhere
-              ? 'AI 正在判定另一句，等它完成或取消后再试'
-              : hasConversation && !draft.trim()
-                ? '先在输入框里写下一条新线索'
-                : '只发送文本'}
-          >
-            {busyElsewhere ? '等待另一句…' : hasConversation ? '发送追问' : '让 AI 判定'}
+            <Icon name={copiedExt ? 'check' : 'copy'} size={11} />
+            <span>{copiedExt ? '已复制' : '复制到外部'}</span>
           </MacButton>
-        {/if}
+          {#if hasConversation || stale}
+            <MacButton
+              variant="ghost"
+              size="sm"
+              onclick={reset}
+              title="清空这一句的对话与结果"
+            >
+              <Icon name="refresh" size={11} />
+              <span>清空重来</span>
+            </MacButton>
+          {/if}
+        </div>
+        <div class="dlg-foot-right">
+          {#if draft.length >= 250}
+            <span class="dlg-budget">{draft.length}/{MAX_HINT_CHARS}</span>
+          {/if}
+          {#if running}
+            <MacButton variant="ghost" size="sm" onclick={() => cancelArbitration()}>取消</MacButton>
+          {:else}
+            <MacButton
+              variant="primary"
+              size="sm"
+              onclick={send}
+              disabled={!canSend}
+              title={setupHint
+                ? setupHint
+                : busyElsewhere
+                  ? 'AI 正在判定另一句，等它完成或取消后再试'
+                  : hasConversation && !draft.trim()
+                    ? '先在输入框里写下一条新线索'
+                    : '⌘↩ 发送'}
+            >
+              {primaryLabel}
+            </MacButton>
+          {/if}
+        </div>
       </div>
     </footer>
   {/if}
@@ -530,7 +626,7 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    padding: 9px 8px 9px var(--sp-3);
+    padding: 9px var(--sp-2) 9px var(--sp-3);
     border-bottom: 1px solid var(--separator-soft);
     background: var(--paper);
     cursor: grab;
@@ -547,7 +643,7 @@
     place-items: center;
     border-radius: 7px;
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .dlg-title {
     flex: 1 1 auto;
@@ -557,11 +653,12 @@
     gap: 1px;
   }
   .dlg-title b {
-    font-size: 12.5px;
+    font-size: var(--fs-body);
     color: var(--ink);
   }
   .dlg-title span {
     font-size: var(--fs-label);
+    font-variant-numeric: tabular-nums;
     color: var(--ink-3);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -590,27 +687,76 @@
     background: var(--paper);
     padding: 0 var(--sp-2);
   }
-  .ctx summary {
+  .ctx-summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     padding: 6px 0;
-    font-size: 11px;
-    font-weight: 600;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     cursor: pointer;
+    list-style: none;
+  }
+  .ctx-summary::-webkit-details-marker {
+    display: none;
+  }
+  .ctx-chevron {
+    flex: 0 0 auto;
+    font-size: var(--fs-label);
+    line-height: 1;
+    color: var(--ink-3);
+    transition: transform var(--dur) var(--ease);
+  }
+  .ctx[open] .ctx-chevron {
+    transform: rotate(90deg);
+  }
+  .ctx-tag {
+    flex: 0 0 auto;
+    font-weight: 600;
+    color: var(--ink-3);
+  }
+  .ctx-current {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink-2);
+    font-family: var(--font-cue);
+    font-size: var(--fs-sm);
+  }
+  .ctx-current.blank {
+    color: var(--ink-3);
+  }
+  .ctx-more {
+    flex: 0 0 auto;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-3);
   }
   .ctx-body {
     display: flex;
     flex-direction: column;
     gap: 5px;
-    padding: 0 0 var(--sp-2);
+    padding: 2px 0 var(--sp-2);
+    border-top: 1px solid var(--line-2);
   }
   .ctx-row {
     display: flex;
     gap: 7px;
-    font-size: 11px;
+    padding: 2px var(--sp-1);
+    border-radius: 5px;
+    font-size: var(--fs-label);
     line-height: 1.5;
   }
+  .ctx-row.is-current {
+    background: var(--surface);
+  }
+  .ctx-row.is-current .ctx-text {
+    font-weight: 500;
+    color: var(--ink);
+  }
   .ctx-label {
-    flex: 0 0 34px;
+    flex: 0 0 46px;
     color: var(--ink-3);
   }
   .ctx-text {
@@ -639,12 +785,28 @@
     border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
     border-radius: 7px;
     background: color-mix(in srgb, var(--warn) 10%, transparent);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     color: var(--warn);
   }
   .dlg-stale p {
     flex: 1 1 auto;
     margin: 0;
+  }
+  .dlg-setup {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 6px var(--sp-2);
+    border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--warn) 8%, transparent);
+  }
+  .dlg-setup-tip {
+    margin: 0;
+    font-size: var(--fs-label);
+    color: var(--warn);
   }
   .thread {
     flex: 1 1 auto;
@@ -656,15 +818,16 @@
     padding-right: 2px;
   }
   .thread-empty {
-    margin: var(--sp-2) 0;
+    margin: var(--sp-3) auto;
+    text-align: center;
     color: var(--ink-3);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     line-height: 1.6;
   }
   .msg {
     border-radius: 9px;
     padding: 7px 10px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     line-height: 1.55;
   }
   .msg.user {
@@ -690,7 +853,7 @@
   .msg-role {
     font-size: var(--fs-label);
     font-weight: 600;
-    color: var(--accent-hover);
+    color: var(--accent-text);
   }
   .msg-undo {
     appearance: none;
@@ -704,15 +867,21 @@
     padding: 0;
     cursor: pointer;
     white-space: nowrap;
+    opacity: 0;
+    transition: opacity var(--dur) var(--ease);
+  }
+  .msg.user:hover .msg-undo,
+  .msg.user:focus-within .msg-undo {
+    opacity: 1;
   }
   .msg-undo:hover {
-    color: var(--accent-hover);
+    color: var(--accent-text);
     text-decoration: underline;
     text-underline-offset: 2px;
   }
   .msg.ai {
     border: 1px solid var(--accent-line);
-    background: color-mix(in srgb, var(--accent-soft) 30%, var(--raise));
+    background: var(--surface);
   }
   .msg-head {
     display: flex;
@@ -727,7 +896,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: var(--fs-label);
-    color: var(--accent-hover);
+    color: var(--accent-text);
   }
   .msg-tts {
     appearance: none;
@@ -747,7 +916,7 @@
   }
   .msg-tts:hover:not(:disabled),
   .msg-tts.on {
-    color: var(--accent-hover);
+    color: var(--accent-text);
     border-color: var(--accent-line);
     background: var(--accent-soft);
   }
@@ -758,7 +927,7 @@
   .msg-text {
     margin: 0;
     font-family: var(--font-cue);
-    font-size: 14px;
+    font-size: var(--fs-cue);
     line-height: 1.6;
     color: var(--ink);
     white-space: pre-wrap;
@@ -766,6 +935,14 @@
     user-select: text;
     -webkit-user-select: text;
     cursor: text;
+  }
+  .msg-text mark {
+    border-radius: 2px;
+    padding: 0 1px;
+    color: inherit;
+  }
+  .msg-text mark.ins {
+    background: color-mix(in srgb, var(--success) 26%, transparent);
   }
   .msg-note {
     margin: var(--sp-1) 0 0;
@@ -777,6 +954,7 @@
   }
   .msg-actions {
     display: flex;
+    justify-content: flex-end;
     gap: var(--sp-1);
     margin-top: 6px;
   }
@@ -791,16 +969,17 @@
   }
   .dlg-foot textarea {
     width: 100%;
-    min-height: 54px;
+    min-height: 46px;
     max-height: 140px;
     resize: vertical;
     padding: 6px var(--sp-2);
     border: 1px solid var(--well-line);
     border-radius: 6px;
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     line-height: 1.5;
   }
   .dlg-foot textarea:focus {
@@ -811,48 +990,30 @@
   .dlg-actions {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 6px var(--sp-2);
+    justify-content: space-between;
+    gap: var(--sp-2);
   }
-  .dlg-links {
+  .dlg-foot-left,
+  .dlg-foot-right {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-    flex: 1 1 auto;
-    min-width: 0;
+    gap: var(--sp-1);
   }
   .dlg-budget {
-    flex: 1 1 auto;
-    min-width: 0;
-    text-align: right;
+    font-family: var(--font-mono);
     font-size: var(--fs-label);
+    font-variant-numeric: tabular-nums;
     color: var(--ink-3);
   }
   .dlg-error {
     margin: 0;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     color: var(--warn);
   }
   .dlg-empty {
     padding: var(--sp-4);
     color: var(--ink-3);
-    font-size: 12px;
-  }
-  .link {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: var(--accent-hover);
-    font: inherit;
-    font-size: 11px;
-    cursor: pointer;
-    padding: 0;
-    white-space: nowrap;
-  }
-  .link:disabled {
-    color: var(--ink-3);
-    cursor: default;
+    font-size: var(--fs-sm);
   }
   .dlg-resize {
     position: absolute;

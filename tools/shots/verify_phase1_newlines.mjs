@@ -60,13 +60,22 @@ const EVAL = String.raw`
         hit: [...line.querySelectorAll('.pp-old .del')].map((s) => s.textContent).join(''),
       }));
 
+    const openPunct = async () => {
+      document.querySelector('[data-punct-trigger]')?.click();
+      await sleep(200);
+      const item = [...document.querySelectorAll('.clean-menu .menu-item')].find((b) =>
+        (b.textContent ?? '').includes('清理多余标点'),
+      );
+      item?.click();
+      await sleep(250);
+    };
+
     if (!(await until(() => rows().length >= 4 && document.querySelector('.line.sub')))) {
       return JSON.stringify({ error: '种子未加载', rows: rows().length });
     }
     await sleep(300);
 
-    document.querySelector('[data-punct-trigger]').click();
-    await sleep(250);
+    await openPunct();
 
     const out = {};
     out.badgeBefore = text(document.querySelector('.pp-badge'));
@@ -198,8 +207,8 @@ const EVAL = String.raw`
     );
     navReview?.click();
     await sleep(400);
-    document.querySelector('[data-punct-trigger]')?.click();
-    await sleep(400);
+    await openPunct();
+    await sleep(200);
     return JSON.stringify(out);
   })()
 `;

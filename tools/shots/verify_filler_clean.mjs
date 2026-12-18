@@ -140,12 +140,9 @@ const EVAL = String.raw`
     const srcLine = (i) => text(rows()[i]?.querySelector('.c-text > .line:not(.sub)'));
     const toast = () => text(document.querySelector('.toast'));
     const openMenu = async () => {
-      const more = [...document.querySelectorAll('button')].find(
-        (b) => (b.getAttribute('aria-label') ?? '') === '更多',
-      );
-      more?.click();
+      document.querySelector('.review-head .clean-menu-trigger')?.click();
       await sleep(250);
-      const item = [...document.querySelectorAll('.more-menu .menu-item')].find((b) =>
+      const item = [...document.querySelectorAll('.clean-menu .menu-item')].find((b) =>
         (b.textContent ?? '').includes('清理句首语气词'),
       );
       item?.click();

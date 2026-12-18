@@ -61,7 +61,7 @@
     return combo ? formatCombo(combo) : '';
   }
 
-  /** 右侧计数：只给「有东西可数」的两页，其余留空。 */
+  /** 右侧计数：有数据时显示，为 0 留空。 */
   function countOf(view: string): string {
     if (view === 'review' && app.cues.length) return String(app.cues.length);
     if (view === 'dual' && dual.exists) return String(dual.stats?.badge ?? 0);
@@ -141,6 +141,7 @@
             <button
               class="sb-item"
               class:active={isActive(item.view)}
+              class:has-key={Boolean(keyOf(item.view))}
               onpointerdown={onItemPointerDown}
               onclick={() => activateItem(item.view)}
               title={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
@@ -152,8 +153,8 @@
               {#if item.view === 'dual' && dual.exists && (dual.stats?.badge ?? 0) > 0}
                 <span class="sb-dot" aria-hidden="true"></span>
               {/if}
-              <!-- 右侧两轨（Stage 4A）：计数常驻自己的槽位，快捷键独立占最右槽位，
-                   两者不再互相顶掉；快捷键在悬停 / 聚焦时浮现（工具组常驻）。 -->
+              <!-- 右侧单槽元信息轨：计数与快捷键同格右对齐，悬停/聚焦有快捷键项时平滑切换，
+                   消除无快捷键项与有快捷键项之间的 28px 错位。 -->
               <span class="sb-meta">
                 {#if countOf(item.view)}
                   <span
@@ -202,6 +203,7 @@
         <button
           class="sb-item"
           class:active={isActive(item.view)}
+          class:has-key={Boolean(keyOf(item.view))}
           onpointerdown={onItemPointerDown}
           onclick={() => activateItem(item.view)}
           title={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
@@ -407,24 +409,31 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  /* 右侧元信息轨：计数与快捷键各占一槽，互不覆盖 */
+  /* 右侧元信息轨：单槽网格叠加计数与快捷键并严格右对齐 */
   .sb-meta {
     flex: 0 0 auto;
-    display: inline-flex;
+    display: grid;
     align-items: center;
-    gap: var(--sp-1);
+    justify-items: end;
+    min-height: 16px;
+  }
+  .sb-meta > .sb-count,
+  .sb-meta > .sb-key {
+    grid-area: 1 / 1;
   }
   .sb-count {
-    min-width: 16px;
     text-align: right;
     font-family: var(--font-mono);
     font-size: 11px;
+    line-height: 16px;
     font-variant-numeric: tabular-nums;
     color: var(--ink-3);
+    transition: opacity var(--dur) var(--ease);
   }
   .sb-item.active .sb-count {
     color: var(--accent-text);
-    opacity: 0.78;
+    opacity: 0.85;
+    font-weight: 500;
   }
   .sb-count.alt {
     min-width: 18px;
@@ -438,26 +447,28 @@
     color: var(--accent-text);
   }
 
-  /* 快捷键固定占最右一槽（min-width 给 ⌘1 / ⌘, 留够宽度，悬停不抖）；
-     导航分组统一悬停 / 聚焦浮现（含激活项，常驻会变成一片杂音），工具组常驻；
-     计数始终留在自己左侧的槽位，两者互不顶替。 */
+  /* 快捷键与计数同格右对齐：平时隐形且不向外顶宽，仅在有快捷键项悬停/聚焦时平滑切换 */
   .sb-key {
-    min-width: 24px;
+    white-space: nowrap;
     text-align: right;
     font-family: var(--font-mono);
     font-size: 11px;
     line-height: 16px;
     color: var(--ink-3);
     opacity: 0;
-    flex: 0 0 auto;
+    pointer-events: none;
     transition: opacity var(--dur) var(--ease);
   }
-  .sb-item:hover .sb-key,
-  .sb-item:focus-visible .sb-key {
+  .sb-item.has-key:hover .sb-count,
+  .sb-item.has-key:focus-visible .sb-count {
+    opacity: 0;
+  }
+  .sb-item.has-key:hover .sb-key,
+  .sb-item.has-key:focus-visible .sb-key {
     opacity: 1;
   }
-  .sb-item.active:hover .sb-key,
-  .sb-item.active:focus-visible .sb-key {
+  .sb-item.active.has-key:hover .sb-key,
+  .sb-item.active.has-key:focus-visible .sb-key {
     color: var(--accent-text);
     opacity: 0.78;
   }

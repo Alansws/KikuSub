@@ -79,14 +79,14 @@ const EVAL = String.raw`
     out.targetHeaderLabel = text(document.querySelectorAll('.cue-card .edit-label')[1]?.querySelector('span'));
     out.hasRawZhHansInCuePane = (document.querySelector('.ins-scroll')?.textContent ?? '').includes('zh-Hans');
 
-    // 打开 ⋯ 菜单校验整轨状态与菜单项
-    document.querySelector('.track-bar .tb-more')?.click();
+    // 打开语义化译文轨菜单校验整轨状态与菜单项
+    document.querySelector('.track-bar .tb-trigger')?.click();
     await sleep(150);
     out.trackMenuHead = text(document.querySelector('.tb-menu .tb-menu-head'));
     out.trackMenuItems = [...document.querySelectorAll('.tb-menu button[role="menuitem"]')].map((b) => text(b));
     // 菜单关闭：面板现在由 PopoverControl 管，透明 backdrop 已经删掉；
     // 再点一次触发器就是关（原语的 toggle 语义）。
-    document.querySelector('.track-bar .tb-more')?.click();
+    document.querySelector('.track-bar .tb-trigger')?.click();
     await sleep(120);
 
     // 2. 彻底移除底部 InspectorMeta（时间码不截断移到第 7 步，按新的只读读数判定）
@@ -177,18 +177,14 @@ const EVAL = String.raw`
     await sleep(150);
     out.ttsModalClosed = !document.querySelector('.tts-modal-card');
 
-    // 9. 检查器操作行：切分已撤掉；导出片段 / 删除收进 ⋯ 菜单（Stage 5），菜单项带文字与 title
+    // 9. 检查器操作行：切分已撤掉；导出片段 / 删除直接平铺为 IconButton
     out.inspectorHasSplitBtn = Boolean(document.querySelector('.cue-actions .split-cue'));
-    out.cueActionsHasMore = Boolean(document.querySelector('.cue-actions .cue-more'));
-    document.querySelector('.cue-actions .cue-more')?.click();
-    await until(() => document.querySelector('.cue-more-menu [data-export-clip]'), 3000);
-    await sleep(120);
-    const clipBtn = document.querySelector('.cue-more-menu [data-export-clip]');
-    out.inspectorExportLabel = text(clipBtn);
+    const clipBtn = document.querySelector('.cue-actions [data-export-clip]');
+    const delBtn = document.querySelector('.cue-actions [data-cue-delete]');
+    out.cueActionsHasExport = Boolean(clipBtn);
+    out.inspectorExportLabel = clipBtn?.getAttribute('aria-label') ?? '';
     out.inspectorExportTitle = clipBtn?.getAttribute('title') ?? '';
-    out.inspectorMenuHasDelete = Boolean(document.querySelector('.cue-more-menu [data-cue-delete]'));
-    document.querySelector('.cue-actions .cue-more')?.click();
-    await sleep(150);
+    out.inspectorMenuHasDelete = Boolean(delBtn);
     // 切分仍在右键菜单里（不是消失，只是不再占用检查器的高频操作行）。
     // 2026-12-09 同时修了「表格行右键时切分项不出现」的老 bug（判据原本拿的是
     // 这句的起点）。这里直接从表格行右键，不许先挪播放头。
@@ -347,10 +343,10 @@ function main() {
     data,
   );
   check(
-    '导出片段 / 删除收进操作行 ⋯ 菜单，菜单项带文字与说明',
-    data.cueActionsHasMore === true &&
+    '导出片段 / 删除直接平铺在操作行，带无障碍标签与说明',
+    data.cueActionsHasExport === true &&
       (data.inspectorExportLabel ?? '').includes('导出') &&
-      /导出这一句的音频片段/.test(data.inspectorExportTitle ?? '') &&
+      /导出音频片段/.test(data.inspectorExportTitle ?? '') &&
       data.inspectorMenuHasDelete === true,
     {
       label: data.inspectorExportLabel,

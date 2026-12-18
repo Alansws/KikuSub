@@ -66,6 +66,7 @@ const ALLOWED = new Map([
   ['components/review/ReviewVoiceDialog.svelte::.vd-backdrop', '上面那张小表的遮罩（80）'],
   ['components/ArbitrationDialog.svelte::.arb-dialog', 'AI 判定对话框（70）：可拖动，自带 clampFloatBox'],
   ['components/QaPanel.svelte::.qa-panel.floating', '浮动质检面板（70）：可拖动，自带 clampBox + resize 夹紧'],
+  ['components/review/ReviewStage.svelte::.stage .player .frame:fullscreen, .stage .player .frame.is-fullscreen', '核对台全屏 / 剧场全屏容器（90）：整屏覆盖，不是贴着触发器展开的浮层'],
   // ---- 常驻 HUD / 全局提示：不是「点开才出现的弹层」，不存在裁切风险谱系 ----
   ['App.svelte::.toast', '全局 toast（250）：fixed 居中，生命周期由 store 管'],
   ['App.svelte::.lexicon-anchor-wrap', '词库速查的 1×1 定位锚点（60）：不是面板，面板已 portal'],
@@ -199,7 +200,8 @@ test('迁移后的弹层不再自己写 position / z-index', () => {
     ['components/inspector/TrackBar.svelte', '.tb-menu-inner'],
     ['components/PunctCleanPanel.svelte', '.punct-panel'],
     ['components/EngineSwitch.svelte', '.ec-menu-inner'],
-    ['components/review/ReviewHeader.svelte', '.more-menu-inner'],
+    ['components/review/ReviewHeader.svelte', '.clean-menu-inner'],
+    ['components/review/ReviewHeader.svelte', '.sub-menu-inner'],
     ['components/Toolbar.svelte', '.hist-panel-inner'],
   ];
 

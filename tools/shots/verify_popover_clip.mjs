@@ -174,10 +174,10 @@ const EVAL = String.raw`
       };
 
       await probe('TTS 朗读弹层', '.tts-slot .tts-more', '.tts-pop');
-      await probe('译文轨菜单', '.track-bar .tb-more', '.tb-menu');
-      await probe('清理标点', '[data-punct-trigger]', '.punct-panel');
+      await probe('译文轨菜单', '.track-bar .tb-trigger', '.tb-menu');
+      await probe('清理菜单', '.review-head .clean-menu-trigger', '.clean-menu');
       await probe('引擎列表', '.ec', '.ec-menu');
-      await probe('顶栏更多菜单', '.more', '.more-menu');
+      await probe('字幕菜单', '.review-head .sub-menu-trigger', '.sub-menu');
 
       // 撤销历史：按钮没有稳定的类，用 aria-label 认
       const histBtn = [...document.querySelectorAll('.titlebar button')].find(
