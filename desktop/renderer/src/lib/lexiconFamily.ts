@@ -93,3 +93,87 @@ export function rangeIds(orderedIds: string[], anchorId: string, targetId: strin
 export function familyPairKey(a: string, b: string): string {
   return [a, b].sort().join('|');
 }
+
+const FOLD_PUNCT_RE = /[\s！!？?。．.、,，・「」『』（）()〜～]+/g;
+const KANJI_RE = /[\u4e00-\u9fff々]/;
+const FUNCTION_ONLY_TERMS = new Set([
+  'それ', 'これ', 'あれ', 'どれ', 'どう', 'それじゃ', 'それとも', 'どうして',
+  'されて', 'される', 'られて', 'られる', 'れて', 'れる', 'して', 'した', 'する',
+  'ている', 'てる', 'ていた', 'てた', 'です', 'ます', 'ない', 'から', 'まで', 'より',
+]);
+
+function foldTerm(term: string): string {
+  return String(term ?? '').trim().toLowerCase().replace(FOLD_PUNCT_RE, '');
+}
+
+function sharedPrefixLen(a: string, b: string): number {
+  let i = 0;
+  while (i < Math.min(a.length, b.length) && a[i] === b[i]) i += 1;
+  return i;
+}
+
+function isHighConfidenceRelated(a: string, b: string): boolean {
+  if (!a || !b || a === b) return false;
+  const [shorter, longer] = a.length <= b.length ? [a, b] : [b, a];
+  if (FUNCTION_ONLY_TERMS.has(shorter)) return false;
+  if (shorter.length >= 3 && longer.includes(shorter)) return true;
+  const pref = sharedPrefixLen(a, b);
+  return pref >= 2 && KANJI_RE.test(a.slice(0, pref));
+}
+
+/**
+ * 零噪音相关词推荐：合并手动关联、历史母/子卡与高置信度同根词，去重并排除自身。
+ */
+export function autoRelatedForCard<T extends FamilyCardLike>(
+  card: T,
+  allCards: T[],
+  limit = 6,
+): T[] {
+  if (!card?.id || limit <= 0) return [];
+  const byId = new Map(allCards.map((item) => [item.id, item]));
+  const seen = new Set<string>([card.id]);
+  const out: T[] = [];
+  const push = (item: T | undefined): void => {
+    if (!item || seen.has(item.id) || out.length >= limit) return;
+    seen.add(item.id);
+    out.push(item);
+  };
+
+  for (const id of card.related_ids ?? []) {
+    push(byId.get(id));
+  }
+  const parentId = String(card.parent_id ?? '').trim();
+  if (parentId) push(byId.get(parentId));
+  for (const item of allCards) {
+    if (String(item.parent_id ?? '').trim() === card.id) push(item);
+  }
+
+  const baseFold = foldTerm(card.term);
+  if (baseFold && out.length < limit) {
+    for (const item of allCards) {
+      if (out.length >= limit) break;
+      if (seen.has(item.id)) continue;
+      if (isHighConfidenceRelated(baseFold, foldTerm(item.term))) {
+        push(item);
+      }
+    }
+  }
+  return out;
+}
+
+/** 按第一条例句的影片名聚类，无出处归入「未关联影片」，保持组内原排序。 */
+export function groupCardsByFilm<T extends { examples?: { source?: string }[] }>(
+  cards: T[],
+  extractFilm: (source?: string) => string,
+): Array<{ film: string; cards: T[] }> {
+  const groups = new Map<string, T[]>();
+  for (const card of cards) {
+    const raw = card.examples?.[0]?.source ?? '';
+    const film = raw ? extractFilm(raw).trim() : '';
+    const key = film || '未关联影片';
+    const bucket = groups.get(key);
+    if (bucket) bucket.push(card);
+    else groups.set(key, [card]);
+  }
+  return Array.from(groups.entries(), ([film, items]) => ({ film, cards: items }));
+}

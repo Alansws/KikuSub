@@ -1,10 +1,9 @@
 <script lang="ts">
   /**
-   * 词库工具栏（P1-1，2026-12-15 瘦身为单行工具条；2026-12 4E 收敛）：
-   * 单行不换行：搜索 · 快速收录（默认折叠）· 筛选弹层（筛选/排序/影片/标签）·
-   * 多选 · 视图切换（图标）· 遮罩菜单。打开详情抽屉时搜索框收缩，工具条绝不折行。
+   * 词库工具栏（2026-12-18 轻量化重构）：
+   * 顶行：搜索 · 筛选弹层 · 多选 · 网格/列表切换；
+   * 下方：一行横向可滚动的一级胶囊筛选条（影片列表 + 用户自定义标签）。
    */
-  import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
   import {
     IconButton,
@@ -15,14 +14,8 @@
     type SegmentOption,
   } from '../ui';
   import {
-    findDuplicate,
-    duplicateMessage,
     lexicon,
-    localRomaji,
-    fetchRomaji,
-    openLexiconEdit,
     openLexiconTagManager,
-    addQuickEntry,
     searchLexiconCards,
     setLexiconFilter,
     setLexiconSort,
@@ -33,17 +26,13 @@
     toggleSelecting,
     selectAllVisible,
   } from '../../lib/lexicon.svelte';
-  import { acceptAutoRomaji, applyManualRomaji, createRomajiState, planRomajiForTerm, shouldApplyRomaji } from '../../lib/lexiconRomaji';
-  import { isKanaOnly } from '../../lib/lexiconKana';
-  import type { LexiconFilter, LexiconMask, LexiconSort, LexiconViewMode, LexiconDuplicateHint } from '../../lib/lexicon.svelte';
+  import type { LexiconFilter, LexiconSort, LexiconViewMode } from '../../lib/lexicon.svelte';
 
   let {
     viewMode = $bindable('grid'),
-    mask = $bindable('off'),
     visibleIds = [],
   }: {
     viewMode?: LexiconViewMode;
-    mask?: LexiconMask;
     visibleIds?: string[];
   } = $props();
 
@@ -56,12 +45,7 @@
   ];
   const viewOptions: SegmentOption[] = [
     { value: 'grid', label: '', icon: 'grid', title: '卡片网格：大字日语 + 罗马音 + 释义' },
-    { value: 'list', label: '', icon: 'rows', title: '紧凑列表：高密度翻查' },
-  ];
-  const maskOptions: SegmentOption[] = [
-    { value: 'off', label: '正常', title: '不遮挡' },
-    { value: 'meaning', label: '遮释义', title: '遮住释义，悬停或点击单卡揭晓' },
-    { value: 'term', label: '遮日语', title: '遮住日语，练「看到中文想日语」' },
+    { value: 'list', label: '', icon: 'rows', title: '双栏目录：按影片分组 + 常驻详情' },
   ];
   const sortOptions: { value: LexiconSort; label: string }[] = [
     { value: 'updated_desc', label: '最近更新' },
@@ -71,18 +55,7 @@
   ];
 
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
-  let quickTerm = $state('');
-  let quickRomaji = $state('');
-  let quickMeaning = $state('');
-  let quickBusy = $state(false);
-  let quickTimer: ReturnType<typeof setTimeout> | null = null;
-  let quickTermEl = $state<HTMLInputElement | null>(null);
-  const quickRomajiState = createRomajiState();
-  let quickDuplicate = $state<LexiconDuplicateHint | null>(null);
-  /** 快速收录默认折叠，释放首屏空间。 */
-  let quickOpen = $state(false);
   let filterOpen = $state(false);
-  let maskOpen = $state(false);
 
   const sourceOptions = $derived(lexiconSourceOptions());
   const tagOptions = $derived(lexiconTagOptions());
@@ -91,9 +64,6 @@
       (lexicon.sort !== 'updated_desc' ? 1 : 0) +
       (lexicon.source ? 1 : 0) +
       (lexicon.tag ? 1 : 0),
-  );
-  const maskLabel = $derived(
-    mask === 'meaning' ? '遮释义' : mask === 'term' ? '遮日语' : '遮罩',
   );
 
   function resetFilters() {
@@ -110,148 +80,9 @@
       void searchLexiconCards(value);
     }, 140);
   }
-
-  function onQuickTerm(value: string) {
-    quickTerm = value;
-    quickDuplicate = findDuplicate(lexicon.cards, value);
-    const plan = planRomajiForTerm(quickRomajiState, value, quickRomaji, isKanaOnly(value.trim()));
-    if (!plan.compute) return;
-    if (quickTimer) clearTimeout(quickTimer);
-    if (plan.debounce <= 0) {
-      void applyQuickRomaji(value, plan.seq);
-      return;
-    }
-    quickTimer = setTimeout(() => {
-      quickTimer = null;
-      void applyQuickRomaji(value, plan.seq);
-    }, plan.debounce);
-  }
-
-  async function applyQuickRomaji(term: string, seq: number) {
-    const value = term.trim();
-    if (!value) return;
-    let romaji = localRomaji(value);
-    if (!romaji) romaji = await fetchRomaji(value);
-    if (!romaji) return;
-    if (!shouldApplyRomaji(quickRomajiState, seq, value, quickTerm, quickRomaji)) return;
-    quickRomaji = romaji;
-    acceptAutoRomaji(quickRomajiState, romaji);
-  }
-
-  function onQuickRomaji(value: string) {
-    quickRomaji = value;
-    applyManualRomaji(quickRomajiState, value);
-  }
-
-  async function submitQuick() {
-    if (!quickTerm.trim() || quickBusy) return;
-    quickBusy = true;
-    const ok = await addQuickEntry({ term: quickTerm, romaji: quickRomaji, meaning: quickMeaning });
-    quickBusy = false;
-    if (!ok) return;
-    quickTerm = '';
-    quickRomaji = '';
-    quickMeaning = '';
-    quickDuplicate = null;
-    quickRomajiState.manual = false;
-    quickRomajiState.lastAuto = '';
-    await tick();
-    quickTermEl?.focus();
-  }
-
-  async function toggleQuick() {
-    quickOpen = !quickOpen;
-    if (quickOpen) {
-      await tick();
-      quickTermEl?.focus();
-    }
-  }
 </script>
 
-<section class="quick-wrap" aria-label="快速收录与查找">
-  {#if quickOpen}
-    <section class="quick" aria-label="快速收录">
-      <div class="quick-fields">
-        <label class="qf">
-          <span class="qf-label">日语词汇 / 语块</span>
-          <input
-            bind:this={quickTermEl}
-            value={quickTerm}
-            data-lex-quick-term
-            placeholder="気持ちよくしてあげる"
-            autocomplete="off"
-            spellcheck="false"
-            oninput={(e) => onQuickTerm(e.currentTarget.value)}
-            onkeydown={(e) => {
-              if (e.key === 'Enter' && !e.isComposing) void submitQuick();
-            }}
-          />
-        </label>
-        <label class="qf qf-romaji">
-          <span class="qf-label">罗马音</span>
-          <input
-            value={quickRomaji}
-            data-lex-quick-romaji
-            placeholder="自动生成，可改"
-            autocomplete="off"
-            spellcheck="false"
-            class="mono"
-            oninput={(e) => onQuickRomaji(e.currentTarget.value)}
-            onkeydown={(e) => {
-              if (e.key === 'Enter' && !e.isComposing) void submitQuick();
-            }}
-          />
-        </label>
-        <label class="qf qf-meaning">
-          <span class="qf-label">我的中文释义（选填）</span>
-          <input
-            value={quickMeaning}
-            data-lex-quick-meaning
-            placeholder="以后补也可以"
-            autocomplete="off"
-            oninput={(e) => (quickMeaning = e.currentTarget.value)}
-            onkeydown={(e) => {
-              if (e.key === 'Enter' && !e.isComposing) void submitQuick();
-            }}
-          />
-        </label>
-      </div>
-      <MacButton
-        variant="primary"
-        size="md"
-        title="添加（Enter）"
-        data-lex-quick-add
-        disabled={!quickTerm.trim() || quickBusy}
-        onclick={() => void submitQuick()}
-      >
-        添加 ↵
-      </MacButton>
-    </section>
-    {#if quickDuplicate}
-      {@const hint = quickDuplicate}
-      <div class="dup-banner" class:near={hint.kind === 'near'} data-lex-dup>
-        <Icon name="info" size={11} />
-        <span>{duplicateMessage(hint, quickTerm)}</span>
-        {#if hint.kind === 'near'}
-          <MacButton size="sm" variant="ghost" onclick={() => onQuickTerm(hint.term)}>
-            改回「{hint.term}」
-          </MacButton>
-        {:else}
-          <MacButton
-            size="sm"
-            variant="ghost"
-            onclick={() => {
-              const card = lexicon.cards.find((item) => item.id === hint.id);
-              if (card) openLexiconEdit(card);
-            }}
-          >
-            查看旧卡
-          </MacButton>
-        {/if}
-      </div>
-    {/if}
-  {/if}
-
+<section class="toolbar-wrap" aria-label="查找与筛选">
   <section class="controls" aria-label="查找与展示">
     <div class="search">
       <Icon name="search" size={12} />
@@ -274,18 +105,6 @@
         </IconButton>
       {/if}
     </div>
-
-    <button
-      type="button"
-      class="quick-toggle"
-      class:open={quickOpen}
-      aria-expanded={quickOpen}
-      data-lex-quick-toggle
-      onclick={() => void toggleQuick()}
-    >
-      <Icon name="plus" size={10} />
-      快速收录
-    </button>
 
     <PopoverControl
       bind:open={filterOpen}
@@ -403,7 +222,7 @@
         variant="ghost"
         size="sm"
         active={lexicon.selecting}
-        title="多选：勾选后可批量打标签 / 设为词族 / 导出 / 删除"
+        title="多选：勾选后可批量打标签、导出或删除"
         ariaPressed={lexicon.selecting}
         data-lex-select-mode
         onclick={toggleSelecting}
@@ -429,159 +248,64 @@
         ariaLabel="展示模式"
         onchange={(value) => (viewMode = value as LexiconViewMode)}
       />
-      <PopoverControl
-        bind:open={maskOpen}
-        align="right"
-        width={190}
-        variant="menu"
-        ariaLabel="背诵遮罩"
-        panelClass="lex-mask-pop"
-      >
-        {#snippet trigger({ open: isOpen, toggle })}
-          <MacButton
-            variant="secondary"
-            size="sm"
-            class="lex-mask-btn"
-            active={isOpen || mask !== 'off'}
-            ariaExpanded={isOpen}
-            ariaHaspopup="menu"
-            data-lex-mask-trigger
-            title="背诵遮罩"
-            onclick={toggle}
-          >
-            <Icon name={mask === 'off' ? 'eye' : 'eye-off'} size={11} />
-            <span>{maskLabel}</span>
-            <Icon name="chevron-down" size={10} />
-          </MacButton>
-        {/snippet}
-        {#snippet children({ close })}
-          <div class="mask-menu" role="menu" aria-label="背诵遮罩">
-            {#each maskOptions as option (option.value)}
-              <button
-                type="button"
-                class="mask-item"
-                class:on={mask === option.value}
-                role="menuitem"
-                aria-checked={mask === option.value}
-                data-lex-mask-option={option.value}
-                title={option.title}
-                onclick={() => {
-                  mask = option.value as LexiconMask;
-                  close();
-                }}
-              >
-                <span>{option.label}</span>
-                {#if mask === option.value}<Icon name="check" size={11} />{/if}
-              </button>
-            {/each}
-          </div>
-        {/snippet}
-      </PopoverControl>
     </div>
   </section>
+
+  {#if sourceOptions.length > 0 || tagOptions.length > 0}
+    <div class="pill-bar" role="region" aria-label="影片与标签快捷筛选" data-lex-pill-bar>
+      <button
+        type="button"
+        class="pill"
+        class:on={!lexicon.source}
+        data-lex-source-pill=""
+        onclick={() => setLexiconSource('')}
+      >
+        全部影片
+      </button>
+      {#each sourceOptions as option (option.source)}
+        <button
+          type="button"
+          class="pill"
+          class:on={lexicon.source === option.source}
+          title={option.source}
+          data-lex-source-pill={option.source}
+          onclick={() => setLexiconSource(lexicon.source === option.source ? '' : option.source)}
+        >
+          <span class="pill-name">{option.source}</span>
+          <span class="pill-count">{option.count}</span>
+        </button>
+      {/each}
+
+      {#if tagOptions.length > 0}
+        <span class="pill-sep" aria-hidden="true"></span>
+        {#each tagOptions as option (option.tag)}
+          <button
+            type="button"
+            class="pill tag-pill"
+            class:on={lexicon.tag === option.tag}
+            data-lex-tag-pill={option.tag}
+            onclick={() => setLexiconTag(lexicon.tag === option.tag ? '' : option.tag)}
+          >
+            <span class="pill-name">#{option.tag}</span>
+            <span class="pill-count">{option.count}</span>
+          </button>
+        {/each}
+      {/if}
+    </div>
+  {/if}
 </section>
 
 <style>
-  .quick-wrap {
+  .toolbar-wrap {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
     min-width: 0;
-  }
-  .quick-toggle {
-    appearance: none;
-    flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    height: 30px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--rad-control);
-    border: 1px solid var(--line-2);
-    background: transparent;
-    color: var(--ink-2);
-    font: inherit;
-    font-size: var(--fs-label);
-    white-space: nowrap;
-    cursor: default;
-  }
-  .quick-toggle:hover,
-  .quick-toggle.open {
-    background: var(--fill);
-    color: var(--ink);
-  }
-  .quick {
-    display: flex;
-    align-items: flex-end;
-    gap: var(--sp-2);
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--rad-card);
-    background: var(--surface);
-    box-shadow: var(--shadow-card);
-  }
-  .quick-fields {
-    flex: 1;
-    display: flex;
-    align-items: flex-end;
-    gap: var(--sp-3);
-    min-width: 0;
-  }
-  .qf {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-  }
-  .qf-romaji {
-    flex: 0.8;
-  }
-  .qf-meaning {
-    flex: 1.2;
-  }
-  .qf-label {
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-  }
-  .qf input {
-    width: 100%;
-    height: 28px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--rad-control);
-    border: 1px solid var(--line-2);
-    background: var(--input-bg);
-    color: var(--ink);
-    font: inherit;
-    font-size: var(--fs-ui);
-    outline: none;
-  }
-  .qf input:focus {
-    border-color: var(--accent-ring-color);
-    box-shadow: 0 0 0 2px var(--accent-ring);
-  }
-  .qf .mono {
-    font-family: var(--font-mono);
-    font-size: var(--fs-mono);
-  }
-  .dup-banner {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--rad-control);
-    background: var(--accent-soft);
-    color: var(--accent-text);
-    font-size: var(--fs-sm);
-  }
-  .dup-banner.near {
-    background: var(--danger-soft);
-    color: var(--danger);
   }
   .controls {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    /* 4E：单行不换行；开详情抽屉时由搜索框收缩吸收宽度差。 */
     flex-wrap: nowrap;
     min-width: 0;
   }
@@ -677,34 +401,59 @@
     padding-top: var(--sp-1);
     border-top: 0.5px solid var(--line-2);
   }
-  .mask-menu {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: var(--sp-1);
-  }
-  .mask-item {
-    appearance: none;
+  .pill-bar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
-    min-height: 30px;
+    gap: var(--sp-1);
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+  .pill-bar::-webkit-scrollbar {
+    display: none;
+  }
+  .pill {
+    appearance: none;
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    max-width: 220px;
     padding: 0 var(--sp-2);
-    border: 0;
-    border-radius: var(--rad-control);
-    background: transparent;
-    color: var(--ink);
+    border: 1px solid var(--line-2);
+    border-radius: var(--rad-pill);
+    background: var(--fill);
+    color: var(--ink-2);
     font: inherit;
-    font-size: var(--fs-sm);
-    text-align: left;
+    font-size: var(--fs-label);
+    white-space: nowrap;
     cursor: default;
   }
-  .mask-item:hover {
+  .pill:hover {
     background: var(--hover);
+    color: var(--ink);
   }
-  .mask-item.on {
+  .pill.on {
+    border-color: transparent;
     background: var(--accent-soft);
     color: var(--accent-text);
+    font-weight: 500;
+  }
+  .pill-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pill-count {
+    font-variant-numeric: tabular-nums;
+    opacity: 0.72;
+  }
+  .pill-sep {
+    flex: 0 0 auto;
+    width: 1px;
+    height: 14px;
+    margin: 0 var(--sp-1);
+    background: var(--line-2);
   }
 </style>

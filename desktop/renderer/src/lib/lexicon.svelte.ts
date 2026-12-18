@@ -106,6 +106,8 @@ interface LexiconState {
   duplicate: LexiconDuplicateHint | null;
   /** 衍生词块的母卡（`parent_id`）：收录时带上是「顺手记衍生」。 */
   parentId: string;
+  /** 保存后顺手双向关联的目标词条 id（不进 LexiconDraft）。 */
+  pendingRelatedId: string;
   /** 折叠区「例句与备注」是否展开。 */
   examplesOpen: boolean;
   /** 「体检」面板（近形重复 + 缺释义 + 合并候选）。 */
@@ -166,6 +168,7 @@ export const lexicon = $state<LexiconState>({
   romaji: createRomajiState(),
   duplicate: null,
   parentId: '',
+  pendingRelatedId: '',
   examplesOpen: false,
   healthOpen: false,
   healthBusy: false,
@@ -350,6 +353,8 @@ export function openLexiconCapture(opts: { term?: string; index?: number; parent
   lexicon.editing = null;
   lexicon.captureIndex = index;
   lexicon.parentId = String(opts.parentId || '');
+  // 弹窗生命周期入口统一重置顺手关联目标，防止连续收词串台。
+  lexicon.pendingRelatedId = '';
   lexicon.exampleLocked = Boolean(cue);
   lexicon.romaji = createRomajiState();
   lexicon.duplicate = null;
@@ -366,6 +371,7 @@ export function openLexiconNew() {
   lexicon.mode = 'new';
   lexicon.editing = null;
   lexicon.parentId = '';
+  lexicon.pendingRelatedId = '';
   lexicon.captureIndex = -1;
   lexicon.exampleLocked = false;
   lexicon.romaji = createRomajiState();
@@ -403,6 +409,7 @@ export function openLexiconEdit(card: LexiconCard | null | undefined) {
   lexicon.editing = card;
   lexicon.captureIndex = -1;
   lexicon.parentId = String(card.parent_id || '');
+  lexicon.pendingRelatedId = '';
   lexicon.exampleLocked = false;
   // 编辑时把「现有罗马音」登记成自动值：用户改词条仍会重算，但不等于他手写过。
   lexicon.romaji = createRomajiState();
@@ -437,6 +444,7 @@ export function prepareNextCapture() {
   };
   lexicon.romaji = createRomajiState();
   lexicon.duplicate = null;
+  lexicon.pendingRelatedId = '';
 }
 
 export function closeLexiconCapture() {
@@ -445,6 +453,7 @@ export function closeLexiconCapture() {
   lexicon.exampleLocked = false;
   lexicon.captureIndex = -1;
   lexicon.parentId = '';
+  lexicon.pendingRelatedId = '';
   lexicon.duplicate = null;
 }
 
@@ -709,6 +718,15 @@ export async function saveLexiconDraft(keepOpen = false): Promise<LexiconCard | 
       patchCard(saved);
       // 冷启动后只存了一条时，内存里可能只有这一条：悄悄拉回全量（2026-12-11 报障）。
       if (!wasLoaded) void loadLexicon(true);
+      const pendingRel = lexicon.pendingRelatedId;
+      lexicon.pendingRelatedId = '';
+      if (pendingRel && pendingRel !== saved.id) {
+        try {
+          await linkLexiconRelated(saved.id, pendingRel);
+        } catch {
+          // 顺手关联失败不影响已保存词条
+        }
+      }
     }
     const action = saved?.action ?? (wasEdit ? 'updated' : 'created');
     const label = saved?.term ?? card.term;

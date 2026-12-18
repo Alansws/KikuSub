@@ -104,3 +104,31 @@ def test_real_containment_survives_noise_filter() -> None:
     assert ("a", "b") in keys and ("c", "d") in keys
     # 2 字子串 containment 被降权（分数 < 1），不会因为巧合子串顶到最高分
     assert all(row["score"] <= 1.0 for row in rows)
+
+
+def test_short_kana_and_auxiliary_tail_noise_filtered() -> None:
+    """虚词/接续词短假名误配与纯助动词尾巴不再出现在建议中，高置信度同根派生仍命中。"""
+    noise_cards = [
+        _card("n1", "それじゃ"),
+        _card("n2", "それとも"),
+        _card("n3", "どうしたん"),
+        _card("n4", "どういうこと"),
+        _card("n5", "されて"),
+        _card("n6", "犯されて"),
+    ]
+    noise_rows = lexicon_family.discover_family_suggestions(noise_cards)["pairs"]
+    noise_pairs = {(row["parent_id"], row["child_id"]) for row in noise_rows}
+    assert ("n1", "n2") not in noise_pairs
+    assert ("n3", "n4") not in noise_pairs
+    assert ("n5", "n6") not in noise_pairs
+
+    good_cards = [
+        _card("g1", "我慢できない"),
+        _card("g2", "我慢できなくなる"),
+        _card("g3", "頑張ります"),
+        _card("g4", "頑張ってください！"),
+    ]
+    good_rows = lexicon_family.discover_family_suggestions(good_cards)["pairs"]
+    good_pairs = {frozenset((row["parent_id"], row["child_id"])) for row in good_rows}
+    assert frozenset(("g1", "g2")) in good_pairs
+    assert frozenset(("g3", "g4")) in good_pairs
