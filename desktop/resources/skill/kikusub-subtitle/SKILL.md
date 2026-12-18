@@ -158,6 +158,7 @@ kikusub transcribe --engine parakeet --json
    kikusub rescue --from T1 --to T2 --engine whisper --adopt R --label "声道急救 R" --json
    ```
    > 绝不按音量大小自动盲选声道（双耳场景中音量更小的一侧往往才是干净人声）；若 `whisper` 某句仍不稳，可对照再试 `--engine qwen`。
+   > **严禁盲信捞回文本**：`rescue` / `retry` 捞回来的句子必须与前后文核对语义合理性——若出现与剧情毫不相干的离谱同音幻觉（例如把普通动作听成“窃贼”`盗みのくせに`），绝不可直接采纳硬翻，应复听或记入 `handoff`。
 4. **物理人耳边界兜底（最后一道防线）**：
    - 经过「听音频 + 看画面 + 换引擎/分声道重听」（最多 2 轮）后仍物理不可收敛（极轻气声、耳语、强噪彻底覆盖）→ 立刻登记人工交接清单并跳过，继续下一处：
      ```bash
@@ -197,13 +198,29 @@ kikusub lexicon export --out /tmp/lexicon.json --json
 > 因为它喂给提示词，注入错一条就是污染。**别把释义写进 `--tier` 能删的词表**——
 > 个人词库从不做自动全局替换，只做「提示 + 一键采纳」。
 
-### 1.5 原文润色、提示词对齐翻译与长片分批防爆协议
+### 1.5 原文润色、句首清理、提示词对齐翻译与长片分批防爆协议
 
 所有提案仍由 KikuSub 服务端唯一校验层把关；通过 `--apply` 会自动前置 Checkpoint 并直接生效（若用户要求「只提提案先看」，去掉 `--apply` 即可）。
 
 **核心铁律（润色与翻译前必做）**：
 1. **绝不凭空脑补风格**：开始润色或翻译前，必须通过 `kikusub prompts render` 拉取用户在软件中**当前选中的提示词模板**（如 `翻译 V1 / 翻译 V2`），该命令会自动拼入本片术语表（`glossary`）与当前启用的翻译风格记忆库（`style`）示例；
-2. **绝不对长片一把梭**：字幕超过 **150 条**（常见 500–2,000 条影片）时，严禁把全片塞进单轮上下文一次性输出（极易截断、漏条或后半段遗忘提示词），必须按章节或每 **100–150 条**滑窗分批，**每批重新渲染提示词、带上前 5–10 条衔接上下文、译完立刻分段落盘**。
+2. **绝不对长片一把梭**：字幕超过 **150 条**（常见 500–2,000 条影片）时，严禁把全片塞进单轮上下文一次性输出（极易截断、漏条或后半段遗忘提示词），必须按章节或每 **100–150 条**滑窗分批，**每批重新渲染提示词、带上前 5–10 条衔接上下文、译完立刻分段落盘**；
+3. **猎杀同音离谱错字 + 译中回修原文**：润色阶段专门排查字面不通的同音误识（如把 `頭真っ白` 听成 `お腹も白`、把 `無能` 听成 `胸の`、短句截断）；**翻译阶段若靠上下文识破了原文听写错字，必须顺手用 `kikusub edit <index> --text "..."` 回修日语原文后再落译文**，绝不允许双语字幕里出现“译文猜对了、原文还留着错字”；
+4. **`clean-fillers` 必须在「润色后、翻译前」执行**：句首气声清理只改原文，放到翻译前既避免把废话气声带进翻译，也能保证翻译与导出后 `stale == 0`。
+
+**分段提案最小 JSON 契约（一次通过，零 422/409）**：
+- `source.range` 写 `{"from": N, "to": M}`（1-based 闭区间），`source.count` 为该段条数（`M - N + 1`），`source.digest` 为该切片 `items[].before` 的 `sha256`（即 `"\n".join(texts)` 的 hex，或整片时直接用 `kikusub project --json` 的 `digest`）；`items[].i` 使用**全局 1-based 条号** `N..M`：
+```json
+{
+  "version": 1,
+  "kind": "translate",
+  "src_lang": "ja",
+  "dst_lang": "zh-Hans",
+  "source": {"count": 120, "digest": "<该切片sha256>", "range": {"from": 1, "to": 120}},
+  "items": [{"i": 1, "before": "原文", "after": "译文"}]
+}
+```
+（润色提案将 `"kind"` 改为 `"polish"` 并省略 `"dst_lang"`。）
 
 ```bash
 # 0) 先确认最新 digest、当前选中的提示词与风格记忆分组（绝不自己伪造 digest）
@@ -212,17 +229,21 @@ kikusub prompts list --json
 kikusub style status --json
 
 # 1) 原文润色（非敏感模式全实力：底线是全篇通顺、零逻辑跳脱、无明显同音/人名/敬语误识）
-#    ≤150 条可整片渲染；>150 条按 100–150 条或章节分段渲染 + 分段提交（提案 JSON 写 source.range: {"from": N, "to": M}）
+#    ≤150 条可整片渲染；>150 条按 100–150 条或章节分段渲染 + 分段提交
 kikusub prompts render --kind polish --mode dual --from 1 --to 150 --json
 kikusub propose polish --file /tmp/polish_001_150.json --apply --json
 
-# 2) 翻译（严格按软件当前选中的翻译提示词执行，例如 翻译 V1 / 翻译 V2）
+# 2) 翻译前先清一次句首无实义气声（只删 あっ / あー / んっ 等，时间码一条不动；放到翻译前保证零 stale）
+kikusub clean-fillers --dry-run --json
+kikusub clean-fillers --apply --json
+
+# 3) 翻译（严格按软件当前选中的翻译提示词执行，例如 翻译 V1 / 翻译 V2）
 #    - 短片/单章（≤150 条）：一次渲染 + 一次直应用
 kikusub prompts render --kind translate --lang zh-Hans --json
 kikusub propose translate --lang zh-Hans --file /tmp/zh.json --apply --json
 
 #    - 中长片（>150 条，如 500–2,000 条）：按章节或每 100–150 条滑窗分批，逐批重新锚定当前选中提示词并立刻落盘
-#      （每批提案 JSON 带 source.range: {"from": N, "to": M}，或用 translate-gap 逐批回填；参考前 5–10 条已译句保连贯）
+#      （参考前 5–10 条已译句保连贯；若发现原文仍有听写错字，先 kikusub edit 回修原文再写译文）
 kikusub prompts render --kind translate --lang zh-Hans --from 1 --to 120 --json
 kikusub propose translate --lang zh-Hans --file /tmp/zh_001_120.json --apply --json
 kikusub prompts render --kind translate --lang zh-Hans --from 121 --to 240 --json
@@ -231,7 +252,7 @@ kikusub propose translate --lang zh-Hans --file /tmp/zh_121_240.json --apply --j
 #    - 长片省 Agent 上下文备选（已配置云端/本机 OpenAI 兼容模型时，交由 KikuSub 后端分块翻译器执行）：
 #      KIKUSUB_AI_KEY="sk-..." kikusub ai run --kind translate --lang zh-Hans --chunk-cues 120 --json
 
-# 3) 少量结构改动 / 局部整段重排 / 局部补译
+# 4) 少量结构改动 / 局部整段重排 / 局部补译
 kikusub propose structure --file /tmp/ops.json --apply --json
 kikusub propose reshape --file /tmp/new.srt --from 1 --to 150 --apply --json
 kikusub translate-gap --lang zh-Hans --file /tmp/gap.json --apply --json
@@ -240,12 +261,8 @@ kikusub translate-gap --lang zh-Hans --file /tmp/gap.json --apply --json
 ### 1.6 标点收尾、交付导出与人工兜底汇总
 
 ```bash
-# 导出前固定执行一次标点收尾（默认 --pause half 单半角空格对齐官方 SRT；若未翻译改 --tracks source；整片省略 --chapter）
+# 导出前固定执行一次双轨标点收尾（默认 --pause half 单半角空格对齐官方 SRT，且保证译文 stale == 0；若未翻译改 --tracks source；整片省略 --chapter）
 kikusub clean-punct --chapter "<章名>" --tracks both --apply --json
-# 紧接一句句首语气词收尾：只删「あっ / あー / んっ」这类没有实义的气声，
-# 删完起点不动（时间码一条不改），第一步先 --dry-run 看命中再 --apply
-kikusub clean-fillers --chapter "<章名>" --dry-run --json
-kikusub clean-fillers --chapter "<章名>" --apply --json
 kikusub export srt --format SRT --track both --lang zh-Hans --json
 # 若用户需要压制成片，先规划再执行：
 kikusub export video --plan-only --track both --lang zh-Hans --json

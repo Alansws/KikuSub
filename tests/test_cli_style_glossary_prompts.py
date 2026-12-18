@@ -171,3 +171,45 @@ def test_glossary_v2_discover_scan_apply_and_global(server, tmp_path, capsys):
 
     assert kikusub.main(["glossary", "global", "list", "--json", "--runtime", str(rt)]) == 0
     assert json.loads(capsys.readouterr().out)["entities"][0]["dst"] == "碇真嗣"
+
+
+def test_glossary_add_preserves_existing_v2_translation_entities(server, tmp_path, capsys):
+    store = {"entities": []}
+
+    def _get_glossary(h, b):
+        # 模拟真实后端：entries(legacy_view) 仅含带 aliases 的纠错卡，不含纯翻译卡
+        legacy = []
+        for ent in store["entities"]:
+            for alias in ent.get("aliases") or []:
+                legacy.append({"src": alias, "dst": ent["canonical"], "note": ent.get("note", "")})
+        return (200, {"entities": list(store["entities"]), "entries": legacy, "count": len(store["entities"])})
+
+    def _post_glossary(h, b):
+        assert "entities" in b, "v2 后端应写回 entities，避免 legacy entries 丢弃翻译卡"
+        store["entities"] = [dict(x) for x in b["entities"]]
+        return (200, {"entities": list(store["entities"]), "count": len(store["entities"])})
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("GET", "/api/glossary"): _get_glossary,
+        ("POST", "/api/glossary"): _post_glossary,
+    }
+    rt = _runtime(tmp_path, server)
+
+    # 连续添加 3 条翻译卡 + 1 条纠错卡，全部应累加保留
+    assert kikusub.main(["glossary", "add", "エリィちゃん", "艾莉", "--note", "角色", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert kikusub.main(["glossary", "add", "栞那", "环奈", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert kikusub.main(["glossary", "add", "模範囚", "模范囚犯", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert kikusub.main(["glossary", "add", "甘夏", "カンナ", "--json", "--runtime", str(rt)]) == 0
+    out = json.loads(capsys.readouterr().out)
+
+    assert out["count"] == 4
+    by_canonical = {e["canonical"]: e for e in store["entities"]}
+    assert by_canonical["エリィちゃん"]["target"] == "艾莉"
+    assert by_canonical["栞那"]["target"] == "环奈"
+    assert by_canonical["模範囚"]["target"] == "模范囚犯"
+    assert by_canonical["カンナ"]["aliases"] == ["甘夏"]

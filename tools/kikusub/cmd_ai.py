@@ -1359,17 +1359,31 @@ def cmd_glossary(client: Client, args) -> dict:
             else:
                 print("提示      敏感模式下不回显词条正文；如需本地读写请传 --out <file> / set --file <file>")
             return payload
-        if not entries:
+        entities_list = list(data.get("entities") or [])
+        if not entries and not entities_list:
             print("专名词表为空")
             if out_file:
                 print(f"已导出    {out_file}")
             return payload
-        rows = [
-            [str(item.get("src") or ""), str(item.get("dst") or ""), str(item.get("note") or "")]
-            for item in entries
-        ]
-        print(table(["原文", "指定写法/译法", "备注"], rows, max_widths=[28, 28, 36]))
-        print(f"\n共 {len(entries)} 条词表")
+        if entities_list:
+            rows = [
+                [
+                    str(item.get("canonical") or ""),
+                    str(item.get("target") or "—"),
+                    ", ".join(str(a) for a in (item.get("aliases") or []) if str(a).strip()) or "—",
+                    str(item.get("note") or ""),
+                ]
+                for item in entities_list
+            ]
+            print(table(["规范原文", "固定译名", "纠错别名", "备注"], rows, max_widths=[24, 24, 28, 32]))
+            print(f"\n共 {len(entities_list)} 条词表")
+        else:
+            rows = [
+                [str(item.get("src") or ""), str(item.get("dst") or ""), str(item.get("note") or "")]
+                for item in entries
+            ]
+            print(table(["原文", "指定写法/译法", "备注"], rows, max_widths=[28, 28, 36]))
+            print(f"\n共 {len(entries)} 条词表")
         if out_file:
             print(f"已导出    {out_file}")
         return payload
@@ -1386,24 +1400,62 @@ def cmd_glossary(client: Client, args) -> dict:
         if not src or not dst:
             raise CliError("词条的原文（src）与指定写法/译法（dst）均不能为空")
         current = client.get("/api/glossary")
-        entries = list(current.get("entries") or [])
-        updated = False
-        for item in entries:
-            if str(item.get("src") or "").strip() == src:
-                item["dst"] = dst
-                if note or "note" not in item:
-                    item["note"] = note
-                updated = True
-                break
-        if not updated:
-            entries.append({"src": src, "dst": dst, "note": note})
-        saved = client.post("/api/glossary", {"entries": entries})
+        if "entities" in current:
+            entities = [dict(item) for item in (current.get("entities") or []) if isinstance(item, dict)]
+            has_kana_dst = any("\u3040" <= ch <= "\u30ff" for ch in dst)
+            is_correction = has_kana_dst and src != dst
+            updated = False
+            if is_correction:
+                for item in entities:
+                    if str(item.get("canonical") or "").strip() == dst:
+                        aliases = [str(a).strip() for a in (item.get("aliases") or []) if str(a).strip()]
+                        if src not in aliases:
+                            aliases.append(src)
+                        item["aliases"] = aliases
+                        if note:
+                            item["note"] = note
+                        updated = True
+                        break
+                if not updated:
+                    entities.append(
+                        {"canonical": dst, "target": "", "aliases": [src], "note": note}
+                    )
+            else:
+                target_val = "" if src == dst else dst
+                for item in entities:
+                    if str(item.get("canonical") or "").strip() == src:
+                        if target_val:
+                            item["target"] = target_val
+                        if note:
+                            item["note"] = note
+                        updated = True
+                        break
+                if not updated:
+                    entities.append(
+                        {"canonical": src, "target": target_val, "aliases": [], "note": note}
+                    )
+            saved = client.post("/api/glossary", {"entities": entities})
+            count = saved.get("count", len(entities))
+        else:
+            entries = list(current.get("entries") or [])
+            updated = False
+            for item in entries:
+                if str(item.get("src") or "").strip() == src:
+                    item["dst"] = dst
+                    if note or "note" not in item:
+                        item["note"] = note
+                    updated = True
+                    break
+            if not updated:
+                entries.append({"src": src, "dst": dst, "note": note})
+            saved = client.post("/api/glossary", {"entries": entries})
+            count = saved.get("count", len(entries))
         payload = {**saved, "added": not updated, "updated": updated, "src": src, "dst": dst}
         if args.json:
             _json_out(payload)
             return payload
         verb = "已更新词条" if updated else "已添加词条"
-        print(f"{verb}  {src} → {dst}（词表共 {saved.get('count', len(entries))} 条）")
+        print(f"{verb}  {src} → {dst}（词表共 {count} 条）")
         return payload
 
     if action == "set":
