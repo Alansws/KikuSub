@@ -150,7 +150,6 @@
     <div
       class="frame"
       class:is-fullscreen={stageFullscreen.active}
-      class:hud-open={stageFullscreen.active && stageFullscreen.hudVisible}
       bind:this={frameEl}
       ondblclick={onFrameDblClick}
       onpointermove={() => {
@@ -543,12 +542,8 @@
     font-size: clamp(18px, 2.6vh, 32px);
     padding: var(--sp-2) var(--sp-5);
     max-width: 86%;
-    bottom: 36px;
-    transition: bottom 180ms var(--ease);
-  }
-  .stage .player .frame.is-fullscreen.hud-open .caption,
-  .stage .player .frame:fullscreen.hud-open .caption {
-    bottom: 92px;
+    /* 全屏字幕固定在底部安全区（始终高于 60px 的 .fs-hud），不随控制条显隐上下跳动 */
+    bottom: clamp(72px, 8vh, 88px);
   }
 
   /* 高度分隔条：6px 命中区 + 1px 视觉线；hover / 拖动时亮起来 */

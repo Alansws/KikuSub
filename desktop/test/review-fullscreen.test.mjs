@@ -34,11 +34,12 @@ describe('核对台全屏播放器结构与接线守卫', () => {
     assert.match(fsSrc, /fallback/);
   });
 
-  it('ReviewStage.svelte 包含 .frame-fullscreen、ReviewFullscreenHud、高特异性全屏样式与切页退出逻辑', () => {
+  it('ReviewStage.svelte 包含 .frame-fullscreen、ReviewFullscreenHud、高特异性全屏样式、固定字幕位与切页退出逻辑', () => {
     const stageSrc = read('renderer/src/components/review/ReviewStage.svelte');
     assert.match(stageSrc, /\.frame-fullscreen/);
     assert.match(stageSrc, /<ReviewFullscreenHud\s*\/>/);
     assert.match(stageSrc, /\.stage\s+\.player\s+\.frame:fullscreen,\s*\.stage\s+\.player\s+\.frame\.is-fullscreen/);
+    assert.doesNotMatch(stageSrc, /hud-open/, '全屏字幕位置必须固定，不得随控制条显隐上下跳动');
     assert.match(stageSrc, /app\.view\s*!==\s*'review'/);
     assert.match(stageSrc, /exitStageFullscreen/);
   });
