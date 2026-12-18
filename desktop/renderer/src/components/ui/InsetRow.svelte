@@ -14,6 +14,7 @@
     settingId = '',
     onclick = undefined,
     leading = undefined,
+    below = undefined,
     children,
   }: {
     label: string;
@@ -36,6 +37,7 @@
     settingId?: string;
     onclick?: (e: MouseEvent) => void;
     leading?: Snippet;
+    below?: Snippet;
     children?: Snippet;
   } = $props();
 </script>
@@ -90,6 +92,9 @@
     <div class="ui-row-right">
       {@render children?.()}
     </div>
+    {#if below}
+      <div class="ui-row-below">{@render below()}</div>
+    {/if}
   </div>
 {/if}
 
@@ -182,6 +187,11 @@
     flex: 1 1 auto;
     min-width: 0;
     max-width: 100%;
+  }
+  .ui-row-below {
+    flex: 1 0 100%;
+    width: 100%;
+    min-width: 0;
   }
 
   /**

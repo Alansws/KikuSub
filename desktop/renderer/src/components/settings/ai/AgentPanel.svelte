@@ -3,7 +3,8 @@
    * 外部 Agent 全托管：统一管理 CLI 软链与随包技能，一键安装/更新。
    */
   import { onMount } from 'svelte';
-  import { InsetGroup, InsetRow, MacButton } from '../../ui';
+  import { InsetGroup, InsetRow, MacButton, PathDisplay } from '../../ui';
+  import { openPath, reveal } from '../../../lib/settings/paths.svelte';
   import { app, toast } from '../../../lib/store.svelte';
   import {
     cliState,
@@ -89,15 +90,21 @@
     labelClass="set-row-title"
     info="软链至 ~/.local/bin/kikusub，供外部 Agent 联动控制。"
   >
-    <span class="set-path path-trunc" title={cliState.info?.linkPath ?? ''}>
-      {cliState.info?.linkPath || '~/.local/bin/kikusub'}
-    </span>
     <span class="cli-state" class:ok={cliOk}>{cliStatus}</span>
     {#if cliState.info?.installed}
       <MacButton variant="ghost" size="sm" onclick={() => void uninstallCli()} disabled={busy}>
         移除
       </MacButton>
     {/if}
+    {#snippet below()}
+      <PathDisplay
+        path={cliState.info?.linkPath || '~/.local/bin/kikusub'}
+        kind="file"
+        variant="well"
+        copyable
+        onOpen={cliState.info?.linkPath ? () => reveal(cliState.info!.linkPath!) : undefined}
+      />
+    {/snippet}
   </InsetRow>
 
   <InsetRow
@@ -105,10 +112,16 @@
     labelClass="set-row-title"
     info="安装至 ~/.agents/skills/kikusub-subtitle，支持双模式流程。"
   >
-    <span class="set-path path-trunc" title={skillState.info?.targetDir ?? ''}>
-      {skillState.info?.targetDir || '~/.agents/skills/kikusub-subtitle'}
-    </span>
     <span class="skill-state" class:ok={skillOk}>{skillStatus}</span>
+    {#snippet below()}
+      <PathDisplay
+        path={skillState.info?.targetDir || '~/.agents/skills/kikusub-subtitle'}
+        kind="dir"
+        variant="well"
+        copyable
+        onOpen={skillState.info?.targetDir ? () => openPath(skillState.info!.targetDir!) : undefined}
+      />
+    {/snippet}
   </InsetRow>
 
   {#if cliState.info?.conflict}
@@ -122,16 +135,14 @@
       label="PATH 配置"
       info="将 ~/.local/bin 写入 ~/.zshrc 后重开终端生效。"
     >
-      <code class="cli-cmd" title={hint.command}>{hint.command}</code>
-      <MacButton variant="ghost" size="sm" onclick={() => void copyHint()}>复制命令</MacButton>
+      {#snippet below()}
+        <PathDisplay path={hint.command} kind="command" variant="well" copyable />
+      {/snippet}
     </InsetRow>
   {/if}
 </InsetGroup>
 
 <style>
-  .path-trunc {
-    max-width: 210px;
-  }
   .agent-state,
   .cli-state,
   .skill-state {
@@ -143,20 +154,6 @@
   .cli-state.ok,
   .skill-state.ok {
     color: var(--success);
-  }
-  .cli-cmd {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    padding: 2px var(--sp-1);
-    border-radius: var(--rad-xs);
-    background: var(--fill);
-    border: 0.5px solid var(--line-2);
-    color: var(--ink-2);
-    max-width: 240px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    user-select: all;
   }
   .warn-msg {
     font-size: var(--fs-label);

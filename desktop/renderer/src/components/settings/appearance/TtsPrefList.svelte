@@ -2,7 +2,7 @@
   /**
    * 朗读偏好：InsetGroup + InsetRow + SegmentedControl + MacButton。
    */
-  import { InsetGroup, InsetRow, MacButton, SegmentedControl, SelectControl } from '../../ui';
+  import { InsetGroup, InsetRow, MacButton, PathDisplay, SegmentedControl, SelectControl } from '../../ui';
   import { tts } from '../../../lib/store.svelte';
   import {
     onTtsDefault,
@@ -64,7 +64,7 @@
   </InsetRow>
 
   <InsetRow label="音色目录">
-    <span class="set-path" title={tts.voicesDir}>{tts.voicesDir || '—'}</span>
+    <PathDisplay path={tts.voicesDir} variant="inline" mono={false} copyable />
     <MacButton variant="secondary" size="sm" onclick={() => openPath(tts.voicesDir)} disabled={!tts.voicesDir}>
       在访达中显示
     </MacButton>

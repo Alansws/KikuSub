@@ -11,9 +11,8 @@
    * - 文案 `校验 / 补齐` → `校验文件`（R2 一个按钮一个动词）。
    */
   import Icon from '../../Icon.svelte';
-  import { MacButton } from '../../ui';
+  import { MacButton, PathDisplay } from '../../ui';
   import type { EngineInfo } from '../../../lib/api';
-  import { formatDisplayPath } from '../../../lib/formatPath';
   import { runtimeLabel } from '../../../lib/settings/engineMetrics';
 
   let {
@@ -37,9 +36,7 @@
   {#if open}
     <div class="detail-row">
       <span class="detail-k">模型目录</span>
-      <span class="detail-v set-path" title={engine.model_dir}>
-        {formatDisplayPath(engine.model_dir)}
-      </span>
+      <PathDisplay path={engine.model_dir} variant="inline" mono={false} copyable />
     </div>
     <div class="detail-row">
       <span class="detail-k">HF 仓库</span>

@@ -3,7 +3,8 @@
    * 运行环境：硬件加速 / Python / ffmpeg（InsetGroup + 等宽截断 + 一键复制）。
    */
   import Icon from '../../Icon.svelte';
-  import { InsetGroup, InsetRow, MacButton } from '../../ui';
+  import { InsetGroup, InsetRow, MacButton, PathDisplay } from '../../ui';
+  import { reveal } from '../../../lib/settings/paths.svelte';
   import { toast } from '../../../lib/store.svelte';
   import { diagnostics, loadDiagnostics } from '../../../lib/settings/diagnostics.svelte';
   import { deviceChipLabel, deviceState } from '../../../lib/settings/deviceState';
@@ -139,21 +140,20 @@
     label="ffmpeg"
     sublabel={ffmpeg?.ok ? `版本 ${ffmpegVersion(ffmpeg.version)}` : '导入会失败：请先安装 ffmpeg'}
   >
-    {#if ffmpeg?.ok && ffmpeg.path}
-      <span class="set-path ffmpeg-path" title={ffmpeg.path}>{ffmpeg.path}</span>
-      <MacButton
-        variant="ghost"
-        size="sm"
-        onclick={copyFfmpegPath}
-        title="复制 ffmpeg 路径"
-        ariaLabel="复制 ffmpeg 路径"
-      >
-        <Icon name={copied ? 'check' : 'copy'} size={11} />
-        {copied ? '已复制' : '复制'}
-      </MacButton>
-    {:else}
+    {#if !(ffmpeg?.ok && ffmpeg.path)}
       <span class="metric-pill warn">未找到</span>
     {/if}
+    {#snippet below()}
+      {#if ffmpeg?.ok && ffmpeg.path}
+        <PathDisplay
+          path={ffmpeg.path}
+          kind="file"
+          variant="well"
+          copyable
+          onOpen={() => reveal(ffmpeg.path)}
+        />
+      {/if}
+    {/snippet}
   </InsetRow>
 </InsetGroup>
 
@@ -193,9 +193,5 @@
   }
   .dot-sm.ok {
     background: var(--success);
-  }
-  .ffmpeg-path {
-    max-width: 240px;
-    text-align: right;
   }
 </style>
