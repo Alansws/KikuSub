@@ -1,93 +1,107 @@
 <script lang="ts">
   /**
-   * 退出前清理（2026-12-12 重做 · 问题四 C5）。
+   * 退出前清理确认弹窗（macOS Native Pro Studio 重构版）。
    *
-   * 旧版是「几十个裸文件名 + 默认全删」：用户既看不懂「删了会怎样」，也没法规模化决策，
-   * 而真正占空间的音频缓存根本不在清单里（退出面板只盯碎片字幕与代理）。
-   *
-   * 现在按**分组卡片**问，每组回答三件事：**是什么 / 删了会怎样 / 多大**；默认值由
-   * 主进程按判据算好（`files.cjs::computeDefaultKeep`）并通过 `defaultKeep` 下发——
-   * 渲染层只负责展示与回传 `keep` 列表，**不做任何删除判断**。
-   *
-   * 三条文案底线：
-   * - 底部按钮写清数量与体积，不写「确定」；
-   * - 「取消（不退出）」保留原文案，不改「返回」；
-   * - 无 ACK / 双击 ⌘Q 的兜底语义不动：**无人确认就保留全部**。
+   * 交互与视觉契约：
+   * - 默认全部展开，固定边界双区 Grid，每区内部独立滚动（100+ 项也不挤压另一区）；
+   * - 「勾选 = 退出时清理（删除）」，未勾选 = 保留；
+   * - 组表头使用三态 CheckBox + InfoTooltip + 右侧等宽计数 + 按需出现的「恢复推荐」；
+   * - Footer 主按钮在清理数 > 0 时使用 destructiveSolid，清理数 === 0 时切换为 primary 蓝。
    */
-  import { CheckBox, MacButton, ModalSheet } from './ui';
+  import Icon from './Icon.svelte';
+  import {
+    Badge,
+    CheckBox,
+    IconButton,
+    InfoTooltip,
+    MacButton,
+    ModalSheet,
+  } from './ui';
   import { formatBytes } from '../lib/time';
-  import type { CleanupFile, CleanupSummary, QuitCleanupPolicy } from '../global';
+  import {
+    computeGroupState,
+    describeDerivedRule,
+    fileStatusBadge,
+    initDeleteMap,
+    keepPathsFromDeleteMap,
+    resetGroupToRecommended,
+    toggleGroupDelete,
+    toggleItemDelete,
+  } from '../lib/quitCleanupState';
+  import type {
+    CleanupFile,
+    CleanupSummary,
+    QuitCleanupConfig,
+    QuitCleanupPolicy,
+  } from '../global';
 
   let {
     files,
     summary = null,
     policy = 'ask',
+    config = null,
     busy,
     onconfirm,
     oncancel,
+    onOpenStorage = undefined,
   }: {
     files: CleanupFile[];
     summary?: CleanupSummary | null;
     policy?: QuitCleanupPolicy;
+    config?: QuitCleanupConfig | null;
     busy: boolean;
     onconfirm: (keep: string[], remember?: boolean) => void;
     oncancel: () => void;
+    onOpenStorage?: () => void;
   } = $props();
 
-  /** 默认勾选 = 主进程给的 `defaultKeep`（破坏性动作不该是默认值），随 files 变更重置。 */
-  let keep = $state<Record<string, boolean>>({});
+  let deleteMap = $state<Record<string, boolean>>({});
   $effect(() => {
-    keep = Object.fromEntries(files.map((file) => [file.path, file.defaultKeep ?? true]));
+    deleteMap = initDeleteMap(files);
   });
-  let remember = $state(false);
-  let expanded = $state<Record<string, boolean>>({});
 
-  const keepPaths = $derived(files.filter((file) => keep[file.path]).map((file) => file.path));
-  const deleting = $derived(files.length - keepPaths.length);
-  const totalBytes = $derived(files.reduce((n, file) => n + (file.size || 0), 0));
+  let remember = $state(false);
+
+  const keepPaths = $derived(keepPathsFromDeleteMap(files, deleteMap));
+  const deleteCount = $derived(files.length - keepPaths.length);
+  const totalBytes = $derived(files.reduce((n, file) => n + (Number(file.size) || 0), 0));
   const deleteBytes = $derived(
-    files.filter((file) => !keep[file.path]).reduce((n, file) => n + (file.size || 0), 0),
+    files
+      .filter((file) => deleteMap[file.path])
+      .reduce((n, file) => n + (Number(file.size) || 0), 0),
   );
 
-  /** 分组：优先用主进程的 summary（含 note / 默认保留数），缺省时按 kind 现拼。 */
+  const GROUP_META: Record<
+    'fragment' | 'proxy',
+    { label: string; tooltip: string }
+  > = {
+    fragment: {
+      label: '片段字幕',
+      tooltip: '已覆盖的默认清理；无工程快照的默认保留，防误删唯一副本。',
+    },
+    proxy: {
+      label: '视频代理',
+      tooltip: '可随时重压的视频代理。当前打开影片的代理默认保留。',
+    },
+  };
+
   const groups = $derived.by(() => {
-    if (summary?.groups?.length) return summary.groups;
-    const kinds = Array.from(new Set(files.map((file) => file.kind)));
-    return kinds.map((kind) => {
-      const rows = files.filter((file) => file.kind === kind);
-      return {
+    const order: ('fragment' | 'proxy')[] = ['fragment', 'proxy'];
+    const present = new Set(files.map((file) => (file.kind === 'proxy' ? 'proxy' : 'fragment')));
+    const summaryMap = new Map((summary?.groups ?? []).map((g) => [g.kind, g]));
+    return order
+      .filter((kind) => present.has(kind))
+      .map((kind) => ({
         kind,
-        label: kind === 'proxy' ? '视频代理' : '片段字幕',
-        note: '',
-        count: rows.length,
-        bytes: rows.reduce((n, file) => n + (file.size || 0), 0),
-        defaultKeepCount: rows.filter((file) => file.defaultKeep ?? true).length,
-        defaultKeepBytes: 0,
-        regenerable: kind === 'proxy',
-      };
-    });
+        label: summaryMap.get(kind)?.label ?? GROUP_META[kind].label,
+        tooltip: GROUP_META[kind].tooltip,
+        items: files.filter((file) => (file.kind === 'proxy' ? 'proxy' : 'fragment') === kind),
+      }));
   });
 
-  function toggle(path: string, checked: boolean) {
-    keep = { ...keep, [path]: checked };
-  }
-
-  function setGroup(kind: string, value: boolean) {
-    const next = { ...keep };
-    for (const file of files) {
-      if (file.kind === kind) next[file.path] = value;
-    }
-    keep = next;
-  }
-
-  /** 每条文件的「删了会怎样」：判据与主进程同源（`defaultKeep` / `current` / `superseded`）。 */
-  function risk(file: CleanupFile): string {
-    if (file.kind === 'proxy') {
-      return file.current ? '当前影片的代理 · 重压约几分钟' : '可重建 · 重压约几分钟';
-    }
-    if (file.superseded) return '已被工程字幕覆盖';
-    return '没有工程快照 · 可能是唯一副本';
-  }
+  const derivedRuleText = $derived(
+    remember ? describeDerivedRule(files, deleteMap, config) : '',
+  );
 
   function confirm() {
     onconfirm(keepPaths, remember);
@@ -97,160 +111,202 @@
 <ModalSheet
   open={true}
   title="退出 KikuSub"
-  subtitle={`发现 ${files.length} 项临时文件 · ${formatBytes(totalBytes)} · 勾选的保留，未勾选的会在退出时删除`}
-  width={600}
+  subtitle={`发现 ${files.length} 项临时文件（共 ${formatBytes(totalBytes)}）· 勾选的会在退出时清理`}
+  width={640}
+  maxHeight="min(84vh, 660px)"
   closeOnBackdrop={!busy}
   onclose={() => {
     if (!busy) oncancel();
   }}
 >
   <div class="quit-body">
-    {#each groups as group (group.kind)}
-      {@const selectedKeepCount = files.filter((file) => file.kind === group.kind && keep[file.path]).length}
-      <section class="card">
-        <header class="card-head">
-          <span class="card-title">{group.label}</span>
-          <span class="card-meta">{group.count} 个 · {formatBytes(group.bytes)}</span>
-          <span class="card-actions">
-            <MacButton
-              variant="ghost"
+    <div class="quit-panes" class:split={groups.length >= 2}>
+      {#each groups as group (group.kind)}
+        {@const groupState = computeGroupState(files, deleteMap, group.kind)}
+        <section class="pane" data-kind={group.kind}>
+          <header class="pane-head">
+            <CheckBox
               size="sm"
+              checked={groupState.allSelected}
+              indeterminate={groupState.someSelected}
               disabled={busy}
-              onclick={() => setGroup(group.kind, true)}
-            >
-              全部保留
-            </MacButton>
-            <MacButton
-              variant="ghost"
-              size="sm"
-              disabled={busy}
-              onclick={() => setGroup(group.kind, false)}
-            >
-              全部删除
-            </MacButton>
-            <MacButton
-              variant="ghost"
-              size="sm"
-              disabled={busy}
-              onclick={() => (expanded = { ...expanded, [group.kind]: !expanded[group.kind] })}
-            >
-              {expanded[group.kind] ? '收起' : '展开'}
-            </MacButton>
-          </span>
-        </header>
-        {#if group.note}
-          <p class="card-note">{group.note}</p>
-        {/if}
-        <p class="card-default">
-          已选保留 {selectedKeepCount} / {group.count} 个
-          {#if group.defaultKeepCount !== selectedKeepCount}
-            <span class="card-default-hint">（默认推荐 {group.defaultKeepCount}）</span>
-          {/if}
-        </p>
-
-        {#if expanded[group.kind]}
-          <div class="list">
-            {#each files.filter((file) => file.kind === group.kind) as file (file.path)}
-              <label class="item">
-                <CheckBox
-                  checked={!!keep[file.path]}
+              ariaLabel={`全选清理${group.label}`}
+              onclick={() =>
+                (deleteMap = toggleGroupDelete(
+                  files,
+                  deleteMap,
+                  group.kind,
+                  !groupState.allSelected,
+                ))}
+            />
+            <span class="pane-title">{group.label}</span>
+            <InfoTooltip text={group.tooltip} placement="bottom" />
+            <div class="pane-meta">
+              {#if !groupState.matchesRecommended}
+                <MacButton
+                  variant="link"
+                  size="sm"
                   disabled={busy}
-                  ariaLabel={`保留 ${file.name}`}
-                  onclick={() => toggle(file.path, !keep[file.path])}
+                  onclick={() =>
+                    (deleteMap = resetGroupToRecommended(files, deleteMap, group.kind))}
+                >
+                  恢复推荐
+                </MacButton>
+              {/if}
+              <span class="pane-count" class:is-clean={groupState.deleteCount > 0}>
+                {groupState.deleteCount > 0
+                  ? `将清理 ${groupState.deleteCount} / ${groupState.totalCount} · ${formatBytes(groupState.deleteBytes)}`
+                  : `保留全部 (${groupState.totalCount})`}
+              </span>
+            </div>
+          </header>
+
+          <div class="pane-list">
+            {#each group.items as file (file.path)}
+              {@const badge = fileStatusBadge(file)}
+              <div class="item">
+                <CheckBox
+                  size="sm"
+                  checked={!!deleteMap[file.path]}
+                  disabled={busy}
+                  ariaLabel={`清理 ${file.name}`}
+                  onclick={() => (deleteMap = toggleItemDelete(deleteMap, file.path))}
                 />
-                <span class="name" title={file.path}>{file.name}</span>
-                <span class="risk">{risk(file)}</span>
-                <span class="size">{formatBytes(file.size)}</span>
-              </label>
+                <span class="name" title={file.name}>{file.name}</span>
+                <Badge tone={badge.tone}>{badge.label}</Badge>
+                <span class="size" class:is-delete={!!deleteMap[file.path]}>
+                  {formatBytes(file.size)}
+                </span>
+                <span class="reveal-slot">
+                  <IconButton
+                    label="在访达中显示"
+                    size="sm"
+                    disabled={busy}
+                    onclick={() => void window.kikusub?.revealQuitFile?.(file.path)}
+                  >
+                    <Icon name="folder" size={12} />
+                  </IconButton>
+                </span>
+              </div>
             {/each}
           </div>
-        {/if}
-      </section>
-    {/each}
+        </section>
+      {/each}
+    </div>
 
-    <label class="remember">
-      <CheckBox
-        checked={remember}
-        disabled={busy}
-        ariaLabel="以后按这次的选择自动处理"
-        onclick={() => (remember = !remember)}
-      />
-      <span>以后按这次的选择自动处理（设置 → 环境与诊断 → 存储，可随时改回「每次询问」）</span>
-    </label>
-    {#if policy !== 'ask'}
-      <p class="policy-hint">当前策略不是「每次询问」，本次仍按你的勾选处理。</p>
-    {/if}
+    <div class="quit-prefs">
+      <div class="quit-prefs-row">
+        <label class="remember">
+          <CheckBox
+            checked={remember}
+            disabled={busy}
+            ariaLabel="以后按本次规则自动处理"
+            onclick={() => (remember = !remember)}
+          />
+          <span>以后按本次规则自动处理</span>
+        </label>
+        {#if onOpenStorage}
+          <MacButton variant="link" size="sm" disabled={busy} onclick={onOpenStorage}>
+            存储设置
+          </MacButton>
+        {/if}
+      </div>
+      {#if remember}
+        <p class="rule-preview">{derivedRuleText}</p>
+      {:else if policy !== 'ask'}
+        <p class="rule-preview">当前默认策略非「每次询问」，本次仍按勾选处理。</p>
+      {/if}
+    </div>
   </div>
 
   {#snippet footer()}
+    <span class="quit-escape">连按两次 ⌘Q 可直接保留全部并退出</span>
     <MacButton variant="secondary" size="md" onclick={oncancel} disabled={busy}>
       取消（不退出）
     </MacButton>
-    <MacButton variant="destructive" destructiveSolid size="md" onclick={confirm} disabled={busy}>
-      {busy
-        ? '正在清理…'
-        : deleting
-          ? `删除 ${deleting} 项（${formatBytes(deleteBytes)}）并退出`
-          : '保留全部并退出'}
-    </MacButton>
+    {#if deleteCount > 0}
+      <MacButton
+        variant="destructive"
+        destructiveSolid
+        size="md"
+        onclick={confirm}
+        disabled={busy}
+      >
+        {busy ? '正在清理…' : `清理 ${deleteCount} 项（${formatBytes(deleteBytes)}）并退出`}
+      </MacButton>
+    {:else}
+      <MacButton variant="primary" size="md" onclick={confirm} disabled={busy}>
+        {busy ? '正在退出…' : '保留全部并退出'}
+      </MacButton>
+    {/if}
   {/snippet}
 </ModalSheet>
 
 <style>
   .quit-body {
+    padding: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--sp-2);
+    gap: var(--sp-3);
   }
-  .card {
+  .quit-panes {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    height: clamp(200px, 36vh, 300px);
+    gap: var(--sp-3);
+  }
+  .quit-panes.split {
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    height: clamp(320px, 48vh, 420px);
+  }
+  .pane {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--surface);
     border: 1px solid var(--line-2);
-    border-radius: var(--rad-seg);
-    background: var(--well);
-    padding: var(--sp-2);
+    border-radius: var(--rad-card);
   }
-  .card-head {
+  .pane-head {
+    flex: 0 0 auto;
     display: flex;
     align-items: center;
     gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    border-bottom: 1px solid var(--line-2);
   }
-  .card-title {
+  .pane-title {
     font-size: var(--fs-ui);
     font-weight: 600;
     color: var(--ink);
   }
-  .card-meta {
-    font-size: var(--fs-sm);
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-  }
-  .card-actions {
+  .pane-meta {
     margin-left: auto;
-    display: flex;
-    gap: var(--sp-1);
-  }
-  .card-note {
-    margin: var(--sp-1) 0 0;
-    font-size: var(--fs-sm);
-    line-height: 1.5;
-    color: var(--ink-2);
-  }
-  .card-default {
-    margin: 2px 0 0;
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-  }
-  .list {
-    margin-top: var(--sp-2);
-    max-height: 260px;
-    overflow-y: auto;
-    border-radius: var(--rad-xs);
-    background: var(--paper);
-  }
-  .item {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    padding: 4px var(--sp-2);
+  }
+  .pane-count {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .pane-count.is-clean {
+    color: var(--ink-2);
+  }
+  .pane-list {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--sp-1);
+  }
+  .item {
+    height: 32px;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 0 var(--sp-2);
     border-radius: var(--rad-xs);
     font-size: var(--fs-sm);
     color: var(--ink);
@@ -259,36 +315,64 @@
     background: var(--row-hover);
   }
   .name {
-    flex: 1;
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font-family: var(--font-mono);
-    user-select: text;
-  }
-  .risk {
-    flex: 0 0 auto;
-    font-size: var(--fs-label);
-    color: var(--ink-3);
+    font-size: var(--fs-sm);
   }
   .size {
     flex: 0 0 auto;
+    min-width: 56px;
+    text-align: right;
+    color: var(--ink-3);
     font-family: var(--font-mono);
     font-size: var(--fs-label);
-    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }
-  .remember {
+  .size.is-delete {
+    color: var(--danger);
+  }
+  .reveal-slot {
+    flex: 0 0 auto;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+  }
+  .item:hover .reveal-slot,
+  .item:focus-within .reveal-slot {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .quit-prefs {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+  .quit-prefs-row {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: var(--sp-2);
-    padding: var(--sp-1) 0;
+  }
+  .remember {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
     font-size: var(--fs-sm);
     color: var(--ink-2);
+    cursor: pointer;
   }
-  .policy-hint {
+  .rule-preview {
     margin: 0;
+    padding-left: var(--sp-6);
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .quit-escape {
+    margin-right: auto;
     font-size: var(--fs-label);
     color: var(--ink-3);
   }

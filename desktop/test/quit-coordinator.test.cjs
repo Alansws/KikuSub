@@ -19,6 +19,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { createQuitCoordinator } = require('../main/quitCoordinator.cjs');
+const {
+  createCleanupPolicyStore,
+  deriveConfigFromSelection,
+  normalizeConfig,
+  quitPayload,
+  registerQuitIpc,
+} = require('../main/quitCleanup.cjs');
 const { createSidecarLifecycle } = require('../main/sidecarLifecycle.cjs');
 
 /** 可手动推进的假时钟：`setTimer` 不会真的等 1.5 秒。 */
@@ -393,4 +400,141 @@ test('不勾「记住选择」时策略不变', async () => {
   quit.beforeQuit();
   await quit.confirm(['/a.srt'], false);
   assert.equal(policy(), 'ask');
+});
+
+test('skipPromptWhenNothingToClean：全部推荐保留时不弹模态框直接退出', async () => {
+  const candidateObjects = [
+    { path: '/a.srt', kind: 'fragment', mediaStem: 'EP01', superseded: false, defaultKeep: true },
+    { path: '/p.mp4', kind: 'proxy', mediaStem: 'EP01', current: true, defaultKeep: true },
+  ];
+  const calls = [];
+  const sent = [];
+  const exits = [];
+  const quit = createQuitCoordinator({
+    listCandidates: () => candidateObjects,
+    deleteCandidates: () => {
+      calls.push('delete');
+      return { removed: 0, failed: 0, freed: 0, errors: [] };
+    },
+    flush: async () => calls.push('flush'),
+    unloadLocalModel: async () => calls.push('unload'),
+    stopSidecar: async () => {
+      calls.push('stopSidecar');
+      return { ok: true };
+    },
+    exitApp: (code) => exits.push(code),
+    sendToRenderer: (ch) => sent.push(ch),
+    getConfig: () => ({
+      mode: 'ask',
+      fragments: 'superseded',
+      proxies: 'non-current',
+      skipPromptWhenNothingToClean: true,
+    }),
+  });
+
+  assert.equal(quit.beforeQuit(), true);
+  await flushMicrotasks();
+  assert.equal(sent.includes('quit:prompt'), false, '无建议清理项时不应弹窗');
+  assert.equal(calls.includes('delete'), false);
+  assert.deepEqual(exits, [0]);
+});
+
+test('精准规则推导：推荐全删时不误存为 all，按组分别推导 fragments/proxies', async () => {
+  const allRecommendedDelete = [
+    { path: '/f1.srt', kind: 'fragment', mediaStem: 'EP01', superseded: true, defaultKeep: false },
+    { path: '/p1.mp4', kind: 'proxy', mediaStem: 'EP02', current: false, defaultKeep: false },
+  ];
+  let savedConfig = null;
+  const quit = createQuitCoordinator({
+    listCandidates: () => allRecommendedDelete,
+    deleteCandidates: () => ({ removed: 2, failed: 0, freed: 0, errors: [] }),
+    exitApp: () => {},
+    getConfig: () => ({
+      mode: 'ask',
+      fragments: 'superseded',
+      proxies: 'non-current',
+      skipPromptWhenNothingToClean: true,
+    }),
+    setConfig: (cfg) => {
+      savedConfig = cfg;
+    },
+  });
+
+  quit.beforeQuit();
+  await quit.confirm([], true);
+  assert.deepEqual(savedConfig, {
+    mode: 'auto',
+    fragments: 'superseded',
+    proxies: 'non-current',
+    skipPromptWhenNothingToClean: true,
+  });
+
+  // 按组分别推导：删除全部碎片 + 保留全部代理
+  const mixed = [
+    { path: '/f1.srt', kind: 'fragment', mediaStem: 'EP01', superseded: false, defaultKeep: true },
+    { path: '/p1.mp4', kind: 'proxy', mediaStem: 'EP02', current: false, defaultKeep: false },
+  ];
+  const derived = deriveConfigFromSelection(mixed, ['/p1.mp4'], {
+    mode: 'ask',
+    fragments: 'superseded',
+    proxies: 'non-current',
+    skipPromptWhenNothingToClean: true,
+  });
+  assert.deepEqual(derived, {
+    mode: 'auto',
+    fragments: 'all',
+    proxies: 'keep',
+    skipPromptWhenNothingToClean: true,
+  });
+});
+
+test('normalizeConfig 兼容旧字符串与 quit:reveal 白名单校验', async () => {
+  assert.deepEqual(normalizeConfig('auto-keep'), {
+    mode: 'never',
+    fragments: 'keep',
+    proxies: 'keep',
+    skipPromptWhenNothingToClean: true,
+  });
+  assert.deepEqual(normalizeConfig('auto-delete'), {
+    mode: 'auto',
+    fragments: 'all',
+    proxies: 'all',
+    skipPromptWhenNothingToClean: true,
+  });
+
+  let prefs = { quitCleanup: 'auto-default' };
+  const store = createCleanupPolicyStore({
+    loadPreferences: () => prefs,
+    savePreferences: (next) => {
+      prefs = next;
+    },
+  });
+  assert.equal(store.get(), 'auto-default');
+  assert.equal(store.getConfig().mode, 'auto');
+
+  const handlers = new Map();
+  const revealed = [];
+  registerQuitIpc(
+    {
+      handle: (ch, fn) => handlers.set(ch, fn),
+      on: () => {},
+    },
+    {
+      pendingFiles: () => [{ path: '/tmp/ok.srt', kind: 'fragment' }],
+      ack: () => {},
+      confirm: async () => ({}),
+      cancel: () => true,
+    },
+    {
+      getPolicy: store.get,
+      setPolicy: store.set,
+      showItemInFolder: (p) => revealed.push(p),
+    },
+  );
+
+  assert.equal(await handlers.get('quit:reveal')(null, '/tmp/evil.srt'), false);
+  assert.equal(await handlers.get('quit:reveal')(null, '/tmp/ok.srt'), true);
+  assert.deepEqual(revealed, ['/tmp/ok.srt']);
+  const payload = quitPayload([{ path: '/tmp/ok.srt', kind: 'fragment', mediaStem: 'x', superseded: false }], store.getConfig());
+  assert.equal(payload.config.mode, 'auto');
 });

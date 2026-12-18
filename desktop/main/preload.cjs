@@ -136,6 +136,9 @@ contextBridge.exposeInMainWorld('kikusub', {
   confirmQuit: (keepPaths, remember) => ipcRenderer.invoke('quit:confirm', keepPaths, remember),
   getQuitPolicy: () => ipcRenderer.invoke('quit:get-policy'),
   setQuitPolicy: (policy) => ipcRenderer.invoke('quit:set-policy', policy),
+  getQuitConfig: () => ipcRenderer.invoke('quit:get-config'),
+  setQuitConfig: (config) => ipcRenderer.invoke('quit:set-config', config),
+  revealQuitFile: (filePath) => ipcRenderer.invoke('quit:reveal', filePath),
   cancelQuit: () => ipcRenderer.invoke('quit:cancel'),
 
   // 菜单事件

@@ -26,6 +26,14 @@
 
 'use strict';
 
+const { resolveKeepByConfig: defaultResolveKeepByConfig } = require('./files.cjs');
+const {
+  deriveConfigFromSelection,
+  legacyPolicyFromConfig,
+  normalizeConfig,
+  quitPayload: buildQuitPayload,
+} = require('./quitCleanup.cjs');
+
 const STATE = {
   IDLE: 'idle',
   PROMPTING: 'prompting',
@@ -58,8 +66,12 @@ function createQuitCoordinator({
   getPolicy = () => 'ask',
   /** 用户勾了「以后按这次的选择自动处理」时落盘（`preferences.json`）。 */
   setPolicy = () => {},
+  /** 结构化配置读写（可选注入；缺省时自动从 getPolicy / setPolicy 兼容适配）。 */
+  getConfig,
+  setConfig,
   /** 按策略算出要保留的路径（实现是 `files.cjs::resolveKeepByPolicy`，注入以免耦合）。 */
   resolveKeep = () => [],
+  resolveKeepByConfig = defaultResolveKeepByConfig,
   /** `quit:prompt` / `quit:get` 的载荷（必须同一份口径）。 */
   promptPayload = (files) => ({ files }),
   /** 收尾第一步：主进程自己的「正在退出」标志（阻止 sidecar 自动重启） */
@@ -77,6 +89,27 @@ function createQuitCoordinator({
   /** @type {{kind:string, files:any[], promptAt:number, acked:boolean, ackTimer:any, longTimer:any}|null} */
   let flow = null;
   let finalPromise = null;
+
+  function readConfig() {
+    if (typeof getConfig === 'function') return normalizeConfig(getConfig());
+    if (typeof getPolicy?.getConfig === 'function') return normalizeConfig(getPolicy.getConfig());
+    return normalizeConfig(getPolicy());
+  }
+
+  function writeConfig(next) {
+    const normalized = normalizeConfig(next);
+    if (typeof setConfig === 'function') {
+      setConfig(normalized);
+    } else if (typeof setPolicy?.setConfig === 'function') {
+      setPolicy.setConfig(normalized);
+    } else {
+      setPolicy(legacyPolicyFromConfig(normalized));
+    }
+  }
+
+  function hasRichConfigSupport() {
+    return typeof setConfig === 'function' || typeof setPolicy?.setConfig === 'function';
+  }
 
   function clearFlowTimers(target) {
     if (!target) return;
@@ -150,7 +183,14 @@ function createQuitCoordinator({
     }
     flow = { kind, files, promptAt: now(), acked: false, ackTimer: null, longTimer: null };
     log(`[quit] prompt kind=${kind} files=${files.length}`);
-    sendToRenderer('quit:prompt', promptPayload(files));
+    let payload = promptPayload(files);
+    if (
+      (typeof getConfig === 'function' || typeof getPolicy?.getConfig === 'function') &&
+      files.some((f) => f && typeof f === 'object' && 'path' in f)
+    ) {
+      payload = { ...(payload && typeof payload === 'object' ? payload : {}), ...buildQuitPayload(files, readConfig()) };
+    }
+    sendToRenderer('quit:prompt', payload);
     // 渲染层卡死/陷入异常循环时，1.5s 内不会有任何回音。此时**不能**再等 5 分钟，
     // 也不能替用户删文件：保留全部临时文件，直接退出。
     flow.ackTimer = setTimer(() => {
@@ -215,9 +255,46 @@ function createQuitCoordinator({
    * 那两条路径在 `ask` 分支里原样保留。
    */
   function runByPolicy(kind, files) {
-    const policy = getPolicy();
-    if (policy === 'ask') return false;
-    const keep = Array.isArray(resolveKeep(policy, files)) ? resolveKeep(policy, files) : [];
+    const cfg = readConfig();
+    if (cfg.mode === 'ask') {
+      const nothingToClean =
+        cfg.skipPromptWhenNothingToClean === true &&
+        files.length > 0 &&
+        files.every(
+          (item) =>
+            item &&
+            typeof item === 'object' &&
+            typeof item.defaultKeep === 'boolean' &&
+            item.defaultKeep === true,
+        );
+      if (!nothingToClean) return false;
+      const keep = files.map((item) => item.path);
+      log(`[quit] skip prompt (nothing to clean) keep=${keep.length}/${files.length}`);
+      confirming = true;
+      void executeFinalQuit({
+        files,
+        keep,
+        remove: false,
+        kind: `${kind}:nothing-to-clean`,
+      });
+      return true;
+    }
+    if (cfg.mode === 'never') {
+      const keep = files.map((item) => (item && typeof item === 'object' ? item.path : item));
+      log(`[quit] mode=never keep=${keep.length}/${files.length}`);
+      confirming = true;
+      void executeFinalQuit({
+        files,
+        keep,
+        remove: false,
+        kind: `${kind}:auto-keep`,
+      });
+      return true;
+    }
+    const policy = legacyPolicyFromConfig(cfg);
+    const isObjectList = files.every((item) => item && typeof item === 'object' && 'path' in item);
+    const rawKeep = isObjectList ? resolveKeepByConfig(cfg, files) : resolveKeep(policy, files);
+    const keep = Array.isArray(rawKeep) ? rawKeep : [];
     log(`[quit] policy=${policy} keep=${keep.length}/${files.length}`);
     confirming = true;
     void executeFinalQuit({
@@ -248,19 +325,31 @@ function createQuitCoordinator({
     flow = null;
     const keep = Array.isArray(keepPaths) ? keepPaths : [];
     if (remember) {
-      // 记住的是「策略」而不是这一份清单：全留 → auto-keep、全删 → auto-delete、
-      // 混合 → auto-default（下次仍按判据推荐，而不是照抄这次的勾选）。
-      const policy =
-        keep.length === 0
-          ? 'auto-delete'
-          : keep.length >= current.files.length
-            ? 'auto-keep'
-            : 'auto-default';
-      try {
-        setPolicy(policy);
-        log(`[quit] remember policy=${policy}`);
-      } catch (err) {
-        log(`[quit] remember policy failed ${err && err.message ? err.message : err}`);
+      const isObjectList =
+        current.files.length > 0 &&
+        current.files.every((item) => item && typeof item === 'object' && 'path' in item);
+      if (hasRichConfigSupport() && isObjectList) {
+        try {
+          const nextConfig = deriveConfigFromSelection(current.files, keep, readConfig());
+          writeConfig(nextConfig);
+          log(`[quit] remember config=${JSON.stringify(nextConfig)}`);
+        } catch (err) {
+          log(`[quit] remember config failed ${err && err.message ? err.message : err}`);
+        }
+      } else {
+        // 兼容旧单测（仅注入 setPolicy 且 files 为纯路径数组）
+        const policy =
+          keep.length === 0
+            ? 'auto-delete'
+            : keep.length >= current.files.length
+              ? 'auto-keep'
+              : 'auto-default';
+        try {
+          setPolicy(policy);
+          log(`[quit] remember policy=${policy}`);
+        } catch (err) {
+          log(`[quit] remember policy failed ${err && err.message ? err.message : err}`);
+        }
       }
     }
     return executeFinalQuit({

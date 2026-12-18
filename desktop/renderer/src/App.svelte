@@ -1,7 +1,13 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { isInsideInspector } from './lib/reviewFocus';
-  import type { CleanupFile, CleanupSummary, QuitCleanupPolicy, QuitPromptPayload } from './global';
+  import type {
+    CleanupFile,
+    CleanupSummary,
+    QuitCleanupConfig,
+    QuitCleanupPolicy,
+    QuitPromptPayload,
+  } from './global';
   import Icon from './components/Icon.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import Toolbar from './components/Toolbar.svelte';
@@ -204,13 +210,15 @@
   let quitFiles = $state<CleanupFile[]>([]);
   let quitSummary = $state<CleanupSummary | null>(null);
   let quitPolicy = $state<QuitCleanupPolicy>('ask');
+  let quitConfig = $state<QuitCleanupConfig | null>(null);
   let quitBusy = $state(false);
 
-  /** 主进程给的 `{files, summary, policy}` 一律走这里，`quit:prompt` 与 `quit:get` 同口径。 */
+  /** 主进程给的 `{files, summary, policy, config}` 一律走这里，`quit:prompt` 与 `quit:get` 同口径。 */
   function applyQuitPayload(payload: QuitPromptPayload | null) {
     quitFiles = payload?.files ?? [];
     quitSummary = payload?.summary ?? null;
     quitPolicy = payload?.policy ?? 'ask';
+    quitConfig = payload?.config ?? null;
   }
 
   $effect(() => {
@@ -257,7 +265,13 @@
         if (payload?.files?.length) applyQuitPayload(payload);
       })
       .catch(() => {});
+    const onTestPrompt = (ev: Event) => {
+      const detail = (ev as CustomEvent<QuitPromptPayload | null>).detail;
+      if (detail) applyQuitPayload(detail);
+    };
+    window.addEventListener('kikusub:test-quit-prompt', onTestPrompt);
     return () => {
+      window.removeEventListener('kikusub:test-quit-prompt', onTestPrompt);
       offPrompt?.();
       offCancelled?.();
       offQuitting?.();
@@ -360,8 +374,14 @@
   async function cancelQuit() {
     quitFiles = [];
     quitSummary = null;
+    quitConfig = null;
     quitBusy = false;
     await window.kikusub.cancelQuit?.();
+  }
+
+  async function openStorageFromQuit() {
+    await cancelQuit();
+    openSettings('env');
   }
 
   // ---------------- 紧凑模式（≤900px） ----------------
@@ -1182,9 +1202,11 @@
     files={quitFiles}
     summary={quitSummary}
     policy={quitPolicy}
+    config={quitConfig}
     busy={quitBusy}
     onconfirm={confirmQuit}
     oncancel={cancelQuit}
+    onOpenStorage={openStorageFromQuit}
   />
 {/if}
 

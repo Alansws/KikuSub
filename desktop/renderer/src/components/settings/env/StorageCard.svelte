@@ -12,7 +12,14 @@
    * - 「退出前清理策略」选择器必须在这里，让用户在退出面板记住选择后还能改回「每次询问」。
    */
   import Icon from '../../Icon.svelte';
-  import { InsetGroup, MacButton, SegmentedControl, type SegmentOption } from '../../ui';
+  import {
+    InfoTooltip,
+    InsetGroup,
+    MacButton,
+    SegmentedControl,
+    ToggleSwitch,
+    type SegmentOption,
+  } from '../../ui';
   import { confirmSheet } from '../../../lib/confirmSheet.svelte';
   import { storageApi, type StorageCategory, type StorageUsage } from '../../../lib/storageApi';
   import { formatBytes } from '../../../lib/time';
@@ -20,12 +27,24 @@
   import { openPath } from '../../../lib/settings/paths.svelte';
   import { toast } from '../../../lib/store.svelte';
   import type { MediaImportMode } from '../../../lib/mediaImportApi';
-  import type { QuitCleanupPolicy } from '../../../global';
+  import type {
+    FragmentCleanupRule,
+    ProxyCleanupRule,
+    QuitCleanupConfig,
+    QuitCleanupMode,
+  } from '../../../global';
+
+  const DEFAULT_QUIT_CONFIG: QuitCleanupConfig = {
+    mode: 'ask',
+    fragments: 'superseded',
+    proxies: 'non-current',
+    skipPromptWhenNothingToClean: true,
+  };
 
   let usage = $state<StorageUsage | null>(null);
   let loading = $state(false);
   let busy = $state('');
-  let policy = $state<QuitCleanupPolicy>('ask');
+  let quitConfig = $state<QuitCleanupConfig>({ ...DEFAULT_QUIT_CONFIG });
   let importMode = $state<MediaImportMode>('leave');
 
   const importModeOptions: SegmentOption[] = [
@@ -34,11 +53,22 @@
     { value: 'ask', label: '每次询问', title: '导入文件时弹窗选择保留或拷贝' },
   ];
 
-  const policyOptions: SegmentOption[] = [
-    { value: 'ask', label: '每次询问', title: '退出时弹面板逐项确认（默认）' },
-    { value: 'auto-default', label: '按推荐', title: '当前影片的代理保留，其它可重建项清理' },
-    { value: 'auto-keep', label: '全部保留', title: '退出时不删任何临时文件' },
-    { value: 'auto-delete', label: '全部删除', title: '退出时清掉全部候选（谨慎）' },
+  const quitModeOptions: SegmentOption[] = [
+    { value: 'ask', label: '每次询问', title: '退出时弹面板确认（默认）' },
+    { value: 'auto', label: '自动清理', title: '退出时按规则静默清理' },
+    { value: 'never', label: '不清理', title: '退出时不删任何临时文件' },
+  ];
+
+  const fragmentRuleOptions: SegmentOption[] = [
+    { value: 'superseded', label: '仅已覆盖', title: '仅清理已有工程快照的片段字幕' },
+    { value: 'all', label: '全部清理', title: '清理全部区间转写片段字幕' },
+    { value: 'keep', label: '保留', title: '保留全部片段字幕' },
+  ];
+
+  const proxyRuleOptions: SegmentOption[] = [
+    { value: 'non-current', label: '仅历史片', title: '保留当前影片代理，清理其它影片代理' },
+    { value: 'all', label: '全部清理', title: '清理全部视频代理' },
+    { value: 'keep', label: '保留', title: '保留全部视频代理' },
   ];
 
   const total = $derived(usage?.total ?? 0);
@@ -59,9 +89,9 @@
 
   async function loadPolicy() {
     try {
-      policy = (await window.kikusub.getQuitPolicy?.()) ?? 'ask';
+      quitConfig = (await window.kikusub.getQuitConfig?.()) ?? { ...DEFAULT_QUIT_CONFIG };
     } catch {
-      policy = 'ask';
+      quitConfig = { ...DEFAULT_QUIT_CONFIG };
     }
     try {
       const s = await api.getSettings();
@@ -81,12 +111,12 @@
     }
   }
 
-  async function changePolicy(next: string) {
-    const value = next as QuitCleanupPolicy;
+  async function saveQuitConfig(patch: Partial<QuitCleanupConfig>) {
+    const next: QuitCleanupConfig = { ...quitConfig, ...patch };
     try {
-      policy = (await window.kikusub.setQuitPolicy?.(value)) ?? value;
+      quitConfig = (await window.kikusub.setQuitConfig?.(next)) ?? next;
     } catch (err) {
-      toast(`保存策略失败：${(err as Error).message}`, 'error');
+      toast(`保存退出清理策略失败：${(err as Error).message}`, 'error');
     }
   }
 
@@ -112,9 +142,13 @@
   }
 
   async function pruneAll() {
+    const targets = categories
+      .filter((c) => c.regenerable && !c.protected && c.bytes > 0)
+      .map((c) => c.label);
+    const listText = targets.length ? targets.join('、') : '所有可重建缓存';
     const ok = await confirmSheet({
       title: '清理全部可重建项',
-      message: '音频缓存、视频代理、导出预览、缩略图与配音缓存都会被清掉。\n它们都能重新生成（代理要重压几分钟）。诊断包与日志不在其中。',
+      message: `${listText}都会被清掉。\n它们都能重新生成（代理要重压几分钟）。诊断包与日志不在其中。`,
       confirmLabel: '全部清理',
       destructive: false,
     });
@@ -201,16 +235,52 @@
   </div>
 
   <div class="st-policy">
-    <span class="st-policy-label">退出前清理策略</span>
+    <span class="st-policy-label">退出行为</span>
     <SegmentedControl
-      value={policy}
-      options={policyOptions}
+      value={quitConfig.mode}
+      options={quitModeOptions}
       size="sm"
-      onchange={(value) => void changePolicy(value)}
+      onchange={(value) => void saveQuitConfig({ mode: value as QuitCleanupMode })}
     />
   </div>
+  {#if quitConfig.mode !== 'never'}
+    <div class="st-policy">
+      <span class="st-policy-label">片段字幕</span>
+      <SegmentedControl
+        value={quitConfig.fragments}
+        options={fragmentRuleOptions}
+        size="sm"
+        onchange={(value) => void saveQuitConfig({ fragments: value as FragmentCleanupRule })}
+      />
+      <InfoTooltip text="已覆盖的默认清理；无工程快照的默认保留，防误删唯一副本。" />
+    </div>
+    <div class="st-policy">
+      <span class="st-policy-label">视频代理</span>
+      <SegmentedControl
+        value={quitConfig.proxies}
+        options={proxyRuleOptions}
+        size="sm"
+        onchange={(value) => void saveQuitConfig({ proxies: value as ProxyCleanupRule })}
+      />
+      <InfoTooltip text="可随时重压的视频代理。当前打开影片的代理默认保留。" />
+    </div>
+  {/if}
+  {#if quitConfig.mode === 'ask'}
+    <div class="st-policy">
+      <span class="st-policy-label">无建议清理项时直接退出</span>
+      <ToggleSwitch
+        size="sm"
+        checked={quitConfig.skipPromptWhenNothingToClean}
+        ariaLabel="无建议清理项时直接退出"
+        onclick={() =>
+          void saveQuitConfig({
+            skipPromptWhenNothingToClean: !quitConfig.skipPromptWhenNothingToClean,
+          })}
+      />
+    </div>
+  {/if}
   <p class="st-hint">
-    退出面板里勾「以后按这次的选择自动处理」会改这一项；随时可以改回「每次询问」。
+    退出弹窗里勾「以后按本次规则自动处理」会更新上述规则；随时可改回「每次询问」。
     日志只删轮转备份，正在写的 kikusub.log / main.log 永不删除。
   </p>
 </InsetGroup>

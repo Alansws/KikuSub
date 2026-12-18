@@ -32,6 +32,8 @@ export interface CleanupFile {
   superseded?: boolean;
   /** 是否属于当前打开的那部片。 */
   current?: boolean;
+  /** 代理压制崩溃残留半成品（≥1h）。 */
+  orphanPart?: boolean;
   /** 主进程按策略表算出的默认值（面板据此预勾选）。 */
   defaultKeep?: boolean;
 }
@@ -58,11 +60,22 @@ export interface CleanupSummary {
 
 /** 退出前清理策略：`ask` 每次询问 / `auto-default` 按推荐 / `auto-keep` 全留 / `auto-delete` 全删。 */
 export type QuitCleanupPolicy = 'ask' | 'auto-default' | 'auto-keep' | 'auto-delete';
+export type QuitCleanupMode = 'ask' | 'auto' | 'never';
+export type FragmentCleanupRule = 'superseded' | 'all' | 'keep';
+export type ProxyCleanupRule = 'non-current' | 'all' | 'keep';
+
+export interface QuitCleanupConfig {
+  mode: QuitCleanupMode;
+  fragments: FragmentCleanupRule;
+  proxies: ProxyCleanupRule;
+  skipPromptWhenNothingToClean: boolean;
+}
 
 export interface QuitPromptPayload {
   files: CleanupFile[];
   summary: CleanupSummary;
   policy: QuitCleanupPolicy;
+  config?: QuitCleanupConfig;
 }
 
 export interface MenuEvent {
@@ -273,6 +286,9 @@ declare global {
       ): Promise<{ ok: boolean; removed: number; failed: number }>;
       getQuitPolicy(): Promise<QuitCleanupPolicy>;
       setQuitPolicy(policy: QuitCleanupPolicy): Promise<QuitCleanupPolicy>;
+      getQuitConfig(): Promise<QuitCleanupConfig>;
+      setQuitConfig(config: QuitCleanupConfig): Promise<QuitCleanupConfig>;
+      revealQuitFile(filePath: string): Promise<boolean>;
       cancelQuit(): Promise<void>;
       onFileOpened(cb: (path: string) => void): () => void;
       getPathForFile(file: File): string;
