@@ -1,62 +1,133 @@
 <script lang="ts">
   /**
-   * 设置：居中 640px 的 macOS System Settings 分组流。
-   * 顶部凹槽页签（引擎 / 外观 / Agent 与 AI / 环境与诊断 / 个人词库），
-   * 消除与顶栏重复的页内标题与左侧二级导航栏。
-   *
-   * `label` 是 2–4 字的短标签，完整说法在 `SETTINGS_TABS` 的 `hint` 里（读屏与
-   * InfoTooltip 仍在）。第 5 页「个人词库」是 2026-12-09 加的，加它的同时把前两项
-   * 缩短并给 `.set-nav` 加了横向滚动兜底，详见执行方案 §2.4 的宽度实测表。
+   * 设置：MacWhisper 双栏架构（左侧分组导航 + 顶部实时检索 / 右侧卡片详情流）。
    */
-  import SettingsNav from '../components/settings/SettingsNav.svelte';
-  import { InsetGroup, InsetRow, MacButton } from '../components/ui';
-  import EngineTab from './settings/EngineTab.svelte';
+  import SettingsSidebar from '../components/settings/SettingsSidebar.svelte';
+  import GeneralTab from './settings/GeneralTab.svelte';
   import AppearanceTab from './settings/AppearanceTab.svelte';
+  import EngineTab from './settings/EngineTab.svelte';
+  import VoiceTab from './settings/VoiceTab.svelte';
   import AiTab from './settings/AiTab.svelte';
+  import AgentTab from './settings/AgentTab.svelte';
+  import StorageTab from './settings/StorageTab.svelte';
   import EnvironmentTab from './settings/EnvironmentTab.svelte';
   import { app, loadSettings, loadTtsVoices, settings, tts } from '../lib/store.svelte';
   import { type SettingsTabId } from '../lib/settings/tabs';
-  import { selectSettingsTab, settingsNav } from '../lib/settings/nav.svelte';
+  import {
+    clearPendingAnchor,
+    selectSettingsTab,
+    settingsNav,
+  } from '../lib/settings/nav.svelte';
   import { loadAiConfig } from '../lib/settings/aiConfig.svelte';
   import { loadDiagnostics } from '../lib/settings/diagnostics.svelte';
   import { loadSkill } from '../lib/settings/skill.svelte';
   import { loadCli } from '../lib/settings/cli.svelte';
   import { loadHardware } from '../lib/settings/hardware.svelte';
   import { clearTtsTimer, syncTtsDownloadState } from '../lib/settings/ttsPrefs.svelte';
-  import { filterSettingsSearch, type SettingsSearchItem } from '../lib/settings/searchIndex';
+  import { type SettingsSearchItem } from '../lib/settings/searchIndex';
   import { onDestroy, tick } from 'svelte';
 
   const tab = $derived(settingsNav.tab);
-  let wasConnected = false;
-  let searchQuery = $state('');
-  let contentEl = $state<HTMLElement | null>(null);
-  const searchResults = $derived(filterSettingsSearch(searchQuery));
+  const engines = $derived(settings.data?.engines ?? []);
 
-  async function jumpToResult(item: SettingsSearchItem) {
-    selectSettingsTab(item.tab);
-    searchQuery = '';
-    await tick();
-    if (!contentEl) return;
-    let target: Element | null = item.anchorId
-      ? contentEl.querySelector(`[data-setting-id="${item.anchorId}"]`)
-      : null;
-    if (!target) {
-      const rows = contentEl.querySelectorAll('.set-row-title, h3, h2');
-      for (const el of rows) {
-        if (el.textContent && el.textContent.includes(item.title.slice(0, 4))) {
-          target = el;
-          break;
-        }
+  let wasConnected = false;
+  let contentEl = $state<HTMLElement | null>(null);
+  let sidebarRef = $state<{ focusSearch: () => void } | null>(null);
+  let jumpToken = 0;
+  let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+  let highlightedEl: HTMLElement | null = null;
+
+  function openAncestorDetails(el: HTMLElement) {
+    let cur: HTMLElement | null = el.parentElement;
+    while (cur && cur !== contentEl) {
+      if (cur instanceof HTMLDetailsElement && !cur.open) {
+        cur.open = true;
       }
-    }
-    if (target instanceof HTMLElement) {
-      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      target.classList.add('set-jump-highlight');
-      setTimeout(() => target?.classList.remove('set-jump-highlight'), 1200);
+      cur = cur.parentElement;
     }
   }
 
-  const engines = $derived(settings.data?.engines ?? []);
+  function applyJumpHighlight(el: HTMLElement) {
+    if (highlightTimer) clearTimeout(highlightTimer);
+    if (highlightedEl && highlightedEl !== el) {
+      highlightedEl.classList.remove('set-jump-highlight');
+    }
+    highlightedEl = el;
+    el.classList.add('set-jump-highlight');
+    highlightTimer = setTimeout(() => {
+      el.classList.remove('set-jump-highlight');
+      if (highlightedEl === el) highlightedEl = null;
+      highlightTimer = null;
+    }, 1500);
+  }
+
+  async function scrollToAnchor(anchorId: string) {
+    if (!anchorId) return;
+    const token = ++jumpToken;
+    await tick();
+
+    let target: HTMLElement | null = null;
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      if (token !== jumpToken) return;
+      const found = contentEl?.querySelector(`[data-setting-id="${anchorId}"]`);
+      if (found instanceof HTMLElement) {
+        target = found;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+
+    if (token !== jumpToken) return;
+    clearPendingAnchor();
+    if (!target) return;
+
+    openAncestorDetails(target);
+    await tick();
+    if (token !== jumpToken) return;
+
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    applyJumpHighlight(target);
+
+    // 异步撑高二次校准：若用户 500ms 内无手动滚动/点击且上方异步数据撑开高度，静默校准一次。
+    const scroller = contentEl;
+    if (!scroller) return;
+    let userInteracted = false;
+    const markInteracted = () => {
+      userInteracted = true;
+    };
+    scroller.addEventListener('wheel', markInteracted, { passive: true, once: true });
+    scroller.addEventListener('pointerdown', markInteracted, { passive: true, once: true });
+    setTimeout(() => {
+      scroller.removeEventListener('wheel', markInteracted);
+      scroller.removeEventListener('pointerdown', markInteracted);
+      if (userInteracted || token !== jumpToken || !target?.isConnected) return;
+      const sRect = scroller.getBoundingClientRect();
+      const tRect = target.getBoundingClientRect();
+      const tCenter = tRect.top + tRect.height / 2;
+      const sCenter = sRect.top + sRect.height / 2;
+      if (Math.abs(tCenter - sCenter) > 48) {
+        target.scrollIntoView({ block: 'center', behavior: 'instant' });
+      }
+    }, 280);
+  }
+
+  function select(id: SettingsTabId) {
+    selectSettingsTab(id);
+    if (contentEl) contentEl.scrollTop = 0;
+  }
+
+  function jumpToResult(item: SettingsSearchItem) {
+    selectSettingsTab(item.tab, item.anchorId);
+  }
+
+  $effect(() => {
+    const anchor = settingsNav.pendingAnchor;
+    const currentTab = settingsNav.tab;
+    void currentTab;
+    if (anchor) {
+      void scrollToAnchor(anchor);
+    }
+  });
 
   $effect(() => {
     if (!app.connected) {
@@ -80,128 +151,93 @@
     syncTtsDownloadState();
   });
 
-  onDestroy(clearTtsTimer);
-
-  function select(id: SettingsTabId) {
-    selectSettingsTab(id);
+  function onWindowKeydown(e: KeyboardEvent) {
+    if (!settingsNav.open) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      e.stopPropagation();
+      sidebarRef?.focusSearch();
+    }
   }
+
+  onDestroy(() => {
+    clearTtsTimer();
+    if (highlightTimer) clearTimeout(highlightTimer);
+  });
 </script>
 
-<div class="settings-shell">
-  <div class="set-nav-wrap">
-    <div class="set-nav-bar">
-      <SettingsNav {tab} engineCount={engines.length} onchange={select} />
-      <div class="set-search-wrap">
-        <input
-          type="search"
-          class="set-search"
-          bind:value={searchQuery}
-          placeholder="搜索设置项"
-          aria-label="搜索设置项"
-        />
-      </div>
-    </div>
-  </div>
+<svelte:window onkeydown={onWindowKeydown} />
+
+<div class="settings-split">
+  <SettingsSidebar
+    bind:this={sidebarRef}
+    {tab}
+    engineCount={engines.length}
+    bind:searchQuery={settingsNav.searchQuery}
+    onselect={select}
+    onjump={jumpToResult}
+  />
 
   <div class="settings" bind:this={contentEl}>
     <div class="set-content">
-    {#if searchQuery.trim()}
-      <InsetGroup title="搜索匹配项">
-        {#if !searchResults.length}
-          <InsetRow label="没有匹配的设置项">
-            <MacButton variant="ghost" size="sm" onclick={() => (searchQuery = '')}>清除</MacButton>
-          </InsetRow>
-        {:else}
-          {#each searchResults as item (item.title)}
-            <InsetRow label={item.title} sublabel={`${item.tabLabel} · ${item.desc}`}>
-              <MacButton variant="secondary" size="sm" onclick={() => void jumpToResult(item)}>
-                前往
-              </MacButton>
-            </InsetRow>
-          {/each}
-        {/if}
-      </InsetGroup>
-    {/if}
-    {#if tab === 'engines'}
-      <div id="set-pane-engines" class="pane" role="tabpanel" aria-labelledby="set-tab-engines">
-        <EngineTab />
-      </div>
-    {:else if tab === 'appearance'}
-      <div
-        id="set-pane-appearance"
-        class="pane"
-        role="tabpanel"
-        aria-labelledby="set-tab-appearance"
-      >
-        <AppearanceTab />
-      </div>
-    {:else if tab === 'ai'}
-      <div id="set-pane-ai" class="pane" role="tabpanel" aria-labelledby="set-tab-ai">
-        <AiTab />
-      </div>
-    {:else}
-      <div id="set-pane-env" class="pane" role="tabpanel" aria-labelledby="set-tab-env">
-        <EnvironmentTab />
-      </div>
-    {/if}
-
+      {#if tab === 'general'}
+        <div id="set-pane-general" class="pane" role="tabpanel" aria-labelledby="set-tab-general">
+          <GeneralTab />
+        </div>
+      {:else if tab === 'appearance'}
+        <div
+          id="set-pane-appearance"
+          class="pane"
+          role="tabpanel"
+          aria-labelledby="set-tab-appearance"
+        >
+          <AppearanceTab />
+        </div>
+      {:else if tab === 'engines'}
+        <div id="set-pane-engines" class="pane" role="tabpanel" aria-labelledby="set-tab-engines">
+          <EngineTab />
+        </div>
+      {:else if tab === 'voice'}
+        <div id="set-pane-voice" class="pane" role="tabpanel" aria-labelledby="set-tab-voice">
+          <VoiceTab />
+        </div>
+      {:else if tab === 'ai'}
+        <div id="set-pane-ai" class="pane" role="tabpanel" aria-labelledby="set-tab-ai">
+          <AiTab />
+        </div>
+      {:else if tab === 'agent'}
+        <div id="set-pane-agent" class="pane" role="tabpanel" aria-labelledby="set-tab-agent">
+          <AgentTab />
+        </div>
+      {:else if tab === 'storage'}
+        <div id="set-pane-storage" class="pane" role="tabpanel" aria-labelledby="set-tab-storage">
+          <StorageTab />
+        </div>
+      {:else}
+        <div id="set-pane-env" class="pane" role="tabpanel" aria-labelledby="set-tab-env">
+          <EnvironmentTab />
+        </div>
+      {/if}
     </div>
   </div>
 </div>
 
 <style>
-  .settings-shell {
+  .settings-split {
     flex: 1;
     min-height: 0;
     display: flex;
-    flex-direction: column;
+    flex-direction: row;
     background: var(--canvas);
-  }
-  /* 页签固定在滚动容器之外：内容再长也不会从页签上方的缝隙露出半截文字。 */
-  .set-nav-wrap {
-    flex: 0 0 auto;
-    padding: var(--sp-2) var(--sp-6);
-    border-bottom: 1px solid var(--line);
-    background: var(--canvas);
-    display: flex;
-    justify-content: center;
-  }
-  .set-nav-bar {
-    width: 100%;
-    max-width: 720px;
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-  }
-  .set-nav-bar > :global(.set-nav) {
-    flex: 1;
-    min-width: 0;
-  }
-  .set-search-wrap {
-    flex: 0 0 180px;
-  }
-  .set-search {
-    width: 100%;
-    height: 28px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--rad-control);
-    border: 1px solid var(--well-line);
-    background: var(--input-bg);
-    box-shadow: var(--input-shadow);
-    color: var(--ink);
-    font-size: var(--fs-sm);
-  }
-  .set-search:focus-visible {
-    outline: 2px solid var(--accent-ring);
-    outline-offset: 1px;
   }
   .settings {
     flex: 1;
+    min-width: 0;
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
     background: var(--canvas);
-    padding: var(--sp-4) var(--sp-6) var(--sp-8);
+    padding: var(--sp-5) var(--sp-6) var(--sp-8);
     display: block;
     overscroll-behavior-y: contain;
     contain: layout paint;
@@ -209,7 +245,7 @@
   }
   .set-content {
     width: 100%;
-    max-width: 720px;
+    max-width: 640px;
     margin: 0 auto;
     min-width: 0;
     display: flex;

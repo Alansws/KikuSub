@@ -1,28 +1,13 @@
 <script lang="ts">
   /**
-   * 「Agent 与 AI」页签：外部 Agent 全托管 → 本机模型 → 软件内直调。
+   * 「软件内 AI」页签：软件内直调 + 提示词模板库入口。
    */
   import SettingsSection from '../../components/settings/SettingsSection.svelte';
-  import AgentPanel from '../../components/settings/ai/AgentPanel.svelte';
-  import LocalModelPanel from '../../components/settings/ai/LocalModelPanel.svelte';
   import AiPanel from '../../components/settings/ai/AiPanel.svelte';
   import { aiState } from '../../lib/settings/aiConfig.svelte';
-  import { advancedAiMeta } from '../../lib/settings/aiFold';
-  import { skillState, skillStatusOk } from '../../lib/settings/skill.svelte';
-  import { cliState, cliStatusOk } from '../../lib/settings/cli.svelte';
   import { InsetGroup, InsetRow, MacButton } from '../../components/ui';
   import { setView } from '../../lib/store.svelte';
   import { closeSettings } from '../../lib/settings/nav.svelte';
-
-  const agentMeta = $derived.by(() => {
-    const cliOk = cliStatusOk(cliState.info);
-    const skillOk = skillStatusOk(skillState.info);
-    if (cliOk && skillOk) return '已就绪';
-    if (cliState.info?.installed || skillState.info?.installed) return '需更新';
-    return '未配置';
-  });
-
-  const localMeta = $derived(advancedAiMeta(aiState.cfg, aiState.arbHasKey));
 
   const directMeta = $derived.by(() => {
     if (!aiState.cfg?.enabled) return '已关闭';
@@ -31,23 +16,6 @@
 </script>
 
 <div class="sections">
-  <SettingsSection
-    title="外部 Agent"
-    caption="连接 Antigravity、Claude Code 等外部 Agent。"
-    meta={agentMeta}
-  >
-    <AgentPanel />
-  </SettingsSection>
-
-  <SettingsSection
-    settingId="ai-local"
-    title="本机模型"
-    caption="敏感模式隔离处理与双引擎单句判定。"
-    meta={localMeta}
-  >
-    <LocalModelPanel />
-  </SettingsSection>
-
   <SettingsSection
     settingId="ai-direct"
     title="软件内直调"
@@ -58,6 +26,7 @@
   </SettingsSection>
 
   <SettingsSection
+    settingId="ai-prompts"
     title="提示词库"
     caption="管理单源/双源润色、断句重排与翻译使用的提示词模板。"
   >
@@ -65,7 +34,7 @@
       <InsetRow
         label="提示词模板"
         labelClass="set-row-title"
-        info="自定义润色、断句重排与翻译提示词，支持恢复内置默认。"
+        sublabel="自定义润色、断句重排与翻译提示词，支持恢复内置默认"
       >
         <MacButton
           variant="secondary"

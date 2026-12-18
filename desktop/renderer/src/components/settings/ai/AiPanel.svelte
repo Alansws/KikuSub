@@ -43,7 +43,6 @@
       <InsetRow
         label="服务地址"
         labelClass="set-row-title"
-        info="OpenAI 兼容接口地址，失焦自动保存。"
       >
         <input
           class="ai-input mono ai-wide"
@@ -55,7 +54,7 @@
         />
       </InsetRow>
 
-      <InsetRow label="模型" labelClass="set-row-title">
+      <InsetRow settingId="ai-models" label="模型" labelClass="set-row-title">
         {#if aiState.models.length > 0}
           <SelectControl
             ariaLabel="选择拉取的模型"
@@ -159,7 +158,9 @@
   {/if}
 
   {#if expanded}
-    <AdvancedParams />
+    <div data-setting-id="ai-advanced">
+      <AdvancedParams />
+    </div>
   {/if}
 {/if}
 

@@ -86,6 +86,7 @@
 
     {#if cfg.arbitrate_loopback && aiState.localModel.available}
       <InsetRow
+        settingId="agent-local-ctx"
         label="上下文档位"
         labelClass="set-row-title"
         sublabel={aiState.localModel.loading
@@ -141,9 +142,10 @@
     {/if}
 
     <InsetRow
+      settingId="agent-arbitrate"
       label="自动单句判定"
       labelClass="set-row-title"
-      info="双引擎复核结果不一致时自动触发一次判定。"
+      sublabel="双引擎复核结果不一致时自动触发一次判定"
     >
       <ToggleSwitch
         checked={cfg.auto_arbitrate}
@@ -155,7 +157,7 @@
     <InsetRow
       label="外部复制上下文句数"
       labelClass="set-row-title"
-      info="纠偏助手复制到外部 AI 时前后各附带的原文句数（0–30，默认 10）。"
+      sublabel="纠偏助手复制到外部 AI 时前后各附带的原文句数（0–30，默认 10）"
     >
       <input
         class="ai-input mono arb-ctx-input"

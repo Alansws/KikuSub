@@ -114,14 +114,13 @@
   <InsetRow
     label="内存与模型"
     sublabel={memoryState.error ? `读取失败：${memoryState.error}` : memSummary}
-    info={idleNote}
   >
     <MacButton
       variant="ghost"
       size="sm"
       onclick={releaseAll}
       disabled={memoryState.releasing}
-      title="立即卸载全部空闲模型并归还显存/内存缓存"
+      title={`${idleNote}；点击立即释放空闲模型`}
       ariaLabel="释放模型内存"
     >
       <Icon name="gauge" size={11} />
