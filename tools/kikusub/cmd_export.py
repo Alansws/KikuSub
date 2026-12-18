@@ -324,6 +324,21 @@ def cmd_job(client: Client, args) -> dict:
         print(f"已发送取消指令：{job_id}" if payload["cancelled"] else f"任务 {job_id} 已结束或不可取消")
         return payload
 
+    if action in ("pause", "resume"):
+        if not job_id:
+            active_res = client.get("/api/jobs", timeout=15)
+            active = active_res.get("active")
+            if not isinstance(active, dict) or not active.get("id"):
+                raise CliError("当前没有正在运行的后台任务；请指定 <job_id>")
+            job_id = str(active["id"])
+        res = client.post(f"/api/jobs/{job_id}/{action}", {}, timeout=15)
+        payload = {"job_id": job_id, "paused": bool(res.get("paused"))}
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(f"已暂停任务 {job_id}" if action == "pause" else f"已恢复任务 {job_id}")
+        return payload
+
     raise CliError(f"未知的 job 子命令：{action}")
 
 

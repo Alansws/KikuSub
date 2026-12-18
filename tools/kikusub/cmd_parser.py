@@ -9,6 +9,13 @@ from __future__ import annotations
 import argparse
 from typing import Any, Callable
 
+try:
+    from tools.kikusub.cmd_batch import register_batch_parser
+    from tools.kikusub.cmd_system import register_system_parser
+except ImportError:  # pragma: no cover
+    from cmd_batch import register_batch_parser  # type: ignore[no-redef]
+    from cmd_system import register_system_parser  # type: ignore[no-redef]
+
 
 def build_parser(
     cmds: dict[str, Any],
@@ -95,6 +102,14 @@ def build_parser(
     job_cancel = job_sub.add_parser("cancel", parents=[child], help="安全取消指定或当前活跃任务")
     job_cancel.add_argument("job_id", nargs="?", default="", help="可选：任务 ID（省略则取消当前活跃任务）")
     job_cancel.set_defaults(func=cmds["cmd_job"])
+
+    job_pause = job_sub.add_parser("pause", parents=[child], help="暂停编码中的成片导出任务")
+    job_pause.add_argument("job_id", nargs="?", default="", help="可选：任务 ID（省略则暂停当前活跃任务）")
+    job_pause.set_defaults(func=cmds["cmd_job"])
+
+    job_resume = job_sub.add_parser("resume", parents=[child], help="恢复已暂停的成片导出任务")
+    job_resume.add_argument("job_id", nargs="?", default="", help="可选：任务 ID（省略则恢复当前活跃任务）")
+    job_resume.set_defaults(func=cmds["cmd_job"])
 
     project = sub.add_parser("project", parents=[child], help="工程概览")
     project.set_defaults(func=cmds["cmd_project"])
@@ -988,6 +1003,9 @@ def build_parser(
     ui_caps = ui_sub.add_parser("capabilities", help="列出全软件 UI 视图、动作与 CLI 能力清单")
     ui_caps.add_argument("--json", action="store_true", help="输出 JSON")
     ui_caps.set_defaults(func=cmds["cmd_ui_capabilities"])
+
+    register_batch_parser(sub, child, cmds, job_timeout)
+    register_system_parser(sub, child, cmds)
 
     return parser
 
