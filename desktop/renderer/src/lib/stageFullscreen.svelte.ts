@@ -46,6 +46,19 @@ export function pingFullscreenHud(playing: boolean): void {
   }
 }
 
+function blurActiveControl(): void {
+  if (typeof document === 'undefined') return;
+  const active = document.activeElement as HTMLElement | null;
+  if (active && active !== document.body && typeof active.blur === 'function') {
+    active.blur();
+  }
+}
+
+function resolveSurfaceBg(): string {
+  if (typeof document === 'undefined') return '#f5f5f7';
+  return document.documentElement.dataset.theme === 'dark' ? '#1d1e20' : '#f5f5f7';
+}
+
 /**
  * 将 `.frame` 容器切入全屏；Electron 桌面环境走 Simple Fullscreen 零闪屏，否则回退 HTML5 / 剧场全屏。
  */
@@ -54,6 +67,7 @@ export async function enterStageFullscreen(el: HTMLElement | null): Promise<void
   transitioning = true;
   try {
     clearHudTimer();
+    blurActiveControl();
     stageFullscreen.hudVisible = true;
     stageFullscreen.active = true;
     stageFullscreen.fallback = false;
@@ -67,6 +81,7 @@ export async function enterStageFullscreen(el: HTMLElement | null): Promise<void
       } catch {
         stageFullscreen.fallback = true;
       }
+      window.focus?.();
       return;
     }
 
@@ -93,16 +108,26 @@ export async function exitStageFullscreen(): Promise<void> {
   transitioning = true;
   try {
     clearHudTimer();
+    blurActiveControl();
     if (typeof window !== 'undefined' && typeof window.kikusub?.setStageFullscreen === 'function') {
+      const surfaceBg = resolveSurfaceBg();
       try {
-        await window.kikusub.setStageFullscreen(false);
+        await window.kikusub.setStageFullscreen(false, { deferVibrancy: true, surfaceBg });
       } catch {
         // 忽略主进程退出异常，确保状态复位
       }
-      await nextFrame();
+      // 立刻复位全屏态，让退出后的首帧直接绘制常规工作台，避免在常规窗口尺寸下闪出一帧纯黑全屏层。
       stageFullscreen.active = false;
       stageFullscreen.fallback = false;
       stageFullscreen.hudVisible = true;
+      await nextFrame();
+      await nextFrame();
+      try {
+        await window.kikusub.setStageFullscreen(false, { finalizeVibrancy: true });
+      } catch {
+        // 忽略 vibrancy 恢复异常
+      }
+      window.focus?.();
       return;
     }
 
@@ -116,6 +141,9 @@ export async function exitStageFullscreen(): Promise<void> {
     stageFullscreen.active = false;
     stageFullscreen.fallback = false;
     stageFullscreen.hudVisible = true;
+    if (typeof window !== 'undefined') {
+      window.focus?.();
+    }
   } finally {
     transitioning = false;
   }

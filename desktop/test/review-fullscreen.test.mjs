@@ -63,7 +63,7 @@ describe('核对台全屏播放器结构与接线守卫', () => {
     assert.doesNotMatch(reviewSrc, /stageFullscreen|ReviewFullscreenHud|onfullscreen/i);
   });
 
-  it('stageFullscreen.cjs 按正确顺序切换 Simple Fullscreen 并在原生全屏态让路', async () => {
+  it('stageFullscreen.cjs 按正确顺序切换 Simple Fullscreen、恢复焦点并支持分阶段退出防闪屏', async () => {
     const { createRequire } = await import('node:module');
     const require = createRequire(import.meta.url);
     const { applyStageFullscreen } = require('../main/stageFullscreen.cjs');
@@ -77,33 +77,78 @@ describe('核对台全屏播放器结构与接线守卫', () => {
       setVibrancy: (v) => calls.push(['vibrancy', v]),
       setBackgroundColor: (v) => calls.push(['bg', v]),
       setSimpleFullScreen: (v) => calls.push(['simple', v]),
+      focus: () => calls.push(['focus']),
+      focusOnWebView: () => calls.push(['focusOnWebView']),
+      webContents: { focus: () => calls.push(['webContents.focus']) },
     };
-    const state = { enteredSimpleFullscreen: false };
+    const state = { enteredSimpleFullscreen: false, pendingVibrancyRestore: false };
 
-    const enterRes = applyStageFullscreen(mockWin, true, state);
+    const enterRes = applyStageFullscreen(mockWin, true, state, { focusDelayMs: 0 });
     assert.deepEqual(enterRes, { ok: true, active: true, simple: true });
     assert.deepEqual(calls, [
       ['buttons', false],
       ['vibrancy', null],
       ['bg', '#000000'],
       ['simple', true],
+      ['focus'],
+      ['focusOnWebView'],
+      ['webContents.focus'],
+    ]);
+
+    // 两阶段退出：先不透明底色缩窗 + 恢复焦点，待渲染层落帧后再恢复 vibrancy + 焦点
+    calls.length = 0;
+    const shrinkRes = applyStageFullscreen(mockWin, false, state, {
+      deferVibrancy: true,
+      surfaceBg: '#f5f5f7',
+      focusDelayMs: 0,
+    });
+    assert.deepEqual(shrinkRes, { ok: true, active: false, simple: false });
+    assert.equal(state.pendingVibrancyRestore, true);
+    assert.deepEqual(calls, [
+      ['bg', '#f5f5f7'],
+      ['simple', false],
+      ['buttons', true],
+      ['focus'],
+      ['focusOnWebView'],
+      ['webContents.focus'],
     ]);
 
     calls.length = 0;
-    const exitRes = applyStageFullscreen(mockWin, false, state);
+    const finalizeRes = applyStageFullscreen(mockWin, false, state, {
+      finalizeVibrancy: true,
+      focusDelayMs: 0,
+    });
+    assert.deepEqual(finalizeRes, { ok: true, active: false, simple: false });
+    assert.equal(state.pendingVibrancyRestore, false);
+    assert.deepEqual(calls, [
+      ['bg', '#00000000'],
+      ['vibrancy', 'sidebar'],
+      ['focus'],
+      ['focusOnWebView'],
+      ['webContents.focus'],
+    ]);
+
+    // 兼容单步直接退出路径
+    calls.length = 0;
+    applyStageFullscreen(mockWin, true, state, { focusDelayMs: 0 });
+    calls.length = 0;
+    const exitRes = applyStageFullscreen(mockWin, false, state, { focusDelayMs: 0 });
     assert.deepEqual(exitRes, { ok: true, active: false, simple: false });
     assert.deepEqual(calls, [
       ['simple', false],
       ['bg', '#00000000'],
       ['vibrancy', 'sidebar'],
       ['buttons', true],
+      ['focus'],
+      ['focusOnWebView'],
+      ['webContents.focus'],
     ]);
 
     calls.length = 0;
     const nativeWin = { ...mockWin, isFullScreen: () => true };
-    const nativeRes = applyStageFullscreen(nativeWin, true, state);
+    const nativeRes = applyStageFullscreen(nativeWin, true, state, { focusDelayMs: 0 });
     assert.deepEqual(nativeRes, { ok: true, active: true, simple: false });
-    assert.deepEqual(calls, []);
+    assert.deepEqual(calls, [['focus'], ['focusOnWebView'], ['webContents.focus']]);
   });
 
   it('windowState.cjs 在 isSimpleFullScreen() 为真时不落盘 bounds', async () => {
