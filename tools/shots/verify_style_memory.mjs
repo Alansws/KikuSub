@@ -366,9 +366,7 @@ const EVAL = String.raw`
     out.styleValue = document.querySelector('[data-style-pick]')?.value ?? '';
 
     // ---- ⑩ 预览本次示范（不写盘、不推进 used_count）
-    // 2026-12-14 T4：这枚入口从顶栏裸按钮收进了右上角「更多操作」菜单，所以先开菜单。
-    click(document.querySelector('[aria-label="更多操作"]'));
-    await sleep(250);
+    // 2026-12-18：移除 ⋯ 溢出菜单后，预览按钮直接紧贴风格校准下拉右侧。
     click(document.querySelector('[data-style-preview]'));
     const preview = await until(() => document.querySelector('.prev .chip'), 8000);
     out.previewOpened = Boolean(preview);

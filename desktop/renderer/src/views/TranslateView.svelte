@@ -7,7 +7,6 @@
   import GapFillCard from '../components/GapFillCard.svelte';
   import AiApplyBar from '../components/ai/AiApplyBar.svelte';
   import ChunkRail from '../components/ai/ChunkRail.svelte';
-  import ProposalMenu from '../components/ai/ProposalMenu.svelte';
   import ScopeChunkPopover from '../components/ai/ScopeChunkPopover.svelte';
   import SourceTemplatePopover from '../components/ai/SourceTemplatePopover.svelte';
   import StatusStrip, { type StatusItem } from '../components/ai/StatusStrip.svelte';
@@ -15,7 +14,7 @@
   import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { CheckBox, EmptyState, InfoTooltip, MacButton, SegmentedControl, SelectControl, VirtualList } from '../components/ui';
+  import { CheckBox, EmptyState, IconButton, InfoTooltip, MacButton, SegmentedControl, SelectControl, VirtualList } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { openSettings } from '../lib/settings/nav.svelte';
   import {
@@ -47,7 +46,6 @@
     loadAiProposal,
     loadAiSetup,
     parseAiPastedSrt,
-    saveAiProposalAs,
     selectAiChunk,
     setAiChannel,
     setAiChunkOn,
@@ -91,6 +89,10 @@
   let draft = $state('');
   let sourceOpen = $state(false);
   let scopeOpen = $state(false);
+
+  const stylePreviewEnabled = $derived(
+    styleProfileChoice.value !== STYLE_OFF && styleMemory.examples.length > 0,
+  );
 
   const mediaSrc = $derived(
     monitorSrc(app.media),
@@ -461,10 +463,6 @@
           onchange={(next) => setAiChannel(next as 'api' | 'manual')}
         />
       {/if}
-      <InfoTooltip
-        text="译文写入独立平行轨，不改动原文与时间轴。"
-        placement="bottom"
-      />
     </div>
   {/snippet}
 
@@ -551,6 +549,25 @@
       </SelectControl>
     </label>
 
+    <IconButton
+      variant="ghost"
+      size="sm"
+      class="aiw-style-preview-btn"
+      data-style-preview
+      disabled={!stylePreviewEnabled}
+      label={stylePreviewEnabled
+        ? '预览本次校准示范'
+        : styleProfileChoice.value === STYLE_OFF
+          ? '风格校准已关闭，开启后可预览示范'
+          : '风格校准库暂无样本'}
+      onclick={() => {
+        const span = aiScopeSpan();
+        void previewStyleBatch(span.from, span.to);
+      }}
+    >
+      <Icon name="eye" size={12} />
+    </IconButton>
+
     {#if isGapMode}
       <div class="aiw-status-inline">
         <span class="aiw-chip accent">仅待译与过期 · {gapTargetSet.size} 条</span>
@@ -635,37 +652,17 @@
           {pendingPaste ? `粘贴第 ${ai.chunkIndex} 批结果` : '粘贴结果'}
         </MacButton>
       {/if}
-      <ProposalMenu
-        loading={ai.loading}
-        generating={ai.generating}
-        saving={ai.saving}
-        apiReady={apiReady}
-        sourceNote={proposalNote}
-        onReload={() => void loadAiProposal(true)}
-        onSaveAs={() => void saveAiProposalAs()}
-        onDiscard={() => void discardAiProposal()}
-        onImport={() => void importAiProposal()}
-        onSettings={() => openSettings('ai')}
-      >
-        {#snippet extra(close)}
-          <!-- 「预览本次校准示范」原来是一枚顶栏裸按钮（和「收割差异」挤在风格下拉旁边）。
-               2026-12-14 T4：低频动作收进 `⋯`，顶栏只留主操作。
-               `data-style-preview` 保留，`tools/shots/verify_style_memory.mjs` 靠它取证。 -->
-          <button
-            type="button"
-            class="aiw-menu-item"
-            role="menuitem"
-            data-style-preview
-            onclick={() => {
-              close();
-              const span = aiScopeSpan();
-              void previewStyleBatch(span.from, span.to);
-            }}
-          >
-            预览本次校准示范
-          </button>
-        {/snippet}
-      </ProposalMenu>
+      <InfoTooltip
+        text={[
+          '译文写入独立平行轨，不改动原文与时间轴。',
+          ai.proposal && !isGapMode ? proposalNote : '',
+          '应用后支持 ⌘Z 一次整批退回。',
+        ]
+          .filter(Boolean)
+          .join('\n')}
+        placement="bottom"
+        label="双语翻译说明"
+      />
     </div>
   {/snippet}
 
@@ -718,7 +715,7 @@
         : '复制提示词给外部模型翻译，再把 SRT 粘回来按时间轴对齐。'}
       hint={ai.channel === 'api'
         ? (apiReady ? '生成后可逐条核对并写入平行译文轨。' : '先在设置里配好 API Key。')
-        : '「导入建议文件」在右上角 ⋯ 菜单里。'}
+        : '可在「粘贴结果」弹窗内直接拖入或导入建议文件。'}
     >
       {#snippet actions()}
         {#if ai.channel === 'api'}
@@ -889,7 +886,17 @@
     >
       {#snippet extra()}
         {#if isGapMode}
-          <button type="button" class="aiw-link danger" onclick={discardGapItems}>丢弃</button>
+          <button type="button" class="aiw-link danger" data-discard-proposal onclick={discardGapItems}>丢弃</button>
+        {:else}
+          <button
+            type="button"
+            class="aiw-link danger"
+            data-discard-proposal
+            disabled={ai.applying}
+            onclick={() => void discardAiProposal()}
+          >
+            丢弃建议
+          </button>
         {/if}
       {/snippet}
     </AiApplyBar>

@@ -49,7 +49,7 @@
   type FilterTab = 'all' | 'diff' | 'only_a' | 'only_b';
 
   let filterOpen = $state(false);
-  let moreOpen = $state(false);
+  let altMenuOpen = $state(false);
   let filterTab = $state<FilterTab>(dual.onlyDiff ? 'diff' : 'all');
   let listEl = $state<HTMLDivElement | null>(null);
   let virtualList = $state<ReturnType<typeof VirtualList<DualRow>> | null>(null);
@@ -158,13 +158,23 @@
     return [name, when, altParamsLabel()].filter(Boolean).join(' · ');
   });
 
+  const infoTipText = $derived(
+    [
+      sourceLabel,
+      'A 列只读，单行采用 B 只改文本不动时间轴。',
+      '快捷键：j/k 换行 · Space 试听 · e 编辑 · b 书签',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  );
+
   function goTranscribe(): void {
     if (app.cues.length) chooseTarget('alt');
     setView('transcribe');
   }
 
   async function importB() {
-    moreOpen = false;
+    altMenuOpen = false;
     await importAltReview();
   }
 
@@ -338,13 +348,8 @@
     }
   }
 
-  async function refresh() {
-    moreOpen = false;
-    await loadAltDiff();
-  }
-
   async function discard() {
-    moreOpen = false;
+    altMenuOpen = false;
     if (
       !(await confirmSheet({
         title: '丢弃第二版字幕？',
@@ -426,13 +431,6 @@
         value={filterTab}
         ariaLabel="行筛选"
         onchange={onFilterTabChange}
-      />
-      <InfoTooltip
-        text={sourceLabel
-          ? `${sourceLabel}。A 列只读，采用 B 只改字不动轴。`
-          : 'A 列只读，单行采用 B 只改文本不动时间轴。'}
-        placement="bottom"
-        label="对照说明"
       />
     {/if}
   {/snippet}
@@ -582,38 +580,48 @@
         <span>{replaceLabel(scope, dual.replacing)}</span>
       </MacButton>
 
-      <PopoverControl bind:open={moreOpen} align="right" width={172} ariaLabel="更多操作">
+      <PopoverControl
+        bind:open={altMenuOpen}
+        align="right"
+        variant="menu"
+        width={184}
+        panelClass="dual-b-menu"
+        ariaLabel="B 版字幕操作"
+      >
         {#snippet trigger({ open: isOpen, toggle })}
           <MacButton
-            variant="ghost"
+            variant="secondary"
             size="sm"
-            icon
+            class="dual-b-trigger"
             active={isOpen}
             onclick={toggle}
-            title="更多操作"
-            ariaLabel="更多操作"
+            title="导入或丢弃第二版字幕"
+            ariaLabel="B 版操作"
             ariaExpanded={isOpen}
             ariaHaspopup="menu"
           >
-            <Icon name="more" size={14} />
+            <Icon name="doc" size={12} />
+            <span>B 版</span>
+            <Icon name="chevron-down" size={10} />
           </MacButton>
         {/snippet}
 
         {#snippet children()}
           <div class="dual-menu" role="menu">
-            <button type="button" class="dual-menu-item" role="menuitem" onclick={refresh}>
-              刷新对照
-            </button>
             <button type="button" class="dual-menu-item" role="menuitem" onclick={importB}>
-              导入字幕替换 B 版
+              <Icon name="folder" size={12} />
+              <span>导入字幕替换 B 版</span>
             </button>
             <div class="dual-menu-sep" role="separator"></div>
             <button type="button" class="dual-menu-item danger" role="menuitem" onclick={discard}>
-              丢弃第二版
+              <Icon name="trash" size={12} />
+              <span>丢弃第二版</span>
             </button>
           </div>
         {/snippet}
       </PopoverControl>
+
+      <InfoTooltip text={infoTipText} placement="bottom" label="对照说明与快捷键" />
     {/if}
   {/snippet}
 
@@ -625,7 +633,12 @@
       </div>
     {/if}
     {#if dual.exists && dual.error}
-      <div class="aiw-banner err"><Icon name="warn" size={11} /><span>{dual.error}</span></div>
+      <div class="aiw-banner err">
+        <Icon name="warn" size={11} />
+        <span>{dual.error}</span>
+        <span class="aiw-spacer"></span>
+        <button type="button" class="aiw-link" onclick={() => void loadAltDiff()}>重试</button>
+      </div>
     {/if}
   {/snippet}
 
@@ -984,11 +997,13 @@
   .dual-menu {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    margin: calc(-1 * var(--sp-2));
-    padding: var(--sp-1);
+    gap: 1px;
   }
   .dual-menu-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 7px;
     appearance: none;
     border: 0;
     background: transparent;

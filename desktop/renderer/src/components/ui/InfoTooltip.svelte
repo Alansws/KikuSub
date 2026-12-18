@@ -121,18 +121,19 @@
     border: 0;
     background: transparent;
     padding: 0;
-    width: 16px;
-    height: 16px;
+    width: 22px;
+    height: 22px;
     border-radius: 50%;
     display: grid;
     place-items: center;
     color: var(--ink-3);
     cursor: default;
-    transition: color var(--dur-fast) var(--ease);
+    transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
   }
   .ui-tip-btn:hover,
   .ui-tip-btn:focus-visible {
     color: var(--ink);
+    background: var(--fill);
   }
   .ui-tip-btn:focus-visible {
     outline: 2px solid var(--accent-ring);
@@ -143,7 +144,7 @@
     position: fixed;
     z-index: 320;
     width: max-content;
-    max-width: min(260px, calc(100vw - var(--sp-5)));
+    max-width: min(300px, calc(100vw - var(--sp-5)));
     padding: 6px 10px;
     border-radius: var(--rad-control);
     background: var(--hud-bg);
@@ -153,9 +154,9 @@
     -webkit-backdrop-filter: var(--hud-blur);
     box-shadow: var(--hud-shadow);
     font-size: 11.5px;
-    line-height: 16px;
+    line-height: 18px;
     font-weight: 400;
-    white-space: normal;
+    white-space: pre-line;
     overflow-wrap: anywhere;
     pointer-events: none;
     opacity: 0;

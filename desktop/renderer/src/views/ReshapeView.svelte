@@ -10,18 +10,16 @@
   import Icon from '../components/Icon.svelte';
   import AiApplyBar from '../components/ai/AiApplyBar.svelte';
   import ChunkRail from '../components/ai/ChunkRail.svelte';
-  import ProposalMenu from '../components/ai/ProposalMenu.svelte';
   import ScopeChunkPopover from '../components/ai/ScopeChunkPopover.svelte';
   import SourceTemplatePopover from '../components/ai/SourceTemplatePopover.svelte';
   import StatusStrip, { type StatusItem } from '../components/ai/StatusStrip.svelte';
   import SrtPasteSheet from '../components/ai/SrtPasteSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { CheckBox, EmptyState, InfoTooltip, MacButton, PopoverControl, SegmentedControl, VirtualList, type SegmentOption } from '../components/ui';
+  import { EmptyState, InfoTooltip, MacButton, SegmentedControl, VirtualList, type SegmentOption } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { untrack } from 'svelte';
   import { confirmSheet } from '../lib/confirmSheet.svelte';
-  import { type StructureOpView } from '../lib/api';
   import { monitorSrc } from '../lib/monitorSource';
   import type { AiSegment } from '../lib/aiSegments';
   import GlossaryTriggerButton from '../components/GlossaryTriggerButton.svelte';
@@ -63,17 +61,6 @@
     allChunksApplied,
   } from '../lib/reshape.svelte';
   import {
-    applyStructureOps,
-    copyStructurePrompt,
-    discardStructure,
-    loadStructure,
-    parseStructurePaste,
-    selectedStructureCount,
-    setAllStructureOps,
-    structure,
-    toggleStructureOp,
-  } from '../lib/structure.svelte';
-  import {
     altEngineLabel,
     dual,
     importAltReview,
@@ -96,7 +83,6 @@
 
   let editing = $state(0);
   let editingText = $state('');
-  let opsPasting = $state(false);
   let sourceOpen = $state(false);
   let scopeOpen = $state(false);
 
@@ -132,9 +118,8 @@
   const draft = $derived(activeDraft());
   const templates = $derived(promptItemsFor(promptCategory()));
   const activeTemplate = $derived(promptSelectedId(promptCategory()));
-  const isOps = $derived(reshape.mode === 'ops');
   /** 页面级空态（无字幕 / 重排尚无新稿）：不套整页白卡，由居中空态承接唯一 Primary。 */
-  const isEmpty = $derived(!app.cues.length || (!isOps && !draft));
+  const isEmpty = $derived(!app.cues.length || !draft);
 
   const scopeSpan = $derived(reshapeScopeSpan());
   const batch = $derived(reshapeChunkSpan());
@@ -172,66 +157,6 @@
   });
   const segmentNo = $derived(String(reshape.longMode ? reshape.chunkIndex : 1).padStart(2, '0'));
 
-  const step = $derived.by(() => {
-    if (isOps) {
-      if (structure.ops.length) return 3;
-      return structure.text.trim() || opsPasting ? 2 : 1;
-    }
-    if (draft) return 3;
-    return reshape.text.trim() ? 2 : 1;
-  });
-
-  const opsGroups = $derived.by(() => {
-    const defs = [
-      { key: 'merge', label: '合并连续句', ops: [] as StructureOpView[] },
-      { key: 'retime', label: '改时间', ops: [] as StructureOpView[] },
-      { key: 'replace_text', label: '改文字', ops: [] as StructureOpView[] },
-      { key: 'insert', label: '新增', ops: [] as StructureOpView[] },
-      { key: 'delete', label: '删除', ops: [] as StructureOpView[] },
-    ];
-    const map = new Map(defs.map((item) => [item.key, item]));
-    for (const op of structure.ops) map.get(op.op)?.ops.push(op);
-    return defs.filter((item) => item.ops.length > 0);
-  });
-
-  const hitMap = $derived.by(() => {
-    const map = new Map<number, string[]>();
-    const add = (index: number | null, label: string) => {
-      if (!index || index < 1) return;
-      const list = map.get(index) ?? [];
-      if (!list.includes(label)) list.push(label);
-      map.set(index, list);
-    };
-    const rangeAdd = (from: number | null, to: number | null, label: string) => {
-      if (!from) return;
-      const start = from;
-      const end = Math.max(from, to ?? from);
-      for (let index = start; index <= end; index += 1) add(index, label);
-    };
-    const indexesFromLabel = (label: string): number[] => {
-      if (!label) return [];
-      if (label.startsWith('最前')) return [1];
-      const match = /#(\d+)(?:\s*[–-]\s*#(\d+))?/.exec(label);
-      if (!match) return [];
-      const start = Number(match[1]);
-      const end = match[2] ? Number(match[2]) : start;
-      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return [];
-      return Array.from({ length: Math.min(end - start + 1, 500) }, (_, step) => start + step);
-    };
-    for (const op of structure.ops) {
-      const label = opLabel(op.op);
-      if (op.op === 'merge' && op.from_index) {
-        rangeAdd(op.from_index, op.to_index, label);
-      } else if (op.op === 'insert') {
-        add(op.after_index === 0 ? 1 : op.after_index, label);
-      } else {
-        const indexes = op.from_index ? [op.from_index] : indexesFromLabel(op.index_label);
-        for (const index of indexes) add(index, label);
-      }
-    }
-    return map;
-  });
-
   const previewRows = $derived(alignPreviewRows(segmentCues, draft?.cues ?? null));
   const bRefs = $derived(dual.exists ? bRefsFor(segmentCues, dual.cues) : []);
   const warnNotes = $derived(draft ? draft.notes.filter((note) => note.level === 'warn') : []);
@@ -250,7 +175,6 @@
   });
 
   const copyTitle = $derived.by(() => {
-    if (isOps) return '复制 Agent 结构检查提示词';
     if (!app.cues.length) return '复制提示词';
     if (reshape.longMode && segment) {
       const current = currentRangeFor(segment);
@@ -271,29 +195,19 @@
   const sourceSummary = $derived(reshape.source === 'dual' ? '双源 A+B' : '单源');
 
   const scopeSummary = $derived.by(() => {
-    if (isOps) return `全片 ${app.cues.length} 条`;
     if (reshape.longMode) return `分 ${chunkTotal} 批 · ${batch.count} 条`;
     if (exporter.clip.end > 0 && exporter.clip.label) return `${exporter.clip.label} · ${batch.count} 条`;
     return rangeLabel;
   });
 
-  let pasteOpen = $derived(isOps ? opsPasting : reshape.pasteOpen);
-  function setPasteOpen(next: boolean) {
-    if (isOps) opsPasting = next;
-    else reshape.pasteOpen = next;
-  }
-
-  let pasteValue = $derived(isOps ? structure.text : reshape.text);
-  function setPasteValue(next: string) {
-    if (isOps) structure.text = next;
-    else reshape.text = next;
-  }
+  const infoTipText =
+    '会调整条数与时间码；仅改字不改轴请切「锁轴润色」。\n应用后支持 ⌘Z 一次整批退回。';
 
   $effect(() => {
     void app.connected;
     void app.media?.id;
     if (!app.connected) return;
-    if (untrack(() => syncReshapeMedia())) opsPasting = false;
+    untrack(() => syncReshapeMedia());
     untrack(() => void loadGlossary());
   });
 
@@ -328,11 +242,7 @@
   });
 
   $effect(() => {
-    void app.connected;
-    void app.media?.id;
-    void app.cuesRevision;
-    void reshape.mode;
-    if (app.connected && reshape.mode === 'ops') void loadStructure();
+    if (reshape.mode === 'ops') setMode('rewrite');
   });
 
   $effect(() => {
@@ -341,13 +251,6 @@
   });
 
   $effect(() => () => stopAudition());
-
-  function switchMode(mode: 'rewrite' | 'ops') {
-    if (reshape.mode === mode) return;
-    setMode(mode);
-    opsPasting = false;
-    if (mode === 'ops') void loadStructure();
-  }
 
   function switchSource(source: 'single' | 'dual') {
     if (source === 'dual' && !dual.exists) {
@@ -392,11 +295,6 @@
   }
 
   async function copyPrompt() {
-    if (isOps) {
-      const ok = await copyStructurePrompt(reshape.source);
-      if (ok) opsPasting = true;
-      return;
-    }
     await copyReshapePrompt();
   }
 
@@ -404,36 +302,23 @@
     try {
       const text = await navigator.clipboard?.readText?.();
       if (text && text.trim()) {
-        setPasteValue(text);
-        setPasteOpen(true);
+        reshape.text = text;
+        reshape.pasteOpen = true;
         return;
       }
     } catch {
       /* 降级为打开弹窗让用户手动 ⌘V */
     }
-    setPasteOpen(true);
-    toast(isOps ? '请在弹窗内按 ⌘V 粘贴 ops JSON' : '请在弹窗内按 ⌘V 粘贴重排后的 SRT');
+    reshape.pasteOpen = true;
+    toast('请在弹窗内按 ⌘V 粘贴重排后的 SRT');
   }
 
   async function parsePaste() {
-    if (isOps) {
-      await parseStructurePaste();
-      if (structure.ops.length) opsPasting = false;
-      return;
-    }
     await parseReshapeText();
     if (activeDraft()) reshape.pasteOpen = false;
   }
 
   async function applyDraft() {
-    if (isOps) {
-      const applied = await applyStructureOps();
-      if (applied) {
-        opsPasting = false;
-        afterApply();
-      }
-      return;
-    }
     const ok = await applyReshapeDraft();
     if (ok) afterApply();
   }
@@ -445,11 +330,6 @@
   }
 
   function repaste() {
-    if (isOps) {
-      structure.text = '';
-      opsPasting = true;
-      return;
-    }
     discardDraft();
     reshape.pasteOpen = true;
   }
@@ -515,26 +395,6 @@
     return hours ? `${hours}:${body}` : body;
   }
 
-  function opLabel(op: string): string {
-    return (
-      ({
-        merge: '合并',
-        retime: '改时间',
-        replace_text: '改文字',
-        insert: '新增',
-        delete: '删除',
-      }) as Record<string, string>
-    )[op] ?? op;
-  }
-
-  function opTime(op: StructureOpView): string {
-    const fmt = (value: number | null) => (value === null ? '—' : tcShort(value));
-    if (op.op === 'insert') return `${fmt(op.new_start)}–${fmt(op.new_end)}`;
-    if (op.op === 'retime') return `${fmt(op.old_start)} → ${fmt(op.new_start)}`;
-    if (op.op === 'merge') return `${fmt(op.old_start)}–${fmt(op.old_end)}`;
-    return fmt(op.old_start);
-  }
-
   function oldIndexLabel(row: PreviewRow): string {
     if (!row.oldIndexes.length) return '';
     const first = row.oldIndexes[0] + range.from;
@@ -576,7 +436,7 @@
    */
   const statusItems = $derived.by<StatusItem[]>(() => {
     const items: StatusItem[] = [];
-    if (reshape.stale && !isOps) {
+    if (reshape.stale) {
       items.push({
         id: 'stale',
         level: 0,
@@ -588,13 +448,10 @@
         actions: staleActions,
       });
     }
-    if (!isOps && reshape.errors.length) {
+    if (reshape.errors.length) {
       items.push({ id: 'reshape-err', level: 0, tone: 'err', text: reshape.errors[0] });
     }
-    if (isOps && structure.errors.length) {
-      items.push({ id: 'structure-err', level: 0, tone: 'err', text: structure.errors[0] });
-    }
-    if (!isOps && draft && outOfRange > 0) {
+    if (draft && outOfRange > 0) {
       items.push({
         id: 'out-of-range',
         level: 1,
@@ -648,97 +505,54 @@
           onchange={() => {}}
         />
       {/if}
-      {#if isOps}
-        <span class="aiw-chip">局部结构修补（JSON）</span>
-        <button type="button" class="aiw-link" onclick={() => switchMode('rewrite')}>
-          返回常规重排
-        </button>
-      {/if}
-      <InfoTooltip
-        text="会调整条数与时间码；仅改字不改轴请切「锁轴润色」。"
-        placement="bottom"
-      />
     </div>
   {/snippet}
 
   {#snippet center()}
-    {#if !isOps}
-      <SourceTemplatePopover
-        bind:open={sourceOpen}
-        summary={sourceSummary}
-        highlighted={reshape.source === 'dual'}
-        busy={reshape.applying}
-        source={{
-          source: reshape.source,
-          hasB: dual.exists,
-          aCount: app.cues.length,
-          bCount: dual.count,
-          bLabel: altEngineLabel(),
-          dualLabel: '双源 A+B',
-          onchange: switchSource,
-          onimport: () => void importB(),
-        }}
-        templates={{
-          items: templates,
-          value: activeTemplate,
-          title: '断句重排提示词模板',
-          onchange: (id) => void selectPromptTemplate(id, promptCategory()),
-        }}
-        onManage={() => setView('prompts')}
-      />
+    <SourceTemplatePopover
+      bind:open={sourceOpen}
+      summary={sourceSummary}
+      highlighted={reshape.source === 'dual'}
+      busy={reshape.applying}
+      source={{
+        source: reshape.source,
+        hasB: dual.exists,
+        aCount: app.cues.length,
+        bCount: dual.count,
+        bLabel: altEngineLabel(),
+        dualLabel: '双源 A+B',
+        onchange: switchSource,
+        onimport: () => void importB(),
+      }}
+      templates={{
+        items: templates,
+        value: activeTemplate,
+        title: '断句重排提示词模板',
+        onchange: (id) => void selectPromptTemplate(id, promptCategory()),
+      }}
+      onManage={() => setView('prompts')}
+    />
 
-      <ScopeChunkPopover
-        bind:open={scopeOpen}
-        summary={scopeSummary}
-        highlighted={localRange || reshape.longMode}
-        busy={reshape.applying}
-        scopeCount={scopeSpan.count}
-        scopeTotal={app.cues.length}
-        chunkOn={reshape.chunkOn}
-        chunkSize={reshape.chunkSize}
-        preview={reshapeChunkPlan().chunks}
-        disabled={reshape.applying}
-        fmt={clock}
-        onToggle={setReshapeChunkOn}
-        onSize={setReshapeChunkSize}
-      />
-    {/if}
+    <ScopeChunkPopover
+      bind:open={scopeOpen}
+      summary={scopeSummary}
+      highlighted={localRange || reshape.longMode}
+      busy={reshape.applying}
+      scopeCount={scopeSpan.count}
+      scopeTotal={app.cues.length}
+      chunkOn={reshape.chunkOn}
+      chunkSize={reshape.chunkSize}
+      preview={reshapeChunkPlan().chunks}
+      disabled={reshape.applying}
+      fmt={clock}
+      onToggle={setReshapeChunkOn}
+      onSize={setReshapeChunkSize}
+    />
 
     <GlossaryTriggerButton />
-
-    {#if isOps && app.cues.length}
-      <span class="aiw-chip" title="结构建议按全片原稿索引应用">
-        全片 <b>{app.cues.length}</b> 条
-      </span>
-    {/if}
   {/snippet}
 
   {#snippet right()}
-    {#snippet opsMenu()}
-      <button
-        type="button"
-        class="ops-menu-item"
-        role="menuitem"
-        onclick={() => {
-          switchMode('ops');
-          opsPasting = true;
-        }}
-      >
-        高级：局部结构修补（JSON）
-      </button>
-      <button
-        type="button"
-        class="ops-menu-item"
-        role="menuitem"
-        onclick={() => {
-          switchMode('ops');
-          void copyPrompt();
-        }}
-      >
-        复制结构检查提示词
-      </button>
-    {/snippet}
-
     <div class="aiw-actions">
       {#if !isEmpty || pendingPaste}
         <MacButton
@@ -746,28 +560,26 @@
           size="sm"
           title={copyTitle}
           onclick={() => void copyPrompt()}
-          disabled={!app.cues.length ||
-            (!isOps && reshape.stale) ||
-            (isOps ? structure.promptLoading : reshape.loadingPrompt)}
+          disabled={!app.cues.length || reshape.stale || reshape.loadingPrompt}
         >
-          {(isOps ? structure.promptLoading : reshape.loadingPrompt) ? '准备中…' : '复制提示词'}
+          {reshape.loadingPrompt ? '准备中…' : '复制提示词'}
         </MacButton>
       {/if}
       <MacButton
         variant={pendingPaste && !isEmpty ? 'primary' : 'secondary'}
         size="sm"
-        onclick={() => setPasteOpen(true)}
+        onclick={() => (reshape.pasteOpen = true)}
         disabled={!app.cues.length}
       >
         {pendingPaste ? `粘贴第 ${reshape.chunkIndex} 批结果` : '粘贴结果'}
       </MacButton>
 
-      <ProposalMenu showProposal={false} showImport={false} apiReady={true} extra={opsMenu} />
+      <InfoTooltip text={infoTipText} placement="bottom" label="重排润色说明" />
     </div>
   {/snippet}
 
   {#snippet rail()}
-    {#if !isOps && reshape.longMode && chunkList.length > 1}
+    {#if reshape.longMode && chunkList.length > 1}
       <ChunkRail
         chunks={chunkList}
         active={reshape.chunkIndex}
@@ -805,22 +617,13 @@
       <!-- 本段速览：原来是一整块 InsetGroup，现在浓缩成标题右侧一行元信息（P7-2） -->
       {#if !isEmpty}
       <div class="preview-head">
-        <span class="preview-title">{isOps ? '原稿预览' : '本段预览'}</span>
-        {#if isOps}
-          <span class="aiw-chip">全片 <b>{app.cues.length}</b> 条</span>
-        {:else}
-          <span class="reshape-range-sub" title="本段条数与时间范围">
-            {rangeLabel}{#if segmentSpan} · {clock(segmentSpan.start)}–{clock(segmentSpan.end)}{/if}
-          </span>
-        {/if}
+        <span class="preview-title">本段预览</span>
+        <span class="reshape-range-sub" title="本段条数与时间范围">
+          {rangeLabel}{#if segmentSpan} · {clock(segmentSpan.start)}–{clock(segmentSpan.end)}{/if}
+        </span>
         {#if draft}
           <span class="aiw-chip accent">新稿 <b>{draft.cues.length}</b> 条</span>
           <span class="aiw-hint">原稿 ↔ 新稿 · 双击新稿可改</span>
-        {:else if isOps}
-          <span class="aiw-chip">命中 <b>{hitMap.size}</b> 条</span>
-          <span class="aiw-hint">
-            {structure.ops.length ? '受影响的句子已在表中标出' : '粘贴后这里会标出受影响的句子'}
-          </span>
         {:else if previewDual}
           <span class="aiw-chip">B · {altEngineLabel()} <b>{dual.count}</b> 条</span>
         {/if}
@@ -853,96 +656,13 @@
           icon="split"
           title="还没有粘贴重排结果"
           text="复制提示词给外部模型重排，再把 SRT 粘回来体检对比。"
-          hint="「导入建议文件」在右上角 ⋯ 菜单里。"
+          hint="可在「粘贴结果」弹窗内直接拖入 .srt 文件。"
         >
           {#snippet actions()}
             <MacButton variant="primary" size="md" onclick={() => void copyPrompt()}>复制提示词</MacButton>
-            <MacButton variant="secondary" size="md" onclick={() => setPasteOpen(true)}>粘贴结果</MacButton>
+            <MacButton variant="secondary" size="md" onclick={() => (reshape.pasteOpen = true)}>粘贴结果</MacButton>
           {/snippet}
         </EmptyState>
-      {:else if isOps}
-        <!--
-          P7-5：结构建议的逐项勾选列表**直接铺进主画布**（它原来在左侧栏）。
-          这是主内容不是侧栏说明 —— 删掉左栏后必须有个正经的地方放它。
-        -->
-        {#if structure.ops.length}
-          <div class="ops-panel">
-            {#each opsGroups as group (group.key)}
-              <div class="ops-group">
-                <div class="ops-group-title">{group.label} <b>{group.ops.length}</b></div>
-                {#each group.ops as op (op.id)}
-                  <label class="op-row" class:conflict={op.conflict.length > 0}>
-                    <CheckBox
-                      checked={Boolean(structure.selected[op.id])}
-                      disabled={op.conflict.length > 0}
-                      ariaLabel={`选择操作 ${opLabel(op.op)} ${op.index_label}`}
-                      onclick={() => toggleStructureOp(op.id)}
-                    />
-                    <span class="op-badge">{opLabel(op.op)}</span>
-                    <span class="op-idx">{op.index_label}</span>
-                    <span class="op-body">
-                      <span class="op-line">
-                        {#if op.op === 'retime' || op.op === 'insert' || op.before === op.after}
-                          {op.after}
-                        {:else}
-                          {op.before}
-                          <span class="op-arrow">→</span>
-                          {#if op.op === 'delete'}<span class="op-dim">（删除）</span>{:else}{op.after}{/if}
-                        {/if}
-                      </span>
-                      {#if op.reason}<span class="op-reason">{op.reason}</span>{/if}
-                      {#if op.conflict.length}<span class="op-conflict">{op.conflict.join('；')}</span>{/if}
-                    </span>
-                    <span class="op-time">{opTime(op)}</span>
-                  </label>
-                {/each}
-              </div>
-            {/each}
-          </div>
-        {/if}
-
-        <div class="aiw-table">
-          <div class="aiw-cols preview-cols ops">
-            <span>时间码</span>
-            <span>原稿（全部）</span>
-            <span>结构</span>
-            <span></span>
-          </div>
-          <VirtualList
-            class="aiw-list"
-            items={app.cues}
-            estimateSize={() => 44}
-            getKey={(_, index) => index}
-          >
-            {#snippet children(cue, index)}
-              {@const hits = hitMap.get(index + 1) ?? []}
-              {@const playing = audition.key === `reshape-ops:${index}`}
-              <div class="aiw-row preview-row ops" class:hit={hits.length > 0}>
-                <div class="aiw-time">
-                  <span class="aiw-tc">{tcShort(cue.start)}</span>
-                  <span class="aiw-idx">#{index + 1}</span>
-                </div>
-                <div class="aiw-cell">{cue.text}</div>
-                <div class="struct-cell">
-                  {#each hits as hit (hit)}
-                    <span class="struct-chip">{hit}</span>
-                  {/each}
-                </div>
-                <button
-                  type="button"
-                  class="row-play-btn"
-                  class:on={playing}
-                  onclick={() =>
-                    playSlice(`reshape-ops:${index}`, cue.start, cue.end, cue.text, `#${index + 1}`)}
-                  title={playing ? '停止试听' : '试听这一句'}
-                  aria-label={playing ? '停止试听' : `试听第 ${index + 1} 句`}
-                >
-                  <Icon name={playing ? 'pause' : 'play'} size={10} />
-                </button>
-              </div>
-            {/snippet}
-          </VirtualList>
-        </div>
       {:else if draft}
         <div class="aiw-table">
           <div class="aiw-cols preview-cols compare">
@@ -1102,35 +822,7 @@
         </div>
       {/if}
 
-      {#if app.cues.length && isOps && structure.ops.length}
-        <AiApplyBar
-          applyLabel="应用到核对台"
-          accepted={selectedStructureCount()}
-          changed={structure.ops.length}
-          requireAccepted={true}
-          showSelectAll={true}
-          busy={structure.applying}
-          onAll={setAllStructureOps}
-          onApply={() => void applyDraft()}
-        >
-          {#snippet summary()}
-            <span class="aiw-hint">
-              已选 <b>{selectedStructureCount()}</b> / 总 {structure.ops.length} 项
-              {#if structure.summary?.conflicts}
-                · <span class="warn-ink">冲突 {structure.summary.conflicts}</span>
-              {/if}
-            </span>
-          {/snippet}
-          {#snippet extra()}
-            <button type="button" class="aiw-link" onclick={repaste} disabled={structure.applying}>
-              重新粘贴
-            </button>
-            <button type="button" class="aiw-link danger" onclick={() => void discardStructure()} disabled={structure.applying}>
-              丢弃
-            </button>
-          {/snippet}
-        </AiApplyBar>
-      {:else if app.cues.length && !isOps && draft}
+      {#if app.cues.length && draft}
         <AiApplyBar
           applyLabel="应用到核对台"
           requireAccepted={false}
@@ -1173,24 +865,18 @@
 </WorkbenchDiffLayout>
 
 <SrtPasteSheet
-  open={pasteOpen}
-  value={pasteValue}
-  onValueChange={setPasteValue}
-  title={isOps ? '粘贴结构建议（ops JSON）' : `粘贴重排后的 SRT · ${rangeLabel}`}
-  subtitle={isOps
-    ? '模型只返回 ops JSON，解析后按操作类型分组并逐项勾选应用。'
-    : '必须带时间码；解析后先做体检并在右栏对照，覆盖仅替换本段。'}
-  placeholder={isOps
-    ? '{\n  "ops": [\n    { "op": "merge", "from_index": 1, "to_index": 2 }\n  ]\n}'
-    : '1\n00:00:00,500 --> 00:00:02,200\n重排后的第一句\n\n2\n…'}
-  parsing={isOps ? structure.parsing : reshape.parsing}
-  parseLabel={isOps ? '解析改动' : '解析并预检'}
-  acceptExt={isOps ? '.json' : '.srt'}
-  showFlattenNewlines={!isOps}
+  bind:open={reshape.pasteOpen}
+  bind:value={reshape.text}
+  title={`粘贴重排后的 SRT · ${rangeLabel}`}
+  subtitle="必须带时间码；解析后先做体检并在右栏对照，覆盖仅替换本段。"
+  placeholder={'1\n00:00:00,500 --> 00:00:02,200\n重排后的第一句\n\n2\n…'}
+  parsing={reshape.parsing}
+  parseLabel="解析并预检"
+  acceptExt=".srt"
+  showFlattenNewlines={true}
   bind:flattenNewlines={reshape.flattenNewlines}
-  hint={isOps ? '只收 ops JSON · ⌘Enter 解析' : '必须带时间码 · 支持拖入 .srt'}
+  hint="必须带时间码 · 支持拖入 .srt"
   onParse={parsePaste}
-  onclose={() => setPasteOpen(false)}
 />
 
 
@@ -1216,81 +902,6 @@
     font-size: 11px;
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
-  }
-
-  .warn-ink {
-    color: var(--warn);
-  }
-
-  /* 结构建议 ops */
-  .ops-group {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-  }
-  .ops-group-title {
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-  }
-  .op-row {
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    padding: 5px 7px;
-    border: 0.5px solid var(--line-2);
-    border-radius: var(--rad-control);
-    background: var(--well);
-    cursor: default;
-  }
-  .op-row.conflict {
-    border-color: color-mix(in srgb, var(--danger) 45%, transparent);
-    background: var(--danger-soft);
-  }
-  .op-badge {
-    font-size: var(--fs-label);
-    padding: 0 var(--sp-1);
-    border-radius: 3px;
-    background: var(--fill);
-    color: var(--ink-2);
-    white-space: nowrap;
-  }
-  .op-idx {
-    font-family: var(--font-mono);
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-    white-space: nowrap;
-  }
-  .op-body {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-  .op-line {
-    font-size: 12px;
-    line-height: 1.45;
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
-  .op-arrow {
-    color: var(--ink-3);
-    margin: 0 2px;
-  }
-  .op-dim,
-  .op-reason {
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-  }
-  .op-conflict {
-    font-size: var(--fs-label);
-    color: var(--danger);
-  }
-  .op-time {
-    font-family: var(--font-mono);
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-    white-space: nowrap;
   }
 
   /* 右栏预览画布（--surface 圆角容器） */
@@ -1338,21 +949,6 @@
     white-space: nowrap;
   }
 
-  /**
-   * P7-5：结构建议的逐项勾选列表 —— 主内容，不是侧栏说明。
-   * 删掉左栏后它铺进主画布，可独立滚动，不会把下方的原稿表挤没。
-   */
-  .ops-panel {
-    flex: 0 1 auto;
-    max-height: 42%;
-    overflow-y: auto;
-    padding: var(--sp-2) var(--sp-4);
-    border-bottom: 0.5px solid var(--line-2);
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-3);
-  }
-
   .preview-cols.ref-single-split {
     grid-template-columns: 88px minmax(0, 1fr) minmax(0, 1fr);
   }
@@ -1366,10 +962,6 @@
   .preview-cols.compare,
   .preview-row.compare {
     grid-template-columns: 88px minmax(0, 1fr) 36px minmax(0, 1fr) 26px;
-  }
-  .preview-cols.ops,
-  .preview-row.ops {
-    grid-template-columns: 88px minmax(0, 1fr) minmax(0, 0.55fr) 26px;
   }
   .preview-row.compare.flagged {
     box-shadow: inset 2px 0 0 var(--warn);
@@ -1458,23 +1050,6 @@
     color: var(--ink);
     outline: none;
   }
-  .struct-cell {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-1);
-    align-content: flex-start;
-  }
-  .struct-chip {
-    display: inline-flex;
-    align-items: center;
-    height: 19px;
-    padding: 0 5px;
-    border-radius: var(--rad-xs);
-    background: var(--accent-soft);
-    color: var(--accent-text);
-    font-size: 11px;
-    white-space: nowrap;
-  }
   .empty-actions {
     display: flex;
     gap: var(--sp-2);
@@ -1486,36 +1061,6 @@
     gap: var(--sp-2);
     flex-wrap: wrap;
     min-width: 0;
-  }
-  .ops-menu {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    margin: calc(-1 * var(--sp-2));
-    padding: var(--sp-1);
-  }
-  .ops-menu-item {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: var(--ink);
-    font: inherit;
-    font-size: 12px;
-    line-height: 18px;
-    text-align: left;
-    padding: 6px var(--sp-2);
-    border-radius: var(--rad-xs);
-    cursor: default;
-    white-space: nowrap;
-  }
-  .ops-menu-item:hover {
-    background: var(--accent-soft);
-    color: var(--accent-text);
-  }
-  .ops-menu-sep {
-    height: 1px;
-    margin: 2px var(--sp-1);
-    background: var(--line-2);
   }
 
   @media (max-width: 960px) {
