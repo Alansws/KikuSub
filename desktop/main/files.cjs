@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const SUBTITLE_EXTS = new Set(['.srt', '.vtt', '.txt']);
+const ORPHAN_PROXY_PART_AGE_MS = 3600 * 1000;
 // 与 core/subtitles.py 的 format_time_tag 对应：00m40s-00m52s / 01h02m03s
 const RANGE_TAG = /_(?:(?:\d{1,})h)?\d{1,}m\d{1,}s-(?:(?:\d{1,})h)?\d{1,}m\d{1,}s(?=[._-]|$)/;
 const OPEN_TAG = /_(?:from|to)_(?:(?:\d{1,})h)?\d{1,}m\d{1,}s(?=[._-]|$)/;
@@ -142,13 +143,14 @@ function listCleanupCandidates(outputDir, sinceMs = 0, options = {}) {
       const isFragment = kind === 'fragment' && isFragmentSubtitle(entry.name);
       const isProxy = kind === 'proxy' && entry.name.toLowerCase().endsWith('.mp4');
       if (!isFragment && !isProxy) continue;
-      if (isProxy && entry.name.toLowerCase().includes('.part.')) continue;
+      const isPartProxy = isProxy && entry.name.toLowerCase().includes('.part.');
       const stat = safeStat(full);
       if (!stat) continue;
+      if (isPartProxy && Date.now() - stat.mtimeMs < ORPHAN_PROXY_PART_AGE_MS) continue;
       if (threshold && stat.mtimeMs < threshold) continue;
       const mediaStem = mediaStemOf(entry.name, kind);
       const superseded = isFragment ? isSupersededFragment(out, mediaStem) : false;
-      const current = Boolean(mediaStem) && mediaStem === currentStem;
+      const current = isPartProxy ? false : Boolean(mediaStem) && mediaStem === currentStem;
       items.push({
         path: full,
         name: entry.name,
@@ -160,7 +162,11 @@ function listCleanupCandidates(outputDir, sinceMs = 0, options = {}) {
         regenerable: isProxy ? true : superseded,
         superseded,
         current,
-        defaultKeep: computeDefaultKeep({ kind, mediaStem, current, superseded }),
+        orphanPart: isPartProxy,
+        defaultKeep: computeDefaultKeep(
+          { kind, mediaStem, current, superseded, orphanPart: isPartProxy },
+          options.config,
+        ),
       });
     }
   };
@@ -184,11 +190,30 @@ function listCleanupCandidates(outputDir, sinceMs = 0, options = {}) {
  * - 碎片字幕 · 没有工程快照 → **保留**（可能是唯一副本）
  * - 猜不出属于哪部片 / 解析失败 → **保留**（安全侧）
  */
-function computeDefaultKeep(item) {
-  if (!item || !item.mediaStem) return true;
-  if (item.kind === 'proxy') return Boolean(item.current);
-  if (item.kind === 'fragment') return !item.superseded;
+function computeDefaultKeep(item, config) {
+  if (!item) return true;
+  if (item.orphanPart === true) return config?.proxies === 'keep';
+  if (!item.mediaStem) return true;
+  if (item.kind === 'proxy') {
+    const rule = config?.proxies ?? 'non-current';
+    if (rule === 'keep') return true;
+    if (rule === 'all') return false;
+    return Boolean(item.current);
+  }
+  if (item.kind === 'fragment') {
+    const rule = config?.fragments ?? 'superseded';
+    if (rule === 'keep') return true;
+    if (rule === 'all') return false;
+    return !item.superseded;
+  }
   return true;
+}
+
+/** 按结构化 QuitCleanupConfig 算出要保留的路径列表。 */
+function resolveKeepByConfig(config, items = []) {
+  const list = Array.isArray(items) ? items : [];
+  if (config && config.mode === 'never') return list.map((item) => item.path);
+  return list.filter((item) => computeDefaultKeep(item, config)).map((item) => item.path);
 }
 
 /** 按策略算出要保留的路径列表（`auto-*` 三条策略共用）。 */
@@ -209,7 +234,7 @@ const GROUP_NOTE = {
 };
 
 /** 面板顶部的汇总：分组计数 / 体积 / 默认保留数（主进程算，渲染层只展示）。 */
-function summarizeCleanup(items = []) {
+function summarizeCleanup(items = [], config) {
   const list = Array.isArray(items) ? items : [];
   const groups = new Map();
   let bytes = 0;
@@ -230,7 +255,7 @@ function summarizeCleanup(items = []) {
     const size = Number(item.size) || 0;
     group.count += 1;
     group.bytes += size;
-    if (computeDefaultKeep(item)) {
+    if (computeDefaultKeep(item, config)) {
       group.defaultKeepCount += 1;
       group.defaultKeepBytes += size;
       keepBytes += size;
@@ -385,9 +410,11 @@ function classifyShellOpenTarget(target) {
 }
 
 module.exports = {
+  ORPHAN_PROXY_PART_AGE_MS,
   classifyShellOpenTarget,
   computeDefaultKeep,
   mediaStemOf,
+  resolveKeepByConfig,
   resolveKeepByPolicy,
   summarizeCleanup,
   deleteCleanupCandidates,

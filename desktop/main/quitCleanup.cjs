@@ -16,13 +16,96 @@
 
 'use strict';
 
-const { summarizeCleanup } = require('./files.cjs');
+const path = require('node:path');
+const { computeDefaultKeep, summarizeCleanup } = require('./files.cjs');
 
 const POLICIES = ['ask', 'auto-default', 'auto-keep', 'auto-delete'];
+const MODES = ['ask', 'auto', 'never'];
+const FRAGMENT_RULES = ['superseded', 'all', 'keep'];
+const PROXY_RULES = ['non-current', 'all', 'keep'];
+
+const DEFAULT_CONFIG = Object.freeze({
+  mode: 'ask',
+  fragments: 'superseded',
+  proxies: 'non-current',
+  skipPromptWhenNothingToClean: true,
+});
 
 /** 任何非法值一律回落到 `ask`（宁多问一句，不默默删东西）。 */
 function normalizePolicy(value) {
   return POLICIES.includes(value) ? value : 'ask';
+}
+
+/** 将旧版字符串策略或部分对象规范化为完整的 `QuitCleanupConfig`。 */
+function normalizeConfig(raw) {
+  if (typeof raw === 'string') {
+    if (raw === 'auto-default') {
+      return { ...DEFAULT_CONFIG, mode: 'auto', fragments: 'superseded', proxies: 'non-current' };
+    }
+    if (raw === 'auto-keep') {
+      return { ...DEFAULT_CONFIG, mode: 'never', fragments: 'keep', proxies: 'keep' };
+    }
+    if (raw === 'auto-delete') {
+      return { ...DEFAULT_CONFIG, mode: 'auto', fragments: 'all', proxies: 'all' };
+    }
+    return { ...DEFAULT_CONFIG };
+  }
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_CONFIG };
+  }
+  return {
+    mode: MODES.includes(raw.mode) ? raw.mode : DEFAULT_CONFIG.mode,
+    fragments: FRAGMENT_RULES.includes(raw.fragments) ? raw.fragments : DEFAULT_CONFIG.fragments,
+    proxies: PROXY_RULES.includes(raw.proxies) ? raw.proxies : DEFAULT_CONFIG.proxies,
+    skipPromptWhenNothingToClean:
+      typeof raw.skipPromptWhenNothingToClean === 'boolean'
+        ? raw.skipPromptWhenNothingToClean
+        : DEFAULT_CONFIG.skipPromptWhenNothingToClean,
+  };
+}
+
+/** 把结构化 `QuitCleanupConfig` 映射回旧版 4 档字符串，供 `quit:get-policy` 兼容。 */
+function legacyPolicyFromConfig(config) {
+  const cfg = normalizeConfig(config);
+  if (cfg.mode === 'ask') return 'ask';
+  if (cfg.mode === 'never') return 'auto-keep';
+  if (cfg.fragments === 'all' && cfg.proxies === 'all') return 'auto-delete';
+  if (cfg.fragments === 'keep' && cfg.proxies === 'keep') return 'auto-keep';
+  return 'auto-default';
+}
+
+/**
+ * 按各组勾选结果精确推导 `QuitCleanupConfig`（修复「推荐全删被误存为 auto-delete」Bug）。
+ * 只要本组选择与推荐规则（片段=superseded、代理=non-current）一致，优先存为推荐规则。
+ */
+function deriveConfigFromSelection(files, keepPaths, baseConfig) {
+  const base = normalizeConfig(baseConfig);
+  const list = Array.isArray(files) ? files : [];
+  const keepSet = new Set((Array.isArray(keepPaths) ? keepPaths : []).map((p) => path.resolve(String(p))));
+  const isKept = (item) => keepSet.has(path.resolve(String(item.path)));
+
+  const deriveGroupRule = (kind, recommendedRule, fallbackRule) => {
+    const groupFiles = list.filter((item) => (item.kind === 'proxy' ? 'proxy' : 'fragment') === kind);
+    if (groupFiles.length === 0) return fallbackRule;
+    const recConfig = { fragments: 'superseded', proxies: 'non-current' };
+    const matchesRecommended = groupFiles.every((item) => isKept(item) === computeDefaultKeep(item, recConfig));
+    if (matchesRecommended) return recommendedRule;
+    if (groupFiles.every((item) => isKept(item))) return 'keep';
+    if (groupFiles.every((item) => !isKept(item))) return 'all';
+    return recommendedRule;
+  };
+
+  const fragments = deriveGroupRule('fragment', 'superseded', base.fragments);
+  const proxies = deriveGroupRule('proxy', 'non-current', base.proxies);
+  const allKept = list.length > 0 && list.every((item) => isKept(item));
+  const mode = allKept && fragments === 'keep' && proxies === 'keep' ? 'never' : 'auto';
+
+  return {
+    mode,
+    fragments,
+    proxies,
+    skipPromptWhenNothingToClean: base.skipPromptWhenNothingToClean,
+  };
 }
 
 /**
@@ -31,8 +114,14 @@ function normalizePolicy(value) {
  * 页面可能比 `before-quit` 晚挂载：那时走 `quit:get` 补问，如果两份载荷结构不同，
  * 面板会一半有分组、一半只有裸文件列表。
  */
-function quitPayload(files, policy) {
-  return { files, summary: summarizeCleanup(files), policy: normalizePolicy(policy) };
+function quitPayload(files, policyOrConfig) {
+  const config = normalizeConfig(policyOrConfig);
+  return {
+    files,
+    summary: summarizeCleanup(files, config),
+    policy: legacyPolicyFromConfig(config),
+    config,
+  };
 }
 
 /**
@@ -42,24 +131,47 @@ function quitPayload(files, policy) {
  * `node --test` 才能用假 prefs 驱动。
  */
 function createCleanupPolicyStore({ loadPreferences, savePreferences }) {
-  return {
-    get() {
-      const value = loadPreferences().quitCleanup;
-      return typeof value === 'string' && value ? normalizePolicy(value) : 'ask';
-    },
-    set(policy) {
-      savePreferences({ ...loadPreferences(), quitCleanup: normalizePolicy(policy) });
-    },
+  const getConfig = () => normalizeConfig(loadPreferences().quitCleanup);
+  const setConfig = (next) => {
+    const normalized = normalizeConfig(next);
+    savePreferences({ ...loadPreferences(), quitCleanup: normalized });
+    return normalized;
   };
+  const get = () => legacyPolicyFromConfig(getConfig());
+  const set = (policy) => {
+    setConfig(normalizeConfig(policy));
+  };
+  // 挂在函数属性上，让未改动的 `main.cjs` 接线行也能无损传递结构化读写能力
+  get.getConfig = getConfig;
+  get.setConfig = setConfig;
+  set.setConfig = setConfig;
+  return { get, set, getConfig, setConfig };
 }
 
 function registerQuitIpc(ipcMain, quit, deps = {}) {
   const { getPolicy = () => 'ask', setPolicy = () => {} } = deps;
+  const readConfig = () =>
+    typeof deps.getConfig === 'function'
+      ? normalizeConfig(deps.getConfig())
+      : typeof getPolicy.getConfig === 'function'
+        ? normalizeConfig(getPolicy.getConfig())
+        : normalizeConfig(getPolicy());
+  const writeConfig = (next) => {
+    const normalized = normalizeConfig(next);
+    if (typeof deps.setConfig === 'function') {
+      deps.setConfig(normalized);
+    } else if (typeof setPolicy.setConfig === 'function') {
+      setPolicy.setConfig(normalized);
+    } else {
+      setPolicy(legacyPolicyFromConfig(normalized));
+    }
+    return normalized;
+  };
 
   // 页面可能比 before-quit 晚挂载，启动时补问一次当前待确认的清单。
   ipcMain.handle('quit:get', () => {
     const files = quit.pendingFiles();
-    return files ? quitPayload(files, getPolicy()) : null;
+    return files ? quitPayload(files, readConfig()) : null;
   });
 
   // 渲染层收到 `quit:prompt` 后立刻回执：主进程据此确认「模态框真的挂出来了」，
@@ -74,17 +186,38 @@ function registerQuitIpc(ipcMain, quit, deps = {}) {
   ipcMain.handle('quit:cancel', () => quit.cancel());
 
   // 设置页「退出前清理策略」选择器：让用户在退出面板记住选择后还能改回「每次询问」。
-  ipcMain.handle('quit:get-policy', () => normalizePolicy(getPolicy()));
+  ipcMain.handle('quit:get-policy', () => legacyPolicyFromConfig(readConfig()));
   ipcMain.handle('quit:set-policy', (_event, policy) => {
     const next = normalizePolicy(policy);
-    setPolicy(next);
+    writeConfig(normalizeConfig(next));
     return next;
+  });
+
+  ipcMain.handle('quit:get-config', () => readConfig());
+  ipcMain.handle('quit:set-config', (_event, config) => writeConfig(config));
+
+  ipcMain.handle('quit:reveal', (_event, filePath) => {
+    const pending = quit.pendingFiles();
+    if (!Array.isArray(pending) || !filePath) return false;
+    const target = path.resolve(String(filePath));
+    const allowed = pending.some(
+      (item) => item && item.path && path.resolve(String(item.path)) === target,
+    );
+    if (!allowed) return false;
+    const reveal =
+      deps.showItemInFolder || ((p) => require('electron').shell.showItemInFolder(p));
+    reveal(target);
+    return true;
   });
 }
 
 module.exports = {
+  DEFAULT_CONFIG,
   POLICIES,
   createCleanupPolicyStore,
+  deriveConfigFromSelection,
+  legacyPolicyFromConfig,
+  normalizeConfig,
   normalizePolicy,
   quitPayload,
   registerQuitIpc,

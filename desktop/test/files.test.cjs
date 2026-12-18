@@ -106,8 +106,10 @@ test('pruneLogs enforces age and size without touching active logs', () => {
 // 纯函数 + 候选字段的回归。
 
 const {
+  ORPHAN_PROXY_PART_AGE_MS,
   computeDefaultKeep,
   mediaStemOf,
+  resolveKeepByConfig,
   resolveKeepByPolicy,
   summarizeCleanup,
 } = require('../main/files.cjs');
@@ -286,4 +288,49 @@ test('classifyShellOpenTarget blocks executables and allows safe paths/urls/html
   assert.equal(classifyShellOpenTarget(html).kind, 'html');
   assert.equal(classifyShellOpenTarget(srt).kind, 'path');
   assert.equal(classifyShellOpenTarget(dir).kind, 'path');
+});
+
+test('孤儿 .part.mp4 口径对齐：>=1h 纳入候选并标记 orphanPart，<1h 跳过', () => {
+  const dir = tmpdir();
+  const proxies = path.join(dir, 'web_proxies');
+  fs.mkdirSync(proxies, { recursive: true });
+  const freshPart = path.join(proxies, 'EP01_100_preview.part.mp4');
+  const stalePart = path.join(proxies, 'EP02_200_preview.part.mp4');
+  fs.writeFileSync(freshPart, 'fresh');
+  fs.writeFileSync(stalePart, 'stale');
+  const twoHoursAgo = new Date(Date.now() - ORPHAN_PROXY_PART_AGE_MS - 60_000);
+  fs.utimesSync(stalePart, twoHoursAgo, twoHoursAgo);
+
+  const items = listCleanupCandidates(dir, 0, { currentMediaPath: '/movies/EP02.mp4' });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].name, 'EP02_200_preview.part.mp4');
+  assert.equal(items[0].orphanPart, true);
+  assert.equal(items[0].regenerable, true);
+  assert.equal(items[0].current, false);
+  assert.equal(items[0].defaultKeep, false);
+
+  // proxies === 'keep' 时连孤儿半成品也保留
+  assert.equal(computeDefaultKeep(items[0], { proxies: 'keep' }), true);
+});
+
+test('computeDefaultKeep 与 resolveKeepByConfig 按结构化 QuitCleanupConfig 判定', () => {
+  const items = [
+    { path: '/f1.srt', kind: 'fragment', mediaStem: 'EP01', superseded: true },
+    { path: '/f2.srt', kind: 'fragment', mediaStem: 'EP02', superseded: false },
+    { path: '/p1.mp4', kind: 'proxy', mediaStem: 'EP01', current: true },
+    { path: '/p2.mp4', kind: 'proxy', mediaStem: 'EP02', current: false },
+  ];
+
+  assert.deepEqual(
+    resolveKeepByConfig({ mode: 'auto', fragments: 'superseded', proxies: 'non-current' }, items),
+    ['/f2.srt', '/p1.mp4'],
+  );
+  assert.deepEqual(
+    resolveKeepByConfig({ mode: 'auto', fragments: 'all', proxies: 'keep' }, items),
+    ['/p1.mp4', '/p2.mp4'],
+  );
+  assert.deepEqual(
+    resolveKeepByConfig({ mode: 'never', fragments: 'all', proxies: 'all' }, items),
+    ['/f1.srt', '/f2.srt', '/p1.mp4', '/p2.mp4'],
+  );
 });
