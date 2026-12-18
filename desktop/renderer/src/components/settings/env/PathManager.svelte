@@ -77,7 +77,7 @@
 
 <InsetGroup>
   {#each EDITABLE_PATHS as row (row.key)}
-    <InsetRow label={row.label} info={row.hint}>
+    <InsetRow label={row.label} sublabel={row.hint}>
       <span class="set-path path-trunc" title={editableValues[row.key]}>{editableValues[row.key] || '—'}</span>
       {#if badgeOf(row.key)}
         <Badge tone="neutral">{badgeOf(row.key)}</Badge>
@@ -110,7 +110,7 @@
   <div class="more-body">
     <InsetGroup>
       {#each INTERNAL_PATHS as row (row.key)}
-        <InsetRow label={row.label} info={row.hint} compact>
+        <InsetRow label={row.label} compact>
           <span class="set-path path-trunc" title={pathValue(paths, row.key)}>{pathValue(paths, row.key) || '—'}</span>
           <MacButton
             variant="ghost"

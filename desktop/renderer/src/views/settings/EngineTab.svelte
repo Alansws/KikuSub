@@ -12,7 +12,6 @@
   import EngineOverviewBoard from '../../components/settings/engines/EngineOverviewBoard.svelte';
   import EngineCard from '../../components/settings/engines/EngineCard.svelte';
   import VadAssetCard from '../../components/settings/engines/VadAssetCard.svelte';
-  import VoiceClonePanel from '../../components/settings/engines/VoiceClonePanel.svelte';
   import {
     app,
     downloadEngine,
@@ -68,18 +67,20 @@
   }
 </script>
 
-<EngineOverviewBoard
-  {engines}
-  {usage}
-  runtime={settings.data?.runtime ?? diagnostics.data?.runtime ?? null}
-  ffmpeg={settings.data?.ffmpeg ?? diagnostics.data?.ffmpeg ?? null}
-  {modelsDir}
-  {busy}
-  onSetup={() => (showEngineSetup = true)}
-  {onRefresh}
-  onRevealModels={() => window.kikusub.revealInFinder(modelsDir)}
-  onChangeDir={() => selectSettingsTab('env')}
-/>
+<div data-setting-id="engines-overview">
+  <EngineOverviewBoard
+    {engines}
+    {usage}
+    runtime={settings.data?.runtime ?? diagnostics.data?.runtime ?? null}
+    ffmpeg={settings.data?.ffmpeg ?? diagnostics.data?.ffmpeg ?? null}
+    {modelsDir}
+    {busy}
+    onSetup={() => (showEngineSetup = true)}
+    {onRefresh}
+    onRevealModels={() => window.kikusub.revealInFinder(modelsDir)}
+    onChangeDir={() => selectSettingsTab('storage', 'env-paths')}
+  />
+</div>
 
 {#if settings.error}
   <div class="load-error">
@@ -133,6 +134,7 @@
   {/if}
 
   <SettingsSection
+    settingId="engines-zh"
     title="中文可选引擎"
     caption={GROUP_CAPTIONS.zh}
     layout="grid2"
@@ -153,6 +155,7 @@
 
   {#if enEngines.length}
     <SettingsSection
+      settingId="engines-en"
       title="英语与欧洲多语引擎"
       caption={GROUP_CAPTIONS.en}
       layout="grid2"
@@ -171,13 +174,6 @@
       {/each}
     </SettingsSection>
   {/if}
-
-  <SettingsSection
-    title="音色克隆"
-    caption="从视频中截取 3–10 秒人声，本地克隆声线朗读日文台词（可选）。"
-  >
-    <VoiceClonePanel onOpenDir={() => openPath(tts.engine?.model_dir ?? '')} />
-  </SettingsSection>
 </div>
 
 {#if enabledCount === 0 && engines.length}

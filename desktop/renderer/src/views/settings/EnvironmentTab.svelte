@@ -1,17 +1,12 @@
 <script lang="ts">
   /**
-   * 「环境与诊断」页签：三张指标卡 + 路径管理（3 条明面 / 8 条折叠）+ 日志诊断（原文默认收起）。
-   *
-   * 这一页做减法：原来 5 行键值对 + 11 条路径 + 120 行日志平铺，现在首屏只剩
-   * 「硬件是否就绪、交付物写在哪、出问题看哪里」三件事。
+   * 「环境与诊断」页签：运行环境 + 日志与诊断。
    */
   import Icon from '../../components/Icon.svelte';
   import { MacButton } from '../../components/ui';
   import SettingsSection from '../../components/settings/SettingsSection.svelte';
   import HardwareMetrics from '../../components/settings/env/HardwareMetrics.svelte';
-  import PathManager from '../../components/settings/env/PathManager.svelte';
   import LogPanel from '../../components/settings/env/LogPanel.svelte';
-  import StorageCard from '../../components/settings/env/StorageCard.svelte';
   import { diagnostics, loadDiagnostics, sizeText } from '../../lib/settings/diagnostics.svelte';
 
   const diag = $derived(diagnostics.data);
@@ -24,6 +19,7 @@
 
 <div class="sections">
   <SettingsSection
+    settingId="env-runtime"
     title="运行环境"
     caption="硬件加速与外部依赖；任一项不可用会直接影响导入或转写。"
     meta={diagnostics.loading ? '读取中…' : ''}
@@ -38,21 +34,6 @@
         </span>
       </div>
     {/if}
-  </SettingsSection>
-
-  <SettingsSection
-    settingId="env-paths"
-    title="路径管理"
-    caption="配置模型、缓存与字幕导出目录；内部缓存路径按需展开查看。"
-  >
-    <PathManager />
-  </SettingsSection>
-
-  <SettingsSection
-    title="存储"
-    caption="音频缓存、代理与各类派生文件的占用；随时可以清理，不必等到退出。"
-  >
-    <StorageCard />
   </SettingsSection>
 
   <SettingsSection

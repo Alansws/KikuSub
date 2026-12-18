@@ -50,74 +50,98 @@
       <Icon name="copy" size={11} />
       {diagnostics.copying === 'diag' ? '已复制' : '复制精简诊断'}
     </MacButton>
-    <MacButton variant="secondary" size="sm" onclick={() => openPath(diag?.paths.log_dir ?? '')}>
-      <Icon name="folder" size={11} />打开日志目录
+    <MacButton variant="secondary" size="sm" onclick={() => loadDiagnostics()} disabled={diagnostics.loading}>
+      {diagnostics.loading ? '读取中…' : '刷新'}
     </MacButton>
-    <PopoverControl bind:open={moreOpen} align="right" width={180} ariaLabel="更多日志操作">
-      {#snippet trigger({ open: isOpen, toggle })}
-        <MacButton
-          variant="ghost"
-          size="sm"
-          icon
-          active={isOpen}
-          onclick={toggle}
-          title="更多日志操作"
-          ariaLabel="更多日志操作"
-          ariaExpanded={isOpen}
-          ariaHaspopup="menu"
-        >
-          <Icon name="more" size={13} />
-        </MacButton>
-      {/snippet}
-      {#snippet children({ close })}
-        <div class="log-menu" role="menu">
-          <button
-            type="button"
-            class="log-menu-item"
-            role="menuitem"
-            onclick={() => {
-              close();
-              void copyRecentLogs();
-            }}
+    <span class="log-more-wrap">
+      <PopoverControl bind:open={moreOpen} align="right" width={180} ariaLabel="更多日志操作">
+        {#snippet trigger({ open: isOpen, toggle })}
+          <MacButton
+            variant="ghost"
+            size="sm"
+            icon
+            active={isOpen}
+            onclick={toggle}
+            title="更多日志操作"
+            ariaLabel="更多日志操作"
+            ariaExpanded={isOpen}
+            ariaHaspopup="menu"
           >
-            <Icon name="copy" size={11} />
-            <span>{diagnostics.copying === 'log' ? '已复制' : '复制最近日志'}</span>
-          </button>
-          <button
-            type="button"
-            class="log-menu-item"
-            role="menuitem"
-            disabled={diagnostics.cleaning}
-            onclick={() => {
-              close();
-              void cleanOldLogs();
-            }}
-          >
-            <Icon name="refresh" size={11} />
-            <span>{diagnostics.cleaning ? '清理中…' : '清理旧日志'}</span>
-          </button>
-        </div>
-      {/snippet}
-    </PopoverControl>
-    <span class="log-sep" aria-hidden="true"></span>
-    <MacButton variant="ghost" size="sm" class="log-clear" onclick={clearAllLogs} disabled={diagnostics.cleaning}>
-      <Icon name="trash" size={11} />清空全部日志
-    </MacButton>
-    <span class="log-refresh">
-      <MacButton variant="ghost" size="sm" onclick={() => loadDiagnostics()} disabled={diagnostics.loading}>
-        {diagnostics.loading ? '读取中…' : '刷新'}
-      </MacButton>
+            <Icon name="more" size={13} />
+          </MacButton>
+        {/snippet}
+        {#snippet children({ close })}
+          <div class="log-menu" role="menu">
+            <button
+              type="button"
+              class="log-menu-item"
+              role="menuitem"
+              onclick={() => {
+                close();
+                void openPath(diag?.paths.log_dir ?? '');
+              }}
+            >
+              <Icon name="folder" size={11} />
+              <span>打开日志目录</span>
+            </button>
+            <button
+              type="button"
+              class="log-menu-item"
+              role="menuitem"
+              onclick={() => {
+                close();
+                void copyRecentLogs();
+              }}
+            >
+              <Icon name="copy" size={11} />
+              <span>{diagnostics.copying === 'log' ? '已复制' : '复制最近日志'}</span>
+            </button>
+            <button
+              type="button"
+              class="log-menu-item"
+              role="menuitem"
+              disabled={diagnostics.cleaning}
+              onclick={() => {
+                close();
+                void cleanOldLogs();
+              }}
+            >
+              <Icon name="refresh" size={11} />
+              <span>{diagnostics.cleaning ? '清理中…' : '清理旧日志'}</span>
+            </button>
+            <button
+              type="button"
+              class="log-menu-item log-menu-danger"
+              role="menuitem"
+              disabled={diagnostics.cleaning}
+              onclick={() => {
+                close();
+                void clearAllLogs();
+              }}
+            >
+              <Icon name="trash" size={11} />
+              <span>清空全部日志</span>
+            </button>
+          </div>
+        {/snippet}
+      </PopoverControl>
     </span>
   </div>
 
   {#if logBig}
     <InlineNotice tone="warn" class="log-warn">
-      <span>日志已超过 {sizeText(diag?.log_bytes ?? 0)}，可点「清空全部日志」释放空间（不影响字幕和设置）。</span>
+      <span>日志已超过 {sizeText(diag?.log_bytes ?? 0)}，可从更多菜单「清空全部日志」释放空间（不影响字幕和设置）。</span>
     </InlineNotice>
   {/if}
 
   {#if problems.length}
-    <pre class="log-problems" aria-label="最近问题">{problems.join('\n')}</pre>
+    <details class="log-problems-fold">
+      <summary>
+        <span class="more-chev"><Icon name="chevron-down" size={11} /></span>
+        <span>最近检测到 {problems.length} 条异常日志</span>
+      </summary>
+      <pre class="log-problems" aria-label="最近问题">{problems.join('\n')}</pre>
+    </details>
   {:else}
     <p class="log-empty">最近日志里没有 ERROR / WARNING。</p>
   {/if}
@@ -215,20 +239,34 @@
   .log-menu-item:disabled {
     opacity: 0.45;
   }
-  .log-sep {
-    width: 1px;
-    height: 16px;
-    background: var(--line-2);
-    margin: 0 2px;
+  .log-more-wrap {
+    margin-left: auto;
   }
-  .log-actions :global(.log-clear) {
+  .log-menu-danger {
     color: var(--danger);
   }
-  .log-actions :global(.log-clear:hover:not(:disabled)) {
+  .log-menu-danger:hover:not(:disabled) {
     background: var(--danger-soft);
+    color: var(--danger);
   }
-  .log-refresh {
-    margin-left: auto;
+  .log-problems-fold {
+    border-top: 0.5px solid var(--line-2);
+  }
+  .log-problems-fold > summary {
+    list-style: none;
+    cursor: default;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: var(--sp-2) var(--sp-4);
+    font-size: var(--fs-label);
+    color: var(--warn);
+  }
+  .log-problems-fold > summary::-webkit-details-marker {
+    display: none;
+  }
+  .log-problems-fold[open] .more-chev {
+    transform: rotate(180deg);
   }
   .log-warn {
     align-items: center;

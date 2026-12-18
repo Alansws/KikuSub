@@ -11,6 +11,7 @@
     align = 'center',
     clickable = false,
     nowrap = false,
+    settingId = '',
     onclick = undefined,
     leading = undefined,
     children,
@@ -32,6 +33,7 @@
      * 只给「文案已经收窄、确认能单行」的行开 —— 目前只有导出页那几行。
      */
     nowrap?: boolean;
+    settingId?: string;
     onclick?: (e: MouseEvent) => void;
     leading?: Snippet;
     children?: Snippet;
@@ -44,6 +46,7 @@
     class="ui-row ui-row-btn ui-row-{align}"
     class:ui-row-compact={compact}
     class:ui-row-nowrap={nowrap}
+    data-setting-id={settingId || undefined}
     {onclick}
   >
     <div class="ui-row-left">
@@ -62,7 +65,12 @@
     </div>
   </button>
 {:else}
-  <div class="ui-row ui-row-{align}" class:ui-row-compact={compact} class:ui-row-nowrap={nowrap}>
+  <div
+    class="ui-row ui-row-{align}"
+    class:ui-row-compact={compact}
+    class:ui-row-nowrap={nowrap}
+    data-setting-id={settingId || undefined}
+  >
     <div class="ui-row-left">
       {#if leading}
         <div class="ui-row-leading">{@render leading()}</div>

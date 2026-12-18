@@ -1,56 +1,110 @@
 /**
- * 设置页的五个子页签（2026-12-09 起；此前是四个）。
+ * 设置页的 8 个子页签（MacWhisper 4 组 × 8 项双栏导航）。
  *
- * 为什么要独立成文件：页签 id 要同时被三处使用——侧栏 ⌘, 之后的落点（记忆）、
- * 截图脚本的 `?tab=`、以及测试。散在组件里就会出现「页面里叫 env、脚本里叫
- * diagnostics」这种对不上的情况。
- *
- * 侧栏的 ⌘1–⌘8 主导航与这里无关：页签只在设置页内部生效（设置是独立一页，
- * 见 docs/contracts/review-console.md §3.4.18）。
+ * 为什么要独立成文件：页签 id 要同时被多处使用——侧栏 ⌘, 之后的落点（记忆）、
+ * 截图脚本、深链跳转、以及测试。
  */
 
-export type SettingsTabId = 'engines' | 'appearance' | 'ai' | 'env';
+export type SettingsTabId =
+  | 'general'
+  | 'appearance'
+  | 'engines'
+  | 'voice'
+  | 'ai'
+  | 'agent'
+  | 'storage'
+  | 'env';
+
+export type SettingsTabGroupId = 'core' | 'speech' | 'intelligence' | 'system';
+
+export interface SettingsTabGroupSpec {
+  id: SettingsTabGroupId;
+  label: string;
+}
 
 export interface SettingsTabSpec {
   id: SettingsTabId;
+  group: SettingsTabGroupId;
   label: string;
   /** Icon.svelte 的图标名（不要用 emoji）。 */
   icon: string;
-  /** 读屏与首次进入时的一句话。 */
+  /** app.css 低饱和语义色令牌（如 '--tag-0'、'--ink-2'），禁止硬编码 hex。 */
+  iconTone: string;
+  /** 读屏与右侧顶栏副标的一句话。 */
   hint: string;
 }
 
+export const SETTINGS_TAB_GROUPS: SettingsTabGroupSpec[] = [
+  { id: 'core', label: '常规' },
+  { id: 'speech', label: '转写与语音' },
+  { id: 'intelligence', label: '智能与扩展' },
+  { id: 'system', label: '系统' },
+];
+
 export const SETTINGS_TABS: SettingsTabSpec[] = [
-  // 2026-12-09：前两项的**可见标签**缩成 2 字（「引擎」「外观」），`hint` 保留完整
-  // 说法（读屏与 InfoTooltip 仍在）。为什么必须缩：加第 5 项「个人词库」之后，
-  // 720px 默认宽度下原标签只剩 1.6px 余量（`SettingsView` 左右各 --sp-6 + 640px 上限 +
-  // SegmentedControl 的轨道 padding/gap + Hiragino Sans GB 13px 实测字宽），
-  // 缩完余 22.6px、600px 下余 4.6px（`FloatingPreferencesWindow` 的 minW 也从 540
-  // 提到 600）。站内 6 处「设置 → 引擎与模型」的指路语**不改**：那是「去哪找」，
-  // 说长一点更好懂，页签变短不影响它指向同一处。详见执行方案 §2.4 的宽度实测表。
   {
-    id: 'engines',
-    label: '引擎',
-    icon: 'chip',
-    hint: '本机模型总览与四个转写引擎',
+    id: 'general',
+    group: 'core',
+    label: '通用',
+    icon: 'gear',
+    iconTone: '--ink-2',
+    hint: '媒体导入、退出清理、章节命名与核对台交互',
   },
   {
     id: 'appearance',
+    group: 'core',
     label: '外观',
     icon: 'swatch',
-    hint: '主题与朗读偏好',
+    iconTone: '--tag-4',
+    hint: '外观模式、界面配色与字幕字体',
+  },
+  {
+    id: 'engines',
+    group: 'speech',
+    label: '转写引擎',
+    icon: 'chip',
+    iconTone: '--tag-0',
+    hint: '本机模型总览与四个转写引擎',
+  },
+  {
+    id: 'voice',
+    group: 'speech',
+    label: '朗读与音色',
+    icon: 'mic',
+    iconTone: '--tag-3',
+    hint: 'OmniVoice 克隆模型、朗读偏好与音色库',
   },
   {
     id: 'ai',
-    label: 'Agent 与 AI',
+    group: 'intelligence',
+    label: '软件内 AI',
     icon: 'sparkle',
-    hint: '外部 Agent、本机模型与直调接口',
+    iconTone: '--tag-1',
+    hint: '直调 API 模型配置与提示词模板',
+  },
+  {
+    id: 'agent',
+    group: 'intelligence',
+    label: '本机与 Agent',
+    icon: 'sliders',
+    iconTone: '--tag-2',
+    hint: '外部 Agent 全托管与本机 LM Studio 模型',
+  },
+  {
+    id: 'storage',
+    group: 'system',
+    label: '路径与存储',
+    icon: 'folder',
+    iconTone: '--tag-5',
+    hint: '模型与导出路径、磁盘占用与清理',
   },
   {
     id: 'env',
+    group: 'system',
     label: '环境与诊断',
     icon: 'gauge',
-    hint: '硬件、路径与日志',
+    iconTone: '--ink-3',
+    hint: '硬件加速、运行环境与日志诊断',
   },
 ];
 
@@ -62,10 +116,22 @@ interface StorageLike {
   setItem(key: string, value: string): void;
 }
 
-const DEFAULT_TAB: SettingsTabId = 'engines';
+const DEFAULT_TAB: SettingsTabId = 'general';
 
 export function isSettingsTabId(value: unknown): value is SettingsTabId {
   return SETTINGS_TABS.some((tab) => tab.id === value);
+}
+
+/** 按分组返回导航列表，保持 SETTINGS_TAB_GROUPS 与 SETTINGS_TABS 声明顺序。 */
+export function tabsByGroup(): Array<{ group: SettingsTabGroupSpec; items: SettingsTabSpec[] }> {
+  return SETTINGS_TAB_GROUPS.map((group) => ({
+    group,
+    items: SETTINGS_TABS.filter((tab) => tab.group === group.id),
+  }));
+}
+
+export function tabSpecOf(id: SettingsTabId): SettingsTabSpec {
+  return SETTINGS_TABS.find((tab) => tab.id === id) ?? SETTINGS_TABS[0];
 }
 
 /** 读上次的页签；旧值/坏值/无 localStorage 都退回第一页。 */

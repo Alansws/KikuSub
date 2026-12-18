@@ -20,7 +20,7 @@ const EVAL = String.raw`
     const nav = [...document.querySelectorAll('.sb-item')].find((el) => el.textContent.includes('设置'));
     if (nav) nav.click();
     await sleep(300);
-    const tab = document.getElementById('set-tab-ai');
+    const tab = document.getElementById('set-tab-agent');
     if (tab) tab.click();
     await sleep(500);
     const panel = document.querySelector('.cli-state');

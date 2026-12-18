@@ -382,7 +382,7 @@
 
   async function openStorageFromQuit() {
     await cancelQuit();
-    openSettings('env');
+    openSettings('storage', 'env-storage');
   }
 
   // ---------------- 紧凑模式（≤900px） ----------------

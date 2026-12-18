@@ -42,7 +42,7 @@ const CASES = [
   { name: '1120x800', size: '1120x800' },
   { name: '1000x700', size: '1000x700' },
 ];
-const TABS = ['engines', 'appearance', 'ai', 'env'];
+const TABS = ['general', 'appearance', 'engines', 'voice', 'ai', 'agent', 'storage', 'env'];
 
 /**
  * 在渲染进程里扫四个页签。每一步滚动 260px 量一次，覆盖整页高度；
@@ -56,10 +56,9 @@ const EVAL = String.raw`
       return el.tagName.toLowerCase() + (cls ? '.' + cls : '');
     };
 
-    // 设置入口是侧栏最后一项（独立悬空浮动窗口，不切走底层工作区）。
+    // 设置入口（顶栏 [data-settings-toggle]，独立悬空浮动窗口，不切走底层工作区）。
     const initialActiveView = document.querySelector('.sb-item.active')?.getAttribute('aria-label') || '';
-    const items = document.querySelectorAll('.sb-item');
-    items[items.length - 1]?.click();
+    document.querySelector('[data-settings-toggle]')?.click();
     await sleep(2600);
     const prefWin = document.querySelector('.pref-window');
     const content = document.querySelector('.set-content');
@@ -72,8 +71,8 @@ const EVAL = String.raw`
       const sx = tbRect.left + tbRect.width / 2;
       const sy = tbRect.top + tbRect.height / 2;
       titlebar.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: sx, clientY: sy }));
-      window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: sx + 48, clientY: sy + 24 }));
-      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: sx + 48, clientY: sy + 24 }));
+      window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: sx - 20, clientY: sy - 20 }));
+      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: sx - 20, clientY: sy - 20 }));
       await sleep(120);
     }
     const winAfter = prefWin.getBoundingClientRect();
@@ -180,17 +179,47 @@ const EVAL = String.raw`
         clipped: uniq(clipped),
       };
     }
-    // 交互回归：no-drag 声明 / 真实点击关闭按钮且无「完成」/ 点击外部空白可关闭
+    // 交互回归：no-drag 声明 / 真实点击关闭按钮且无「完成」/ 搜索跳转 / Esc 两段关闭 / 点击外部空白可关闭
     const appRegion = winCs.getPropertyValue('-webkit-app-region').trim();
     const footerHasDone = [...prefWin.querySelectorAll('.pref-foot button')].some(
       (b) => (b.textContent || '').trim() === '完成',
     );
-    const closeBtn = prefWin.querySelector('.pref-close');
+    // 侧栏搜索回归：输入「退出」→ 点击命中项 → 验证 #set-pane-general 激活 → Esc 清空搜索 → 再 Esc 关闭
+    const searchInput = prefWin.querySelector('.sb-search-input');
+    let searchJumpOk = false;
+    let escClearedSearch = false;
+    let escKeptWindowOpen = false;
+    let escClosedWindow = false;
+    if (searchInput instanceof HTMLInputElement) {
+      searchInput.focus();
+      searchInput.value = '退出';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      await sleep(200);
+      const hit = prefWin.querySelector('.sb-hit');
+      hit?.click();
+      await sleep(350);
+      searchJumpOk = Boolean(document.querySelector('#set-pane-general'));
+      (document.activeElement || document.body).dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+      await sleep(150);
+      escClearedSearch = searchInput.value === '';
+      escKeptWindowOpen = Boolean(document.querySelector('.pref-window'));
+      (document.activeElement || document.body).dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+      await sleep(200);
+      escClosedWindow = !document.querySelector('.pref-window');
+    }
+    // 重新打开以测关闭按钮与外部点击
+    document.querySelector('[data-settings-toggle]')?.click();
+    await sleep(500);
+    const closeBtn = document.querySelector('.pref-window .pref-close');
     closeBtn?.click();
     await sleep(220);
     const closedByButton = !document.querySelector('.pref-window');
     // 重新打开设置窗（走侧栏设置入口）
-    document.querySelector('.sb-item[data-settings-toggle]')?.click();
+    document.querySelector('[data-settings-toggle]')?.click();
     await sleep(900);
     const reopened = Boolean(document.querySelector('.pref-window'));
     // 点击设置窗外部空白区域（由捕获阶段 pointerdown 监听关闭）
@@ -200,6 +229,10 @@ const EVAL = String.raw`
     result.interactions = {
       appRegion,
       footerHasDone,
+      searchJumpOk,
+      escClearedSearch,
+      escKeptWindowOpen,
+      escClosedWindow,
       hasCloseBtn: Boolean(closeBtn),
       closedByButton,
       reopened,
@@ -219,7 +252,7 @@ function check(name, condition, detail) {
   console.error(`❌ ${name}${detail === undefined ? '' : `\n   ${JSON.stringify(detail)}`}`);
 }
 
-function run(name, { size, shot }) {
+function run(name, { size, shot, evalCode = EVAL }) {
   const dir = path.join(BASE, 'run', name);
   fs.rmSync(dir, { recursive: true, force: true });
   for (const sub of ['data', 'profile', 'out']) fs.mkdirSync(path.join(dir, sub), { recursive: true });
@@ -235,7 +268,7 @@ function run(name, { size, shot }) {
     KIKUSUB_DATA_DIR: path.join(dir, 'data'),
     KIKUSUB_PREFERENCES_PATH: path.join(dir, 'prefs.json'),
     KIKUSUB_SETTINGS_PATH: path.join(dir, 'settings', 'settings.json'),
-    KIKUSUB_DEV_EVAL: EVAL,
+    KIKUSUB_DEV_EVAL: evalCode,
   };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.NODE_OPTIONS;
@@ -272,7 +305,7 @@ for (const testCase of CASES) {
   );
   check(
     `${testCase.name} · 偏好设置标题栏可自由拖动（dx=${result.floating?.movedX}, dy=${result.floating?.movedY}）`,
-    Math.abs((result.floating?.movedX ?? 0) - 48) <= 2 && Math.abs((result.floating?.movedY ?? 0) - 24) <= 2,
+    Math.abs((result.floating?.movedX ?? 0) + 20) <= 2 && Math.abs((result.floating?.movedY ?? 0) + 20) <= 2,
     result.floating,
   );
 
@@ -284,6 +317,18 @@ for (const testCase of CASES) {
   check(
     `${testCase.name} · 设置窗 Footer 不再有「完成」按钮`,
     result.interactions?.footerHasDone === false,
+    result.interactions,
+  );
+  check(
+    `${testCase.name} · 侧栏搜索「退出」点击直达 #set-pane-general`,
+    result.interactions?.searchJumpOk === true,
+    result.interactions,
+  );
+  check(
+    `${testCase.name} · Esc 两段关闭（先清搜索词保持开窗，再按才关闭）`,
+    result.interactions?.escClearedSearch === true &&
+      result.interactions?.escKeptWindowOpen === true &&
+      result.interactions?.escClosedWindow === true,
     result.interactions,
   );
   check(
@@ -309,6 +354,27 @@ for (const testCase of CASES) {
   }
   console.log(`   截图：${shot}\n`);
 }
+
+const themeEval = (theme) => String.raw`
+  (async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    document.documentElement.dataset.theme = '${theme}';
+    document.querySelector('[data-settings-toggle]')?.click();
+    await sleep(1400);
+    document.querySelector('#set-tab-appearance')?.click();
+    await sleep(600);
+    return JSON.stringify({ ok: Boolean(document.querySelector('.pref-window')) });
+  })()
+`;
+
+const lightShot = path.join(BASE, 'settings-redesign-light.png');
+const darkShot = path.join(BASE, 'settings-redesign-dark.png');
+const lightRes = run('redesign-light', { size: '1440x900', shot: lightShot, evalCode: themeEval('light') });
+const darkRes = run('redesign-dark', { size: '1440x900', shot: darkShot, evalCode: themeEval('dark') });
+check('1440x900 · 亮色双栏验收截图生成', lightRes.ok === true && fs.existsSync(lightShot));
+check('1440x900 · 暗色双栏验收截图生成', darkRes.ok === true && fs.existsSync(darkShot));
+console.log(`亮色验收截图：${lightShot}`);
+console.log(`暗色验收截图：${darkShot}\n`);
 
 if (failures.length) {
   console.error(`\n${failures.length} 条失败：`);

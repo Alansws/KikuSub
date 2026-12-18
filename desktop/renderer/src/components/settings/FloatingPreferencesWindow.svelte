@@ -11,20 +11,21 @@
   import SettingsView from '../../views/SettingsView.svelte';
   import { portal } from '../../lib/portal';
   import { clampFloatBox, parseFloatBox, type FloatBox, type FloatBoxOptions } from '../../lib/floatBox';
-  import { closeSettings, settingsNav } from '../../lib/settings/nav.svelte';
+  import {
+    clearSettingsSearch,
+    closeSettings,
+    settingsNav,
+  } from '../../lib/settings/nav.svelte';
+  import { tabSpecOf } from '../../lib/settings/tabs';
 
-  // v2：默认尺寸从 720×620 放大到 860×600；旧位置/尺寸不沿用，避免首次打开仍是小窗。
-  const STORAGE_KEY = 'kikusub.prefsWindow.v2';
-  // minW 从 540 提到 600（2026-12-09）：设置页那时加了第 5 个页签「个人词库」，
-  // 540 下任何 5 项组合都会挤（现状 4 页签在 540 也已经差 4px，属于既有隐患，
-  // 顺手收口）。600 下前两项缩成「引擎」「外观」后余 4.6px，720（默认）余 22.6px。
-  // 更窄的情况由 `.set-nav` 的 `overflow-x: auto` 兜底。详见执行方案 §2.4。
+  // v3：MacWhisper 一体化双栏架构，默认尺寸 920×640，最小 720×480。
+  const STORAGE_KEY = 'kikusub.prefsWindow.v3';
   const BOX_OPTIONS: FloatBoxOptions = {
     margin: 16,
-    minW: 600,
-    minH: 440,
-    preferredW: 860,
-    preferredH: 600,
+    minW: 720,
+    minH: 480,
+    preferredW: 920,
+    preferredH: 640,
   };
 
   function viewport() {
@@ -34,8 +35,8 @@
 
   function centeredBox(): FloatBox {
     const vp = viewport();
-    const w = Math.min(860, Math.max(600, vp.w - 32));
-    const h = Math.min(600, Math.max(440, vp.h - 64));
+    const w = Math.min(920, Math.max(720, vp.w - 32));
+    const h = Math.min(640, Math.max(480, vp.h - 64));
     return clampFloatBox(
       {
         x: Math.round((vp.w - w) / 2),
@@ -61,6 +62,7 @@
 
   const dragging = $derived(Boolean(dragState));
   const resizing = $derived(Boolean(resizeState));
+  const activeTab = $derived(tabSpecOf(settingsNav.tab));
   const winStyle = $derived(`left:${box.x}px;top:${box.y}px;width:${box.w}px;height:${box.h}px;`);
 
   function persist() {
@@ -145,6 +147,14 @@
     resetCenter();
   }
 
+  function onWinKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && settingsNav.searchQuery.trim()) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearSettingsSearch();
+    }
+  }
+
   function onResizePointerDown(e: PointerEvent) {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -175,11 +185,20 @@
       }
       closeSettings();
     };
+    const onWindowKeydown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && settingsNav.searchQuery.trim()) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        clearSettingsSearch();
+      }
+    };
     window.addEventListener('resize', onResize);
     window.addEventListener('pointerdown', onOutsidePointerDown, true);
+    window.addEventListener('keydown', onWindowKeydown, true);
     return () => {
       window.removeEventListener('resize', onResize);
       window.removeEventListener('pointerdown', onOutsidePointerDown, true);
+      window.removeEventListener('keydown', onWindowKeydown, true);
     };
   });
 </script>
@@ -195,6 +214,7 @@
     role="dialog"
     aria-label="偏好设置"
     aria-modal="false"
+    onkeydown={onWinKeydown}
   >
     <header
       class="pref-titlebar"
@@ -204,30 +224,31 @@
       onpointerdown={onTitlePointerDown}
       ondblclick={onTitleDblClick}
     >
-      <div class="pref-title-left">
-        <span class="pref-ico"><Icon name="gear" size={14} /></span>
+      <div class="pref-tb-left">
         <span class="pref-title">偏好设置</span>
       </div>
-      <MacButton
-        variant="ghost"
-        size="md"
-        icon
-        class="pref-close"
-        onclick={closeSettings}
-        title="关闭偏好设置（Esc）"
-        ariaLabel="关闭偏好设置"
-      >
-        <Icon name="close" size={13} />
-      </MacButton>
+      <div class="pref-tb-right">
+        <div class="pref-pane-meta">
+          <span class="pref-pane-title">{activeTab.label}</span>
+          <span class="pref-pane-hint">{activeTab.hint}</span>
+        </div>
+        <MacButton
+          variant="ghost"
+          size="md"
+          icon
+          class="pref-close"
+          onclick={closeSettings}
+          title="关闭偏好设置（Esc）"
+          ariaLabel="关闭偏好设置"
+        >
+          <Icon name="close" size={13} />
+        </MacButton>
+      </div>
     </header>
 
     <div class="pref-body">
       <SettingsView />
     </div>
-
-    <footer class="pref-foot">
-      <span class="pref-about">KikuSub · 本地优先的日语字幕工作台。所有音视频与模型都在本机处理，不上传。</span>
-    </footer>
 
     <div
       class="pref-resize"
@@ -276,9 +297,7 @@
     flex: 0 0 44px;
     height: 44px;
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0 var(--sp-3) 0 var(--sp-4);
+    align-items: stretch;
     background: var(--canvas);
     border-bottom: 0.5px solid var(--line);
     cursor: grab;
@@ -293,27 +312,52 @@
     cursor: grabbing;
   }
 
-  .pref-title-left {
-    display: inline-flex;
+  .pref-tb-left {
+    flex: 0 0 220px;
+    width: 220px;
+    display: flex;
     align-items: center;
-    gap: var(--sp-2);
-    min-width: 0;
-  }
-  .pref-ico {
-    width: 22px;
-    height: 22px;
-    border-radius: 6px;
-    display: grid;
-    place-items: center;
-    background: var(--accent-soft);
-    color: var(--accent-ui);
-    flex: 0 0 auto;
+    padding: 0 var(--sp-4);
+    background: var(--bg-sidebar);
+    border-right: 0.5px solid var(--line);
+    box-sizing: border-box;
   }
   .pref-title {
-    font-size: 13px;
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    color: var(--ink-2);
+    letter-spacing: -0.005em;
+  }
+  .pref-tb-right {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    padding: 0 var(--sp-3) 0 var(--sp-6);
+    background: var(--canvas);
+  }
+  .pref-pane-meta {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+  .pref-pane-title {
+    flex: 0 0 auto;
+    font-size: var(--fs-heading);
     font-weight: 600;
     color: var(--ink);
-    letter-spacing: -0.005em;
+    letter-spacing: -0.01em;
+  }
+  .pref-pane-hint {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
   }
 
   .pref-body {
@@ -324,25 +368,6 @@
     overflow: hidden;
     isolation: isolate;
     contain: layout paint;
-  }
-
-  .pref-foot {
-    flex: 0 0 36px;
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-    gap: var(--sp-4);
-    padding: 0 var(--sp-4);
-    border-top: 0.5px solid var(--line);
-    background: var(--canvas);
-  }
-  .pref-about {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--fs-label);
-    color: var(--ink-3);
   }
   .pref-resize {
     position: absolute;

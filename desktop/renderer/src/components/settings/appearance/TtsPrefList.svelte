@@ -34,7 +34,7 @@
 <InsetGroup description="参考音频建议 3–10 秒、单人干声、无背景音乐；会自动去首尾静音，超长只保留前 10 秒。">
   <InsetRow
     label="默认朗读音色"
-    info="系统语音零显存、秒出；克隆音色按角色声线朗读，首次合成要加载模型。"
+    sublabel="系统语音秒出；克隆音色首次需加载模型"
   >
     <SegmentedControl
       size="sm"
@@ -63,7 +63,7 @@
     </SelectControl>
   </InsetRow>
 
-  <InsetRow label="音色目录" info="参考音频与克隆资产都放在这里。">
+  <InsetRow label="音色目录">
     <span class="set-path" title={tts.voicesDir}>{tts.voicesDir || '—'}</span>
     <MacButton variant="secondary" size="sm" onclick={() => openPath(tts.voicesDir)} disabled={!tts.voicesDir}>
       在访达中显示
