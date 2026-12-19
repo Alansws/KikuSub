@@ -134,6 +134,33 @@ test('SOP 已瘦身：声道急救优先，移除默认 arbitrate / structure �
   assert.ok(cliRef.includes('kikusub rescue --json'), 'cli-reference 缺 rescue --json 字段速查');
 });
 
+test('Standard 模式硬约束：严禁走 local-llm 润色翻译、索引防漂移、收尾必跑 qa timeline', () => {
+  const skillDoc = fs.readFileSync(path.join(SOURCE, 'SKILL.md'), 'utf8');
+  assert.ok(
+    skillDoc.includes('Standard 模式严禁调用 `kikusub local-llm polish` / `local-llm translate`'),
+    'SOP 缺少 Standard 模式禁调 local-llm polish/translate 的硬禁令',
+  );
+  assert.ok(
+    skillDoc.includes('kikusub relay export --kind translate'),
+    'SOP 缺少 Standard 模式人工外带中转（relay）备选路径',
+  );
+  assert.ok(
+    skillDoc.includes('必须重新执行 `kikusub cues --json` 刷新条号'),
+    'SOP 缺少增删条后刷新索引的防漂移铁律',
+  );
+  assert.ok(
+    skillDoc.includes('kikusub qa timeline --preset standard --json'),
+    'SOP 缺少收尾 qa timeline 自检命令',
+  );
+  assert.ok(
+    skillDoc.includes('kikusub glossary scan --json && kikusub glossary apply --json'),
+    'SOP 缺少专名词表 scan/apply 生效门禁',
+  );
+  // 字数/体量预算：避免 SKILL.md 再度膨胀成大白话长文
+  const lineCount = skillDoc.split('\n').length;
+  assert.ok(lineCount <= 260, `SKILL.md 超过精简预算（当前 ${lineCount} 行 > 260 行）`);
+});
+
 test('默认目标根是 DSH 会扫描的 ~/.agents/skills', () => {
   const home = path.join(os.tmpdir(), 'kikusub-home');
   const target = defaultTargetDir({ home });
