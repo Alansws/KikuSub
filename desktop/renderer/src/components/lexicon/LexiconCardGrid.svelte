@@ -6,7 +6,7 @@
    * - 元数据降噪：影片/例句数与 ×N 改为无底色淡灰小字；标签可点击直接筛选；
    *   仅标签 / 词族胶囊保留极淡底色；掌握度三圆点收进底栏右侧。
    */
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import Icon from '../Icon.svelte';
   import { CheckBox, IconButton, TagChip, VirtualList } from '../ui';
   import { sidebarPrefs } from '../../lib/sidebarPrefs.svelte';
@@ -14,9 +14,9 @@
     isIncomplete,
     lexicon,
     nextIncompleteCard,
-    openLexiconDrawer,
     saveInlineMeaning,
     setLexiconTag,
+    toggleLexiconDrawer,
     toggleSelectCard,
   } from '../../lib/lexicon.svelte';
   import type { LexiconCard } from '../../lib/lexiconApi';
@@ -80,15 +80,53 @@
     inlineId = '';
   }
 
+  let clickTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearClickTimer() {
+    if (clickTimer !== null) {
+      clearTimeout(clickTimer);
+      clickTimer = null;
+    }
+  }
+
+  onDestroy(() => {
+    clearClickTimer();
+  });
+
+  function isInteractiveTarget(target: EventTarget | null): boolean {
+    return Boolean((target as HTMLElement | null)?.closest('button, input, textarea, select, a, [data-no-drawer]'));
+  }
+
   function selectCard(card: LexiconCard, e: MouseEvent) {
     if (lexicon.selecting) {
+      clearClickTimer();
       toggleSelectCard(card.id, visibleIds, e);
       return;
     }
     if (inlineId === card.id) return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('button, input, textarea, select, a, [data-no-drawer]')) return;
-    openLexiconDrawer(card.id);
+    if (isInteractiveTarget(e.target)) return;
+    if (e.detail === 0) {
+      clearClickTimer();
+      toggleLexiconDrawer(card.id);
+      return;
+    }
+    if (e.detail >= 2) {
+      clearClickTimer();
+      return;
+    }
+    clearClickTimer();
+    clickTimer = setTimeout(() => {
+      clickTimer = null;
+      toggleLexiconDrawer(card.id);
+    }, 200);
+  }
+
+  function handleCardDblClick(card: LexiconCard, e: MouseEvent) {
+    clearClickTimer();
+    if (lexicon.selecting || inlineId === card.id) return;
+    if (masked(card, 'meaning')) return;
+    if (isInteractiveTarget(e.target)) return;
+    void startInline(card);
   }
 
   let rawGridWidth = $state(0);
@@ -140,12 +178,14 @@
   <article
       class="card"
       class:is-masked={mask !== 'off'}
+      class:active={lexicon.drawerId === card.id}
       class:selected={lexicon.selectedIds.includes(card.id)}
       data-lex-card={card.id}
       data-lex-depth="0"
       role="button"
       tabindex="0"
       onclick={(e) => selectCard(card, e)}
+      ondblclick={(e) => handleCardDblClick(card, e)}
       onkeydown={(e) => {
         if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
           e.preventDefault();
@@ -153,7 +193,7 @@
         }
       }}
     >
-      <div class="card-acts" onclick={(e) => e.stopPropagation()}>
+      <div class="card-acts" onclick={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()}>
         {#if lexicon.selecting}
           <CheckBox
             size="sm"
@@ -171,15 +211,6 @@
         <IconButton label="复制词条" size="sm" onclick={() => onCopy?.(card)}>
           <Icon name="copy" size={11} />
         </IconButton>
-        <IconButton
-          label="朗读词条"
-          hint={ttsHint?.(card)}
-          active={ttsActive?.(card)}
-          size="sm"
-          onclick={() => onSpeak?.(card)}
-        >
-          <Icon name="speaker" size={11} />
-        </IconButton>
         <IconButton label="删除词条" size="sm" onclick={() => onDelete?.(card)}>
           <Icon name="trash" size={11} />
         </IconButton>
@@ -189,19 +220,10 @@
         class="term"
         class:masked={masked(card, 'term')}
         title={masked(card, 'term') ? '点击揭晓' : card.term}
-        role="button"
-        tabindex="0"
         onclick={(e) => {
-          e.stopPropagation();
-          if (masked(card, 'term')) onReveal?.(card);
-          else openLexiconDrawer(card.id);
-        }}
-        onkeydown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
+          if (masked(card, 'term')) {
             e.stopPropagation();
-            if (masked(card, 'term')) onReveal?.(card);
-            else openLexiconDrawer(card.id);
+            onReveal?.(card);
           }
         }}
       >
@@ -220,6 +242,7 @@
           bind:value={inlineValue}
           placeholder="写一句自己的中文释义"
           onclick={(e) => e.stopPropagation()}
+          ondblclick={(e) => e.stopPropagation()}
           onkeydown={(e) => {
             if (e.key === 'Enter' && !e.isComposing) void commitInline(card, { jump: true });
             if (e.key === 'Tab') {
@@ -235,18 +258,13 @@
           遮罩中 · 点击揭晓
         </button>
       {:else}
-        <button
-          type="button"
+        <div
           class="meaning"
           class:is-empty={!card.meaning?.trim()}
-          title={card.meaning?.trim() ? `${card.meaning} · 单击原地修改` : '单击原地修改释义'}
-          onclick={(e) => {
-            e.stopPropagation();
-            void startInline(card);
-          }}
+          title={card.meaning?.trim() ? `${card.meaning} · 双击原地修改释义` : '双击原地修改释义'}
         >
-          {card.meaning?.trim() || '点击补充释义'}
-        </button>
+          {card.meaning?.trim() || '双击补充释义'}
+        </div>
       {/if}
 
       <div class="card-foot">
@@ -358,6 +376,10 @@
   }
   .card:hover {
     box-shadow: var(--shadow-card), 0 0 0 0.5px var(--line-2);
+  }
+  .card.active {
+    box-shadow: var(--shadow-card), 0 0 0 1.5px var(--accent-ring-color);
+    background: var(--accent-soft);
   }
   .card.selected {
     outline: 1.5px solid var(--accent-ring-color);
