@@ -1350,7 +1350,7 @@ ipcMain.handle('clipboard:write', (_e, text) => {
 ipcMain.handle('ui:capture-page', async () => { if (!win || win.isDestroyed()) return { ok: false, error: '主窗口不可用' }; try { const img = await win.webContents.capturePage(); return { ok: true, pngBase64: img.toPNG().toString('base64'), size: img.getSize() }; } catch (err) { return { ok: false, error: String((err && err.message) || err) }; } });
 ipcMain.handle('logs:clear-main', () => clearMainLogs());
 registerContextMenuIpc({ ipcMain, Menu, BrowserWindow, isHeadless: () => !WINDOW_MODE.visible });
-registerStageFullscreenIpc({ ipcMain, getWindow: () => win });
+registerStageFullscreenIpc({ ipcMain, screen, getWindow: () => win });
 
 ipcMain.handle('shell:reveal', (_e, target) => {
   if (typeof target === 'string' && target) shell.showItemInFolder(target);

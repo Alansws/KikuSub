@@ -105,6 +105,8 @@ contextBridge.exposeInMainWorld('kikusub', {
   // 播放期间临时关闭后台节流：切去浏览器对台本时视频轨不休眠，暂停即恢复空闲省电
   setPlaybackActive: (active) => ipcRenderer.send('playback:set-active', Boolean(active)),
   setStageFullscreen: (active) => ipcRenderer.invoke('window:set-stage-fullscreen', Boolean(active)),
+  onFullscreenCursorMove: (cb) => on('stage-fullscreen:cursor-move', cb),
+  syncFullscreenCursor: () => ipcRenderer.send('stage-fullscreen:sync-cursor'),
 
   // 长任务 Dock 双胶囊进度（`desktop/main/dockProgress.cjs`）。
   // 只送「已经画好的 PNG + 两行文本」，渲染层拿不到任何原生能力；

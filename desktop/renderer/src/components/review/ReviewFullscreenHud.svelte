@@ -18,6 +18,7 @@
     pingFullscreenHud,
     releaseFullscreenHud,
     stageFullscreen,
+    syncFullscreenPlayingState,
   } from '../../lib/stageFullscreen.svelte';
   import { resetCondensedTracking } from '../../lib/condensedState.svelte';
   import type { TrackMode } from '../../lib/api';
@@ -135,8 +136,13 @@
   }
 
   $effect(() => {
-    if (!stageFullscreen.active) return;
-    pingFullscreenHud(play.playing);
+    if (!stageFullscreen.active) {
+      pointerInsideHud = false;
+      scrubbing = false;
+      clearScrubTimer();
+      return;
+    }
+    syncFullscreenPlayingState(play.playing);
   });
 
   $effect(() => {
@@ -163,7 +169,6 @@
       pointerInsideHud = false;
       if (!scrubbing) releaseFullscreenHud(play.playing);
     }}
-    onpointermove={() => pingFullscreenHud(play.playing)}
   >
     <IconButton
       label={play.playing ? '暂停' : '播放'}
@@ -181,6 +186,7 @@
 
     <div
       class="fs-scrub"
+      class:scrubbing
       bind:this={scrubTrackEl}
       role="slider"
       tabindex="-1"
@@ -246,11 +252,11 @@
   .fs-hud {
     position: absolute;
     left: 50%;
-    bottom: var(--sp-5);
+    bottom: clamp(44px, 5.5vh, 64px);
     transform: translateX(-50%);
     z-index: 4;
     width: min(680px, calc(100vw - 48px));
-    height: 40px;
+    height: 42px;
     padding: 0 var(--sp-2);
     display: flex;
     align-items: center;
@@ -303,7 +309,7 @@
   .fs-scrub {
     flex: 1;
     min-width: 64px;
-    height: 24px;
+    height: 28px;
     display: flex;
     align-items: center;
     cursor: pointer;
@@ -339,8 +345,10 @@
     transition: opacity var(--dur-fast) var(--ease);
   }
 
-  .fs-scrub:hover .fs-scrub-thumb {
+  .fs-scrub:hover .fs-scrub-thumb,
+  .fs-scrub.scrubbing .fs-scrub-thumb {
     opacity: 1;
+    transform: translate(-50%, -50%) scale(1.15);
   }
 
   .fs-modes {

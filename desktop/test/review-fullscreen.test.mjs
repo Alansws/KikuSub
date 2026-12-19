@@ -207,7 +207,10 @@ describe('核对台全屏播放器结构与接线守卫', () => {
   it('ReviewStage.svelte 支持全屏光标隐藏、长字幕折行与关闭画面态保护', () => {
     const stageSrc = read('renderer/src/components/review/ReviewStage.svelte');
     assert.match(stageSrc, /class:cursor-hidden=\{stageFullscreen\.active\s*&&\s*!stageFullscreen\.hudVisible\}/);
-    assert.match(stageSrc, /\.cursor-hidden\s*\{[^}]*cursor:\s*none/);
+    assert.match(
+      stageSrc,
+      /\.cursor-hidden\s*,[\s\S]*?\.cursor-hidden\s+\*\s*\{[^}]*cursor:\s*none\s*!important/,
+    );
     assert.match(stageSrc, /\.frame\.is-fullscreen\s+\.caption\s+span[\s\S]*?white-space:\s*normal/);
     assert.match(stageSrc, /if\s*\(stageFullscreen\.active\)\s*closed\s*=\s*false/);
     assert.doesNotMatch(stageSrc, /hud-open/);
@@ -221,5 +224,164 @@ describe('核对台全屏播放器结构与接线守卫', () => {
     assert.match(fsSrc, /\bhudHeld\b/);
     assert.match(fsSrc, /\bflushDeferredWaveformPaint\b/);
     assert.match(fsSrc, /\bpendingDesired\b/);
+  });
+
+  it('createFullscreenCursorBridge 在静止零开销、窗口内注入 mouseMove+IPC、移出补 mouseLeave、失焦跳过', async () => {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    const { createFullscreenCursorBridge } = require('../main/stageFullscreen.cjs');
+
+    let cursor = { x: 200, y: 150 };
+    let focused = true;
+    const inputEvents = [];
+    const ipcEvents = [];
+    const mockScreen = { getCursorScreenPoint: () => ({ ...cursor }) };
+    const mockWin = {
+      isDestroyed: () => false,
+      isFocused: () => focused,
+      isMinimized: () => false,
+      getContentBounds: () => ({ x: 100, y: 50, width: 1000, height: 600 }),
+      webContents: {
+        sendInputEvent: (evt) => inputEvents.push(evt),
+        send: (ch, payload) => ipcEvents.push([ch, payload]),
+      },
+    };
+
+    const bridge = createFullscreenCursorBridge(mockWin, mockScreen, { intervalMs: 5000 });
+    bridge.start();
+    assert.equal(bridge.isRunning(), true);
+
+    // 静止时不发送任何事件
+    bridge.poll();
+    assert.equal(inputEvents.length, 0);
+    assert.equal(ipcEvents.length, 0);
+
+    // 窗口内移动：局部坐标 (240-100=140, 180-50=130)，dx=40, dy=30
+    cursor = { x: 240, y: 180 };
+    bridge.poll();
+    assert.deepEqual(inputEvents, [{ type: 'mouseMove', x: 140, y: 130 }]);
+    assert.deepEqual(ipcEvents, [['stage-fullscreen:cursor-move', { x: 140, y: 130, dx: 40, dy: 30 }]]);
+
+    // 再次静止：不重复发送
+    bridge.poll();
+    assert.equal(inputEvents.length, 1);
+    assert.equal(ipcEvents.length, 1);
+
+    // 移出窗口：仅补发一次 mouseLeave
+    cursor = { x: 1200, y: 180 };
+    bridge.poll();
+    assert.deepEqual(inputEvents.at(-1), { type: 'mouseLeave', x: 1100, y: 130 });
+    assert.equal(ipcEvents.length, 1);
+
+    // 持续在窗口外移动：不再重复发 mouseLeave
+    cursor = { x: 1250, y: 180 };
+    bridge.poll();
+    assert.equal(inputEvents.length, 2);
+
+    // 窗口失焦时跳过
+    focused = false;
+    cursor = { x: 300, y: 200 };
+    bridge.poll();
+    assert.equal(inputEvents.length, 2);
+    assert.equal(ipcEvents.length, 1);
+
+    // stop 后彻底停止
+    bridge.stop();
+    assert.equal(bridge.isRunning(), false);
+  });
+
+  it('applyStageFullscreen 集成光标桥接生命周期、防 closed 监听器泄漏与 sync-cursor IPC', async () => {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    const { applyStageFullscreen, registerStageFullscreenIpc } = require('../main/stageFullscreen.cjs');
+
+    const calls = [];
+    const inputEvents = [];
+    let closedListeners = 0;
+    const mockScreen = { getCursorScreenPoint: () => ({ x: 320, y: 240 }) };
+    const mockWin = {
+      isDestroyed: () => false,
+      isFocused: () => true,
+      isMinimized: () => false,
+      isFullScreen: () => false,
+      isSimpleFullScreen: () => calls.filter((c) => c[0] === 'simple').at(-1)?.[1] ?? false,
+      getBounds: () => ({ x: 0, y: 25, width: 1440, height: 900 }),
+      getContentBounds: () => ({ x: 0, y: 25, width: 1440, height: 900 }),
+      setBounds: (b, animate) => calls.push(['setBounds', b, animate]),
+      setWindowButtonVisibility: (v) => calls.push(['buttons', v]),
+      setVibrancy: (v) => calls.push(['vibrancy', v]),
+      setBackgroundColor: (v) => calls.push(['bg', v]),
+      setSimpleFullScreen: (v) => calls.push(['simple', v]),
+      focus: () => calls.push(['focus']),
+      focusOnWebView: () => calls.push(['focusOnWebView']),
+      once: (evt) => {
+        if (evt === 'closed') closedListeners += 1;
+      },
+      webContents: {
+        focus: () => calls.push(['webContents.focus']),
+        sendInputEvent: (evt) => inputEvents.push(evt),
+        send: () => {},
+      },
+    };
+    const state = { enteredSimpleFullscreen: false, savedBounds: null };
+
+    applyStageFullscreen(mockWin, true, state, { focusDelayMs: 0, screen: mockScreen, cursorPollMs: 5000 });
+    assert.ok(state.cursorBridge && state.cursorBridge.isRunning(), '进入 Simple Fullscreen 后应启动光标桥接');
+    assert.equal(closedListeners, 1);
+
+    // 退出时停止桥接并补发一次 mouseMove 同步常规工作台悬停
+    applyStageFullscreen(mockWin, false, state, { focusDelayMs: 0, screen: mockScreen, cursorPollMs: 5000 });
+    assert.equal(state.cursorBridge, null);
+    assert.deepEqual(inputEvents, [{ type: 'mouseMove', x: 320, y: 215 }]);
+
+    // 再次进入不重复绑定 closed 监听器
+    applyStageFullscreen(mockWin, true, state, { focusDelayMs: 0, screen: mockScreen, cursorPollMs: 5000 });
+    assert.equal(closedListeners, 1, '同一窗口反复进出全屏不得重复绑定 closed 监听器');
+    applyStageFullscreen(mockWin, false, state, { focusDelayMs: 0, screen: mockScreen, cursorPollMs: 5000 });
+
+    // 验证 registerStageFullscreenIpc 注册了 stage-fullscreen:sync-cursor
+    const registeredHandlers = new Set();
+    const registeredOn = new Map();
+    registerStageFullscreenIpc({
+      ipcMain: {
+        handle: (ch) => registeredHandlers.add(ch),
+        on: (ch, fn) => registeredOn.set(ch, fn),
+      },
+      screen: mockScreen,
+      getWindow: () => mockWin,
+    });
+    assert.ok(registeredHandlers.has('window:set-stage-fullscreen'));
+    assert.ok(registeredOn.has('stage-fullscreen:sync-cursor'));
+  });
+
+  it('stageFullscreen.svelte.ts 提供 IINA 状态机微抖动阈值、位移计算与光标同步', () => {
+    const fsSrc = read('renderer/src/lib/stageFullscreen.svelte.ts');
+    assert.match(fsSrc, /export function notifyFullscreenPointerMove\b/);
+    assert.match(fsSrc, /export function syncFullscreenPlayingState\b/);
+    assert.match(fsSrc, /\bHUD_WAKE_DISTANCE_PX\b/);
+    assert.match(fsSrc, /Math\.hypot\(/);
+    assert.match(fsSrc, /syncFullscreenCursor/);
+  });
+
+  it('防 Dock 遮挡高度、光标显式复位与全屏单/双击防冲突守卫', () => {
+    const hudSrc = read('renderer/src/components/review/ReviewFullscreenHud.svelte');
+    const stageSrc = read('renderer/src/components/review/ReviewStage.svelte');
+
+    assert.match(hudSrc, /bottom:\s*clamp\(44px,\s*5\.5vh,\s*64px\)/);
+    assert.doesNotMatch(hudSrc, /bottom:\s*var\(--sp-5\)/);
+    assert.match(hudSrc, /class:scrubbing/);
+    assert.match(hudSrc, /\bsyncFullscreenPlayingState\b/);
+    assert.match(hudSrc, /pointerInsideHud\s*=\s*false/);
+
+    assert.match(stageSrc, /\bonFullscreenCursorMove\b/);
+    assert.match(stageSrc, /\.frame\.is-fullscreen\s*\{[\s\S]*?cursor:\s*default;/);
+    assert.match(
+      stageSrc,
+      /\.frame\.is-fullscreen\.cursor-hidden,\s*[\s\S]*?\.frame\.is-fullscreen\.cursor-hidden\s+\*\s*\{[^}]*cursor:\s*none\s*!important/,
+    );
+    assert.match(stageSrc, /bottom:\s*clamp\(102px,\s*12vh,\s*124px\)/);
+    assert.match(stageSrc, /function onFrameDblClick[\s\S]*?clearSingleClickTimer\(\)/);
+    assert.match(stageSrc, /\bpointerDownOnBlank\b/);
+    assert.match(stageSrc, /e\.detail\s*>=\s*2/);
   });
 });
