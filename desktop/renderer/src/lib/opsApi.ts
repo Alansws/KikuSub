@@ -66,32 +66,142 @@ export interface ReportSection {
   items: any[];
 }
 
+export type ReportReadinessStatus = 'empty' | 'ready' | 'ready_with_notes' | 'needs_fix';
+
+export interface ReportReadiness {
+  status: ReportReadinessStatus;
+  headline: string;
+  blocker_count: number;
+  advisory_count: number;
+  source_only: boolean;
+}
+
+export interface ReportMetrics {
+  cue_count: number;
+  char_count: number;
+  speech_duration_s: number;
+  media_duration_s: number;
+  coverage_ratio: number | null;
+  avg_cps: number;
+  p95_cps: number;
+  max_cps: number;
+  has_alt_track: boolean;
+  alt_cue_count: number;
+  chapter_count: number;
+  translation: {
+    exists: boolean;
+    lang: string;
+    translated: number;
+    missing: number;
+    stale: number;
+    completion_ratio: number;
+  };
+}
+
+export interface ReportIssueItem {
+  id: string;
+  cue_index: number | null;
+  start: number;
+  end: number;
+  time_text: string;
+  tag: string;
+  summary: string;
+}
+
+export interface ReportIssueGroup {
+  id: string;
+  title: string;
+  count: number;
+  truncated: number;
+  action: string;
+  items: ReportIssueItem[];
+}
+
+export interface ReportLastRun {
+  version: number;
+  media_identity: string;
+  media_path: string;
+  job_id: string;
+  media_name: string;
+  media_duration_s: number;
+  mode: 'dual' | 'single';
+  primary_engine: string;
+  primary_engine_label: string;
+  secondary_engine: string;
+  secondary_engine_label: string;
+  secondary_error: string;
+  secondary_cancelled: boolean;
+  elapsed_s: number;
+  rtf: number | null;
+  speed_x: number | null;
+  cue_count_initial: number;
+  alt_cue_count: number;
+  ensemble_count: number;
+  separate_vocals: boolean;
+  separate_mode: string;
+  alignment_summary: string;
+  interrupted: boolean;
+  time_slice_desc: string;
+  out_filename: string;
+  out_path: string;
+  finished_at: number;
+  diagnostics?: {
+    params: { label: string; value: string }[];
+    engine_details: Record<string, unknown>;
+  };
+}
+
+export interface TimelineAlignResult {
+  ok: boolean;
+  changed: number;
+  fixed_overlaps: number;
+  fixed_gaps: number;
+  skipped: number;
+  cue_count: number;
+  counts: Record<string, number>;
+  summary: { total: number; errors: number; warnings: number };
+  can_undo: boolean;
+  undo_label: string;
+}
+
 export interface ReportData {
-  /** 报告对应的转写任务；与 review_source.job_id 比对，避免拿旧报告配新字幕。 */
+  version?: number;
   job_id?: string;
   interrupted?: boolean;
   media_id?: string;
+  media_name?: string;
+  review_source?: string;
+  sensitive?: boolean;
   out_filename?: string;
   out_path?: string;
-  overview: { label: string; value: string }[];
-  params: { label: string; value: string }[];
-  quality: {
+  readiness?: ReportReadiness;
+  metrics?: ReportMetrics;
+  blockers?: ReportIssueGroup[];
+  advisories?: ReportIssueGroup[];
+  last_run?: ReportLastRun | null;
+  diagnostics?: {
+    params: { label: string; value: string }[];
+    engine_details: Record<string, unknown>;
+  };
+  overview?: { label: string; value: string }[];
+  params?: { label: string; value: string }[];
+  quality?: {
     headline: string;
+    blocker_count?: number;
+    advisory_count?: number;
     coverage?: number;
     low_confidence?: number;
-    missed: number;
-    hidden_missed: number;
-    dropped: number;
-    suspect: number;
-    /** 纯喘息/笑声/拟声：已从字幕移除，但进了质检队列（P0）。 */
+    missed?: number;
+    hidden_missed?: number;
+    dropped?: number;
+    suspect?: number;
     nonverbal?: number;
-    degraded: number;
-    has_findings: boolean;
-    qwen_limited: boolean;
-    /** whisper / qwen / sherpa：决定对齐文案用「逐字对齐」还是「token 时间戳」。 */
+    degraded?: number;
+    has_findings?: boolean;
+    qwen_limited?: boolean;
     engine_family?: string;
   };
-  sections: ReportSection[];
+  sections?: ReportSection[];
   raw_text: string;
 }
 
@@ -362,6 +472,12 @@ export function opsApi(req: OpsReq) {
     req<ReportData & { job_id: string; media_id: string; out_filename: string; out_path: string }>(
       `/api/report${jobId ? `?job_id=${jobId}` : ''}`,
     ),
+
+  alignTimeline: (opts?: { preset?: 'standard' | 'dlsite'; all_scopes?: boolean; label?: string }) =>
+    req<TimelineAlignResult>('/api/qa/timeline/align', {
+      method: 'POST',
+      body: JSON.stringify(opts ?? { preset: 'dlsite' }),
+    }),
 
   getHandoffs: (status: 'all' | 'pending' | 'resolved' = 'all') =>
     req<{

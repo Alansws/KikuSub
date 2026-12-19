@@ -47,6 +47,95 @@ def _range_similarity(
     return len(old_in_range), ratio
 
 
+def _should_save_receipt(request, apply: str) -> bool:
+    return (
+        apply not in {"dry_run", "replace_range"}
+        and not bool(getattr(request, "alt_review", False))
+        and not bool(getattr(request, "dry_run", False))
+        and bool(getattr(request, "persist_files", True))
+    )
+
+
+def _engine_label(key: str) -> str:
+    from core import engines
+
+    spec = engines.spec_or_none(str(key or "").strip())
+    return spec.label if spec is not None else str(key or "")
+
+
+def _alignment_summary_from_report(report: dict | None) -> str:
+    if not isinstance(report, dict):
+        return ""
+    for sec in report.get("sections") or []:
+        if isinstance(sec, dict) and sec.get("id") == "align":
+            return str(sec.get("headline") or "")
+    return ""
+
+
+def _persist_run_receipt(
+    manager: JobManagerBase,
+    request,
+    result_dict: dict,
+    *,
+    job_id: str,
+    mode: str = "single",
+    secondary_engine: str = "",
+    secondary_error: str = "",
+    secondary_cancelled: bool = False,
+    elapsed_s: float | None = None,
+    cue_count_initial: int | None = None,
+    alt_cue_count: int = 0,
+    ensemble_count: int = 0,
+) -> dict | None:
+    try:
+        from core import report_v2
+
+        primary_key = str(getattr(request, "engine_key", "") or "")
+        report_data = result_dict.get("report") if isinstance(result_dict.get("report"), dict) else {}
+        media_p = str(getattr(request, "media_path", "") or "")
+        dur_s = float(getattr(request, "media_duration_s", 0.0) or 0.0)
+        elapsed_val = float(
+            elapsed_s if elapsed_s is not None else (result_dict.get("elapsed") or 0.0)
+        )
+        cues_cnt = int(
+            cue_count_initial
+            if cue_count_initial is not None
+            else (result_dict.get("cue_count") or len(result_dict.get("cues") or []))
+        )
+        receipt = report_v2.build_run_receipt(
+            media_path=media_p,
+            media_name=Path(media_p).name if media_p else "",
+            media_duration_s=dur_s,
+            job_id=job_id,
+            mode=mode,
+            primary_engine=primary_key,
+            primary_engine_label=_engine_label(primary_key),
+            secondary_engine=secondary_engine,
+            secondary_engine_label=_engine_label(secondary_engine) if secondary_engine else "",
+            secondary_error=secondary_error,
+            secondary_cancelled=secondary_cancelled,
+            elapsed_s=elapsed_val,
+            cue_count_initial=cues_cnt,
+            alt_cue_count=alt_cue_count,
+            ensemble_count=ensemble_count,
+            separate_vocals=bool(getattr(request, "separate_vocals", False)),
+            separate_mode=str(getattr(request, "separate_mode", "") or "")
+            if getattr(request, "separate_vocals", False)
+            else "",
+            alignment_summary=_alignment_summary_from_report(report_data),
+            interrupted=bool(result_dict.get("interrupted", False)),
+            time_slice_desc=str(result_dict.get("time_slice_desc") or "全片完整转录"),
+            out_filename=str(result_dict.get("out_filename") or ""),
+            out_path=str(result_dict.get("out_path") or ""),
+            report_data=report_data,
+        )
+        report_v2.save_run_receipt(manager._output_dir, media_p, receipt)
+        return receipt
+    except Exception:  # noqa: BLE001
+        log.debug("落盘 Report v2 转写回执失败", exc_info=True)
+        return None
+
+
 def _clip_retry_request_to_gap(
     review_cues,
     start_s: float,
@@ -808,6 +897,18 @@ def run_transcribe(
                 },
             )
         finished_at = time.time()
+        if _should_save_receipt(request, apply) and isinstance(job.result, dict):
+            receipt = _persist_run_receipt(
+                manager,
+                request,
+                job.result,
+                job_id=job.id,
+                mode="single",
+                elapsed_s=float(job.result.get("elapsed") or max(0.0, finished_at - job.started_at)),
+                cue_count_initial=len(result.cues),
+            )
+            if receipt is not None:
+                job.result["run_receipt"] = receipt
         if actor == "cli":
             try:
                 from core import agent_diag
@@ -950,6 +1051,7 @@ def run_dual(
                 output_dir=out_dir,
             )
         job.result = result_a.to_dict()
+        job.result["media_id"] = primary_request.media_id
         apply_info: dict = {}
         if session is not None:
             apply_info = apply_cues(
@@ -960,6 +1062,21 @@ def run_dual(
         if result_a.interrupted:
             manager._finish(job, "cancelled", error="任务已取消（主稿已保存已完成部分）")
             return
+
+        save_dual_receipt = _should_save_receipt(primary_request, apply)
+        if save_dual_receipt:
+            pass_a_receipt = _persist_run_receipt(
+                manager,
+                primary_request,
+                job.result,
+                job_id=job.id,
+                mode="dual",
+                secondary_engine=secondary_key,
+                elapsed_s=float(job.result.get("elapsed") or max(0.0, time.time() - job.started_at)),
+                cue_count_initial=len(result_a.cues),
+            )
+            if pass_a_receipt is not None:
+                job.result["run_receipt"] = pass_a_receipt
 
         manager._progress(job, 0.48, "切换模型，释放显存…")
         try:
@@ -1003,6 +1120,20 @@ def run_dual(
                 "secondary_error": str(exc),
                 "summary": f"主稿 {len(result_a.cues)} 条已保留；副引擎失败：{exc}",
             })
+            if save_dual_receipt:
+                receipt = _persist_run_receipt(
+                    manager,
+                    primary_request,
+                    job.result,
+                    job_id=job.id,
+                    mode="dual",
+                    secondary_engine=secondary_key,
+                    secondary_error=str(exc),
+                    elapsed_s=round(max(0.0, time.time() - job.started_at), 2),
+                    cue_count_initial=len(result_a.cues),
+                )
+                if receipt is not None:
+                    job.result["run_receipt"] = receipt
             job.ratio = 1.0
             job.percent = 100
             job.stage = "副引擎失败，主稿已保留"
@@ -1019,6 +1150,20 @@ def run_dual(
                 "secondary_cancelled": True,
                 "summary": f"主稿已完整保留（{len(result_a.cues)} 条），副引擎已取消",
             })
+            if save_dual_receipt:
+                receipt = _persist_run_receipt(
+                    manager,
+                    primary_request,
+                    job.result,
+                    job_id=job.id,
+                    mode="dual",
+                    secondary_engine=secondary_key,
+                    secondary_cancelled=True,
+                    elapsed_s=round(max(0.0, time.time() - job.started_at), 2),
+                    cue_count_initial=len(result_a.cues),
+                )
+                if receipt is not None:
+                    job.result["run_receipt"] = receipt
             job.ratio = 1.0
             job.percent = 100
             job.stage = "主稿已完整保留，副引擎已取消"
@@ -1051,6 +1196,7 @@ def run_dual(
             )
 
         final = result_a.to_dict()
+        final["media_id"] = primary_request.media_id
         final.update(apply_info)
         payload_raw = str(final.get("audit_payload") or "")
         base_raw = (
@@ -1117,6 +1263,20 @@ def run_dual(
                 "secondary_error": "副引擎未产出字幕，第二列保持不变",
                 "summary": f"主稿 {len(result_a.cues)} 条已保留；副引擎没有产出字幕",
             })
+            if save_dual_receipt:
+                receipt = _persist_run_receipt(
+                    manager,
+                    primary_request,
+                    final,
+                    job_id=job.id,
+                    mode="dual",
+                    secondary_engine=secondary_key,
+                    secondary_error="副引擎未产出字幕，第二列保持不变",
+                    elapsed_s=round(max(0.0, time.time() - job.started_at), 2),
+                    cue_count_initial=len(result_a.cues),
+                )
+                if receipt is not None:
+                    final["run_receipt"] = receipt
             job.result = final
             job.ratio = 1.0
             job.percent = 100
@@ -1166,6 +1326,21 @@ def run_dual(
             "available_ram_gb": available_ram_gb,
             "summary": summary,
         })
+        if save_dual_receipt:
+            receipt = _persist_run_receipt(
+                manager,
+                primary_request,
+                final,
+                job_id=job.id,
+                mode="dual",
+                secondary_engine=secondary_key,
+                elapsed_s=round(max(0.0, time.time() - job.started_at), 2),
+                cue_count_initial=len(result_a.cues),
+                alt_cue_count=len(result_b.cues),
+                ensemble_count=len(suggestions),
+            )
+            if receipt is not None:
+                final["run_receipt"] = receipt
         job.result = final
         job.ratio = 1.0
         job.percent = 100

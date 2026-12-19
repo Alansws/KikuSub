@@ -24,7 +24,7 @@ import re
 from pathlib import Path
 from typing import Literal
 
-from core import proxy, sidecar, storage
+from core import proxy, report_v2, sidecar, storage
 from core.chapters import store_path as chapters_store_path
 from core.handoff import store_path as handoff_store_path
 from core.review_bookmark import store_path as bookmark_store_path
@@ -205,6 +205,11 @@ def plan_project_purge(
     mode_exact = sensitive_store_path(out_dir, media_p)
     groups["sidecars"].extend(
         _collect_json_matches(mode_exact.parent, stems, key, ".mode.json", match_paths)
+    )
+
+    report_exact = report_v2.receipt_path(out_dir, media_p)
+    groups["sidecars"].extend(
+        _collect_json_matches(report_exact.parent, stems, key, ".report.json", match_paths)
     )
 
     # 单片词表（绝不误删系列共享的 series.*.glossary.json）

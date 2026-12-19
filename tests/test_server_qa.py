@@ -145,12 +145,14 @@ def test_qa_without_bound_media_is_409(tmp_path):
     ).status_code == 409
 
 
-def test_report_404_before_any_job(tmp_path):
+def test_report_200_empty_before_any_job(tmp_path):
     app = create_app(ServerConfig(token=TOKEN, output_dir=tmp_path))
     client = TestClient(app)
     resp = client.get("/api/report", headers=AUTH)
-    assert resp.status_code == 404
-    assert "还没有完成过转写" in resp.json()["detail"]
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["version"] == 2
+    assert data["readiness"]["status"] == "empty"
 
 
 def test_report_data_structure(tmp_path):

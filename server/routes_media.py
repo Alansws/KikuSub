@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from core import media_library, obs, proxy
+from core import media_library, obs, proxy, report_v2
 from core import settings as settings_store
 from core.chapters import load_marks, store_path as chapters_store_path
 from core.glossary import store_path as glossary_store_path
@@ -475,6 +475,23 @@ def _relink_media_files(old_p: Path, new_p: Path, output_dir: Path) -> list[str]
     ws_src = _find_keyed(output_dir, old_stem, old_key, ".workspace.json")
     if ws_src is not None:
         _copy_json_with_media_path(ws_src, workspace_path(output_dir, new_p, new_key), new_str, migrated)
+
+    report_dst = report_v2.receipt_path(output_dir, new_p)
+    report_src = _find_keyed(report_dst.parent, old_stem, old_key, ".report.json")
+    if report_src is not None and not report_dst.exists() and report_src.resolve() != report_dst.resolve():
+        try:
+            payload = json.loads(report_src.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            payload = None
+        if isinstance(payload, dict):
+            payload["media_path"] = new_str
+            payload["media_name"] = new_p.name
+            payload["media_identity"] = new_key
+            report_dst.parent.mkdir(parents=True, exist_ok=True)
+            write_text_atomic(
+                report_dst, json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+            )
+            migrated.append(report_dst.name)
 
     return migrated
 

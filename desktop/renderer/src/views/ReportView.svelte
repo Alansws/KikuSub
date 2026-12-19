@@ -1,61 +1,119 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import Icon from '../components/Icon.svelte';
   import PageHeader from '../components/PageHeader.svelte';
-  import { InsetGroup, InsetRow, MacButton } from '../components/ui';
+  import { EmptyState, InsetGroup, InsetRow, MacButton } from '../components/ui';
+  import { api } from '../lib/api';
   import { formatDisplayPath } from '../lib/formatPath';
+  import type { ReportIssueGroup, ReportIssueItem } from '../lib/opsApi';
+  import {
+    cpsHealthLabel,
+    formatPercent,
+    formatRtfSpeed,
+    readinessTone,
+  } from '../lib/reportHelpers';
   import { openSettings } from '../lib/settings/nav.svelte';
   import {
     app,
     exportCues,
     focusRange,
-    loadReport,
+    qa,
+    refreshCues,
     setView,
     toast,
     toggleQaPanel,
   } from '../lib/store.svelte';
 
+  let refreshSeq = 0;
+  let loading = $state(false);
+  let aligning = $state(false);
+  let lastExport = $state('');
+
+  async function refreshNow(silent = true) {
+    const seq = ++refreshSeq;
+    loading = true;
+    try {
+      const data = await api.getReport();
+      if (seq === refreshSeq) app.report = data;
+    } catch (err) {
+      if (!silent && seq === refreshSeq) toast((err as Error).message, 'warn');
+    } finally {
+      if (seq === refreshSeq) loading = false;
+    }
+  }
+
   $effect(() => {
-    if (app.view === 'report' && !app.report) loadReport({ silent: true });
+    const active = app.view === 'report';
+    const sig = `${app.media?.id ?? ''}:${app.cuesRevision}:${app.translationsRevision}:${qa.payload?.revision ?? ''}`;
+    if (active) untrack(() => void refreshNow(true));
+    void sig;
   });
 
   const report = $derived(app.report);
-  /** 最近一次转写失败时，即使磁盘上还有旧报告，任务报告也只讲这次失败。 */
   const failedJob = $derived(
-    app.job && app.job.kind === 'transcribe' && app.job.status === 'error' ? app.job : null,
-  );
-  const q = $derived(report?.quality);
-  const reviewSource = $derived(app.reviewSource);
-  const sourceMismatch = $derived.by(() => {
-    if (!reviewSource) return false;
-    if (reviewSource.kind === 'import' || reviewSource.kind === 'draft') return true;
-    if (
-      reviewSource.kind === 'transcription' &&
-      reviewSource.job_id &&
-      report?.job_id
-    ) {
-      return reviewSource.job_id !== report.job_id;
-    }
-    return false;
-  });
-  const mismatchNote = $derived(
-    reviewSource?.kind === 'import' || reviewSource?.kind === 'draft'
-      ? '当前核对台用的是导入的字幕，这份报告只属于上一次转写。'
-      : '当前核对台来自另一次转写，这份报告不是它的结果。',
+    app.job &&
+      (app.job.kind === 'transcribe' || app.job.kind === 'dual') &&
+      app.job.status === 'error'
+      ? app.job
+      : null,
   );
 
-  let lastExport = $state('');
+  const readiness = $derived(report?.readiness);
+  const metrics = $derived(report?.metrics);
+  const blockers = $derived(report?.blockers ?? []);
+  const advisories = $derived(report?.advisories ?? []);
+  const lastRun = $derived(report?.last_run ?? null);
+  const diagParams = $derived(report?.diagnostics?.params ?? report?.params ?? []);
+
+  const toneInfo = $derived(readinessTone(readiness?.status));
+  const isEmpty = $derived(!report || readiness?.status === 'empty' || (metrics?.cue_count ?? 0) === 0);
+
+  const hasTimelineErrors = $derived(blockers.some((g) => g.id === 'timeline_errors'));
+  const hasGlossaryMissing = $derived(blockers.some((g) => g.id === 'glossary_missing'));
+  const hasTranslationGaps = $derived(blockers.some((g) => g.id === 'translation_gaps'));
 
   const exportDir = $derived(
     app.job?.result?.export_dir || app.config?.export_dir || app.config?.output_dir || '',
   );
-  const savedPath = $derived(app.lastSavedPath || '');
+  const savedPath = $derived(app.lastSavedPath || lastRun?.out_path || '');
+
+  function formatFinishedAt(ts: number | undefined): string {
+    if (!ts || !Number.isFinite(ts)) return '—';
+    try {
+      return new Date(ts * 1000).toLocaleString('zh-CN', {
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return '—';
+    }
+  }
+
+  async function runTimelineAlign() {
+    if (aligning) return;
+    aligning = true;
+    try {
+      const res = await api.alignTimeline({ preset: 'dlsite' });
+      await refreshCues();
+      await refreshNow(true);
+      const fixed = (res.fixed_overlaps ?? 0) + (res.fixed_gaps ?? 0);
+      const skipMsg = res.skipped > 0 ? `（另有 ${res.skipped} 处需手动调整）` : '';
+      toast(`时间轴已对齐：修复 ${fixed} 处${skipMsg}`, 'info');
+    } catch (err) {
+      toast(`时间轴对齐失败：${(err as Error).message}`, 'error');
+    } finally {
+      aligning = false;
+    }
+  }
 
   async function copyRaw() {
-    if (!report) return;
+    if (!report?.raw_text) return;
     try {
       if (window.kikusub.writeClipboard) await window.kikusub.writeClipboard(report.raw_text);
       else await navigator.clipboard.writeText(report.raw_text);
-      toast('任务详报已复制到剪贴板');
+      toast('工程体检报告已复制到剪贴板');
     } catch (err) {
       toast(`复制失败：${(err as Error).message}`, 'error');
     }
@@ -67,25 +125,8 @@
   }
 
   function reveal() {
-    if (lastExport) window.kikusub.revealInFinder(lastExport);
-  }
-
-  function goToItem(item: any) {
-    const start = Number(item.start ?? 0);
-    const end = Number(item.end ?? start + 0.5);
-    setView('review');
-    focusRange(start, end);
-  }
-
-  const sectionCount = $derived(
-    (report?.sections ?? []).reduce((n, s) => n + (s.items?.length ?? 0), 0),
-  );
-
-  function plain(text: string | undefined | null): string {
-    return String(text ?? '')
-      .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu, '')
-      .replace(/\s{2,}/g, ' ')
-      .trim();
+    const target = lastExport || savedPath;
+    if (target) window.kikusub.revealInFinder(target);
   }
 
   function openExportFolder() {
@@ -95,21 +136,53 @@
     }
     void window.kikusub.openPath(exportDir);
   }
+
+  function handleGroupAction(group: ReportIssueGroup) {
+    if (group.action === 'align_timeline') {
+      void runTimelineAlign();
+    } else if (group.action === 'glossary') {
+      setView('glossary');
+    } else if (group.action === 'translate') {
+      setView('translate');
+    } else if (group.action === 'dual') {
+      setView('dual');
+    } else if (group.action === 'qa') {
+      setView('review');
+      toggleQaPanel(true);
+    } else {
+      setView('review');
+    }
+  }
+
+  function handleItemClick(group: ReportIssueGroup, item: ReportIssueItem) {
+    if (group.id === 'glossary_missing') {
+      setView('glossary');
+      return;
+    }
+    if (group.id === 'low_sim_diffs') {
+      setView('dual');
+      return;
+    }
+    const start = Number(item.start ?? 0);
+    const end = Number(item.end ?? start + 0.5);
+    setView('review');
+    focusRange(start, end);
+  }
 </script>
 
 <div class="report-wrap">
   <div class="report-col">
     {#if failedJob}
       <PageHeader
-        title="转写任务报告"
+        title="工程体检与转写报告"
         subtitle={`${app.media?.name ?? ''} · 本次任务未完成`}
       >
         <MacButton variant="secondary" size="sm" onclick={() => setView('transcribe')}>
           回到转写页
         </MacButton>
       </PageHeader>
-      <div class="banner">
-        <Icon name="warn" size={12} />
+      <div class="status-banner danger">
+        <Icon name="warn" size={13} />
         <span>转写引擎异常中断。技术详情只留在报告与日志里，方便排查或反馈时复制。</span>
       </div>
       <InsetGroup title="失败详情" description="完整日志可在「环境与诊断」查看">
@@ -119,493 +192,638 @@
             <MacButton variant="secondary" size="sm" onclick={() => openSettings('env')}>
               <Icon name="doc" size={11} />查看日志
             </MacButton>
-            <MacButton variant="secondary" size="sm" onclick={() => setView('transcribe')}>
+            <MacButton variant="primary" size="sm" onclick={() => setView('transcribe')}>
               <Icon name="refresh" size={11} />回到转写页重试
             </MacButton>
           </div>
         </div>
       </InsetGroup>
-    {:else if !report}
-      <div class="report-empty">
-        <span class="empty-ico"><Icon name="report" size={22} /></span>
-        <div class="empty-title">还没有任务报告</div>
-        <p class="hint">
-          跑一次整片转写后，这里会显示任务概览、生效参数、质检清单与逐条明细。
-        </p>
-        {#if app.cues.length}
-          <div class="empty-export">
-            <p class="hint">
-              当前核对台已有 <b>{app.cues.length}</b> 条字幕，可直接导出或返回核对。
-            </p>
-            <div class="export-row">
-              <MacButton variant="secondary" size="sm" onclick={() => exportAs('SRT')}>导出 SRT</MacButton>
-              <MacButton variant="secondary" size="sm" onclick={() => exportAs('VTT')}>导出 VTT</MacButton>
-              <MacButton variant="secondary" size="sm" onclick={() => exportAs('TXT')}>导出 TXT</MacButton>
-              <MacButton variant="primary" size="sm" onclick={() => setView('review')}>回到核对台</MacButton>
-            </div>
-            {#if lastExport}
-              <span class="path" title={lastExport}>{formatDisplayPath(lastExport)}</span>
-            {/if}
-          </div>
-        {/if}
+    {:else if isEmpty}
+      <div class="empty-stage">
+        <EmptyState
+          icon="report"
+          title={loading ? '正在读取工程体检…' : '当前还没有字幕'}
+          text={readiness?.headline || '完成一次转写或导入字幕后，这里会实时显示交付就绪度与问题清单。'}
+        >
+          {#snippet actions()}
+            <MacButton variant="secondary" size="sm" onclick={() => setView('review')}>
+              去核对台导入
+            </MacButton>
+            <MacButton variant="primary" size="sm" onclick={() => setView('transcribe')}>
+              开始转写
+            </MacButton>
+          {/snippet}
+        </EmptyState>
       </div>
-    {:else}
+    {:else if report && readiness && metrics}
       <PageHeader
-        title="转录任务详报"
-        subtitle={`${app.cues.length} 条 · ${app.media?.name ?? ''} · ${sectionCount} 条明细`}
+        title="工程体检与转写报告"
+        subtitle={report.media_name || app.media?.name || '当前工程'}
       >
-        <MacButton variant="secondary" size="sm" onclick={copyRaw} title="复制纯文本报告">
-          <Icon name="copy" size={11} />复制全文
-        </MacButton>
         <MacButton
           variant="secondary"
           size="sm"
-          icon
-          onclick={() => loadReport()}
-          title="重新拉取报告"
-          ariaLabel="重新拉取报告"
+          onclick={() => void refreshNow(false)}
+          disabled={loading}
         >
-          <Icon name="refresh" size={12} />
+          <Icon name="refresh" size={11} />{loading ? '刷新中…' : '重新体检'}
+        </MacButton>
+        <MacButton variant="secondary" size="sm" onclick={copyRaw}>
+          <Icon name="copy" size={11} />复制全文
         </MacButton>
       </PageHeader>
 
-      {#if sourceMismatch}
-        <div class="banner">
-          <Icon name="warn" size={12} />
-          <span>{mismatchNote}</span>
+      <!-- 1. 交付就绪度状态卡 -->
+      <div class="readiness-card tone-{toneInfo.tone}">
+        <div class="readiness-main">
+          <span class="readiness-ico"><Icon name={toneInfo.icon} size={16} /></span>
+          <div class="readiness-copy">
+            <div class="readiness-headline">{readiness.headline}</div>
+            <div class="readiness-meta">
+              <span class="badge tone-{toneInfo.tone}">{toneInfo.label}</span>
+              <span>硬阻断 <b>{readiness.blocker_count}</b> 项</span>
+              <span>建议复核 <b>{readiness.advisory_count}</b> 项</span>
+              {#if readiness.source_only}
+                <span class="muted">纯原文模式（未启用译文门禁）</span>
+              {/if}
+            </div>
+          </div>
         </div>
-      {/if}
-
-      {#if typeof report.interrupted === 'boolean'
-        ? report.interrupted
-        : report.overview.find((r) => r.label === '完成状态')?.value?.includes('打断') ||
-          report.raw_text.includes('转录已中途打断')}
-        <div class="banner">
-          <Icon name="warn" size={12} />
-          <span>本次转写被中途打断，报告只统计已保存的字幕。</span>
+        <div class="readiness-actions">
+          <MacButton variant="secondary" size="sm" onclick={() => toggleQaPanel(true)}>
+            打开质检面板
+          </MacButton>
+          {#if hasTimelineErrors}
+            <MacButton
+              variant="primary"
+              size="sm"
+              onclick={runTimelineAlign}
+              disabled={aligning}
+            >
+              {aligning ? '对齐中…' : '一键时间轴对齐'}
+            </MacButton>
+          {:else if hasGlossaryMissing}
+            <MacButton variant="primary" size="sm" onclick={() => setView('glossary')}>
+              去术语表补译名
+            </MacButton>
+          {:else if hasTranslationGaps}
+            <MacButton variant="primary" size="sm" onclick={() => setView('translate')}>
+              去翻译页补全
+            </MacButton>
+          {:else}
+            <MacButton variant="primary" size="sm" onclick={() => setView('review')}>
+              回到核对台
+            </MacButton>
+          {/if}
         </div>
-      {/if}
+      </div>
 
-      <InsetGroup title="任务概览">
-        {#each report.overview as row (row.label)}
-          <InsetRow label={row.label} compact>
-            <span class="v" class:mono={/路径|文件名|耗时|时间/.test(row.label)}>
-              {plain(row.value)}
+      <!-- 2. 字幕与双语实况 KPI -->
+      <InsetGroup title="字幕与双语实况">
+        <div class="kpi-grid">
+          <div class="kpi-cell">
+            <div class="kpi-label">字幕总条数</div>
+            <div class="kpi-val">{metrics.cue_count} <span class="kpi-unit">条</span></div>
+            <div class="kpi-sub">{metrics.char_count} 字</div>
+          </div>
+          <div class="kpi-cell">
+            <div class="kpi-label">语音覆盖率</div>
+            <div class="kpi-val">{formatPercent(metrics.coverage_ratio)}</div>
+            <div class="kpi-sub">
+              {metrics.speech_duration_s.toFixed(1)}s / {metrics.media_duration_s > 0 ? `${metrics.media_duration_s.toFixed(1)}s` : '—'}
+            </div>
+          </div>
+          <div class="kpi-cell">
+            <div class="kpi-label">平均语速</div>
+            <div class="kpi-val">
+              {metrics.avg_cps > 0 ? metrics.avg_cps.toFixed(1) : '—'}
+              {#if metrics.avg_cps > 0}<span class="kpi-unit">字/秒</span>{/if}
+            </div>
+            <div class="kpi-sub">
+              {cpsHealthLabel(metrics.avg_cps)} · 峰值 {metrics.max_cps > 0 ? metrics.max_cps.toFixed(1) : '—'}
+            </div>
+          </div>
+          <div class="kpi-cell">
+            <div class="kpi-label">双语译文</div>
+            {#if metrics.translation.exists}
+              <div class="kpi-val">
+                {metrics.translation.translated}/{metrics.cue_count}
+              </div>
+              <div class="kpi-sub">
+                {metrics.translation.lang || 'zh-Hans'} · 漏翻 {metrics.translation.missing} · 过期 {metrics.translation.stale}
+              </div>
+            {:else}
+              <div class="kpi-val muted">尚未翻译</div>
+              <div class="kpi-sub">
+                <button type="button" class="link-btn" onclick={() => setView('translate')}>
+                  去翻译页 →
+                </button>
+              </div>
+            {/if}
+          </div>
+        </div>
+        {#if metrics.has_alt_track || metrics.chapter_count > 0}
+          <InsetRow label="辅助轨道与结构">
+            <span class="row-meta">
+              {#if metrics.has_alt_track}B 轨副稿 {metrics.alt_cue_count} 条{/if}
+              {#if metrics.has_alt_track && metrics.chapter_count > 0} · {/if}
+              {#if metrics.chapter_count > 0}章节 {metrics.chapter_count} 段{/if}
             </span>
           </InsetRow>
-        {/each}
+        {/if}
       </InsetGroup>
 
-      <InsetGroup title="质检速览" description={plain(q?.headline)}>
-        {#snippet headerAction()}
-          <MacButton variant="secondary" size="sm" onclick={() => toggleQaPanel(true)}>
-            去逐项核对
-          </MacButton>
-        {/snippet}
-        <div class="chips-wrap">
-          <span class="chip" class:ok={(q?.coverage ?? 0) === 0} class:warn={(q?.coverage ?? 0) > 0}>
-            漏检（未覆盖） <b>{q?.coverage ?? 0}</b>
-          </span>
-          <span
-            class="chip"
-            class:ok={(q?.low_confidence ?? 0) === 0}
-            class:soft={(q?.low_confidence ?? 0) > 0}
-          >
-            低置信 <b>{q?.low_confidence ?? 0}</b>
-          </span>
-          {#if !q?.qwen_limited}
-            <span class="chip muted">
-              切片内：空 {q?.missed ?? 0} / 删 {q?.dropped ?? 0} / 短 {q?.suspect ?? 0}
-            </span>
-          {:else}
-            <span class="chip muted">该引擎只覆盖切片内空结果</span>
-          {/if}
-          <span class="chip" class:muted={q?.degraded === 0}>
-            降级对齐 <b>{q?.degraded ?? 0}</b>
-          </span>
-          {#if q?.hidden_missed}
-            <span class="chip muted">另有 {q.hidden_missed} 处近静音段未列入</span>
-          {/if}
-        </div>
-      </InsetGroup>
+      <!-- 3. 待处理问题清单 -->
+      <InsetGroup title="待处理问题清单">
+        {#if blockers.length === 0 && advisories.length === 0}
+          <div class="all-clear">
+            <Icon name="check" size={14} />
+            <span>所有硬门禁与复核项均已清零，可直接导出交付。</span>
+          </div>
+        {/if}
 
-      <InsetGroup title="质检与对齐明细" description="展开看逐条，点时间码回核对台">
-        {#each report.sections as s (s.id)}
-          <details class="report-sec" open={s.id === 'missed' || (s.items?.length ?? 0) > 0}>
-            <summary>
-              <span class="st">{s.title}</span>
-              <span class="sh" class:muted={s.disabled}>{plain(s.headline)}</span>
-              {#if s.items?.length}
-                <span class="sn">{s.items.length}</span>
-              {/if}
-              {#if s.truncated}
-                <span class="sn muted">另有 {s.truncated} 条</span>
-              {/if}
+        {#if blockers.length > 0}
+          <details class="issue-bucket" open>
+            <summary class="bucket-summary">
+              <span class="bucket-title danger">硬阻断（需修复后导出）</span>
+              <span class="bucket-count">{readiness.blocker_count} 项</span>
             </summary>
-
-            {#if s.note}
-              <div class="note">{plain(s.note)}</div>
-            {/if}
-            {#if s.hidden_text}
-              <div class="note muted">{plain(s.hidden_text)}</div>
-            {/if}
-
-            {#if s.items?.length}
-              <div class="items">
-                {#each s.items as item, i (i)}
-                  <div class="item">
-                    <button
-                      class="time-link"
-                      onclick={() => goToItem(item)}
-                      title="跳到核对台并聚焦这一段"
-                    >
-                      {item.time_text ?? `${Number(item.start ?? 0).toFixed(2)}s`}
-                    </button>
-                    {#if item.rule_text}
-                      <span class="tag">{item.rule_text}</span>
-                    {:else if item.reason_text}
-                      <span class="tag">{item.reason_text}</span>
-                    {/if}
-                    {#if item.dur}
-                      <span class="dur">{Number(item.dur).toFixed(2)}s</span>
-                    {/if}
-                    {#if item.chars}
-                      <span class="dur">{item.chars} 字</span>
-                    {/if}
-                    {#if item.text}
-                      <span class="it-text">{item.text}</span>
-                    {/if}
-                    {#if item.peak !== null && item.peak !== undefined}
-                      <span class="peak">峰值 {Number(item.peak).toFixed(2)}</span>
+            <div class="bucket-body">
+              {#each blockers as group (group.id)}
+                <div class="issue-group">
+                  <div class="group-head">
+                    <span class="group-title">{group.title}（{group.count}）</span>
+                    <MacButton variant="secondary" size="sm" onclick={() => handleGroupAction(group)}>
+                      {#if group.action === 'align_timeline'}
+                        一键对齐
+                      {:else if group.action === 'glossary'}
+                        去术语表
+                      {:else if group.action === 'translate'}
+                        去翻译页
+                      {:else}
+                        去核对台
+                      {/if}
+                    </MacButton>
+                  </div>
+                  <div class="issue-list">
+                    {#each group.items as item (item.id)}
+                      <button
+                        type="button"
+                        class="issue-row"
+                        onclick={() => handleItemClick(group, item)}
+                      >
+                        {#if item.cue_index}
+                          <span class="cue-num">#{item.cue_index}</span>
+                        {/if}
+                        {#if item.time_text}
+                          <span class="time-code">{item.time_text}</span>
+                        {/if}
+                        <span class="issue-tag">{item.tag}</span>
+                        <span class="issue-summary">{item.summary}</span>
+                      </button>
+                    {/each}
+                    {#if group.truncated > 0}
+                      <div class="truncated-note">另有 {group.truncated} 条未展开</div>
                     {/if}
                   </div>
-                {/each}
-              </div>
-            {:else if s.empty_text && plain(s.empty_text) !== plain(s.headline)}
-              <div class="note muted">{plain(s.empty_text)}</div>
-            {/if}
+                </div>
+              {/each}
+            </div>
           </details>
-        {/each}
+        {/if}
+
+        {#if advisories.length > 0}
+          <details class="issue-bucket">
+            <summary class="bucket-summary">
+              <span class="bucket-title warn">建议复核</span>
+              <span class="bucket-count">{readiness.advisory_count} 项</span>
+            </summary>
+            <div class="bucket-body">
+              {#each advisories as group (group.id)}
+                <div class="issue-group">
+                  <div class="group-head">
+                    <span class="group-title">{group.title}（{group.count}）</span>
+                    <MacButton variant="secondary" size="sm" onclick={() => handleGroupAction(group)}>
+                      {group.action === 'dual' ? '去双引擎对比' : group.action === 'qa' ? '打开质检' : '去核对台'}
+                    </MacButton>
+                  </div>
+                  <div class="issue-list">
+                    {#each group.items as item (item.id)}
+                      <button
+                        type="button"
+                        class="issue-row"
+                        onclick={() => handleItemClick(group, item)}
+                      >
+                        {#if item.cue_index}
+                          <span class="cue-num">#{item.cue_index}</span>
+                        {/if}
+                        {#if item.time_text}
+                          <span class="time-code">{item.time_text}</span>
+                        {/if}
+                        <span class="issue-tag">{item.tag}</span>
+                        <span class="issue-summary">{item.summary}</span>
+                      </button>
+                    {/each}
+                    {#if group.truncated > 0}
+                      <div class="truncated-note">另有 {group.truncated} 条未展开</div>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          </details>
+        {/if}
       </InsetGroup>
 
-      <InsetGroup title="执行生效参数">
-        <details class="report-sec">
-          <summary>
-            <span class="st">参数快照</span>
-            <span class="sh muted">{report.params.length} 项</span>
-          </summary>
-          <div class="params-list">
-            {#each report.params as row (row.label)}
-              <InsetRow label={row.label} compact>
-                <span class="v mono">{row.value}</span>
-              </InsetRow>
-            {/each}
-          </div>
-        </details>
-      </InsetGroup>
+      <!-- 4. 最近一次转写回执 + 导出与交付 -->
+      <InsetGroup title={lastRun ? '最近一次转写回执与导出' : '导出与交付'}>
+        {#if lastRun}
+          <InsetRow label="识别引擎">
+            <span class="row-meta">
+              {lastRun.primary_engine_label || lastRun.primary_engine || '—'}
+              {#if lastRun.mode === 'dual' && lastRun.secondary_engine_label}
+                + {lastRun.secondary_engine_label}
+                {#if lastRun.secondary_cancelled}
+                  （副引擎已取消）
+                {:else if lastRun.secondary_error}
+                  （副引擎异常）
+                {/if}
+              {/if}
+            </span>
+          </InsetRow>
+          <InsetRow label="耗时与倍速">
+            <span class="row-meta">{formatRtfSpeed(lastRun.speed_x, lastRun.elapsed_s)}</span>
+          </InsetRow>
+          {#if lastRun.separate_vocals}
+            <InsetRow label="人声分离">
+              <span class="row-meta">已开启（{lastRun.separate_mode || 'vad_only'}）</span>
+            </InsetRow>
+          {/if}
+          {#if lastRun.alignment_summary}
+            <InsetRow label="时间戳对齐">
+              <span class="row-meta">{lastRun.alignment_summary}</span>
+            </InsetRow>
+          {/if}
+          <InsetRow label="完成时间">
+            <span class="row-meta">{formatFinishedAt(lastRun.finished_at)}</span>
+          </InsetRow>
+        {/if}
 
-      <InsetGroup
-        title="保存与导出"
-        description="转写完成即自动写入导出文件夹；这里的按钮导出核对台当前时间轴"
-      >
         <div class="export-card-body">
           {#if savedPath}
             <div class="saved-line">
-              <span class="saved-ok"><Icon name="check" size={11} />本次转写已自动保存</span>
+              <span class="saved-ok"><Icon name="check" size={12} />已自动保存</span>
               <span class="path" title={savedPath}>{formatDisplayPath(savedPath)}</span>
-              <MacButton
-                variant="ghost"
-                size="sm"
-                onclick={() => window.kikusub.revealInFinder(savedPath)}
-              >
-                在访达中显示
-              </MacButton>
             </div>
           {/if}
           <div class="export-row">
             <MacButton variant="secondary" size="sm" onclick={() => exportAs('SRT')}>导出 SRT</MacButton>
             <MacButton variant="secondary" size="sm" onclick={() => exportAs('VTT')}>导出 VTT</MacButton>
             <MacButton variant="secondary" size="sm" onclick={() => exportAs('TXT')}>导出 TXT</MacButton>
-            <!-- 2026-12（R1 分层）：导出三档是**本页动作**（secondary），
-                 打开目录 / 在访达是**跳转**（link），两层不再同档并排。 -->
             <span class="export-row-gap"></span>
-            <MacButton variant="link" size="sm" onclick={openExportFolder} title={exportDir}>
-              <Icon name="folder" size={11} />打开导出文件夹
-            </MacButton>
-            {#if lastExport}
-              <MacButton variant="link" size="sm" onclick={reveal}>
-                <Icon name="folder" size={11} />在访达中显示
-              </MacButton>
-              <span class="path" title={lastExport}>{formatDisplayPath(lastExport)}</span>
+            <MacButton variant="secondary" size="sm" onclick={openExportFolder}>打开导出目录</MacButton>
+            {#if lastExport || savedPath}
+              <MacButton variant="secondary" size="sm" onclick={reveal}>在访达中显示</MacButton>
             {/if}
           </div>
+          {#if lastExport}
+            <span class="path" title={lastExport}>本次导出：{formatDisplayPath(lastExport)}</span>
+          {/if}
         </div>
       </InsetGroup>
+
+      <!-- 最底部默认折叠：技术诊断快照 -->
+      {#if diagParams.length > 0}
+        <details class="diag-details">
+          <summary class="diag-summary">技术诊断快照（参数与引擎细节，共 {diagParams.length} 项）</summary>
+          <InsetGroup>
+            {#each diagParams as row (row.label)}
+              <InsetRow label={row.label}>
+                <span class="row-meta">{row.value}</span>
+              </InsetRow>
+            {/each}
+          </InsetGroup>
+        </details>
+      {/if}
     {/if}
   </div>
 </div>
 
 <style>
   .report-wrap {
-    padding: var(--sp-6) var(--sp-8) var(--sp-10);
-    overflow-y: auto;
-    flex: 1;
-    min-height: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 820px);
-    justify-content: center;
-    align-content: start;
-    background: var(--canvas);
+    height: 100%;
+    overflow: auto;
+    padding: var(--sp-5) var(--sp-6);
   }
   .report-col {
+    max-width: 820px;
+    margin: 0 auto;
     display: flex;
     flex-direction: column;
-    gap: var(--sp-5);
-    min-width: 0;
+    gap: var(--sp-4);
   }
-  .report-col :global(.page-head) {
-    margin-bottom: 0;
+  .empty-stage {
+    min-height: 360px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
 
-  .report-empty {
-    background: var(--surface);
-    border-radius: var(--rad-card);
-    box-shadow: var(--shadow-card);
-    padding: var(--sp-10) var(--sp-6);
+  .status-banner {
     display: flex;
-    flex-direction: column;
     align-items: center;
     gap: var(--sp-2);
-    text-align: center;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--rad-control);
+    font-size: 12px;
+    background: var(--danger-soft);
+    color: var(--danger);
   }
-  .empty-ico {
-    width: 44px;
-    height: 44px;
+
+  .readiness-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-4);
+    padding: var(--sp-4);
     border-radius: var(--rad-card);
+    background: var(--surface);
+    border: 0.5px solid var(--line-2);
+    box-shadow: var(--shadow-card);
+    flex-wrap: wrap;
+  }
+  .readiness-card.tone-ok {
+    border-color: color-mix(in srgb, var(--success) 35%, transparent);
+  }
+  .readiness-card.tone-warn {
+    border-color: color-mix(in srgb, var(--warn) 35%, transparent);
+  }
+  .readiness-card.tone-danger {
+    border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  }
+  .readiness-main {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-3);
+    min-width: 0;
+    flex: 1 1 320px;
+  }
+  .readiness-ico {
+    width: 28px;
+    height: 28px;
+    border-radius: var(--rad-pill);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 28px;
     background: var(--fill);
     color: var(--ink-2);
-    display: grid;
-    place-items: center;
-    margin-bottom: var(--sp-1);
   }
-  .empty-title {
+  .tone-ok .readiness-ico {
+    background: var(--success-soft);
+    color: var(--success);
+  }
+  .tone-warn .readiness-ico {
+    background: var(--warn-soft);
+    color: var(--warn);
+  }
+  .tone-danger .readiness-ico {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .readiness-copy {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+  .readiness-headline {
     font-size: 14px;
     font-weight: 600;
     color: var(--ink);
   }
-  .hint {
-    margin: 0;
-    color: var(--ink-3);
-    font-size: 12px;
-    line-height: 1.55;
-  }
-
-  .empty-export {
-    margin-top: var(--sp-3);
-    padding: var(--sp-3) var(--sp-4);
-    background: var(--canvas);
-    border: 1px solid var(--line-2);
-    border-radius: var(--rad-seg);
-    max-width: 520px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--sp-2);
-  }
-
-  .banner {
+  .readiness-meta {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
-    font-size: 12px;
-    color: var(--warn);
-    background: var(--warn-soft);
-    border-radius: var(--rad-card);
-    padding: var(--sp-2) var(--sp-4);
-  }
-
-  .v {
-    font-size: var(--fs-ui);
-    color: var(--ink);
-    font-variant-numeric: tabular-nums;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    max-width: 480px;
-  }
-  .v.mono {
-    font-family: var(--font-mono);
-    font-size: 12px;
-  }
-
-  .chips-wrap {
-    display: flex;
-    gap: 6px;
     flex-wrap: wrap;
-    padding: var(--sp-3) var(--sp-4);
-  }
-  .chip {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 5px;
+    gap: var(--sp-2);
     font-size: 12px;
     color: var(--ink-2);
-    background: var(--fill);
-    border: 0.5px solid var(--line-2);
-    border-radius: var(--rad-pill);
-    padding: var(--sp-1) var(--sp-3);
     font-variant-numeric: tabular-nums;
   }
-  .chip b {
-    font-family: var(--font-mono);
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--ink);
+  .badge {
+    font-size: var(--fs-label);
+    font-weight: 500;
+    padding: 1px var(--sp-2);
+    border-radius: var(--rad-pill);
+    background: var(--fill);
+    color: var(--ink-2);
   }
-  .chip.ok {
+  .badge.tone-ok {
     background: var(--success-soft);
     color: var(--success);
   }
-  .chip.ok b {
-    color: var(--success);
-  }
-  .chip.warn {
-    background: var(--danger-soft);
-    color: var(--danger);
-  }
-  .chip.warn b {
-    color: var(--danger);
-  }
-  .chip.soft {
+  .badge.tone-warn {
     background: var(--warn-soft);
     color: var(--warn);
   }
-  .chip.soft b {
-    color: var(--warn);
+  .badge.tone-danger {
+    background: var(--danger-soft);
+    color: var(--danger);
   }
-  .chip.muted {
-    background: var(--fill);
-    border: 0.5px solid var(--line-2);
-    color: var(--ink-3);
+  .readiness-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: 0 0 auto;
   }
 
-  .report-sec {
-    position: relative;
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
-  .report-sec + .report-sec::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: var(--sp-4);
-    right: 0;
-    height: 0.5px;
-    background: var(--line-2);
-    pointer-events: none;
+  @media (max-width: 720px) {
+    .kpi-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
   }
-  summary {
+  .kpi-cell {
+    padding: var(--sp-3) var(--sp-4);
+    border-right: 0.5px solid var(--line-2);
     display: flex;
-    align-items: baseline;
-    gap: var(--sp-3);
-    padding: 10px var(--sp-4);
-    font-size: 12.5px;
-    cursor: default;
-    list-style: none;
+    flex-direction: column;
+    gap: 2px;
+    font-variant-numeric: tabular-nums;
   }
-  summary::-webkit-details-marker {
+  .kpi-cell:last-child {
+    border-right: 0;
+  }
+  .kpi-label {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .kpi-val {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .kpi-unit {
+    font-size: var(--fs-label);
+    font-weight: 400;
+    color: var(--ink-3);
+  }
+  .kpi-sub {
+    font-size: var(--fs-label);
+    color: var(--ink-2);
+  }
+  .link-btn {
+    appearance: none;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    font-size: var(--fs-label);
+    color: var(--accent-text);
+    cursor: pointer;
+  }
+  .link-btn:hover {
+    text-decoration: underline;
+  }
+
+  .all-clear {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-3) var(--sp-4);
+    font-size: 12.5px;
+    color: var(--success);
+  }
+
+  .issue-bucket + .issue-bucket {
+    border-top: 0.5px solid var(--line-2);
+  }
+  .bucket-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--sp-3) var(--sp-4);
+    font-size: 12.5px;
+    font-weight: 500;
+    list-style: none;
+    cursor: pointer;
+  }
+  .bucket-summary::-webkit-details-marker {
     display: none;
   }
-  summary:hover {
+  .bucket-summary:hover {
     background: var(--row-hover);
   }
-  .st {
-    width: 112px;
-    flex: 0 0 112px;
+  .bucket-title.danger {
+    color: var(--danger);
+  }
+  .bucket-title.warn {
+    color: var(--warn);
+  }
+  .bucket-count {
+    font-family: var(--font-mono);
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .bucket-body {
+    padding: 0 var(--sp-4) var(--sp-3);
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+  }
+  .issue-group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    padding-top: var(--sp-2);
+    border-top: 0.5px solid var(--line-2);
+  }
+  .group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding-bottom: var(--sp-1);
+  }
+  .group-title {
+    font-size: 12px;
     font-weight: 500;
     color: var(--ink);
   }
-  .sh {
-    flex: 1;
-    min-width: 0;
-    color: var(--ink-2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .sh.muted,
-  .muted {
-    color: var(--ink-3);
-  }
-  .sn {
-    font-family: var(--font-mono);
-    font-size: 11.5px;
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-    flex: 0 0 auto;
-  }
-
-  .note {
-    font-size: 12px;
-    color: var(--ink-2);
-    padding: 0 var(--sp-4) var(--sp-2);
-    line-height: 1.5;
-  }
-  .items {
-    padding: 0 var(--sp-4) var(--sp-3);
-  }
-  .item {
+  .issue-list {
     display: flex;
-    align-items: baseline;
-    gap: var(--sp-2);
-    padding: var(--sp-1) 0;
-    border-top: 0.5px solid var(--line-2);
-    font-size: 12px;
-    min-width: 0;
+    flex-direction: column;
   }
-  .time-link {
+  .issue-row {
     appearance: none;
     border: 0;
     background: transparent;
-    font-family: var(--font-mono);
+    width: 100%;
+    text-align: left;
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--rad-xs);
     font-size: 12px;
-    color: var(--accent-text);
-    padding: 0;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .issue-row:hover {
+    background: var(--row-hover);
+  }
+  .cue-num {
+    font-family: var(--font-mono);
+    font-size: var(--fs-label);
+    color: var(--ink-3);
     flex: 0 0 auto;
     font-variant-numeric: tabular-nums;
   }
-  .time-link:hover {
-    text-decoration: underline;
+  .time-code {
+    font-family: var(--font-mono);
+    font-size: var(--fs-label);
+    color: var(--accent-text);
+    flex: 0 0 auto;
+    font-variant-numeric: tabular-nums;
   }
-  .tag {
-    font-size: 11px;
+  .issue-tag {
+    font-size: var(--fs-label);
     color: var(--ink-2);
     background: var(--fill);
-    border: 0.5px solid var(--line-2);
     border-radius: var(--rad-xs);
     padding: 0 5px;
     flex: 0 0 auto;
   }
-  .dur,
-  .peak {
-    font-size: 11.5px;
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-    flex: 0 0 auto;
-  }
-  .it-text {
+  .issue-summary {
     flex: 1;
     min-width: 0;
-    color: var(--ink);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    color: var(--ink-2);
+  }
+  .truncated-note {
+    padding: var(--sp-1) var(--sp-2);
+    font-size: var(--fs-label);
+    color: var(--ink-3);
   }
 
-  .params-list {
-    border-top: 0.5px solid var(--line-2);
+  .row-meta {
+    font-size: 12px;
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .muted {
+    color: var(--ink-3);
   }
 
   .export-card-body {
     padding: var(--sp-3) var(--sp-4);
+    border-top: 0.5px solid var(--line-2);
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
@@ -630,20 +848,16 @@
     flex: 1;
     min-width: 0;
   }
-
   .export-row {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
     flex-wrap: wrap;
   }
-  /* 动作组（导出三档）与跳转组（打开目录 / 在访达）之间的弹性留白。 */
   .export-row-gap {
     flex: 1 1 auto;
     min-width: var(--sp-2);
   }
-  /* 2026-12（R6）：普通页面的输出目录走 sans + `~` 缩写，
-     完整路径留在 title 里。`--font-mono` 只留给时间码 / 数值列 / 快捷键。 */
   .path {
     font-size: var(--fs-label);
     color: var(--ink-3);
@@ -652,6 +866,26 @@
     white-space: nowrap;
     max-width: 420px;
   }
+
+  .diag-details {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+  .diag-summary {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    cursor: pointer;
+    padding: var(--sp-1) 0;
+    list-style: none;
+  }
+  .diag-summary::-webkit-details-marker {
+    display: none;
+  }
+  .diag-summary:hover {
+    color: var(--ink-2);
+  }
+
   .failure-body {
     padding: var(--sp-3) var(--sp-4);
     display: flex;
@@ -663,7 +897,7 @@
     padding: var(--sp-3);
     border-radius: var(--rad-control);
     background: var(--canvas);
-    border: 1px solid var(--line-2);
+    border: 0.5px solid var(--line-2);
     font-family: var(--font-mono);
     font-size: var(--fs-label);
     line-height: 1.55;
