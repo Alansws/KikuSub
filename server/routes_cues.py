@@ -283,11 +283,14 @@ def _draft_info(
         located = workspace_store.locate_for_media(session, output_dir)
         if located is not None:
             snapshot, snapshot_path = located
+            cues = snapshot.get("cues") or []
+            if not cues:
+                return empty
             translations = snapshot.get("translations") or {}
             return {
                 "exists": True,
                 "path": str(snapshot_path),
-                "count": len(snapshot.get("cues") or []),
+                "count": len(cues),
                 "saved_at": float(snapshot.get("saved_at") or 0.0),
                 "translation_langs": sorted(str(k) for k in translations),
                 "source": "workspace",
@@ -298,6 +301,8 @@ def _draft_info(
         stat = path.stat()
         cues = srt_to_cues(path.read_text(encoding="utf-8-sig", errors="replace"))
     except OSError:
+        return empty
+    if not cues:
         return empty
     i18n_path = path.with_name(f"{path.stem}.i18n.json")
     tracks = _load_companion_i18n(i18n_path, len(cues))
