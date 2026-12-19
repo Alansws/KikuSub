@@ -1498,6 +1498,9 @@ class Session:
             self.uncertain = []
             self.mode = MODE_STANDARD
             self.mode_remembered = False
+            self.playhead = 0.0
+            self.track_pref = {}
+            self._last_anomaly_scan = None
             self.history = []
             self.history_cursor = -1
             self.bump("cues", "translations", "qa", "chapters", "glossary", "alt")

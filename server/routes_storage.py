@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 from core import media_library, project_purge, settings as settings_store, storage
 
 from .deps import settings_path
+from .routes_ai_local import active_local_batch
 from .errors import ApiError
 from .payloads import _output_dir
 from .security import require_token
@@ -191,10 +192,10 @@ def _resolve_purge_target(payload: ProjectPurgeRequest, request: Request) -> str
 def purge_project_route(payload: ProjectPurgeRequest, request: Request) -> dict:
     """重置单个工程的字幕进度，或彻底删除该工程在输出目录里的所有派生文件（绝不删原媒体）。"""
     running = _running_kinds(request)
-    if running & PROJECT_BUSY_KINDS:
+    if (running & PROJECT_BUSY_KINDS) or active_local_batch(request.app) is not None:
         raise ApiError(
             "JOB_BUSY",
-            message="当前有转写 / 导出 / 代理任务正在运行，暂不能重置或删除工程",
+            message="当前有转写 / 导出 / 代理 / 本机 AI 批处理任务正在运行，暂不能重置或删除工程",
             hint="请先等待任务结束或取消任务，再重试。",
         )
 

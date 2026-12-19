@@ -29,6 +29,7 @@ from .deps import get_session, note_actor_activity, request_actor
 from .errors import ApiError
 from .jobs import TERMINAL_EVENTS, JobConflict, JobManager, JobNotFound
 from .security import require_token, token_ok
+from .routes_ai_local import active_local_batch
 from .sessions import Session
 
 router = APIRouter(tags=["jobs"])
@@ -656,6 +657,26 @@ def list_jobs(request: Request) -> dict:
     manager = _manager(request)
     active = manager.active()
     return {"active": active.snapshot() if active else None}
+
+
+_JOB_KIND_LABELS = {
+    "transcribe": "语音转写",
+    "export": "视频导出",
+    "proxy": "代理视频生成",
+    "download": "模型下载",
+    "local_batch": "本机 AI 批处理",
+}
+
+
+@router.get("/api/jobs/active-summary", dependencies=[Depends(require_token)])
+def get_active_jobs_summary(request: Request) -> dict:
+    """退出防护用：汇总当前正在运行的后台长任务（含本机 AI 批处理）。"""
+    jobs = getattr(request.app.state, "jobs", None)
+    kinds = sorted(jobs.running_kinds()) if jobs is not None else []
+    if active_local_batch(request.app) is not None and "local_batch" not in kinds:
+        kinds.append("local_batch")
+    labels = [_JOB_KIND_LABELS.get(k, k) for k in kinds]
+    return {"active": bool(kinds), "kinds": kinds, "labels": labels}
 
 
 @router.get("/api/jobs/{job_id}", dependencies=[Depends(require_token)])
