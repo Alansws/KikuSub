@@ -2,6 +2,12 @@
 
 本文件沉淀 5 条可直接执行的标准流程（Standard 与 Sensitive 模式均适用；`sensitive` 模式下禁止在命令行明文传入词条/台本/标签，统一走 `--file` 与 `--out`）。
 
+> **全局资产写前快照硬规则**：在执行任何批量或破坏性资产修改（`lexicon merge / batch-delete / tags rename / delete / update`、`style delete / batch-delete / profile delete / import`、`prompts update / delete`、`glossary global set`）之前，**必须先执行**手动检查点：
+> ```bash
+> kikusub backup create --domain <lexicon|style|prompts|glossary_global|all> --label "<原因>" --json
+> ```
+> 交付汇报中必须附上本次返回的 `snapshot_id` 及一键回滚命令 `kikusub backup restore <domain> <snapshot_id> --yes`（恢复前会自动打 `pre_restore` 备份，可逆撤回）。
+
 ---
 
 ## 1. 个人词库深度整理

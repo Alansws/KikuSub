@@ -189,6 +189,7 @@ kikusub diag --anomalies --json
 ## 3. 撤销安全网与交付规范
 
 - **统一历史**：大改前可 `kikusub checkpoint "<说明>" --json`；回退用 `kikusub undo --json`、`kikusub history --jump N --json`。
+- **全局资产备份硬规则**：执行任何批量/破坏性资产修改（`lexicon merge/batch-delete/tags rename/delete/update`、`style delete/batch-delete/profile delete/import`、`prompts update/delete`、`glossary global set`）前，**必须先执行** `kikusub backup create --domain <domain> --label "<原因>" --json`，并在交付回复中附上本次 `snapshot_id` 与一键回滚命令 `kikusub backup restore <domain> <snapshot_id> --yes`（恢复前自动生成 `pre_restore` 备份，支持 `latest`）。
 - **交付摘要（5 项，简明无废话，`sensitive` 零正文）**：
   1. 模式与执行路径（Standard 本体 / Relay 中转 / Sensitive 本机模型）；
   2. 补漏、修订、翻译覆盖率（`missing`/`stale`）、`clean-fillers`/`clean-punct` 与 `qa timeline` 自检结果；
