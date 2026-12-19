@@ -14,10 +14,11 @@
   import { MacButton } from '../ui';
   import ReviewFullscreenHud from './ReviewFullscreenHud.svelte';
   import { app, play } from '../../lib/store.svelte';
+  import { togglePlayback } from '../../lib/transport.svelte';
   import {
     bindFullscreenSync,
     exitStageFullscreen,
-    pingFullscreenHud,
+    notifyFullscreenPointerMove,
     stageFullscreen,
     toggleStageFullscreen,
   } from '../../lib/stageFullscreen.svelte';
@@ -120,13 +121,77 @@
     }
   });
 
+  const CLICK_PLAY_DELAY_MS = 220;
+  let singleClickTimer: ReturnType<typeof setTimeout> | null = null;
+  let pointerDownOnBlank = false;
+
+  function clearSingleClickTimer() {
+    if (singleClickTimer !== null) {
+      clearTimeout(singleClickTimer);
+      singleClickTimer = null;
+    }
+  }
+
+  // 全屏态双通道全局指针监听：window pointermove + 主进程 OS 级光标桥接 IPC。
+  $effect(() => {
+    if (!stageFullscreen.active) {
+      clearSingleClickTimer();
+      pointerDownOnBlank = false;
+      return;
+    }
+    const onWindowPointerMove = (e: PointerEvent) => {
+      notifyFullscreenPointerMove(e.clientX, e.clientY, play.playing);
+    };
+    window.addEventListener('pointermove', onWindowPointerMove, { passive: true });
+    const unsubCursor = window.kikusub?.onFullscreenCursorMove?.((pt) => {
+      notifyFullscreenPointerMove(pt.x, pt.y, play.playing);
+    });
+    return () => {
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      unsubCursor?.();
+      clearSingleClickTimer();
+      pointerDownOnBlank = false;
+    };
+  });
+
   function closeStage() {
     if (stageFullscreen.active) void exitStageFullscreen();
     videoEl?.pause();
     closed = true;
   }
 
+  function onFramePointerDown(e: PointerEvent) {
+    if (!stageFullscreen.active || !src || e.button !== 0) {
+      pointerDownOnBlank = false;
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    pointerDownOnBlank = !target?.closest('button, .fs-hud, .proxy-gate, .audio-hold');
+  }
+
+  function onFrameClick(e: MouseEvent) {
+    if (!stageFullscreen.active || !src || e.button !== 0) return;
+    const fromBlank = pointerDownOnBlank;
+    pointerDownOnBlank = false;
+    if (!fromBlank) return;
+    if (e.detail >= 2) {
+      clearSingleClickTimer();
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, .fs-hud, .proxy-gate, .audio-hold')) return;
+    clearSingleClickTimer();
+    singleClickTimer = setTimeout(() => {
+      singleClickTimer = null;
+      if (stageFullscreen.active) {
+        togglePlayback();
+      }
+    }, CLICK_PLAY_DELAY_MS);
+  }
+
   function onFrameDblClick(e: MouseEvent) {
+    clearSingleClickTimer();
+    pointerDownOnBlank = false;
     if (!src) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('button, .fs-hud, .proxy-gate')) return;
@@ -157,10 +222,9 @@
       class:is-fullscreen={stageFullscreen.active}
       class:cursor-hidden={stageFullscreen.active && !stageFullscreen.hudVisible}
       bind:this={frameEl}
+      onpointerdown={onFramePointerDown}
+      onclick={onFrameClick}
       ondblclick={onFrameDblClick}
-      onpointermove={() => {
-        if (stageFullscreen.active) pingFullscreenHud(play.playing);
-      }}
     >
   {#if src}
     <!-- 有封面图或关画面时 <video> 仍留在 DOM（声音要靠它），data-video-visible 供看门狗避让。 -->
@@ -439,12 +503,14 @@
     -webkit-app-region: no-drag;
     background: var(--surface-stage);
     box-shadow: none;
+    cursor: default;
   }
   .stage .player .frame::backdrop {
     background: var(--surface-stage);
   }
-  .stage .player .frame.is-fullscreen.cursor-hidden {
-    cursor: none;
+  .stage .player .frame.is-fullscreen.cursor-hidden,
+  .stage .player .frame.is-fullscreen.cursor-hidden * {
+    cursor: none !important;
   }
   .stage .player .frame:fullscreen .frame-close,
   .stage .player .frame.is-fullscreen .frame-close,
@@ -551,8 +617,8 @@
     font-size: clamp(18px, 2.6vh, 32px);
     padding: var(--sp-2) var(--sp-5);
     max-width: 86%;
-    /* 全屏字幕固定在底部安全区（始终高于 60px 的 .fs-hud），不随控制条显隐上下跳动 */
-    bottom: clamp(72px, 8vh, 88px);
+    /* 全屏字幕固定在底部安全区（始终高于抬高后的 .fs-hud），不随控制条显隐上下跳动 */
+    bottom: clamp(102px, 12vh, 124px);
   }
   .stage .player .frame:fullscreen .caption span,
   .stage .player .frame.is-fullscreen .caption span {

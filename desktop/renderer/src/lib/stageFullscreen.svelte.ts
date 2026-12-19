@@ -17,6 +17,8 @@ export const stageFullscreen = $state({
 });
 
 const HUD_IDLE_MS = 2500;
+const HUD_WAKE_DISTANCE_PX = 6;
+const HUD_VISIBLE_RENEW_PX = 2;
 const EXIT_VEIL_FADE_MS = 90;
 let hudTimer: ReturnType<typeof setTimeout> | null = null;
 let veilTimer: ReturnType<typeof setTimeout> | null = null;
@@ -24,6 +26,9 @@ let transitioning = false;
 let pendingDesired: boolean | null = null;
 let lastTargetEl: HTMLElement | null = null;
 let hudHeld = false;
+let lastPointerPos: { x: number; y: number } | null = null;
+let wakeAccumPx = 0;
+let lastPlayingState = false;
 
 function syncFullscreenDomFlag(active: boolean): void {
   if (typeof document === 'undefined') return;
@@ -63,12 +68,42 @@ function clearVeilTimer(): void {
   }
 }
 
+function resetPointerTracking(): void {
+  lastPointerPos = null;
+  wakeAccumPx = 0;
+}
+
+function showFullscreenHud(): void {
+  const wasHidden = !stageFullscreen.hudVisible;
+  stageFullscreen.hudVisible = true;
+  if (wasHidden) {
+    void nextFrame().then(() => {
+      if (stageFullscreen.active && stageFullscreen.hudVisible && typeof window !== 'undefined') {
+        window.kikusub?.syncFullscreenCursor?.();
+      }
+    });
+  }
+}
+
+function scheduleHudAutoHide(): void {
+  clearHudTimer();
+  if (!stageFullscreen.active || hudHeld) return;
+  hudTimer = setTimeout(() => {
+    hudTimer = null;
+    if (stageFullscreen.active && !hudHeld) {
+      stageFullscreen.hudVisible = false;
+      wakeAccumPx = 0;
+    }
+  }, HUD_IDLE_MS);
+}
+
 /**
- * 悬停或拖动 HUD 时锁定可见态，阻止 `onpointermove` 重启 2.5s 自动隐藏计时器。
+ * 悬停或拖动 HUD 时锁定可见态，阻止移动事件重启 2.5s 自动隐藏计时器。
  */
 export function holdFullscreenHud(): void {
   hudHeld = true;
-  stageFullscreen.hudVisible = true;
+  wakeAccumPx = 0;
+  showFullscreenHud();
   clearHudTimer();
 }
 
@@ -84,17 +119,62 @@ export function releaseFullscreenHud(playing: boolean): void {
  * 刷新全屏 HUD 显隐：播放中静止 2.5s 后自动淡出；暂停或悬停锁定时保持常驻。
  */
 export function pingFullscreenHud(playing: boolean): void {
+  lastPlayingState = playing;
   if (!stageFullscreen.active) return;
-  stageFullscreen.hudVisible = true;
+  wakeAccumPx = 0;
+  showFullscreenHud();
   clearHudTimer();
-  if (hudHeld) return;
-  if (playing) {
-    hudTimer = setTimeout(() => {
-      hudTimer = null;
-      if (stageFullscreen.active && !hudHeld) {
-        stageFullscreen.hudVisible = false;
-      }
-    }, HUD_IDLE_MS);
+  if (hudHeld || !playing) return;
+  scheduleHudAutoHide();
+}
+
+/**
+ * 同步播放/暂停态到全屏 HUD 状态机：
+ * - 暂停态：立即常驻显示控制条与光标；
+ * - 播放态：若当前可见且未悬停锁定，启动 2.5s 自动隐藏倒计时（已隐藏则保持隐藏）。
+ */
+export function syncFullscreenPlayingState(playing: boolean): void {
+  lastPlayingState = playing;
+  if (!stageFullscreen.active) return;
+  if (!playing) {
+    wakeAccumPx = 0;
+    showFullscreenHud();
+    clearHudTimer();
+    return;
+  }
+  if (!hudHeld && stageFullscreen.hudVisible) {
+    scheduleHudAutoHide();
+  }
+}
+
+/**
+ * 统一汇入 DOM `pointermove` 与主进程 OS 级光标桥接事件：
+ * - 同坐标（<0.5px）自动去重；
+ * - 隐藏态需累计移动 ≥ 6px 才唤醒，过滤微抖动；
+ * - 可见态移动 ≥ 2px 续期自动隐藏计时。
+ */
+export function notifyFullscreenPointerMove(x: number, y: number, playing: boolean): void {
+  lastPlayingState = playing;
+  if (!stageFullscreen.active) return;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+  if (lastPointerPos === null) {
+    lastPointerPos = { x, y };
+    return;
+  }
+  const dist = Math.hypot(x - lastPointerPos.x, y - lastPointerPos.y);
+  if (dist < 0.5) return;
+  lastPointerPos = { x, y };
+
+  if (!stageFullscreen.hudVisible) {
+    wakeAccumPx += dist;
+    if (wakeAccumPx >= HUD_WAKE_DISTANCE_PX) {
+      wakeAccumPx = 0;
+      pingFullscreenHud(playing);
+    }
+    return;
+  }
+  if (dist >= HUD_VISIBLE_RENEW_PX) {
+    pingFullscreenHud(playing);
   }
 }
 
@@ -121,6 +201,7 @@ export async function enterStageFullscreen(el: HTMLElement | null): Promise<void
     clearHudTimer();
     clearVeilTimer();
     hudHeld = false;
+    resetPointerTracking();
     stageFullscreen.exitVeil = 'idle';
     syncFullscreenDomFlag(true);
     dismissOpenPopovers();
@@ -139,6 +220,7 @@ export async function enterStageFullscreen(el: HTMLElement | null): Promise<void
         stageFullscreen.fallback = true;
       }
       window.focus?.();
+      pingFullscreenHud(lastPlayingState);
       return;
     }
 
@@ -152,6 +234,7 @@ export async function enterStageFullscreen(el: HTMLElement | null): Promise<void
       }
     }
     stageFullscreen.fallback = !nativeOk;
+    pingFullscreenHud(lastPlayingState);
   } finally {
     transitioning = false;
     if (pendingDesired === false && stageFullscreen.active) {
@@ -176,6 +259,7 @@ export async function exitStageFullscreen(): Promise<void> {
     clearHudTimer();
     clearVeilTimer();
     hudHeld = false;
+    resetPointerTracking();
     blurActiveControl();
     if (typeof window !== 'undefined' && typeof window.kikusub?.setStageFullscreen === 'function') {
       // 1. 先铺满一层纯黑溶解幕（与当前全屏黑底无接缝），把缩窗、Raycast Maximize bounds 还原、
@@ -263,6 +347,7 @@ export function bindFullscreenSync(el: HTMLElement | null): () => void {
     if (!stageFullscreen.fallback && stageFullscreen.active) {
       clearHudTimer();
       hudHeld = false;
+      resetPointerTracking();
       stageFullscreen.active = false;
       stageFullscreen.hudVisible = true;
       syncFullscreenDomFlag(false);
