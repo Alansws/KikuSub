@@ -1,7 +1,7 @@
 ---
 name: KikuSub
 version: "2.0"
-updated: 2026-12-16 03:21
+updated: 2026-12-19 11:30
 description: macOS Native Pro Media Workstation Design System (Light Studio + Pro Dark Studio).
 palette_hues:
   cobalt: 255
@@ -151,13 +151,13 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 7. **提示条与浮层**：行内提示统一 `InlineNotice`（info/warn/danger/success + 图标 + 语义色）；Toast 固定**右下角**（底栏上方 12px、宽 ≤360px、可关闭、可内联动作），不压表格行或操作条；ModalSheet 内容与 Footer 分离；全屏速查可加轻遮罩并点击关闭，普通锚定菜单不加遮罩。
 8. **空态只有两档**：页面级（`EmptyState size="page"`，居中于画布、不套白卡、≤2 动作）与面板级（`size="panel"`，紧凑无边框、≤1 动作）；弹窗空态高度随内容自适应，不用固定 `min-height`。
 9. **指标与进度**：进度条只表示「已完成比例」；相对速度可用归一化细条，误差 / 内存 / 体积等绝对值用等宽数字文本行（`tabular-nums`）。
-10. **设置悬空窗**：默认 `860×600`、最小 `600×440`，内容列上限 `720px`；标题栏、页签栏、Footer 与滚动内容物理分离，品牌说明只在 Footer 一次，四套色板同屏。
-11. **顶栏与页头分工**：标题栏只放全局元素；核对台 `ReviewHeader`（40px，画布色 + 底线，舞台上方）左放引擎胶囊 + 监看来源按钮（直达监看与代理），右放清理标点 / `⋯` / 导出。侧栏三段：准备（导入 / 转写）、核对（核对台 / 双引擎 / AI 润色）、交付（双语翻译 / 导出）。
-12. **转写页模式选卡与吸顶摘要**：产出用三张页面级选卡（主稿 / 第二版 / 两版一起），常驻一行后果说明，不可用原因写进副标题；波形头右上只留「整片 / 区间」，右栏摘要 sticky，预设默认只留「预设 ⌄ + 存为预设」。
-13. **导出页页签联动左舞台**：切「导出字幕」时左舞台换字幕预览（摘要 + 行列表，ASS 附深底样式样张），视频 / 编码规格 / 波形退场；形式用紧凑 Radio 行，质量档位单行；空闲态任务条单行，底部 Dock 两行（弱化目录 + 完整文件名），不重复「预计」。
-14. **AI 工作台与双引擎**：工具栏三段——左模式/通道、中来源/语言/范围/词表/风格与「只看改动」、右主次动作 + 折叠 B 栏图标 + `⋯`（来源/模型收进 `⋯`）；润色/翻译用行内轻提示条（改动率过高给「只看改动 / 回退」）；可编辑列默认透明、表头三态全选；双引擎去全表左缘竖条，改自解释徽标（一致 / 修改 / 仅 A / 仅 B），支持单行采用 B。
-15. **个人词库**：工具条单行不换行（搜索 + 快速收录 + 筛选弹层 + 多选 + 视图图标切换 + 遮罩菜单），开详情抽屉只收缩搜索框；卡片约 115px、Hover 操作浮现；词族建议有待处理高亮；沉浸复习配置收进「设置」弹层，4 档评分为红/橙/绿/蓝大按钮。
-16. **核对台工作台（Stage 5）**：检查器 `368px`；右栏最多 2 层——质检为「来源下拉 + 单行横向 Chips + 章节筛选弹层」，章节页头只留「＋ 新建章节」+ `⋯` 菜单（快捷键只进 Tooltip）。操作行 = `试听 ▾` Split Button（▾ 弹层锚定试听下方不跨栏，含朗读/音色/语速）+ `聚焦` + `复制` + `⋯`；纠偏助手只留「展开对话」+ 折叠箭头，主稿 15px / 另一引擎 Diff 13px + 图例，弱提示入 Footer。走带条三组（播放/倍速 ｜ 缩放/适配 ｜ 跟随/专名），倍速/缩放用图标区分并去重「聚焦」；字幕表页边只留记号 + 旗，条号/开始/结束/时长独立单行列（表头与时间码对齐），行内操作 24px + Tooltip，波形色条悬停出 Tooltip。
+10. **设置悬空窗**：MacWhisper 双栏架构（默认 `920×640`、最小 `720×480`），左 `220px` 分类侧栏（4 组 × 8 页签 + 实时搜索），右内容区与标题栏物理分离，四套色板同屏。
+11. **顶栏与页头分工**：标题栏只留全局元素；核对台 `ReviewHeader`（40px，画布色 + 底线）左放引擎胶囊 + 监看来源按钮，右放专名 / 清理 / 字幕 / 导出。侧栏三段：准备（导入/转写）、核对（核对台/双引擎/AI 润色）、交付（双语翻译/导出）。
+12. **转写页选卡与吸顶摘要**：产出用三张页面选卡（主稿/第二版/两版一起），不可用原因写副标题；波形头右上只留「整片/区间」，右栏摘要 sticky，预设收进「预设 ⌄ + 存为预设」。
+13. **导出页联动左舞台**：切「导出字幕」时左舞台换字幕预览（ASS 附深底样张），视频/波形退场；形式用紧凑 Radio 行，质量档位单行；底部 Dock 两行（弱化目录 + 文件名）。
+14. **AI 工作台与双引擎**：工具栏三段（模式/通道 ｜ 范围/词表/风格/只看改动 ｜ 动作/折叠 B/`⋯`）；润色/翻译用行内轻提示条；可编辑列默认透明、表头三态全选；双引擎用自解释徽标（一致/修改/仅 A/仅 B），支持单行采用 B。
+15. **个人词库与风格库**：词库工具条单行（搜索/快速收录/筛选/多选/视图/遮罩），卡片 Hover 操作浮现，详情抽屉采用悬浮毛玻璃叠层，沉浸复习配置收进弹层 + 4 档语义评分按钮；风格库沿用同款悬浮详情抽屉与对照表。
+16. **核对台工作台**：检查器 `368px`、右栏 ≤ 2 层；操作行含 `试听 ▾`（锚定弹层）+ `聚焦`/`复制`/`⋯`；纠偏助手只留「展开对话」+ 折叠箭头；走带条三组（播放/倍速 ｜ 缩放/适配 ｜ 跟随/精听/全屏），舞台全屏走 Simple Fullscreen + IINA 悬浮 HUD；字幕表条号/开始/结束/时长独立单行列，行内操作 24px + Tooltip。
 
 ### 3.5 无障碍与交互底线
 - 控件视觉尺寸 `sm 24 / md 28 / lg 32px`；命中区最小 `24×24px`，非密集优先 `md`；密集工具行 24px + 间距防误触，禁重叠伪元素扩热区；正文 ≥13px，仅计数/时间码/标签用 11–12px。
@@ -181,18 +181,19 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 13. **`ModalSheet.svelte`**：居中模态（`--scrim`、`--raise`、12px 圆角、标题 + 内容 + 右对齐 Footer、`Esc` 关闭）。
 14. **`FloatingPill.svelte`**：暗色毛玻璃 HUD 胶囊（`--hud-bg` + `--hud-blur` + `--hud-border` + `--hud-shadow` + 999px 圆角）。
 15. **`InfoTooltip.svelte`**：14px `ⓘ` 触发，`portal` 防溢出与自动翻转。
-16. **`FloatingPreferencesWindow.svelte`**：悬空可拖动可缩放设置窗（默认 860×600，最小 600×440），4 页签（引擎 / 外观 / Agent 与 AI / 环境与诊断），支持右上角关闭按钮、点击外部空白与 `Esc` 收起；Footer 常驻品牌说明。
+16. **`FloatingPreferencesWindow.svelte`**：悬空可拖动可缩放设置窗（默认 `920×640`、最小 `720×480`），MacWhisper 双栏 4 组 × 8 页签（通用/外观/转写引擎/朗读与音色/软件内 AI/本机与 Agent/路径与存储/环境与诊断）+ 实时搜索，支持点外与 `Esc` 收起。
 17. **`WindowDropOverlay.svelte`**：全窗口原生拖拽高亮遮罩。
-18. **`InlineNotice.svelte`**：统一行内提示条（`tone: info | warn | danger | success` + 图标 + 可选 `icon`）。
-19. **`EmptyState.svelte`**：空态唯一原语，`size="page | panel"` 两档 + `icon` / `title` / `text` / `hint` / `actions`；页面级不套白卡并承接唯一 primary，面板级紧凑无边框。
+18. **`InlineNotice.svelte`**：统一行内提示条（`tone: info | warn | danger | success` + 图标）。
+19. **`EmptyState.svelte`**：空态唯一原语，`size="page | panel"` 两档；页面级不套白卡并承接唯一 primary，面板级紧凑无边框。
+20. **`TagChip` / `PathDisplay` / `VirtualList`**：标签胶囊、省略路径展示与虚拟滚动列表（共 20 个原语统一由 `components/ui/index.ts` 导出）。
 
 ## 5. 页面空间骨架分类（13 视图全映射）
 
 | 骨架类型 | 适用页面 | 空间结构与核心准则 |
 | :--- | :--- | :--- |
-| **A · Preview-First + Inspector** | `review`（核对台）<br>`export`（导出） | 暗色舞台（`--stage-bg`）+ 右侧检查器（`--inspector-w` 368px，词表抽屉 `--glossary-w` 420px）。核对台上方 40px 页头 `ReviewHeader`（引擎 / 监看来源按钮 / 清理标点 / `⋯` / 导出）。导出右栏顶部分段 `[ 导出成片 \| 导出字幕 ]` 固定在滚动区外，切字幕换预览。 |
-| **B · Full-Width Diff Workbench** | `dual`（双引擎复核）<br>`polish`（锁轴润色）<br>`reshape`（重排润色）<br>`translate`（双语翻译）<br>`style`（风格校准库） | 全宽双栏/三栏画布（`polish`/`reshape` 共用 `AiPolishPage`）；顶部紧凑工具条；`--canvas` 托起 `--surface` 画布；行内操作 Hover 浮现；外部手动走右栏空态 + `SrtPasteSheet`；统一行内试听。`style` 为 `原文 \| ✕ AI 不理想 \| ✓ 我的理想译文 \| 备注` 对照表。 |
-| **C · Centered Inset Grouped Flow** | `settings`（悬空设置窗）<br>`transcribe`（转写）<br>`import`（导入）<br>`prompts`（提示词库）<br>`report`（任务详报）<br>`lexicon`（个人词库） | `settings` 悬空窗 720px 居中流（页签固定 + `InsetGroup`，四套色板同屏）；`transcribe` 产出选卡 + 波形 + 输出设置 + 引擎列表 + Sticky 摘要；`import` 媒体库启动台；`prompts`/`report` 居中流；`lexicon` 三视角 + 详情抽屉 + 顶栏直连词库撤销栈。 |
+| **A · Preview-First + Inspector** | `review`（核对台）<br>`export`（导出） | 暗色舞台（`--stage-bg`）+ 右侧检查器（`--inspector-w` 368px，词表抽屉 420px）。核对台页头 `ReviewHeader`（引擎/监看来源/专名/清理/字幕/导出）。导出右栏分段 `[ 导出成片 \| 导出字幕 ]` 固定于滚动区外，切字幕换预览。 |
+| **B · Full-Width Diff Workbench** | `dual`（双引擎复核）<br>`polish`（锁轴润色）<br>`reshape`（重排润色）<br>`translate`（双语翻译）<br>`style`（风格校准库） | 全宽双栏/三栏画布（`polish`/`reshape` 共用 `AiPolishPage`）；顶部紧凑工具条；`--canvas` 托起 `--surface`；行内操作 Hover 浮现；外部手动走右栏空态 + `SrtPasteSheet`；`style` 为对照表 + 悬浮毛玻璃抽屉。 |
+| **C · Centered Inset Grouped Flow** | `settings`（悬空设置窗）<br>`transcribe`（转写）<br>`import`（导入）<br>`prompts`（提示词库）<br>`report`（任务详报）<br>`lexicon`（个人词库） | `settings` 920×640 双栏（4 组 × 8 页签 + `InsetGroup`）；`transcribe` 产出选卡 + 波形 + 引擎 + Sticky 摘要；`import` 媒体库启动台；`prompts`/`report` 居中流；`lexicon` 三视角 + 悬浮毛玻璃抽屉 + 独立撤销栈。 |
 
 ## 6. 交互微动效与无障碍基线
 - 动效：`--ease: cubic-bezier(0.2, 0.7, 0.2, 1)`；Hover 120ms；Popover/Sheet 180ms；尊重 `prefers-reduced-motion`。

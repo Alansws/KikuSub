@@ -1,6 +1,6 @@
 ---
 created: 2026-11-12 21:26
-updated: 2026-12-15 23:40
+updated: 2026-12-19 11:30
 ---
 # AGENTS.md — 日语影片字幕转录工作台开发指南
 
@@ -81,7 +81,7 @@ sidecar 也可单独启动：`python -m server --port 0`，stdout 首行是 `{"e
 
 | 你要改的东西 | 先读 | 关键契约 |
 | --- | --- | --- |
-| **前端 UI / 布局 / 样式 / 视觉重构** | **[DESIGN.md](DESIGN.md)** | **必读唯一设计真源**：双主题 OKLCH 令牌、17 个基础原语、页面骨架与八条反模式 |
+| **前端 UI / 布局 / 样式 / 视觉重构** | **[DESIGN.md](DESIGN.md)** | **必读唯一设计真源**：双主题 OKLCH 令牌、20 个基础原语、页面骨架与 24 条反模式 |
 | 核对台交互、词库与风格库 | [docs/contracts/review-console.md](docs/contracts/review-console.md) | §0 不可退让事实表、50 步历史、`duration/69`；子契约在 `docs/contracts/review/`（含 `lexicon-and-style.md`） |
 | 快捷键与 `⌥Q` 往返 | [docs/contracts/shortcuts-and-mru.md](docs/contracts/shortcuts-and-mru.md) | 注册表、物理键位、MRU、模态守卫、快捷键面板 |
 | 启动/退出清理、日志与诊断、**无窗口模式** | [docs/contracts/desktop-lifecycle.md](docs/contracts/desktop-lifecycle.md) | 退出前清理顺序、日志留存、`--screenshot` 取证开关、窗口可见性判定（§3.7） |
