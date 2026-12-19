@@ -34,18 +34,18 @@ When subtitling **Japanese anime, dramas, films, Galgame captures, or voice dram
 
 | Stage | Highlights |
 | --- | --- |
-| **Import & Library** | Drag in video, audio, or subtitles; Final Cut Pro-style import policies (**Leave in place / Copy to managed library via APFS zero-extra-space clonefile / Ask every time**) plus one-click Consolidate; lightweight 480p viewing proxies for MKV/HEVC with an 8 GiB LRU cache |
+| **Import & Library** | Drag in video, audio, or subtitles; Final Cut Pro-style import policies (**Leave in place / Copy to managed library via APFS zero-extra-space clonefile / Ask every time**), one-click Consolidate, and safe **Reset / Delete Project** (never touches original media); lightweight 480p viewing proxies for MKV/HEVC with an 8 GiB LRU cache |
 | **Transcribe & Script Align** | Dual Japanese engines — **Anime Whisper** (natural conversational flow) and **Qwen3-ASR + CTC** (per-syllable timing), plus optional **FireRedASR2-AED** (Chinese + forced alignment) and **Parakeet-TDT v3** (25+ European languages); WhisperSeg/Silero VAD, Demucs vocal separation, dual-engine sequential runs, and **existing-script forced alignment** |
-| **Review & Verification** | Video monitor + continuously zoomable waveform + **50-step unified undo**; QA queue and **Timeline QC** (with both Standard and **DLsite Audio** presets); dual-engine row-by-row diff and single-line AI arbitration (mixed romaji clue extraction + one-click external AI prompt copy); local OmniVoice zero-shot voice cloning & macOS Apple Vision on-screen OCR |
+| **Review & Verification** | Video monitor + continuously zoomable waveform + **50-step unified undo**; QA queue and **11-kind Timeline QC** (unified DLsite Audio default standard, one-click 0 ms snapping, and CLI `kikusub qa timeline`); dual-engine row-by-row diff and single-line AI arbitration (mixed romaji clue extraction + one-click external AI prompt copy); local OmniVoice zero-shot voice cloning & macOS Apple Vision on-screen OCR |
 | **Three AI Lanes & Agent CLI** | **Locked-axis polish** (1:1 timecode protection), **Re-segment polish** (redraw cue boundaries), and **Bilingual translation** (parallel track); works via free external web copy-paste, local LM Studio/Ollama, direct API, or full external-agent automation via the bundled **Skill + `kikusub` CLI** |
-| **Cross-Film Compounding** | **Personal Lexicon (`⌘9`)** three-view workbench (Library / Word Families / SRS Review + Opus source audio clips + standalone offline interactive HTML study pack & Anki export); **Style Calibration Library (`⌘0`)** turns your post-edit corrections into strictly isolated, dynamically recalled translation constraints |
+| **Cross-Film Compounding** | **Personal Lexicon (`⌘9`)** three-view workbench (Library / Word Families / FSRS-6 SRS Review + Opus source audio clips + standalone offline interactive HTML study pack & AnkiConnect / TSV export); **Glossary** and **Style Calibration Library (`⌘0`)** turn your post-edit corrections into strictly isolated, dynamically recalled translation constraints |
 | **Video & Subtitle Delivery** | Interactive monitor + waveform trim + multi-chapter merge or per-chapter split export; streamlined 3-subtab video inspector (`General / Style / Encode`), HandBrake-style quality/bitrate control, VideoToolbox zero-copy encoding, default container chapter points, audio-only static cover video, and unified **macOS Dock dual-capsule progress with ETA** across all long tasks |
 
 ---
 
 ## End-to-End Workflow
 
-The sidebar follows the real production sequence (**Prepare → Review → Source/AI → Deliver**), anchored by three cross-film utilities at the bottom: **Personal Lexicon (`⌘9`)**, **Style Calibration (`⌘0`)**, and a draggable floating **Preferences window (`⌘,`)**. Light/dark appearance, four dual-mode palettes (Clear Cobalt / Rose Pine / Everforest / Darkroom Amber), and subtitle typography (Sans / Mincho) are fully orthogonal.
+The sidebar follows the real production sequence (**Prepare → Review → Deliver**), with four cross-film resource libraries at the bottom (**Personal Lexicon `⌘9`**, **Glossary**, **Style Calibration `⌘0`**, and **Prompt Hub**) and a draggable floating **Preferences window (`⌘,`, MacWhisper-style 4-group × 8-tab layout with live search)** in the toolbar. Light/dark appearance, four dual-mode palettes (Clear Cobalt / Rose Pine / Everforest / Darkroom Amber), and subtitle typography (Sans / Mincho) are fully orthogonal.
 
 ### 1. Transcription & Forced Script Alignment
 
@@ -61,7 +61,7 @@ The sidebar follows the real production sequence (**Prepare → Review → Sourc
 ![Dual-engine review: side-by-side comparison ignoring punctuation noise, with inline audition and one-click adoption](assets/images/dual-view.jpg)
 
 - **Tightly coupled video, waveform, and table**: click to seek, drag past 4 px to select; frame-step (`←` / `→`) at native FPS, set In/Out (`Q` / `E`), split (`W`), use stepless playback speed (`1` / `2` / `3`, 0.25×–4×), and add or merge cues directly from the waveform.
-- **QA queue & Timeline QC**: flags quiet lines, non-verbal breaths, and secondary-engine catches; includes **Timeline QC** with switchable **Standard** and **DLsite Audio** presets (checking CPS, min/max duration, multi-speaker newline rules, character compliance, overlaps, and short gaps, with one-click 0 ms snapping).
+- **QA queue & Timeline QC**: flags quiet lines, non-verbal breaths, and secondary-engine catches; includes shared frontend/backend **11-kind Timeline QC** (unified DLsite Audio default standard covering CPS, min/max duration, multi-speaker newline rules, character compliance, overlaps, short gaps, glossary consistency, untranslated lines, and CPL), with one-click 0 ms snapping and CLI `kikusub qa timeline`.
 - **Dual-engine diff + misheard-clue AI arbitration**: compare two transcripts with punctuation noise filtered out. When neither engine nails a quiet or fast line, type what you heard (kana or mixed romaji hints) and let AI infer the most plausible Japanese using surrounding context — or click **Copy for External AI** (with configurable context radius) to paste into any web LLM without an API key.
 - **Built for long proofing sessions**:
   - **Proofing bookmark (`⌘B` / `⇧⌘B`)**: one persistent "how far I've proofed" watermark per film, also surfaced on the Import page.
@@ -91,7 +91,7 @@ All AI changes arrive as reviewable proposals — never silent overwrites — an
 
 ![Personal lexicon: Library, Word Families, and SRS Review views with automatic romaji and source audio clips](assets/images/lexicon.jpg)
 
-- **Personal Lexicon (`⌘9` / `⌘⇧Y` quick lookup)**: a three-view workbench (**Library / Families / Review**) with its own 50-step undo stack. Capturing a term generates offline romaji and slices an Opus clip from the source line; organize parent/derived word-family trees, practice with a built-in 4-rating SRS reviewer, and export a **standalone offline interactive HTML study pack** (3 themes, 4 quiz modes, embedded audio, lossless progress sync back into KikuSub) or **Anki TSV**. Strictly for human reference — **never auto-replaces subtitles or enters AI prompts**.
+- **Personal Lexicon (`⌘9` / `⌘⇧Y` quick lookup)**: a three-view workbench (**Library / Families / Review**) with its own 50-step undo stack. Capturing a term generates offline romaji and slices an Opus clip from the source line; organize parent/derived word-family trees, practice with a built-in **FSRS-6** 4-rating SRS reviewer, push cards via **AnkiConnect**, and export a **standalone offline interactive HTML study pack** (3 themes, 4 quiz modes, embedded audio, lossless progress sync back into KikuSub) or **Anki TSV**. Strictly for human reference — **never auto-replaces subtitles or enters AI prompts**.
 - **Style Calibration Library (`⌘0`)**: captures your translation edits as `(source | AI draft | preferred translation)` triples in strictly isolated groups (with single-line capture, whole-film harvest, batch move/copy across groups, and independent 50-step undo). On subsequent translations, relevant examples are dynamically recalled within a character budget, and can be distilled into reusable V2 prompt templates.
 
 ![Style calibration: contrastive triples, term preferences and per-film pass rate with one-click rule distillation](assets/images/style.jpg)
@@ -109,8 +109,8 @@ All AI changes arrive as reviewable proposals — never silent overwrites — an
 
 ### 6. Workspace Persistence, Managed Media Library & Storage Governance
 
-- **Final Cut Pro-style media import**: choose **Leave in place** (default), **Copy to library** (uses macOS APFS `clonefile` on the same volume for instant copy with zero extra initial space so projects survive moving/deleting originals), or **Ask every time**; right-click any external project on the Import page to **Consolidate** it into the library with full workspace and sidecar migration.
-- **Full workspace recovery & safe cleanup**: cues, translations, chapters, bookmarks, uncertain flags, export settings, AI drafts, and playhead position persist automatically. Settings and the quit cleanup dialog share a unified three-tier storage model; workspace snapshots and the managed media library are always protected from bulk cache cleanup.
+- **Final Cut Pro-style media import & project lifecycle**: choose **Leave in place** (default), **Copy to library** (uses macOS APFS `clonefile` on the same volume for instant copy with zero extra initial space so projects survive moving/deleting originals), or **Ask every time**; right-click any project on the Import page to **Consolidate**, **Reset**, or **Delete Project** (clears snapshots and sidecar caches without ever touching original media).
+- **Continuous autosave & active-job quit guard**: cues, translations, chapters, bookmarks, uncertain flags, export settings, AI drafts, and playhead position persist automatically with zero cross-project leakage; quitting checks active background jobs, flushes renderer state cleanly, and presents a structured cleanup dialog (checked = clean) where workspace snapshots and the managed media library are always protected.
 
 ![Settings view: hardware acceleration, model management and storage governance](assets/images/settings.jpg)
 
