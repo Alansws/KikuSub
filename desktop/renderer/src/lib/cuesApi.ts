@@ -253,6 +253,8 @@ export interface TranslationTrack {
   base: string[];
   /** AI 初译快照（与 `texts` 等长；旧轨没有这个字段时为空数组）。 */
   ai_initial?: string[];
+  /** AI 初译对应的日语原文快照（与 `texts` 等长；用于校验源句一致性）。 */
+  ai_initial_base?: string[];
   stale: number[];
   /** 还没有译文的条数（服务端算；界面本地也算一份，见 lib/translationStatus.ts）。 */
   pending?: number;

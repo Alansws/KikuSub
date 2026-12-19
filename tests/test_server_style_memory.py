@@ -863,3 +863,120 @@ def test_batch_move_supports_move_and_copy_modes(client: TestClient):
     assert undo_dedup.status_code == 200, undo_dedup.text
     restored = undo_dedup.json()["examples"]
     assert len([row for row in restored if row["profile"] == "default"]) == 1
+
+
+# --------------------------------------------------------------------------- ai_initial_base 源句一致性（2026-12-19）
+
+
+def test_candidates_skip_when_source_text_changed_before_patch(client: TestClient):
+    """应用 AI 译文 → 改日语原文 → 改中文终稿 → candidates 不再出现该句且 skipped_source_changed == 1。"""
+    _apply_ai(client, AI_TEXTS)
+    cues = client.get("/api/cues", headers=AUTH).json()["cues"]
+    first = cues[0]
+    upd = client.patch(
+        "/api/cues/0",
+        headers=AUTH,
+        json={"start": first["start"], "end": first["end"], "text": "全く別の新しい原文"},
+    )
+    assert upd.status_code == 200, upd.text
+    patched = client.patch(
+        "/api/translations/zh-Hans/0",
+        headers=AUTH,
+        json={"text": "完全不同的新终稿"},
+    )
+    assert patched.status_code == 200, patched.text
+
+    body = client.get("/api/style-memory/candidates", headers=AUTH).json()
+    assert body["skipped_source_changed"] == 1
+    assert all(row["index"] != 0 for row in body["candidates"])
+
+
+def test_split_and_merge_clear_ai_initial_and_base(client: TestClient):
+    """split_cue 与 merge_cues 对受影响槽位将 ai_initial 和 ai_initial_base 置空。"""
+    _apply_ai(client, AI_TEXTS)
+    split_res = client.post("/api/cues/0/split", headers=AUTH, json={"at": 1.0})
+    assert split_res.status_code == 200, split_res.text
+    items_after_split = client.get("/api/translations", headers=AUTH).json()["items"]
+    track_after_split = next(row for row in items_after_split if row["lang"] == "zh-Hans")
+    assert track_after_split["ai_initial"][0] == ""
+    assert track_after_split["ai_initial"][1] == ""
+    assert track_after_split["ai_initial_base"][0] == ""
+    assert track_after_split["ai_initial_base"][1] == ""
+
+    merge_res = client.post("/api/cues/merge", headers=AUTH, json={"indices": [0, 1]})
+    assert merge_res.status_code == 200, merge_res.text
+    items_after_merge = client.get("/api/translations", headers=AUTH).json()["items"]
+    track_after_merge = next(row for row in items_after_merge if row["lang"] == "zh-Hans")
+    assert track_after_merge["ai_initial"][0] == ""
+    assert track_after_merge["ai_initial_base"][0] == ""
+
+
+def test_punct_only_source_edit_keeps_candidate_and_empty_base_safe(client: TestClient):
+    """仅改标点保留候选，且空 ai_initial_base 遇纯标点句不被误填。"""
+    from server.sessions import TranslationTrack
+
+    _apply_ai(client, AI_TEXTS)
+    cues = client.get("/api/cues", headers=AUTH).json()["cues"]
+    target = cues[1]
+    assert client.patch(
+        "/api/cues/1",
+        headers=AUTH,
+        json={"start": target["start"], "end": target["end"], "text": target["text"] + "。"},
+    ).status_code == 200
+    assert client.patch(
+        "/api/translations/zh-Hans/1",
+        headers=AUTH,
+        json={"text": HUMAN_TEXTS[1]},
+    ).status_code == 200
+
+    body = client.get("/api/style-memory/candidates", headers=AUTH).json()
+    assert body["skipped_source_changed"] == 0
+    assert any(row["index"] == 1 for row in body["candidates"])
+
+    # 空 ai_initial_base 遇纯标点句不得误填
+    session = next(iter(client.app.state.sessions._sessions.values()))
+    track = session.translations["zh-Hans"]
+    track.ai_initial_base[0] = ""
+    session.review_cues[0] = session.review_cues[0].__class__(
+        start=session.review_cues[0].start,
+        end=session.review_cues[0].end,
+        text="……",
+        id=session.review_cues[0].id,
+    )
+    session.rebase_translation_base()
+    assert track.ai_initial_base[0] == ""
+
+    # 局部补译 ai_indices 在原文实质变化后可刷新 ai_initial 与 ai_initial_base
+    session.review_cues[1] = session.review_cues[1].__class__(
+        start=session.review_cues[1].start,
+        end=session.review_cues[1].end,
+        text="新しい日本語の文",
+        id=session.review_cues[1].id,
+    )
+    updated_texts = list(track.texts)
+    updated_texts[1] = "新的 AI 补译"
+    session.set_translation(
+        TranslationTrack(
+            lang="zh-Hans",
+            texts=updated_texts,
+            base=[c.text for c in session.review_cues],
+        ),
+        ai_indices={1},
+    )
+    assert session.translations["zh-Hans"].ai_initial[1] == "新的 AI 补译"
+    assert session.translations["zh-Hans"].ai_initial_base[1] == "新しい日本語の文"
+
+
+def test_translation_track_from_dict_legacy_migration():
+    from server.translation_track import TranslationTrack
+
+    legacy = TranslationTrack.from_dict(
+        {
+            "lang": "zh-Hans",
+            "texts": ["一", "二"],
+            "base": ["いち", "に"],
+            "ai_initial": ["初一", ""],
+        }
+    )
+    assert legacy.ai_initial_base == ["いち", ""]
+

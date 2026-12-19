@@ -37,10 +37,11 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Sequence
 
 from . import translation_style_history as history
 from .dual_review import fold_kana
+from .i18n import is_punctuation_only_change
 from .textio import write_text_atomic
 
 log = logging.getLogger(__name__)
@@ -1111,22 +1112,30 @@ def extract_diff_candidates(
     current_texts: Iterable[str],
     existing_examples: Iterable[dict] = (),
     *,
+    ai_initial_bases: Sequence[str] | None = None,
     max_items: int = 0,
 ) -> dict:
     """找出「AI 初译 vs 人工精修」的差异句，并计算本片初译通过率。
 
     - 只改标点 / 空格 / 换行的不算（用户没表达新的译法偏好）；
     - 已入库的同一对（原文 + 理想译文）不重复给；
+    - 若传入 ``ai_initial_bases`` 且某条的快照非空并与当前原文发生实质变化，
+      跳过该句（不计入 ``with_ai`` / ``pass_rate``，并递增 ``skipped_source_changed``）；
     - 结果按「改动幅度 + 可读性」降序，交付核对台的收割抽屉直接用。
 
     `max_items`：`<= 0`（默认）表示**不截断**——收割抽屉要的是「本片全部差异句」。
     旧默认 60 / 上限 200 会让一部 400 句的片子只收得下前 60 条，用户以为「收割
     完了」，实际漏掉大半（2026-12-14 / T3）。
 
-    返回 ``{candidates, total, with_ai, accepted, edited, pass_rate}``。
+    返回 ``{candidates, total, with_ai, accepted, edited, skipped_source_changed, pass_rate}``。
     """
     cue_list = list(cues or ())
     ai_list = [str(item or "") for item in (ai_initial or ())]
+    ai_bases = (
+        [str(item or "") for item in ai_initial_bases]
+        if ai_initial_bases is not None
+        else None
+    )
     current = [str(item or "") for item in (current_texts or ())]
     known = {
         (fold(item.get("jp")), fold(item.get("good_zh")))
@@ -1136,6 +1145,7 @@ def extract_diff_candidates(
     total = len(cue_list)
     with_ai = 0
     accepted = 0
+    skipped_source_changed = 0
     candidates: list[dict] = []
     seen: set[tuple[str, str]] = set()
     for index, cue in enumerate(cue_list):
@@ -1143,6 +1153,12 @@ def extract_diff_candidates(
         human = current[index] if index < len(current) else ""
         if not ai_text.strip():
             continue
+        jp = str(getattr(cue, "text", "") or "")
+        if ai_bases is not None and index < len(ai_bases):
+            ai_base = ai_bases[index]
+            if ai_base.strip() and ai_base.strip() != jp.strip() and not is_punctuation_only_change(ai_base, jp):
+                skipped_source_changed += 1
+                continue
         with_ai += 1
         if _strip_punct(ai_text) == _strip_punct(human):
             accepted += 1
@@ -1150,7 +1166,6 @@ def extract_diff_candidates(
         if not human.strip():
             # 空串不是「我的理想译文」，是「这条没译」。
             continue
-        jp = str(getattr(cue, "text", "") or "")
         pair = (fold(jp), fold(human))
         if pair in known or pair in seen:
             continue
@@ -1175,6 +1190,7 @@ def extract_diff_candidates(
         "with_ai": with_ai,
         "accepted": accepted,
         "edited": edited,
+        "skipped_source_changed": skipped_source_changed,
         "pass_rate": round(accepted / with_ai, 4) if with_ai else 0.0,
     }
 
