@@ -1484,3 +1484,4 @@ export async function importAiProposal() {
 // 把 AI 草稿的读写挂到零依赖桥上，供 store 的快照/历史路径复用。
 aiBridge.applyDraft = applyAiDraft;
 aiBridge.currentDraft = currentAiDraft;
+aiBridge.reset = resetAi;

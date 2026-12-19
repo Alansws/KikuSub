@@ -71,6 +71,14 @@ import {
   applyExportPhase,
   registerExportBridge,
 } from './exportStore.svelte';
+import {
+  hydrateAfterProjectBind,
+  prepareBeforeProjectSwitch,
+  registerProjectLifecycleBridge,
+  schedulePlayheadSync,
+  syncAfterProjectPurge,
+} from './projectLifecycle.svelte';
+export { syncAfterProjectPurge };
 export {
   exporter,
   loadExportOptions,
@@ -328,6 +336,7 @@ export function seekTo(time: number, opts: { stopAt?: number; play?: boolean } =
   play.stopAt = opts.stopAt ?? 0;
   play.playAfterSeek = Boolean(opts.play);
   play.seekNonce += 1;
+  schedulePlayheadSync(play.time);
 }
 
 /** 聚焦并框选一个时间区间（不自动播放）。 */
@@ -870,27 +879,8 @@ export function setView(view: View, opts: { recordHistory?: boolean } = {}) {
   }
 }
 
-// ---------------------------------------------------------------------------
 // 媒体
-// ---------------------------------------------------------------------------
-
-
-/** 内核未就绪时双击/拖入的媒体：握手完成后自动补导入，不丢用户的操作。 */
 let pendingMediaPath = '';
-
-/** 换片前把轨偏好写回、把未落盘的草稿刷一次（服务端也有自动保存，这里只是快一步）。 */
-async function flushDraftBeforeSwitch(nextPath: string) {
-  const prevPath = app.media?.path || '';
-  if (prevPath && prevPath !== nextPath) {
-    writeMediaTrackPref(prevPath, { track: app.track, lang: app.trackLang });
-    if (app.cues.length > 0 && (draftTimer || draftInFlight || draftAgain)) {
-      await saveDraft({ silent: true });
-    }
-  }
-  clearTimeout(draftTimer);
-  draftTimer = undefined;
-  draftAgain = false;
-}
 
 /**
  * 启动时恢复上一次的视频 / 字幕 / 播放头。
@@ -923,49 +913,7 @@ export async function relinkOfflineSession(newPath: string) {
   await openMedia(newPath, { restoreDraft: true });
 }
 
-/** 工程重置或删除后同步清理当前渲染层会话状态，防止旧字幕/译文残留在内存里。 */
-export async function syncAfterProjectPurge(
-  path: string,
-  mode: 'reset' | 'delete',
-): Promise<void> {
-  if (app.lastSessionOffline?.path === path) {
-    app.lastSessionOffline = null;
-  }
-  if (!app.media || app.media.path !== path) return;
-  clearTimeout(draftTimer);
-  draftAgain = false;
-  app.cues = [];
-  app.translations = {};
-  app.reviewSource = null;
-  app.canUndo = false;
-  app.canRedo = false;
-  app.undoLabel = '';
-  app.redoLabel = '';
-  cueHistory.items = [];
-  cueHistory.cursor = -1;
-  cueHistory.open = false;
-  qa.payload = null;
-  qa.open = false;
-  reviewDraft.exists = false;
-  reviewDraft.path = '';
-  reviewDraft.count = 0;
-  reviewDraft.saved_at = 0;
-  play.time = 0;
-  play.playing = false;
-  play.selected = 0;
-  play.stopAt = 0;
-  play.focus = null;
-  if (mode === 'delete') {
-    stopTts();
-    app.media = null;
-    app.report = null;
-    app.lastSavedPath = '';
-    app.lastExportPath = '';
-    setView('import');
-  } else {
-    await Promise.all([refreshCues(), loadTranslations(), refreshQa(), refreshDraftInfo()]);
-  }
-}
+/** 工程重置或删除后的渲染层清理已抽离至 `./projectLifecycle.svelte.ts`。 */
 
 export async function openMedia(
   path: string,
@@ -981,7 +929,7 @@ export async function openMedia(
     return;
   }
   const shouldRestore = opts.restoreDraft ?? true;
-  await flushDraftBeforeSwitch(path);
+  await prepareBeforeProjectSwitch(path);
   app.busy = true;
   try {
     const info = await api.importMedia(path);
@@ -1009,6 +957,7 @@ export async function openMedia(
     play.time = Number.isFinite(savedPlayhead) && savedPlayhead > 0 && (!info.duration || savedPlayhead < info.duration) ? savedPlayhead : 0;
     play.selected = 0;
     play.focus = null;
+    hydrateAfterProjectBind(bindRes);
     rememberLastMedia(info.path);
 
     // 服务端已恢复出字幕时不要再走「回退上次导入的字幕」，否则会拿旧稿覆盖无损快照。
@@ -2180,4 +2129,10 @@ registerExportBridge({
   applyHistoryMeta,
   watchJob,
   toast: (...args) => toast(...(args as [string, 'info' | 'warn' | 'error' | undefined, any])),
+});
+registerProjectLifecycleBridge({
+  app, play, qa, cueHistory, reviewDraft,
+  clearDraftTimer: () => { clearTimeout(draftTimer); draftTimer = undefined; draftAgain = false; },
+  hasPendingDraft: () => Boolean(draftTimer || draftInFlight || draftAgain),
+  saveDraft, stopTts, setView, refreshCues, loadTranslations, refreshQa, refreshDraftInfo, resetExportPanel,
 });

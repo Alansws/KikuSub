@@ -207,6 +207,7 @@ def workspace_status(
         "session_id": session.id,
         "media_id": session.media_id,
         "workspace_revision": revs["workspace"],
+        "workspace_saved_at": _workspace_saved_at(session),
         "revisions": revs,
         "cue_count": total_cues,
         "alt_cue_count": len(session.alt_review.cues) if session.alt_review else 0,
@@ -228,6 +229,17 @@ def workspace_status(
         ),
         "trace_html": _latest_trace_html(request, session),
     }
+
+
+def _workspace_saved_at(session: Session) -> float:
+    persister = getattr(session, "persister", None)
+    ws_path = persister.path() if persister is not None else None
+    if ws_path is not None and ws_path.is_file():
+        try:
+            return float(ws_path.stat().st_mtime)
+        except OSError:
+            return 0.0
+    return 0.0
 
 
 @router.get("/api/workspace/scope")
@@ -402,7 +414,6 @@ def bind_media(payload: BindRequest, request: Request, session: Session = Depend
             workspace.get("cues", 0),
             sorted((workspace.get("translations") or {}).keys()),
         )
-    note_actor_activity(request, session, f"打开媒体：{info.name}")
     return {
         "id": session.id,
         "media": info.to_dict(),

@@ -9,6 +9,7 @@
  * - 每次提交后同步刷新 `exporter.clip`（若当前处理范围命中改名/重排的章节，不额外记历史）。
  */
 
+import { registerProjectResetHook } from './projectLifecycle.svelte';
 import {
   api,
   type ActiveScopeInfo,
@@ -685,3 +686,5 @@ export function cancelChapterDraft(): boolean {
   chapters.draft = null;
   return true;
 }
+
+registerProjectResetHook(clearChaptersState);

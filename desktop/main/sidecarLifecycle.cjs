@@ -244,6 +244,71 @@ function createSidecarLifecycle({
     return postJson('/api/ai/local-model/unload', { reason: 'quit', managed_only: true }, timeoutMs);
   }
 
+  /**
+   * 退出前查询当前是否有后台长任务在跑（转写 / 导出 / 代理 / 本机 AI 批处理）。
+   * 任何异常或超时均安全降级为无运行任务，绝不卡死退出。
+   */
+  function getActiveJobsBeforeQuit(timeoutMs = 500) {
+    const fallback = { active: false, kinds: [], labels: [] };
+    const handshake = getHandshake();
+    if (!handshake || !handshake.port || !handshake.token) {
+      return Promise.resolve(fallback);
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      let req = null;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(val);
+      };
+      try {
+        req = request(
+          {
+            host: '127.0.0.1',
+            port: handshake.port,
+            path: '/api/jobs/active-summary',
+            method: 'GET',
+            headers: { Authorization: `Bearer ${handshake.token}` },
+          },
+          (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => {
+              if (res.statusCode < 200 || res.statusCode >= 300) return done(fallback);
+              try {
+                const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+                done({
+                  active: Boolean(parsed && parsed.active),
+                  kinds: Array.isArray(parsed?.kinds) ? parsed.kinds : [],
+                  labels: Array.isArray(parsed?.labels) ? parsed.labels : [],
+                });
+              } catch {
+                done(fallback);
+              }
+            });
+          },
+        );
+      } catch {
+        done(fallback);
+        return;
+      }
+      req.on('error', () => done(fallback));
+      req.setTimeout(timeoutMs, () => {
+        try {
+          req.destroy();
+        } catch {
+          /* 已结束 */
+        }
+        done(fallback);
+      });
+      req.end();
+      timer = setTimeout(() => done(fallback), timeoutMs);
+    });
+  }
+
   return {
     killProcessGroup,
     processGroupAlive,
@@ -252,6 +317,7 @@ function createSidecarLifecycle({
     stopSidecarAndWait,
     flushWorkspaceBeforeQuit,
     unloadLocalModelBeforeQuit,
+    getActiveJobsBeforeQuit,
   };
 }
 

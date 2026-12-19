@@ -496,3 +496,89 @@ def test_lifespan_shutdown_cancels_pending_workspace_timer(tmp_path: Path) -> No
     assert session2.persister._timer is None
     assert session2.persister._stopped is True
     assert timer2.finished.is_set()
+
+
+def test_multi_project_switch_isolation_and_restart_resume(tmp_path: Path) -> None:
+    """零导入 A → 编辑/译文/章节/AI草稿/书签/playhead → 切全新 B（零泄漏）→ 回切 A → 重启续接。"""
+    dir_a = tmp_path / "proj_a"
+    dir_b = tmp_path / "proj_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    media_a = dir_a / "a.mp4"
+    media_b = dir_b / "b.mp4"
+    media_a.write_bytes(b"movie-a-bytes-for-lifecycle")
+    media_b.write_bytes(b"movie-b-bytes-for-lifecycle")
+
+    client = make_client(tmp_path)
+    id_a = client.post("/api/media", headers=auth(), json={"path": str(media_a)}).json()["id"]
+    id_b = client.post("/api/media", headers=auth(), json={"path": str(media_b)}).json()["id"]
+
+    # 1. 打开工程 A 并写入全套工作区状态
+    bind_a = client.post("/api/session/bind", headers=auth(), json={"media_id": id_a})
+    assert bind_a.status_code == 200
+    set_cues(client, [{"start": 1.0, "end": 3.0, "text": "こんにちは"}])
+    apply_translation(client, "zh-Hans", ["你好"], ["こんにちは"])
+    assert client.post(
+        "/api/chapters",
+        headers=auth(),
+        json={"marks": [{"id": "ch-1", "start": 0.5, "title": "OP"}]},
+    ).status_code == 200
+    assert client.post(
+        "/api/history/checkpoint",
+        headers=auth(),
+        json={"label": "AI 草稿", "ai_draft": {"lane": "polish", "mode": "inline", "prompt": "保持自然"}},
+    ).status_code == 200
+    assert client.post(
+        "/api/bookmark",
+        headers=auth(),
+        json={"index": 0, "time": 1.2, "note": "检查语气"},
+    ).status_code == 200
+    assert client.post(
+        "/api/session/track-pref",
+        headers=auth(),
+        json={"track_pref": {"track": "both", "lang": "zh-Hans"}, "playhead": 42.5},
+    ).status_code == 200
+
+    # 2. 切到全新工程 B：绝不能继承 A 的 playhead / track_pref / cues / ai_draft / chapters
+    bind_b = client.post("/api/session/bind", headers=auth(), json={"media_id": id_b}).json()
+    assert bind_b["playhead"] == 0.0
+    assert bind_b["ai_draft"] == {}
+    assert client.post("/api/session/track-pref", headers=auth(), json={}).json()["track_pref"] == {}
+    assert client.get("/api/cues", headers=auth()).json()["count"] == 0
+
+    # 编辑 B
+    set_cues(client, [{"start": 0.0, "end": 2.0, "text": "B のセリフ"}])
+    client.post(
+        "/api/session/track-pref",
+        headers=auth(),
+        json={"track_pref": {"track": "source", "lang": "zh-Hans"}, "playhead": 7.5},
+    )
+
+    # 3. 切回 A：A 的全部状态（含 playhead=42.5、track_pref、译文、章节、AI 草稿、书签）完整恢复
+    rebind_a = client.post("/api/session/bind", headers=auth(), json={"media_id": id_a}).json()
+    assert rebind_a["playhead"] == pytest.approx(42.5)
+    assert client.post("/api/session/track-pref", headers=auth(), json={}).json()["track_pref"] == {"track": "both", "lang": "zh-Hans"}
+    assert rebind_a["ai_draft"].get("lane") == "polish"
+    assert rebind_a["bookmark"].get("time") == pytest.approx(1.2)
+    cues_a = client.get("/api/cues", headers=auth()).json()
+    assert cues_a["count"] == 1
+    assert cues_a["cues"][0]["text"] == "こんにちは"
+    status_a = client.get("/api/workspace/status", headers=auth()).json()
+    assert status_a["translations"]["zh-Hans"]["translated"] == 1
+
+    # 4. 模拟退出 flush + 重启 App（全新 TestClient）验证零丢稿
+    client.post("/api/session/flush", headers=auth(), json={"reason": "quit", "stop": True})
+    client2 = make_client(tmp_path)
+    id_a2 = client2.post("/api/media", headers=auth(), json={"path": str(media_a)}).json()["id"]
+    id_b2 = client2.post("/api/media", headers=auth(), json={"path": str(media_b)}).json()["id"]
+
+    restart_a = client2.post("/api/session/bind", headers=auth(), json={"media_id": id_a2}).json()
+    assert restart_a["playhead"] == pytest.approx(42.5)
+    assert client2.post("/api/session/track-pref", headers=auth(), json={}).json()["track_pref"] == {"track": "both", "lang": "zh-Hans"}
+    assert restart_a["ai_draft"].get("lane") == "polish"
+    assert client2.get("/api/cues", headers=auth()).json()["cues"][0]["text"] == "こんにちは"
+
+    restart_b = client2.post("/api/session/bind", headers=auth(), json={"media_id": id_b2}).json()
+    assert restart_b["playhead"] == pytest.approx(7.5)
+    assert client2.get("/api/cues", headers=auth()).json()["cues"][0]["text"] == "B のセリフ"
+

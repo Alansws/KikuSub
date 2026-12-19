@@ -9,4 +9,5 @@
 export const aiBridge = {
   applyDraft: (_raw: Record<string, any> | null | undefined): void => {},
   currentDraft: (): Record<string, any> => ({}),
+  reset: (): void => {},
 };

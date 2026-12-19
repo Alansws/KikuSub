@@ -25,14 +25,19 @@
     title: string;
     text?: string;
     hint?: string;
-    size?: 'page' | 'panel';
+    size?: 'page' | 'panel' | 'hero';
     actions?: Snippet;
   } = $props();
 </script>
 
-<div class="ui-empty" class:ui-empty-panel={size === 'panel'} role="status">
+<div
+  class="ui-empty"
+  class:ui-empty-panel={size === 'panel'}
+  class:ui-empty-hero={size === 'hero'}
+  role="status"
+>
   <span class="ui-empty-icon" aria-hidden="true">
-    <Icon name={icon} size={size === 'panel' ? 16 : 20} />
+    <Icon name={icon} size={size === 'hero' ? 28 : size === 'panel' ? 16 : 20} />
   </span>
   <div class="ui-empty-title">{title}</div>
   {#if text}
@@ -122,5 +127,30 @@
   }
   .ui-empty-panel .ui-empty-actions {
     margin-top: var(--sp-1);
+  }
+  .ui-empty-hero {
+    width: min(520px, 100%);
+    gap: var(--sp-3);
+    padding: var(--sp-10) var(--sp-6);
+  }
+  .ui-empty-hero .ui-empty-icon {
+    width: 60px;
+    height: 60px;
+    border-radius: var(--rad-sheet, 16px);
+    margin-bottom: var(--sp-2);
+  }
+  .ui-empty-hero .ui-empty-title {
+    font-size: var(--fs-display);
+    line-height: 28px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+  }
+  .ui-empty-hero .ui-empty-text {
+    font-size: 14px;
+    line-height: 22px;
+    max-width: 460px;
+  }
+  .ui-empty-hero .ui-empty-actions {
+    margin-top: var(--sp-3);
   }
 </style>

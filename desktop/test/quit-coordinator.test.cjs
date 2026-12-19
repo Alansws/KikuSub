@@ -538,3 +538,77 @@ test('normalizeConfig 兼容旧字符串与 quit:reveal 白名单校验', async 
   const payload = quitPayload([{ path: '/tmp/ok.srt', kind: 'fragment', mediaStem: 'x', superseded: false }], store.getConfig());
   assert.equal(payload.config.mode, 'auto');
 });
+
+test('后台任务运行中 + 无临时文件 + auto-keep：仍弹退出确认，取消继续运行，确认按顺序退出', async () => {
+  const order = [];
+  const sent = [];
+  const q = createQuitCoordinator({
+    listCandidates: () => [],
+    getPolicy: () => 'auto-keep',
+    listActiveJobs: async () => ({ active: true, kinds: ['transcribe'], labels: ['语音转写'] }),
+    flushRenderer: async () => { order.push('flushRenderer'); return true; },
+    flush: async () => { order.push('flush'); return true; },
+    unloadLocalModel: async () => { order.push('unload'); return true; },
+    stopSidecar: async () => { order.push('stop'); return { ok: true }; },
+    exitApp: () => { order.push('exit'); },
+    sendToRenderer: (ch, payload) => sent.push({ ch, payload }),
+    hasWindow: () => true,
+  });
+
+  assert.equal(q.beforeQuit(), true);
+  await new Promise((r) => setTimeout(r, 20));
+  const promptEvt = sent.find((e) => e.ch === 'quit:prompt');
+  assert.ok(promptEvt, '应发出 quit:prompt');
+  assert.equal(promptEvt.payload.activeJobs.active, true);
+  assert.deepEqual(q.pendingActiveJobs(), { active: true, kinds: ['transcribe'], labels: ['语音转写'] });
+
+  // 点取消继续运行
+  assert.equal(q.cancel(), true);
+  assert.equal(q.snapshot().state, 'idle');
+
+  // 再次按 ⌘Q 并确认退出
+  assert.equal(q.beforeQuit(), true);
+  await new Promise((r) => setTimeout(r, 20));
+  q.ack();
+  await q.confirm([], false);
+  assert.deepEqual(order, ['flushRenderer', 'flush', 'unload', 'stop', 'exit']);
+});
+
+test('后台任务运行中 + 2s 内二次 ⌘Q：触发双击逃生舱直接退出', async () => {
+  let t = 1000;
+  let exited = false;
+  const q = createQuitCoordinator({
+    listCandidates: () => [],
+    listActiveJobs: async () => ({ active: true, kinds: ['export'], labels: ['视频导出'] }),
+    exitApp: () => { exited = true; },
+    sendToRenderer: () => {},
+    hasWindow: () => true,
+    now: () => t,
+  });
+
+  assert.equal(q.beforeQuit(), true);
+  await new Promise((r) => setTimeout(r, 20));
+  t += 400;
+  assert.equal(q.beforeQuit(), true);
+  await new Promise((r) => setTimeout(r, 350));
+  assert.equal(exited, true);
+});
+
+test('flushRenderer 超时 (>300ms) 不阻塞 executeFinalQuit，仍按时完成 flush 与退出', async () => {
+  const order = [];
+  const q = createQuitCoordinator({
+    listCandidates: () => [],
+    flushRenderer: () => new Promise(() => {}), // 永不 resolve
+    flush: async () => { order.push('flush'); return true; },
+    unloadLocalModel: async () => { order.push('unload'); return true; },
+    stopSidecar: async () => { order.push('stop'); return { ok: true }; },
+    exitApp: () => { order.push('exit'); },
+    sendToRenderer: () => {},
+  });
+
+  const start = Date.now();
+  await q.executeFinalQuit({ files: [], keep: [], remove: false, kind: 'quit' });
+  const elapsed = Date.now() - start;
+  assert.ok(elapsed < 1000, `flushRenderer 超时应 ≤300ms 兜底，实际耗时 ${elapsed}ms`);
+  assert.deepEqual(order, ['flush', 'unload', 'stop', 'exit']);
+});

@@ -39,6 +39,25 @@ export interface StoragePruneResult {
   usage: { total: number; categories: StorageCategory[] };
 }
 
+export interface ProjectPurgeRequest {
+  media_path?: string;
+  mode: 'reset' | 'delete';
+  delete_exports?: boolean;
+}
+
+export interface ProjectPurgeResponse {
+  ok: boolean;
+  mode: 'reset' | 'delete';
+  media_path: string;
+  delete_exports: boolean;
+  removed: number;
+  freed: number;
+  removed_by_group: Record<string, number>;
+  removed_files: string[];
+  errors: string[];
+  affected_sessions: number;
+}
+
 export const storageApi = {
   usage: () => req<StorageUsage>('/api/storage/usage'),
   /** `key='regenerable'` = 清全部可重建项（跳过诊断包与日志）。 */
@@ -46,5 +65,11 @@ export const storageApi = {
     req<StoragePruneResult>('/api/storage/prune', {
       method: 'POST',
       body: JSON.stringify({ key }),
+    }),
+  /** 重置工程进度或彻底删除该工程在输出目录中的派生文件（绝不删原媒体）。 */
+  purgeProject: (body: ProjectPurgeRequest) =>
+    req<ProjectPurgeResponse>('/api/projects/purge', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
 };

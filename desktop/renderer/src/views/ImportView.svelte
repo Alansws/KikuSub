@@ -9,6 +9,7 @@
   import { Badge, EmptyState, InsetGroup, MacButton, SegmentedControl, type SegmentOption } from '../components/ui';
   import { app, openMedia, relinkOfflineSession, setView, syncAfterProjectPurge, toast } from '../lib/store.svelte';
   import { api, mediaThumbUrl } from '../lib/api';
+  import { storageApi } from '../lib/storageApi';
   import { portal } from '../lib/portal';
   import { formatBytes, formatDuration } from '../lib/time';
   import { bookmarkForPath } from '../lib/reviewBookmark.svelte';
@@ -254,7 +255,7 @@
     if (!target || purging) return;
     purging = true;
     try {
-      const res = await api.purgeProject({
+      const res = await storageApi.purgeProject({
         media_path: target.path,
         mode: target.mode,
         delete_exports: target.mode === 'delete' ? deleteExports : false,
@@ -699,13 +700,14 @@
       {#if !recents.length}
         <div class="page-empty-wrap">
           <EmptyState
+            size="hero"
             icon="film"
             title="还没有最近打开的素材"
             text="支持常见视频、音频与字幕格式，也可以直接拖入窗口。"
           >
             {#snippet actions()}
-              <MacButton variant="primary" size="md" onclick={pick}>
-                <Icon name="plus" size={12} />打开文件 <kbd class="kbd-hint">⌘O</kbd>
+              <MacButton variant="primary" size="lg" onclick={pick}>
+                <Icon name="plus" size={14} />打开文件 <kbd class="kbd-hint">⌘O</kbd>
               </MacButton>
             {/snippet}
           </EmptyState>
@@ -963,6 +965,9 @@
     flex: 1;
     min-height: 0;
     display: flex;
+    align-items: center;
+    justify-content: center;
+    padding-bottom: clamp(var(--sp-6), 6vh, var(--sp-16));
   }
   .import-col :global(.page-head) {
     margin-bottom: 0;
@@ -1022,6 +1027,10 @@
     flex-direction: column;
     gap: var(--sp-2);
     min-width: 0;
+  }
+  .import-pane.is-empty .library-sec {
+    flex: 1;
+    min-height: 0;
   }
   .library-head {
     display: flex;

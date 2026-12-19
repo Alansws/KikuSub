@@ -6,6 +6,7 @@
  */
 import { api, type LocalVisionOcrResponse } from './api';
 import { openQaPanel } from './qaView.svelte';
+import { registerProjectResetHook } from './projectLifecycle.svelte';
 import { app, loadTranslations, refreshCues, toast } from './store.svelte';
 
 export interface HandoffAttempt {
@@ -334,3 +335,5 @@ export async function extractVisualTextRange(
     handoff.ocrBusyId = '';
   }
 }
+
+registerProjectResetHook(resetHandoff);

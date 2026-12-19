@@ -9,6 +9,7 @@
  * 而不是 `store.svelte.ts`，是为了不再给那个 3000 行文件增加行数（红线 11）。
  */
 import { api } from './api';
+import { registerProjectResetHook } from './projectLifecycle.svelte';
 import { app, applyCueSnapshot, jumpToCue, play, toast } from './store.svelte';
 import { flaggedCount, flaggedRows, stepFlaggedRow } from './reviewFlags';
 
@@ -211,3 +212,5 @@ export function refocusAfterFlagFilter(): number {
   play.selectNonce += 1;
   return target;
 }
+
+registerProjectResetHook(resetFlagFilter);
