@@ -302,6 +302,75 @@ def test_plan_apply_reports_aliases_absent_from_film(cues):
     assert "甘夏" not in plan.unmatched
 
 
+def test_plan_apply_single_pass_prevents_double_suffix_duplication():
+    """规范名含短别名子串时，单遍最长匹配绝不触发二次叠字。"""
+    entities = [
+        glossary.GlossaryEntity(
+            id="ent_eri_chan",
+            canonical="エリーちゃん",
+            target="艾莉酱",
+            aliases=["エリちゃん", "エリー"],
+        )
+    ]
+    sample = [_cue(1, 0.0, "エリちゃんの話")]
+    plan = glossary_scan.plan_apply(sample, entities)
+    assert plan.texts == ["エリーちゃんの話"]
+    assert plan.replaced_source == 1
+    assert plan.touched == [1]
+
+
+def test_plan_apply_keeps_already_canonical_text_untouched_and_unmatched_clean():
+    """原文原本已是规范名时原样保护，且 canonical 不得混入 unmatched。"""
+    entities = [
+        glossary.GlossaryEntity(
+            id="ent_eri_chan",
+            canonical="エリーちゃん",
+            target="艾莉酱",
+            aliases=["エリちゃん", "エリー"],
+        )
+    ]
+    sample = [_cue(1, 0.0, "エリーちゃんの話")]
+    plan = glossary_scan.plan_apply(sample, entities)
+    assert plan.texts == ["エリーちゃんの話"]
+    assert plan.replaced_source == 0
+    assert plan.touched == []
+    assert "エリーちゃん" not in plan.unmatched
+
+
+def test_plan_apply_target_single_pass_prevents_duplication():
+    """译文侧存在前缀/子串关系时单遍替换，已规范译文不叠字。"""
+    entities = [
+        glossary.GlossaryEntity(
+            id="ent_eri_chan",
+            canonical="エリーちゃん",
+            target="艾莉酱",
+            aliases=["艾莉"],
+        )
+    ]
+    sample = [_cue(1, 0.0, "エリーちゃん"), _cue(2, 2.0, "エリーちゃん")]
+    translations = ["艾莉来了", "艾莉酱来了"]
+    plan = glossary_scan.plan_apply(sample, entities, translations=translations)
+    assert plan.translations == ["艾莉酱来了", "艾莉酱来了"]
+    assert plan.replaced_target == 1
+
+
+def test_plan_apply_empty_or_aliasless_entities_is_noop():
+    """空词表或仅含无别名实体时安全跳过，不触发空正则异常。"""
+    sample = [_cue(1, 0.0, "おはよう")]
+    empty_plan = glossary_scan.plan_apply(sample, [], translations=["早上好"])
+    assert empty_plan.texts == ["おはよう"]
+    assert empty_plan.translations == ["早上好"]
+    assert empty_plan.replaced_source == 0
+    assert empty_plan.replaced_target == 0
+
+    aliasless = [glossary.GlossaryEntity(id="ent_solo", canonical="おはよう", target="", aliases=[])]
+    solo_plan = glossary_scan.plan_apply(sample, aliasless, translations=["早上好"])
+    assert solo_plan.texts == ["おはよう"]
+    assert solo_plan.translations == ["早上好"]
+    assert solo_plan.replaced_source == 0
+    assert solo_plan.replaced_target == 0
+
+
 # --------------------------------------------------------------------------- 与词表的接口
 
 

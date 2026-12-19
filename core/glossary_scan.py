@@ -691,6 +691,33 @@ def plan_apply(
     )
 
 
+def _compile_single_pass(mapping: dict[str, str]) -> re.Pattern[str] | None:
+    """将替换表编译为单遍最长匹配正则；无有效替换项（k != v）时返回 None。"""
+    if not mapping or not any(k != v for k, v in mapping.items()):
+        return None
+    keys = sorted(mapping.keys(), key=len, reverse=True)
+    return re.compile("|".join(re.escape(k) for k in keys))
+
+
+def _single_pass_replace(
+    text: str,
+    mapping: dict[str, str],
+    pattern: re.Pattern[str],
+) -> tuple[str, int]:
+    """单遍最长匹配替换：恒等保护项原样返回且不计入替换次数。"""
+    count = 0
+
+    def _sub(match: re.Match[str]) -> str:
+        nonlocal count
+        matched = match.group(0)
+        replacement = mapping[matched]
+        if replacement != matched:
+            count += 1
+        return replacement
+
+    return pattern.sub(_sub, text), count
+
+
 def _apply(
     cues: Sequence[dict],
     entities: Iterable[dict | glossary_store.GlossaryEntity],
@@ -708,49 +735,64 @@ def _apply(
     next_texts = list(texts)
     plan = ApplyPlan(texts=next_texts)
 
-    # 别名按长度降序，避免「甘夏」先被短别名切坏长别名。
+    # 两阶段建表：先写入全部 canonical 恒等保护项（防跨实体误伤与二次叠字），再写入别名映射。
     rules: list[tuple[str, str]] = []
+    source_map: dict[str, str] = {}
+    for entity in registered:
+        if entity.canonical:
+            source_map[entity.canonical] = entity.canonical
     for entity in registered:
         for alias in sorted(entity.aliases, key=len, reverse=True):
             if alias and alias != entity.canonical:
                 rules.append((alias, entity.canonical))
+                if alias not in source_map:
+                    source_map[alias] = entity.canonical
     rules.sort(key=lambda pair: len(pair[0]), reverse=True)
 
-    for pos, text in enumerate(texts):
-        index = int(cues[pos].get("index") or pos + 1)
-        if indices is not None and index not in indices:
-            continue
-        updated = text
-        for alias, canonical in rules:
-            if alias in updated:
-                plan.replaced_source += updated.count(alias)
-                updated = updated.replace(alias, canonical)
-        if updated != text:
-            next_texts[pos] = updated
-            plan.touched.append(index)
+    source_pattern = _compile_single_pass(source_map)
+    if source_pattern is not None:
+        for pos, text in enumerate(texts):
+            index = int(cues[pos].get("index") or pos + 1)
+            if indices is not None and index not in indices:
+                continue
+            updated, replaced = _single_pass_replace(text, source_map, source_pattern)
+            if replaced:
+                plan.replaced_source += replaced
+            if updated != text:
+                next_texts[pos] = updated
+                plan.touched.append(index)
 
     target_texts = [str(t or "") for t in (translations or [])]
     plan.translations = list(target_texts)
     if replace_targets and target_texts:
-        pairs: list[tuple[str, str]] = []
+        # 译文侧同构两阶段建表：先写全部 target 恒等保护项，再写别名与原文规范名。
+        target_map: dict[str, str] = {}
+        for entity in registered:
+            if entity.target:
+                target_map[entity.target] = entity.target
         for entity in registered:
             if not entity.target:
                 continue
-            for alias in entity.aliases:
-                if alias:
-                    pairs.append((alias, entity.target))
-            if entity.canonical != entity.target:
-                pairs.append((entity.canonical, entity.target))
-        pairs.sort(key=lambda pair: len(pair[0]), reverse=True)
-        for pos, text in enumerate(plan.translations):
-            if indices is not None and int(cues[pos].get("index") or pos + 1) not in indices:
-                continue
-            updated = text
-            for source_text, target_text in pairs:
-                if source_text in updated:
-                    plan.replaced_target += updated.count(source_text)
-                    updated = updated.replace(source_text, target_text)
-            plan.translations[pos] = updated
+            for alias in sorted(entity.aliases, key=len, reverse=True):
+                if alias and alias != entity.target and alias not in target_map:
+                    target_map[alias] = entity.target
+            if (
+                entity.canonical
+                and entity.canonical != entity.target
+                and entity.canonical not in target_map
+            ):
+                target_map[entity.canonical] = entity.target
+        target_pattern = _compile_single_pass(target_map)
+        if target_pattern is not None:
+            for pos, text in enumerate(plan.translations):
+                if indices is not None and (
+                    pos >= len(cues) or int(cues[pos].get("index") or pos + 1) not in indices
+                ):
+                    continue
+                updated, replaced = _single_pass_replace(text, target_map, target_pattern)
+                if replaced:
+                    plan.replaced_target += replaced
+                plan.translations[pos] = updated
     # 未命中的别名逐条报出来：用户据此知道「这条别名在片里其实没出现」。
     joined = "\n".join(texts)
     plan.unmatched = [alias for alias, _ in rules if alias not in joined]
