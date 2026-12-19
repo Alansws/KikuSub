@@ -952,6 +952,7 @@ function buildMenu() {
         { label: '切换外观（日间校样 ⇄ 夜间配音）', accelerator: 'CmdOrCtrl+Shift+A', click: send('menu:appearance') },
         { type: 'separator' },
         { role: 'togglefullscreen', label: '进入全屏幕' },
+        { role: 'reload', label: '重新载入界面', accelerator: 'CmdOrCtrl+R' },
         { role: 'toggleDevTools', label: '开发者工具' },
       ],
     },
