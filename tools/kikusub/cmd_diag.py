@@ -611,6 +611,20 @@ def cmd_probe(client: Client, args) -> dict:
     if want_grid and frame_count <= 0:
         frame_count = 4
 
+    warnings: list[str] = []
+    if frame_count > 0 or want_grid:
+        audio_exts = {".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma"}
+        try:
+            sess = client.get("/api/session", timeout=15)
+            media = sess.get("media") if isinstance(sess, dict) else {}
+            media_path = str((media or {}).get("path") or (media or {}).get("name") or "")
+            if Path(media_path).suffix.lower() in audio_exts:
+                frame_count = 0
+                want_grid = False
+                warnings.append("当前媒体为纯音频，已自动跳过抽帧（--frames/--grid）")
+        except CliError:
+            pass
+
     sensitive = client.is_sensitive()
     if sensitive and (frame_count > 0 or want_grid):
         raise CliError(
@@ -734,6 +748,8 @@ def cmd_probe(client: Client, args) -> dict:
         "range_tc": probe_rng["range_tc"],
         "exports": exports,
     }
+    if warnings:
+        payload["warnings"] = warnings
     if args.json:
         _json_out(payload)
         return payload

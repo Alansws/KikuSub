@@ -1149,7 +1149,12 @@ def _filler_cli_payload(payload: dict, *, sensitive: bool, cli_indices: list[int
     if cli_indices is not None:
         out["requested_indices"] = [value + 1 for value in cli_indices]
     if not sensitive:
-        out["hits"] = list(payload.get("hits") or [])
+        out["hits"] = [
+            {**h, "index_1based": int(h["index"]) + 1}
+            if isinstance(h, dict) and "index" in h
+            else h
+            for h in (payload.get("hits") or [])
+        ]
         out["samples"] = list(payload.get("samples") or [])
     return out
 

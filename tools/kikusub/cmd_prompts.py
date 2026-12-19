@@ -197,8 +197,12 @@ def cmd_prompts(client: Client, args) -> dict:
         if indices:
             params["indices"] = indices
         style_profile = str(getattr(args, "style_profile", "") or "").strip()
-        if style_profile:
+        if style_profile in {"off", "关闭"}:
+            params["style_profile"] = "off"
+        elif style_profile:
             params["style_profile"] = style_profile
+        elif params["kind"] == "translate":
+            params["style_profile"] = "auto"
         background = str(getattr(args, "background", "") or "").strip()
         if background:
             if sensitive:
@@ -260,7 +264,12 @@ def register_prompts_parser(sub, child: argparse.ArgumentParser, cmds: dict) -> 
     pren.add_argument("--from", dest="from_index", type=int, default=None, help="可选：1-based 起始字幕条号（分批渲染）")
     pren.add_argument("--to", dest="to_index", type=int, default=None, help="可选：1-based 结束字幕条号（分批渲染）")
     pren.add_argument("--indices", default="", help="可选：稀疏补译条号（如 12,40-44，仅 translate）")
-    pren.add_argument("--style-profile", dest="style_profile", default="", help="可选：指定风格记忆分组 ID")
+    pren.add_argument(
+        "--style-profile",
+        dest="style_profile",
+        default="",
+        help="可选：指定风格记忆分组 ID（translate 默认 auto 自动使用当前活跃分组；传 off 关闭）",
+    )
     pren.add_argument("--background", default="", help="可选：补充作品背景说明（敏感模式禁用）")
     pren.add_argument("--out", default="", help="可选：将渲染后的完整提示词写入文件（敏感模式必填）")
     pren.set_defaults(func=cmds["cmd_prompts"])

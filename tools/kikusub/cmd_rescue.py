@@ -308,6 +308,27 @@ def run_rescue(
             "audio_url": str(baseline.get("audio_url") or ""),
         }
 
+    b_raw = rescue.get("b_track") if isinstance(rescue.get("b_track"), dict) else {}
+    b_exists = bool(b_raw.get("exists"))
+    b_engine = str(b_raw.get("engine") or "")
+    b_text = str(b_raw.get("text") or "")
+    if sensitive:
+        out_b_track: dict[str, Any] = {
+            "exists": b_exists,
+            "engine": b_engine,
+            "char_count": redact_text_meta(b_text),
+        }
+    else:
+        out_b_track = {
+            "exists": b_exists,
+            "engine": b_engine,
+            "text": b_text,
+            "char_count": redact_text_meta(b_text),
+        }
+    channel_stats = (
+        rescue.get("channel_stats") if isinstance(rescue.get("channel_stats"), dict) else {}
+    )
+
     rng_info = range_with_tc(s0, s1)
     payload: dict[str, Any] = {
         "applied": bool(adopt_info),
@@ -317,10 +338,12 @@ def run_rescue(
         "end_tc": rng_info["end_tc"],
         "range_tc": rng_info["range_tc"],
         "channels": int(rescue.get("channels") or 0),
+        "channel_stats": channel_stats,
         "elapsed": rescue.get("elapsed"),
         "candidate_count": len(out_candidates),
         "candidates": out_candidates,
         "baseline": out_baseline,
+        "b_track": out_b_track,
     }
     if adopt_info:
         payload.update(adopt_info)
@@ -333,9 +356,18 @@ def run_rescue(
         return payload
 
     status_tag = f"已采纳 {adopt_info['adopted']}" if adopt_info else "只读候选（未写入）"
+    stats_tag = ""
+    if channel_stats:
+        dom = channel_stats.get("dominant") or ""
+        l_db = channel_stats.get("L_dbfs")
+        r_db = channel_stats.get("R_dbfs")
+        if r_db is None:
+            stats_tag = f"  ·  单声道 {l_db}dB"
+        else:
+            stats_tag = f"  ·  主导耳 {dom} (L={l_db}dB / R={r_db}dB)"
     print(
         f"声道急救  {tc(s0)} → {tc(s1)}  ·  {status_tag}  ·  引擎 {payload['engine']}"
-        f"  ·  {len(out_candidates)} 轨"
+        f"  ·  {len(out_candidates)} 轨{stats_tag}"
         + ("  ·  [敏感脱敏]" if sensitive else "")
     )
     for item in out_candidates:
@@ -354,6 +386,9 @@ def run_rescue(
     else:
         base_preview = base_text.replace("\n", " / ") or "（无字幕）"
         print(f"  当前稿  {base_preview}")
+        if b_exists:
+            b_preview = b_text.replace("\n", " / ") or "（无字幕）"
+            print(f"  B 轨    [{b_engine or 'alt'}] {b_preview}")
     if adopt_info:
         print(
             f"落盘状态  共 {adopt_info.get('session_cue_count')} 条"
