@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   compactTrackBadge,
   cueInlineMetrics,
   trackLangLabel,
 } from '../renderer/src/lib/cueTimeNudge.ts';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 test('trackLangLabel 把技术语种代号映射为可读中文名', () => {
   assert.equal(trackLangLabel('zh-Hans'), '简体中文');
@@ -46,4 +51,18 @@ test('compactTrackBadge 全同步时返回空串，有待处理时返回紧凑�
   assert.equal(compactTrackBadge(3, 0), '3 待译');
   assert.equal(compactTrackBadge(0, 2), '2 已改');
   assert.equal(compactTrackBadge(3, 2), '3 待译 · 2 已改');
+});
+
+test('TrackBar.svelte 保留 .tb-pill 胶囊样式与单行截断，防止退化为原生灰框按钮', () => {
+  const src = fs.readFileSync(
+    path.join(__dirname, '..', 'renderer', 'src', 'components', 'inspector', 'TrackBar.svelte'),
+    'utf8',
+  );
+  const pillRule = src.match(/\.tb-pill\s*\{([^}]*)\}/);
+  assert.ok(pillRule, 'TrackBar.svelte 缺少 .tb-pill 样式规则');
+  assert.match(pillRule[1], /appearance:\s*none/);
+  assert.match(pillRule[1], /border-radius:\s*var\(--rad-pill\)/);
+  assert.match(pillRule[1], /white-space:\s*nowrap/);
+  assert.match(pillRule[1], /text-overflow:\s*ellipsis/);
+  assert.match(src, /\.tb-pill\.warn\s*\{[^}]*background:\s*var\(--warn-soft\)/);
 });

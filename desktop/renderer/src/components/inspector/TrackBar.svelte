@@ -235,6 +235,42 @@
     min-width: 0;
     flex: 0 1 auto;
   }
+  .tb-pill {
+    appearance: none;
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    height: 22px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--rad-pill);
+    font: inherit;
+    font-size: var(--fs-label);
+    font-weight: 500;
+    line-height: 20px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex: 0 1 auto;
+    cursor: pointer;
+    transition: background var(--dur-fast) var(--ease);
+  }
+  .tb-pill:hover {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  .tb-pill:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--accent-ring);
+  }
+  .tb-pill.warn {
+    border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+    background: var(--warn-soft);
+    color: var(--warn);
+  }
+  .tb-pill.warn:hover {
+    background: color-mix(in srgb, var(--warn) 22%, transparent);
+  }
   .track-bar :global(.tb-import) {
     font-size: 11.5px;
     color: var(--ink-2);
@@ -242,6 +278,7 @@
     white-space: nowrap;
   }
   .track-bar :global(.tb-trigger) {
+    flex-shrink: 0;
     gap: var(--sp-1);
     padding: 0 var(--sp-2);
     color: var(--ink-2);
