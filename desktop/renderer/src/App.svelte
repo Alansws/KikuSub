@@ -162,7 +162,15 @@
    */
   let viewsAnimate = $state(false);
   import { loadPrompts } from './lib/promptStore.svelte';
-  import { loadStyleMemory } from './lib/styleMemory.svelte';
+  import { loadStyleMemory, styleMemory } from './lib/styleMemory.svelte';
+  import { reviewStage } from './lib/lexiconReviewStore.svelte';
+  import {
+    assetsSync,
+    checkAssetVersions,
+    flushPendingAssets,
+    refreshAssetsOnViewEnter,
+    startAssetsSync,
+  } from './lib/assetsSync.svelte';
   /** 核心页 Keep-Alive：访问过的视图不销毁，切页只换显示，视频/波形/滚动现场都留在原处。 */
   let visitedViews = $state<Set<View>>(new Set([app.view]));
   let prevAppView: View = app.view;
@@ -175,6 +183,7 @@
       if (!visitedViews.has(view)) visitedViews = new Set([...visitedViews, view]);
       if (view !== prevAppView) {
         closeGlossaryOnViewChange();
+        refreshAssetsOnViewEnter(view);
         prevAppView = view;
       }
     });
@@ -488,12 +497,51 @@
     if (didPreloadCounts) return;
     didPreloadCounts = true;
     const id = window.setTimeout(() => {
-      void loadLexicon();
-      void loadGlossary();
-      void loadPrompts();
-      void loadStyleMemory();
+      void loadLexicon(true);
+      void loadGlossary(true);
+      void loadPrompts(true);
+      void loadStyleMemory(true);
     }, 300);
     return () => window.clearTimeout(id);
+  });
+
+  // ---------------- 全局资产实时同步与磁盘指纹对账 ----------------
+  $effect(() => {
+    if (!app.connected) return;
+    const stopSync = startAssetsSync();
+    const onFocus = () => void checkAssetVersions();
+    let focusOutTimer: number | undefined;
+    const onFocusOut = () => {
+      if (focusOutTimer !== undefined) window.clearTimeout(focusOutTimer);
+      focusOutTimer = window.setTimeout(() => {
+        focusOutTimer = undefined;
+        flushPendingAssets();
+      }, 50);
+    };
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('focusout', onFocusOut);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('focusout', onFocusOut);
+      if (focusOutTimer !== undefined) window.clearTimeout(focusOutTimer);
+      stopSync();
+    };
+  });
+
+  $effect(() => {
+    void assetsSync.pending.length;
+    void lexicon.captureOpen;
+    void lexicon.importOpen;
+    void lexicon.drawerId;
+    void reviewStage.open;
+    void styleMemory.captureOpen;
+    void styleMemory.editOpen;
+    void styleMemory.drawerId;
+    void styleMemory.importOpen;
+    void styleMemory.harvestOpen;
+    void styleMemory.distillOpen;
+    void app.view;
+    untrack(() => flushPendingAssets());
   });
 
   // ---------------- 第二版徽标 ----------------

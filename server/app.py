@@ -179,6 +179,55 @@ _AUX_METADATA_GET_PATHS = frozenset(
     {"/api/chapters", "/api/settings", "/api/presets", "/api/engines", "/api/projects/recent"}
 )
 _HEAVY_CLI_CMDS = frozenset({"transcribe", "retry", "export", "local-llm", "clean-punct"})
+_ASSET_DOMAINS = frozenset({"lexicon", "style", "prompts", "glossary_global"})
+_ASSET_READONLY_POST_PATHS = frozenset(
+    {
+        "/api/lexicon/search",
+        "/api/lexicon/match",
+        "/api/lexicon/review/queue",
+        "/api/lexicon/near-forms",
+        "/api/lexicon/romaji",
+        "/api/lexicon/family-suggestions",
+        "/api/lexicon/export",
+        "/api/lexicon/autofill",
+        "/api/lexicon/capture-clip",
+        "/api/style-memory/preview-match",
+        "/api/style-memory/lint",
+        "/api/style-memory/distill-prompt",
+        "/api/style-memory/distill-local",
+        "/api/style-memory/mine",
+    }
+)
+
+
+def _asset_domain_for_mutation(method: str, path: str) -> str | None:
+    verb = (method or "").upper()
+    if verb not in {"POST", "PATCH", "PUT", "DELETE"}:
+        return None
+    norm = path.rstrip("/") if path != "/" else path
+    if verb == "POST" and norm in _ASSET_READONLY_POST_PATHS:
+        return None
+    if norm == "/api/lexicon" or norm.startswith("/api/lexicon/"):
+        return "lexicon"
+    if norm == "/api/style-memory" or norm.startswith("/api/style-memory/"):
+        return "style"
+    if norm == "/api/prompts" or norm.startswith("/api/prompts/"):
+        return "prompts"
+    if verb == "POST" and norm in {"/api/glossary/global", "/api/glossary/global/promote"}:
+        return "glossary_global"
+    if verb == "POST" and norm.startswith("/api/assets/snapshots/") and norm.endswith("/restore"):
+        parts = norm.split("/")
+        if len(parts) == 7 and parts[4] in _ASSET_DOMAINS and parts[5]:
+            return parts[4]
+    return None
+
+
+def _asset_file_fingerprint(path: Path) -> str:
+    try:
+        st = path.stat()
+    except OSError:
+        return "missing"
+    return f"{st.st_ino}:{st.st_mtime_ns}:{st.st_size}"
 
 
 def _infer_diag_op(method: str, path: str, cli_cmd: str) -> str:
@@ -461,6 +510,21 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                         path=path,
                         replace_key=f"{actor}:{request.method}:{path}",
                     )
+        if 200 <= response.status_code < 300:
+            asset_domain = _asset_domain_for_mutation(request.method, path)
+            if asset_domain is not None:
+                try:
+                    app.state.ws_hub.publish(
+                        {
+                            "type": "assets_changed",
+                            "domain": asset_domain,
+                            "source": actor_hdr or "gui",
+                            "path": path,
+                            "ts": time.time(),
+                        }
+                    )
+                except Exception:  # noqa: BLE001
+                    log.debug("广播 assets_changed 失败", exc_info=True)
         if path.startswith(("/api", "/media")):
             noisy = path.endswith("/peaks") or path.startswith("/media/")
             important = (
@@ -577,6 +641,22 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     @app.get("/api/health")
     def health() -> dict:
         return {"ok": True, "version": API_VERSION}
+
+    @app.get("/api/assets/versions", dependencies=[Depends(require_token)])
+    def asset_versions() -> dict:
+        from core import glossary as glossary_store
+        from core import lexicon as lexicon_store
+        from core import prompts as prompt_store
+        from core import translation_style as style_store
+
+        return {
+            "versions": {
+                "lexicon": _asset_file_fingerprint(lexicon_store.default_path()),
+                "style": _asset_file_fingerprint(style_store.default_path()),
+                "prompts": _asset_file_fingerprint(prompt_store.default_prompts_path(config.settings_path)),
+                "glossary_global": _asset_file_fingerprint(glossary_store.global_store_path(config.output_dir)),
+            }
+        }
 
     @app.get("/api/config", dependencies=[Depends(require_token)])
     def runtime_config() -> dict:

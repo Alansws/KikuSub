@@ -12,6 +12,7 @@ export type WorkspaceEventType =
   | 'proposals_changed'
   | 'job_progress'
   | 'batch_changed'
+  | 'assets_changed'
   | 'ui_command'
   | 'connected'
   | 'ping';
@@ -21,6 +22,9 @@ export interface WorkspaceEvent {
   session_id?: string;
   rev?: number;
   kind?: string;
+  domain?: string;
+  source?: string;
+  path?: string;
   ts?: number;
   [key: string]: unknown;
 }
