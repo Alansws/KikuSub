@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 try:
     from tools.kikusub.cmd_ai_cloud import register_ai_cloud_parser
+    from tools.kikusub.cmd_backup import register_backup_parser
     from tools.kikusub.cmd_batch import register_batch_parser
     from tools.kikusub.cmd_cues_parser import register_cues_extra_parser
     from tools.kikusub.cmd_prompts import register_prompts_parser
@@ -19,6 +20,7 @@ try:
     from tools.kikusub.cmd_system import register_system_parser
 except ImportError:  # pragma: no cover
     from cmd_ai_cloud import register_ai_cloud_parser  # type: ignore[no-redef]
+    from cmd_backup import register_backup_parser  # type: ignore[no-redef]
     from cmd_batch import register_batch_parser  # type: ignore[no-redef]
     from cmd_cues_parser import register_cues_extra_parser  # type: ignore[no-redef]
     from cmd_prompts import register_prompts_parser  # type: ignore[no-redef]
@@ -1180,6 +1182,7 @@ def build_parser(
     register_system_parser(sub, child, cmds)
     register_style_parser(sub, child, cmds)
     register_prompts_parser(sub, child, cmds)
+    register_backup_parser(sub, child, cmds)
     register_script_parser(sub, child, cmds, job_timeout)
     register_cues_extra_parser(sub, child, cmds, parse_timecode)
     register_ai_cloud_parser(sub, child, cmds, job_timeout)

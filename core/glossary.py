@@ -33,14 +33,17 @@ import json
 import logging
 import re
 import secrets
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
+from . import asset_snapshots
 from .textio import write_text_atomic
 from . import sidecar
 
 log = logging.getLogger(__name__)
+_LOCK = threading.RLock()
 
 GLOSSARY_VERSION = 2
 MAX_ENTRIES = 200
@@ -520,13 +523,32 @@ def load_global_glossary(
     return []
 
 
+def _backup_global_glossary(path: Path) -> None:
+    if not path.exists():
+        return
+    try:
+        raw = path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, ValueError):
+        return
+    if not (isinstance(data, dict) and data.get("entities")):
+        return
+    try:
+        backup = path.with_name(f"{path.name}.bak")
+        write_text_atomic(backup, raw)
+        asset_snapshots.chmod_private(backup)
+    except OSError as exc:  # pragma: no cover
+        log.warning("全局专名词表备份失败：%s（%s）", path, exc)
+
+
 def save_global_glossary(
     output_dir: str | Path,
     entities: Iterable[dict | GlossaryEntity],
+    *,
+    record_snapshot: bool = True,
 ) -> list[dict]:
     """原子落盘全局总库；空列表也写回可读 JSON 以便显式清空。"""
     path = global_store_path(output_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
     normalized = normalize_entities(entities)
     serialized = [entity.to_dict() for entity in normalized]
     payload = {
@@ -534,7 +556,13 @@ def save_global_glossary(
         "scope": "global",
         "entities": serialized,
     }
-    write_text_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    with _LOCK:
+        _backup_global_glossary(path)
+        if record_snapshot:
+            asset_snapshots.capture_before_write("glossary_global", path, label="修改全局专名词表")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_text_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        asset_snapshots.chmod_private(path)
     return serialized
 
 

@@ -34,6 +34,7 @@ from .errors import install_error_handlers as errors_install
 from .jobs import JobManager
 from .media import MediaError, MediaStore
 from .routes_ai import router as ai_router
+from .routes_asset_snapshots import router as asset_snapshots_router
 from .routes_audio_clip import router as audio_clip_router
 from .routes_batch import router as batch_router
 from .routes_bookmark import router as bookmark_router
@@ -544,6 +545,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.include_router(anki_router)
     # 翻译风格记忆库（对比三元组 / 词偏好 / 成片通过率 / 动态召回 / 蒸馏）
     app.include_router(style_memory_router)
+    app.include_router(asset_snapshots_router)
     app.include_router(handoff_router)
     app.include_router(presets_router)
     app.include_router(prompts_router)
