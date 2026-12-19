@@ -52,13 +52,13 @@ test('SOP 里有句首语气词收尾这一步', () => {
   // 两条口径：默认安全档（不连带删有实义的词）、删完起点不动
   assert.ok(skillDoc.includes('--tier all'), 'SOP 没有说明 --tier all 的风险');
   assert.ok(skillDoc.includes('删完起点不动'), 'SOP 没有说明「只改文本、时间码不动」');
-  // 顺序：clean-punct → clean-fillers → export
+  // 顺序：Standard §1.5/1.6 中 clean-fillers（译前）与 clean-punct（导出前）都在 export 之前
+  const fillerStdAt = skillDoc.indexOf('kikusub clean-fillers --apply --json');
   const punctAt = skillDoc.indexOf('kikusub clean-punct --chapter "<章名>" --tracks both --apply --json');
-  const fillerAt = skillDoc.indexOf('kikusub clean-fillers --chapter "<章名>" --apply --json');
   const exportAt = skillDoc.indexOf('kikusub export srt --format SRT --track both --lang zh-Hans --json');
-  assert.ok(punctAt >= 0 && fillerAt >= 0 && exportAt >= 0, '三条命令没有同时出现在 1.6');
-  assert.ok(punctAt < fillerAt, 'clean-fillers 必须在 clean-punct 之后');
-  assert.ok(fillerAt < exportAt, 'clean-fillers 必须在 export 之前');
+  assert.ok(fillerStdAt >= 0 && punctAt >= 0 && exportAt >= 0, '三条命令没有同时出现在 Standard SOP');
+  assert.ok(fillerStdAt < exportAt, 'clean-fillers 必须在 export 之前');
+  assert.ok(punctAt < exportAt, 'clean-punct 必须在 export 之前');
 
   const cliRef = fs.readFileSync(path.join(SOURCE, 'references', 'cli-reference.md'), 'utf8');
   assert.ok(cliRef.includes('`kikusub clean-fillers`'), 'cli-reference 表格缺 clean-fillers 一行');

@@ -139,3 +139,148 @@ def test_middleware_does_not_mislabel_aux_metadata_gets_as_transcribe(tmp_path):
         a.get("code") == "DUPLICATE_HEAVY_CALL"
         for a in (data.get("digest") or {}).get("anomalies") or []
     )
+
+
+def test_standard_mode_anomalies_detect_antipatterns():
+    """验证 WHOLE_CLIP_OVER_LIMIT / STEREO_HANDOFF_WITHOUT_RESCUE / FILLERS_AFTER_TRANSLATE / TRANSLATE_WITHOUT_PROMPT_RENDER。"""
+    events = [
+        {
+            "op": "retry",
+            "method": "POST",
+            "path": "/api/jobs",
+            "state_before": {"audio_channels": 2, "mode": "standard"},
+            "params": {"job_id": "j1", "start": 241.0, "end": 259.0, "whole_clip": True},
+        },
+        {
+            "op": "retry",
+            "method": "POST",
+            "path": "/api/jobs",
+            "state_before": {"audio_channels": 2, "mode": "standard"},
+            "params": {"job_id": "j2", "start": 706.0, "end": 768.0, "short_clip_fallback": True},
+        },
+        {
+            "op": "propose",
+            "method": "POST",
+            "path": "/api/proposals/translate",
+            "state_before": {"audio_channels": 2, "mode": "standard"},
+            "params": {"kind": "translate", "range_from": 1, "range_to": 140},
+        },
+        {
+            "op": "clean-fillers",
+            "method": "POST",
+            "path": "/api/cues/clean-fillers",
+            "state_before": {"audio_channels": 2, "mode": "standard"},
+            "params": {"apply": True},
+            "metrics": {"applied": True, "changed": 7},
+        },
+        {
+            "op": "handoff",
+            "method": "POST",
+            "path": "/api/handoff",
+            "state_before": {"audio_channels": 2, "mode": "standard"},
+            "params": {"start": 350.0, "end": 371.0, "tried_count": 1, "has_rescue": False},
+        },
+    ]
+    alerts = agent_diag.detect_anomalies(events, {})
+    codes = {a["code"] for a in alerts}
+    assert "WHOLE_CLIP_OVER_LIMIT" in codes
+    assert "STEREO_HANDOFF_WITHOUT_RESCUE" in codes
+    assert "FILLERS_AFTER_TRANSLATE" in codes
+    assert "TRANSLATE_WITHOUT_PROMPT_RENDER" in codes
+
+    # 合规链路不应触发上述 4 条告警
+    clean_events = [
+        {
+            "op": "rescue",
+            "method": "POST",
+            "path": "/api/evidence/rescue",
+            "state_before": {"audio_channels": 2, "mode": "standard"},
+            "params": {"start": 350.0, "end": 360.0},
+        },
+        {
+            "op": "clean-fillers",
+            "method": "POST",
+            "path": "/api/cues/clean-fillers",
+            "state_before": {"audio_channels": 2, "mode": "standard"},
+            "params": {"apply": True},
+        },
+        {
+            "op": "prompts",
+            "method": "POST",
+            "path": "/api/ai/prompts/render",
+            "state_before": {"audio_channels": 2, "mode": "standard"},
+            "params": {"kind": "translate"},
+        },
+        {
+            "op": "propose",
+            "method": "POST",
+            "path": "/api/proposals/translate",
+            "state_before": {"audio_channels": 2, "mode": "standard"},
+            "params": {"kind": "translate"},
+        },
+        {
+            "op": "handoff",
+            "method": "POST",
+            "path": "/api/handoff",
+            "state_before": {"audio_channels": 2, "mode": "standard"},
+            "params": {"start": 350.0, "end": 360.0, "has_rescue": True},
+        },
+    ]
+    clean_codes = {a["code"] for a in agent_diag.detect_anomalies(clean_events, {})}
+    assert not (
+        clean_codes
+        & {
+            "WHOLE_CLIP_OVER_LIMIT",
+            "STEREO_HANDOFF_WITHOUT_RESCUE",
+            "FILLERS_AFTER_TRANSLATE",
+            "TRANSLATE_WITHOUT_PROMPT_RENDER",
+        }
+    )
+
+
+def test_diag_hooks_zero_plaintext_and_error_capture():
+    """验证 diag_hooks 零明文提取 propose/handoff 参数与 4xx/5xx 脱敏错误。"""
+    from server import diag_hooks
+
+    secret_jp = "秘密の台詞テキスト"
+    secret_zh = "绝密译文内容"
+    params = diag_hooks.extract_diag_params(
+        "POST",
+        "/api/proposals/translate",
+        {},
+        {
+            "kind": "translate",
+            "dst_lang": "zh-Hans",
+            "source": {"count": 2, "range": {"from": 1, "to": 2}},
+            "items": [
+                {"i": 1, "before": secret_jp, "after": secret_zh},
+                {"i": 2, "before": "同じ", "after": "同じ"},
+            ],
+        },
+    )
+    assert params is not None
+    assert params["kind"] == "translate"
+    assert params["range_from"] == 1
+    assert params["range_to"] == 2
+    assert params["item_count"] == 2
+    assert params["changed_count"] == 1
+    assert secret_jp not in str(params)
+    assert secret_zh not in str(params)
+
+    # 敏感模式下 422 只保留错误码，绝不泄 detail
+    _, err_std = diag_hooks.extract_diag_metrics_and_error(
+        "/api/proposals/translate",
+        422,
+        {"code": "DIGEST_MISMATCH", "detail": f"mismatch on {secret_jp}"},
+        sensitive=False,
+    )
+    assert "DIGEST_MISMATCH" in err_std
+    _, err_sens = diag_hooks.extract_diag_metrics_and_error(
+        "/api/proposals/translate",
+        422,
+        {"code": "DIGEST_MISMATCH", "detail": f"mismatch on {secret_jp}"},
+        sensitive=True,
+    )
+    assert err_sens == "DIGEST_MISMATCH"
+    assert secret_jp not in err_sens
+

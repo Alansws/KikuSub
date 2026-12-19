@@ -32,6 +32,11 @@ EXIT_NOT_RUNNING = 3
 EXIT_JOB_FAILED = 4
 
 
+# 与 core/short_clip.py 保持一致（cli_common 纯 stdlib 不 import core/）
+WHOLE_CLIP_MAX_S = 12.0
+LOW_THRESHOLD_MAX_S = 20.0
+
+
 class CliError(Exception):
     def __init__(
         self,
@@ -781,4 +786,37 @@ def _resolve_cli_scope_cues(
     if isinstance(sc, dict) and sc.get("cue_from") is not None and sc.get("cue_to") is not None:
         return int(sc["cue_from"]), int(sc["cue_to"]), sc
     return 1, total, None
+
+
+def media_audio_channels(media: dict | None) -> int | None:
+    """从 `/api/session` 的 `media` 字段解析主音轨声道数（无音频流时返回 None）。"""
+    if not isinstance(media, dict):
+        return None
+    streams = media.get("audio_streams")
+    if isinstance(streams, list):
+        for st in streams:
+            if isinstance(st, dict) and st.get("channels"):
+                try:
+                    ch = int(st["channels"])
+                    if ch > 0:
+                        return ch
+                except (TypeError, ValueError):
+                    continue
+    if media.get("audio_channels"):
+        try:
+            ch = int(media["audio_channels"])
+            return ch if ch > 0 else None
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def try_session_audio_channels(client: Client) -> int | None:
+    """尽力读取当前会话主音轨声道数；若服务端未提供或请求失败则安静返回 None。"""
+    try:
+        session = client.get("/api/session")
+    except CliError:
+        return None
+    return media_audio_channels((session or {}).get("media"))
+
 

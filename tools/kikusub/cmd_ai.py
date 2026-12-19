@@ -22,6 +22,7 @@ try:
     _tc,
     auto_checkpoint,
     table,
+    try_session_audio_channels,
     )
 except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻结态回退同级导入
     from cli_common import (  # type: ignore[no-redef]
@@ -37,6 +38,7 @@ except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻�
     _tc,
     auto_checkpoint,
     table,
+    try_session_audio_channels,
     )
 
 
@@ -245,6 +247,17 @@ def cmd_translate_gap(client: Client, args) -> dict:
     return payload
 
 
+def _has_rescue_attempt(attempts: list) -> bool:
+    for item in attempts:
+        if isinstance(item, dict):
+            blob = json.dumps(item, ensure_ascii=False).lower()
+        else:
+            blob = str(item or "").lower()
+        if "rescue" in blob:
+            return True
+    return False
+
+
 def cmd_handoff(client: Client, args) -> dict:
     action = args.handoff_action
     if action == "add":
@@ -288,6 +301,16 @@ def cmd_handoff(client: Client, args) -> dict:
                     }
                 )
             payload = client.post("/api/handoff/batch", {"items": entries})
+            audio_channels = try_session_audio_channels(client)
+            if audio_channels and audio_channels >= 2 and any(
+                not _has_rescue_attempt(e.get("tried_attempts") or []) for e in entries
+            ):
+                payload["audio_channels"] = audio_channels
+                payload["suggest_rescue"] = True
+                payload["warning"] = (
+                    f"当前媒体为 {audio_channels} 声道，批量交接中存在未记录 rescue 拆声道的区间；"
+                    "建议先跑 kikusub rescue 核实 L/R 单声道后再交接人耳"
+                )
             if args.json:
                 _json_out(payload)
                 return payload
@@ -296,6 +319,8 @@ def cmd_handoff(client: Client, args) -> dict:
                 f"  ·  待核 {payload.get('pending', 0)} 条"
                 f"  ·  联动消项 QA {payload.get('qa_synced', 0)} 条"
             )
+            if payload.get("warning"):
+                print(f"⚠ 提示    {payload['warning']}")
             return payload
 
         if args.start is None or args.end is None:
@@ -327,6 +352,14 @@ def cmd_handoff(client: Client, args) -> dict:
             "vocals_dbfs": args.vocals_dbfs,
         }
         payload = client.post("/api/handoff", body)
+        audio_channels = try_session_audio_channels(client)
+        if audio_channels and audio_channels >= 2 and not _has_rescue_attempt(attempts):
+            payload["audio_channels"] = audio_channels
+            payload["suggest_rescue"] = True
+            payload["warning"] = (
+                f"当前媒体为 {audio_channels} 声道，登记人耳交接前尚未记录 rescue 拆声道尝试；"
+                f"建议先跑 kikusub rescue --from {s0:.1f} --to {s1:.1f} 核实 L/R 单声道"
+            )
         if args.json:
             _json_out(payload)
             return payload
@@ -335,6 +368,8 @@ def cmd_handoff(client: Client, args) -> dict:
             f"已登记人耳交接  #{item.get('id')}  {_tc(s0)} → {_tc(s1)}"
             f"  ·  待核 {payload.get('pending', 0)} 条  ·  {item.get('reason') or ''}"
         )
+        if payload.get("warning"):
+            print(f"⚠ 提示    {payload['warning']}")
         return payload
 
     if action == "list":
