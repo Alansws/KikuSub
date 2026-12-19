@@ -60,15 +60,15 @@ kikusub qa --json && kikusub diff --low-sim --limit 300 --json
 kikusub qa adopt --skip-noisy --json          # 零成本收割副稿干净漏句
 kikusub cues --with-b --json                  # 通读全文排查漏句、错字与断层
 ```
-- **视听取证**：对疑似漏句/长空档（`>12s` 严禁直接 `--whole-clip`）先 `kikusub probe --from T1 --to T2 --frames 4 --grid --audio --out /tmp/kikusub-probe --json` 定位有声窗（≤12s，双声道紧窗 3–6s）；确认有有效画面提示卡时可顺带 `kikusub local-llm vision-ocr --from T1 --to T2 --apply --json`。
-- **双声道强制门禁（`audio_channels >= 2`）**：仅对**主副两轨俱糊、严重分歧、角色名不稳或准备进 `handoff`** 的区间跑分声道急救（B 轨已清晰时直接对照采纳，勿盲扫几十次）：
+- **双轨优先对照与视听取证**：主稿出现字面不通、疑似吞字或语境突兀的片段时，先对照 B 轨与前后文语境，B 轨已清晰时直接采纳；对 `scan-gaps` 报出的有声空档、章节末尾较长空白及明显断头/截尾句（`>12s` 严禁直接 `--whole-clip`），先 `kikusub probe --from T1 --to T2 --frames 4 --grid --audio --out /tmp/kikusub-probe --json` 定位有声窗（≤12s，双声道紧窗 3–6s）或适当外扩边界 `rescue` 核验后再冻结条数；确认有有效画面提示卡时可顺带 `kikusub local-llm vision-ocr --from T1 --to T2 --apply --json`。
+- **双声道急救与复听守卫（`audio_channels >= 2`）**：仅对**主副两轨俱糊、严重分歧、角色名不稳或准备进 `handoff`** 的区间跑分声道急救（勿盲扫几十次）；长 JSON 输出落 `/tmp` 文件解析复用，禁止对同一区间重复跑相同推理；`listen` 仅对 `project --json` 中 `reviewable: true` 的引擎调用：
   ```bash
   kikusub rescue --from T1 --to T2 --engine whisper --json
   kikusub rescue --from T1 --to T2 --engine whisper --adopt R --label "声道急救 R" --json
   ```
   - 长片（>150 条）禁止攒几十次 `rescue` 到最后统一写，每 100–150 条或连续 10 次即落盘。
   - 单声道常规漏句用 `kikusub retry --from T1 --to T2 --engine whisper --vad silero --whole-clip --dry-run --json`，核验干净再 `--apply --reject-noisy`；默认不跑 Demucs `--separate to_asr`。
-- **乱码禁硬翻 + 诚实兜底**：2 轮复听仍物理不可收敛的糊段/极轻气声，**严禁猜译或硬翻**，必须登记人耳交接并继续：
+- **未收敛禁脑补 + 诚实兜底**：2 轮复听仍物理不可收敛的糊段/极轻气声，登记 `handoff` 后保持原貌或保守占位，**严禁脑补未听清的新词强行写入正文或硬翻**：
   ```bash
   kikusub handoff add --from T1 --to T2 --reason "复听仍不可收敛" --tried "rescue(whisper L/R)" --json
   ```
@@ -102,7 +102,7 @@ kikusub cues --with-b --json                  # 通读全文排查漏句、错�
    kikusub clean-fillers --apply --json
    ```
 4. **翻译（二选一，严禁降级 `local-llm`）**：
-   - **路径 A（默认 · Agent 本体分批）**：每批（≤150 条）重新 `prompts render` 锚定当前模板（带前 5–10 条衔接），提交前自检禁词、称呼、标点与字数；若译中识破原文错字，先 `edit` 回修原文再落译文。
+   - **路径 A（默认 · Agent 本体分批）**：每批（≤150 条）重新 `prompts render` 锚定当前模板（带前 5–10 条衔接），提交前按跨行整句通读译文，核查是否存在因断句截断导致的指代错位或语义断裂，并自检禁词、称呼、标点与字数；若译中识破原文错字，先 `edit` 回修原文再落译文。
      ```bash
      kikusub prompts render --kind translate --lang zh-Hans --from 1 --to 120 --json
      kikusub propose translate --lang zh-Hans --file /tmp/zh_001_120.json --apply --json
@@ -119,8 +119,8 @@ kikusub cues --with-b --json                  # 通读全文排查漏句、错�
 ```bash
 # 1) 双轨标点收尾（未翻译改 --tracks source；整片省略 --chapter）
 kikusub clean-punct --chapter "<章名>" --tracks both --apply --json
-# 2) 收尾必跑时间轴/专名/超速自检（音声/DLsite 用 --preset dlsite）
-kikusub qa timeline --preset standard --json
+# 2) 收尾必跑时间轴/专名/超速自检（默认即 DLsite 官方规范，全 11 类启用）
+kikusub qa timeline --json
 # 检出 overlap/gap 时一键 0ms 贴齐；有 error 或 glossary 残留必须先修再交付
 kikusub qa timeline --align --json
 # 3) 仅在用户需要导出时执行（未要求导出则跳过）
@@ -173,7 +173,7 @@ kikusub local-llm translate --chapter "<章名>" --lang zh-Hans --only-missing -
 kikusub clean-punct --chapter "<章名>" --tracks both --apply --json
 kikusub clean-fillers --chapter "<章名>" --dry-run --json
 kikusub clean-fillers --chapter "<章名>" --apply --json
-kikusub qa timeline --preset standard --json
+kikusub qa timeline --json
 
 # 6) 按需导出与汇总
 kikusub export srt --chapter "<章名>" --track both --lang zh-Hans --json
