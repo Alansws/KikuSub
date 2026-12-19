@@ -116,9 +116,16 @@ class GlossaryExtractParseRequest(BaseModel):
     raw_text: str = Field(default="", max_length=200000)
 
 
-def _payload(entries: list[glossary_store.GlossaryEntity], media_path: str, scope: str) -> dict:
+def _payload(
+    entries: list[glossary_store.GlossaryEntity],
+    media_path: str,
+    scope: str,
+    *,
+    sensitive: bool = False,
+) -> dict:
     kind, group = glossary_store.resolve_scope(media_path, scope)
-    return {
+    missing = glossary_store.missing_target_canonicals(entries)
+    out = {
         "entities": [entry.to_dict() for entry in entries],
         # v1 视图：CLI 的 `glossary list` 与老前端只认 `{src, dst, note}`。
         "legacy_entries": glossary_store.legacy_view(entries),
@@ -127,10 +134,14 @@ def _payload(entries: list[glossary_store.GlossaryEntity], media_path: str, scop
             for item in glossary_store.legacy_view(entries)
         ],
         "count": len(entries),
+        "missing_target_count": len(missing),
         "scope": kind,
         "group": group,
         "media_path": media_path,
     }
+    if not sensitive:
+        out["missing_target_canonicals"] = missing
+    return out
 
 
 def _raw_entities(payload: GlossaryRequest) -> list[dict]:
@@ -174,7 +185,12 @@ def get_glossary(request: Request, session: Session = Depends(get_session)) -> d
     entries = glossary_store.load_entities(
         _output_dir(request), session.media_path, scope=scope
     )
-    return _payload(entries, session.media_path, scope)
+    return _payload(
+        entries,
+        session.media_path,
+        scope,
+        sensitive=(getattr(session, "mode", "standard") == "sensitive"),
+    )
 
 
 @router.post("/api/glossary")
@@ -196,7 +212,12 @@ def save_glossary(
     saved = glossary_store.load_entities(_output_dir(request), session.media_path, scope=scope)
     session.bump("glossary")
     note_actor_activity(request, session, f"更新专名词表（{len(saved)} 条）")
-    return _payload(saved, session.media_path, scope)
+    return _payload(
+        saved,
+        session.media_path,
+        scope,
+        sensitive=(getattr(session, "mode", "standard") == "sensitive"),
+    )
 
 
 @router.post("/api/glossary/discover")

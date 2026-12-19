@@ -329,6 +329,19 @@ def normalize_entities(raw: Iterable[dict | GlossaryEntity] | None) -> list[Glos
     return list(deduped.values())
 
 
+def missing_target_canonicals(entities: Iterable[dict | GlossaryEntity] | None) -> list[str]:
+    """返回缺 ``target`` 的实体规范名列表（去重保序），作为服务端与 CLI 唯一真相源。"""
+    out: list[str] = []
+    seen: set[str] = set()
+    for entity in normalize_entities(entities):
+        canonical = str(entity.canonical or "").strip()
+        target = str(entity.target or "").strip()
+        if canonical and not target and canonical not in seen:
+            seen.add(canonical)
+            out.append(canonical)
+    return out
+
+
 #: **简体中文特有字**（日文不用的字形）。它只用来给 v1 折叠加一层「这确实是译文」
 #: 的正证据，所以刻意只收最常用的一批，而不是整张简繁对照表：漏收的后果是
 #: 「按原文纠错处理」（可修复），误收的后果是「中文写进日语轨」（毁稿）。

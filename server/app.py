@@ -57,6 +57,7 @@ from .routes_proposals import router as proposals_router
 from .routes_evidence import router as evidence_router
 from .routes_prompts import router as prompts_router
 from .routes_qa import router as qa_router
+from .routes_qa_v2 import router as qa_v2_router
 from .routes_script_align import router as script_align_router
 from .routes_report import router as report_router
 from .routes_rescue import router as rescue_router
@@ -622,6 +623,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     # 音频急救候选音频走 /media/rescue/*（?token= 鉴权），必须在 media 路由之后也不冲突
     app.include_router(rescue_router)
     app.include_router(qa_router)
+    app.include_router(qa_v2_router)
     app.include_router(session_router)
     app.include_router(settings_router)
     # 内存与模型状态（只读诊断 / 一键释放 / 本机 LM Studio 卸载）
