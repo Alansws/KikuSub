@@ -9,6 +9,7 @@
   import { Badge, EmptyState, InsetGroup, MacButton, SegmentedControl, type SegmentOption } from '../components/ui';
   import { app, openMedia, relinkOfflineSession, setView, syncAfterProjectPurge, toast } from '../lib/store.svelte';
   import { api, mediaThumbUrl } from '../lib/api';
+  import { storageApi } from '../lib/storageApi';
   import { portal } from '../lib/portal';
   import { formatBytes, formatDuration } from '../lib/time';
   import { bookmarkForPath } from '../lib/reviewBookmark.svelte';
@@ -254,7 +255,7 @@
     if (!target || purging) return;
     purging = true;
     try {
-      const res = await api.purgeProject({
+      const res = await storageApi.purgeProject({
         media_path: target.path,
         mode: target.mode,
         delete_exports: target.mode === 'delete' ? deleteExports : false,
