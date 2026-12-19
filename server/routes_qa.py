@@ -21,7 +21,9 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from core import garble_qa
 from core import glossary as glossary_store
+from core import handoff as handoff_store
 from core import qa
 from core import timeline_qa
 from core.audit import _audit_counts, empty_audit_payload, load_audit_payload
@@ -32,6 +34,7 @@ from .payloads import (
     _output_dir,
     _parse,
     _review_source,
+    garble_state,
     is_qa_detached,
 )
 from .security import require_token
@@ -136,14 +139,16 @@ def get_qa(
     request: Request,
     start: float | None = Query(default=None, ge=0.0),
     end: float | None = Query(default=None, gt=0.0),
+    from_index: int | None = Query(default=None, ge=1),
+    to_index: int | None = Query(default=None, ge=1),
     chapter: str = Query(default=""),
     all_scopes: bool = Query(default=False),
     session: Session = Depends(get_session),
 ) -> dict:
     """读当前媒体的质检队列（从磁盘 payload 恢复，跨请求一致）。
 
-    支持按 ``chapter`` / ``start`` / ``end`` 或会话 ``active_scope`` 过滤；
-    传入 ``all_scopes=true`` 时返回整片全部质检项。
+    支持按 ``chapter`` / ``start`` / ``end`` / ``from_index`` / ``to_index``
+    或会话 ``active_scope`` 过滤；传入 ``all_scopes=true`` 时返回整片全部质检项。
     """
     if not session.media_id:
         return _parse(empty_audit_payload())
@@ -161,6 +166,8 @@ def get_qa(
         chapter=chapter or None,
         from_time=start,
         to_time=end,
+        from_index=from_index,
+        to_index=to_index,
         all_scopes=all_scopes,
     )
     if scope is not None:
@@ -538,4 +545,175 @@ def post_qa_timeline_align(
         "undo_label": session.undo_label(),
         "mode": getattr(session, "mode", "standard"),
         "redacted": is_sensitive,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 双层乱码哨兵（GET /api/qa/garble + POST /api/qa/garble/dismiss）
+# ---------------------------------------------------------------------------
+
+_GARBLE_SAFE_KEYS = (
+    "id",
+    "cue_id",
+    "cue_index",
+    "start",
+    "end",
+    "severity",
+    "kind",
+)
+
+
+class GarbleDismissRequest(BaseModel):
+    cue_ids: list[str] = Field(default_factory=list)
+    cue_indices: list[int] = Field(default_factory=list)
+    reset: bool = False
+
+
+def _rescued_ranges(request: Request, session: Session) -> list[tuple[float, float]]:
+    """合并已写回的急救/重识区间（严格排除 dry_run 与被拒重识）。"""
+    out: list[tuple[float, float]] = list(garble_state(request, session)["rescued_ranges"])
+    for att in getattr(session, "recent_attempts", None) or []:
+        if not isinstance(att, dict):
+            continue
+        if str(att.get("kind") or "") != "retry":
+            continue
+        details = att.get("details") if isinstance(att.get("details"), dict) else {}
+        if str(details.get("apply") or "") != "replace_range":
+            continue
+        if details.get("rejected_reason"):
+            continue
+        raw_cnt = details.get("cues") if details.get("cues") is not None else details.get("cue_count")
+        try:
+            cue_cnt = int(raw_cnt or 0)
+        except (TypeError, ValueError):
+            cue_cnt = 0
+        if cue_cnt <= 0:
+            continue
+        try:
+            s0 = float(att.get("start", 0.0))
+            s1 = float(att.get("end", s0))
+        except (TypeError, ValueError):
+            continue
+        out.append((s0, s1))
+    return out
+
+
+def _handoff_ranges(request: Request, session: Session) -> list[tuple[float, float]]:
+    mpath = resolve_media_path(request, session)
+    if not mpath:
+        return []
+    try:
+        items = handoff_store.load_handoffs(_output_dir(request), mpath)
+    except Exception:  # noqa: BLE001
+        return []
+    ranges: list[tuple[float, float]] = []
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        try:
+            s0 = float(it.get("start", 0.0))
+            s1 = float(it.get("end", s0))
+        except (TypeError, ValueError):
+            continue
+        ranges.append((s0, s1))
+    return ranges
+
+
+def _redact_garble_item(item: dict) -> dict:
+    return {k: item[k] for k in _GARBLE_SAFE_KEYS if k in item}
+
+
+@router.get("/api/qa/garble")
+def get_qa_garble(
+    request: Request,
+    start: float | None = Query(default=None, ge=0.0),
+    end: float | None = Query(default=None, gt=0.0),
+    from_index: int | None = Query(default=None, ge=1),
+    to_index: int | None = Query(default=None, ge=1),
+    chapter: str = Query(default=""),
+    all_scopes: bool = Query(default=False),
+    session: Session = Depends(get_session),
+) -> dict:
+    """双层乱码哨兵扫描：支持作用域锁、稳定 cue.id 豁免与敏感模式零正文脱敏。"""
+    scope = resolve_scope(
+        session,
+        request=request,
+        chapter=chapter or None,
+        from_time=start,
+        to_time=end,
+        from_index=from_index,
+        to_index=to_index,
+        all_scopes=all_scopes,
+        use_active_scope=True,
+    )
+    cues = list(session.review_cues)
+    if scope is not None:
+        if scope.get("cue_from") is not None and scope.get("cue_to") is not None:
+            lo = max(0, int(scope["cue_from"]) - 1)
+            hi = min(len(cues) - 1, int(scope["cue_to"]) - 1)
+            index_map = list(range(lo + 1, hi + 2))
+            scoped_cues = cues[lo : hi + 1]
+        else:
+            index_map = []
+            scoped_cues = []
+    else:
+        index_map = list(range(1, len(cues) + 1))
+        scoped_cues = cues
+
+    alt = session.alt_review
+    scoped_alt_cues = None
+    if alt is not None and alt.cues:
+        if scope is not None:
+            s_lo = float(scope["start"])
+            s_hi = float(scope["end"])
+            scoped_alt_cues = [
+                c for c in alt.cues if float(c.end) > s_lo and float(c.start) < s_hi
+            ]
+        else:
+            scoped_alt_cues = list(alt.cues)
+
+    g_state = garble_state(request, session)
+    result = garble_qa.scan_garble_cues(
+        scoped_cues,
+        scoped_alt_cues,
+        edited_ids=g_state["edited_ids"],
+        rescued_ranges=_rescued_ranges(request, session),
+        handoff_ranges=_handoff_ranges(request, session),
+        dismissed_ids=g_state["dismissed_ids"],
+        index_map=index_map,
+    )
+    is_sensitive = getattr(session, "mode", "standard") == "sensitive"
+    if is_sensitive:
+        result["errors"] = [_redact_garble_item(it) for it in result["errors"]]
+        result["warnings"] = [_redact_garble_item(it) for it in result["warnings"]]
+    result["scope"] = scope
+    result["mode"] = getattr(session, "mode", "standard")
+    result["sensitive"] = is_sensitive
+    result["redacted"] = is_sensitive
+    return result
+
+
+@router.post("/api/qa/garble/dismiss")
+def post_qa_garble_dismiss(
+    payload: GarbleDismissRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """按稳定 cue.id 或 1-based 全局条号放行乱码告警（支持 reset 清空）。"""
+    g_state = garble_state(request, session)
+    dismissed: set[str] = g_state["dismissed_ids"]
+    if payload.reset:
+        dismissed.clear()
+    for cid in payload.cue_ids or []:
+        if cid:
+            dismissed.add(str(cid))
+    cues = list(session.review_cues)
+    for raw_idx in payload.cue_indices or []:
+        idx = int(raw_idx) - 1
+        if 0 <= idx < len(cues) and cues[idx].id:
+            dismissed.add(str(cues[idx].id))
+    return {
+        "ok": True,
+        "dismissed_count": len(dismissed),
+        "reset": bool(payload.reset),
     }

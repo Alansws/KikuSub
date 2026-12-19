@@ -1025,41 +1025,31 @@ def run_dual(
             manager._finish(job, "done")
             return
 
-        if not result_b.cues:
-            job.result.update({
-                "dual": True,
-                "primary_engine": primary_key,
-                "secondary_engine": secondary_key,
-                "primary_cues": len(result_a.cues),
-                "secondary_error": "副引擎未产出字幕，第二列保持不变",
-                "summary": f"主稿 {len(result_a.cues)} 条已保留；副引擎没有产出字幕",
-            })
-            job.ratio = 1.0
-            job.percent = 100
-            job.stage = "副引擎无结果，主稿已保留"
-            manager._finish(job, "done")
-            return
-
-        job.result = result_b.to_dict()
-        alt_info = (
-            apply_alt_review(manager, session, secondary_request, result_b.cues, job)
-            if session is not None
-            else {}
-        )
-
         from core.audit import (
             make_audit_payload,
             merge_ensemble_items,
+            merge_uncovered_missed_items,
             write_audit_payload,
         )
         from core.ensemble import build_ensemble_suggestions
 
-        manager._progress(job, 0.96, "正在整理补漏建议…")
-        suggestions = build_ensemble_suggestions(
-            result_a.cues,
-            result_b.cues,
-            engine=secondary_key,
-        )
+        b_missed_spans = list(getattr(result_b, "missed_spans", None) or [])
+        alt_info: dict = {}
+        suggestions: list[dict] = []
+        if result_b.cues:
+            job.result = result_b.to_dict()
+            alt_info = (
+                apply_alt_review(manager, session, secondary_request, result_b.cues, job)
+                if session is not None
+                else {}
+            )
+            manager._progress(job, 0.96, "正在整理补漏建议…")
+            suggestions = build_ensemble_suggestions(
+                result_a.cues,
+                result_b.cues,
+                engine=secondary_key,
+            )
+
         final = result_a.to_dict()
         final.update(apply_info)
         payload_raw = str(final.get("audit_payload") or "")
@@ -1068,14 +1058,30 @@ def run_dual(
             if (session is not None and apply == "replace_range" and session.qa_payload)
             else payload_raw
         )
-        if suggestions and base_raw:
+        added_high_energy = 0
+        if (suggestions or b_missed_spans) and base_raw:
             try:
                 parsed = json.loads(base_raw)
-                items = merge_ensemble_items(
-                    list(parsed.get("items") or []),
-                    suggestions,
-                    result_a.cues,
-                )
+                items = list(parsed.get("items") or [])
+                if suggestions:
+                    items = merge_ensemble_items(
+                        items,
+                        suggestions,
+                        result_a.cues,
+                    )
+                if b_missed_spans:
+                    before_len = len(items)
+                    coverage_cues = (
+                        list(session.review_cues)
+                        if (session is not None and apply == "replace_range")
+                        else result_a.cues
+                    )
+                    items = merge_uncovered_missed_items(
+                        items,
+                        b_missed_spans,
+                        coverage_cues,
+                    )
+                    added_high_energy = max(0, len(items) - before_len)
                 cue_total = (
                     len(session.review_cues)
                     if (session is not None and apply == "replace_range")
@@ -1099,7 +1105,24 @@ def run_dual(
                 if session is not None:
                     session.set_qa_payload(merged, bump=True)
             except Exception:  # noqa: BLE001
-                log.exception("合并 ensemble 质检项失败")
+                log.exception("合并 ensemble / high_energy_gap 质检项失败")
+
+        if not result_b.cues:
+            final.update({
+                "dual": True,
+                "primary_engine": primary_key,
+                "secondary_engine": secondary_key,
+                "primary_cues": len(result_a.cues),
+                "high_energy_missed_added": added_high_energy,
+                "secondary_error": "副引擎未产出字幕，第二列保持不变",
+                "summary": f"主稿 {len(result_a.cues)} 条已保留；副引擎没有产出字幕",
+            })
+            job.result = final
+            job.ratio = 1.0
+            job.percent = 100
+            job.stage = "副引擎无结果，主稿已保留"
+            manager._finish(job, "done")
+            return
 
         summary = (
             f"主稿 {len(result_a.cues)} 条 / 第二列 {len(result_b.cues)} 条 / "

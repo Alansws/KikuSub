@@ -53,10 +53,8 @@ from .errors import ApiError
 
 log = logging.getLogger(__name__)
 from .payloads import (
-    _draft_stem,
-    _load_companion_i18n,
-    _media_stem,
-    _snapshot,
+    _draft_stem, _load_companion_i18n, _media_stem, _snapshot,
+    mark_garble_edited, mark_garble_rescued_range, sync_qa_after_range,
 )
 from .security import require_token
 from .sessions import Session, TranslationTrack
@@ -206,15 +204,11 @@ class ImportPathRequest(BaseModel):
     path: str = Field(min_length=1, description="本地字幕文件绝对路径")
 
 
-
-
 def _cache_disk_qa(session: Session) -> None:
     """导入 / 恢复草稿会换整张表；先把磁盘上的质检队列读进会话缓存，
     这样撤销这次导入时还能把原来的待核状态一起带回来。"""
     if session.media_path:
         session.set_qa_payload(load_audit_payload(session.media_path))
-
-
 
 
 def _cue_from(item: Cue) -> SubtitleCue:
@@ -227,8 +221,6 @@ def _validate(start: float, end: float) -> None:
         raise HTTPException(status_code=422, detail="起始时间不能为负")
     if end <= start:
         raise HTTPException(status_code=422, detail="结束时间必须大于起始时间")
-
-
 
 
 def _draft_path(request: Request, session: Session) -> Path:
@@ -253,8 +245,6 @@ def _draft_i18n_path(request: Request, session: Session) -> Path:
     """
     stem = _draft_stem(_media_stem(request, session))
     return Path(request.app.state.config.output_dir) / f"{stem}.autosave_draft.i18n.json"
-
-
 
 
 def _draft_info(
@@ -678,6 +668,9 @@ def apply_range(
         session.latest_cues = list(raw)
         target = target_cue_index(merged, raw, start, end)
         removed = max(0, before + len(raw) - len(merged))
+    effective_end = end if end is not None else max(c.end for c in raw)
+    qa_synced = sync_qa_after_range(request, session, start, effective_end)
+    mark_garble_rescued_range(request, session, start, effective_end)
     note_actor_activity(
         request,
         session,
@@ -702,6 +695,7 @@ def apply_range(
         "inserted": len(raw),
         "removed": removed,
         "target_index": target,
+        "qa_synced": qa_synced,
     }
 
 
@@ -1132,6 +1126,8 @@ def patch_cue(
         parts.append("时间")
     label = (payload.label or "").strip()[:120] or f"修改第 {index + 1} 条{'与'.join(parts)}"
     rebased = session.update_cue(index, start, end, text, label=label) or {}
+    if text != current.text:
+        mark_garble_edited(request, session, [current.id])
     note_actor_activity(request, session, label, focus_index=index, focus_time=start)
     return _snapshot(session, rebased=rebased)
 
@@ -1293,7 +1289,6 @@ _EXPORTERS = {
     "VTT": (cues_to_vtt, ".vtt"),
     "TXT": (cues_to_txt, ".txt"),
 }
-
 
 
 @router.post("/api/cues/export")
