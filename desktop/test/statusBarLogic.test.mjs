@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { summarizeQaState } from '../renderer/src/lib/qaSummary.ts';
 import { timelineQaIssues } from '../renderer/src/lib/timelineQa.ts';
@@ -210,4 +213,33 @@ test('formatDraftStatus: saving / !exists / saved_at===0 / 条数漂移兜底', 
   assert.equal(drifted.label, '已暂存 · 10 条（当前 12 条）');
   assert.equal(drifted.pending, true);
   assert.ok(drifted.title.includes('12'));
+});
+
+test('workspaceSync & handoff: qaAdvanced/换片接入 refreshHandoff，且并发重入补拉不丢更新', () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const syncSrc = fs.readFileSync(
+    path.join(dir, '../renderer/src/lib/workspaceSync.svelte.ts'),
+    'utf8',
+  );
+  const handoffSrc = fs.readFileSync(
+    path.join(dir, '../renderer/src/lib/handoff.svelte.ts'),
+    'utf8',
+  );
+  assert.match(syncSrc, /import\s*\{[^}]*\brefreshHandoff\b[^}]*\}\s*from\s*'\.\/handoff\.svelte'/);
+  assert.match(
+    syncSrc,
+    /async function syncMediaSwitch[\s\S]*?Promise\.allSettled\(\[[\s\S]*?refreshHandoff\(\)/,
+    'syncMediaSwitch 必须并行刷新 refreshHandoff()',
+  );
+  assert.match(
+    syncSrc,
+    /if\s*\(qaAdvanced\)\s*\{[\s\S]*?refreshHandoff\(\)/,
+    'qaAdvanced 分支必须刷新 refreshHandoff()',
+  );
+  assert.match(handoffSrc, /let\s+queued\s*=\s*false/);
+  assert.match(
+    handoffSrc,
+    /if\s*\(inflight\)\s*\{[\s\S]*?queued\s*=\s*true;[\s\S]*?return;/,
+    'refreshHandoff 并发重入必须置 queued = true 而非静默丢弃',
+  );
 });
