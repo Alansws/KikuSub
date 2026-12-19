@@ -624,6 +624,8 @@ export function chooseSplitTime(
  * 闪轴（用户刚插入的空字幕本来就还没写内容）。
  * 支持传入平行译文轨 `opts.translations` 同步排查译文 CPS 超速与句内硬换行。
  */
+const IN_PROGRESS_TAIL_MIN = 10;
+
 export function timelineQaIssues(
   cues: readonly Cue[],
   opts: TimelineQaOptions = {},
@@ -638,6 +640,28 @@ export function timelineQaIssues(
   const isDlsite = true;
   const profiles = DLSITE_LANG_PROFILES;
   const blocks = timeBlocks(cues);
+
+  let lastTranslatedIdx = -1;
+  const trailingBlankIndices: number[] = [];
+  if (translations) {
+    const limit = Math.min(cues.length, translations.length);
+    for (let i = 0; i < limit; i += 1) {
+      if (visibleText(String(translations[i] ?? '')).trim()) {
+        lastTranslatedIdx = i;
+      }
+    }
+    if (lastTranslatedIdx >= 0) {
+      for (let i = lastTranslatedIdx + 1; i < limit; i += 1) {
+        const srcRaw = String(cues[i]?.text ?? '');
+        if (weightedLength(visibleText(srcRaw)) <= 0) continue;
+        if (!visibleText(String(translations[i] ?? '')).trim()) {
+          trailingBlankIndices.push(i);
+        }
+      }
+    }
+  }
+  const collapseTrailingBlanks =
+    lastTranslatedIdx >= 0 && trailingBlankIndices.length >= IN_PROGRESS_TAIL_MIN;
 
   for (const block of blocks) {
     const duration = Math.max(0, block.end - block.start);
@@ -937,6 +961,13 @@ export function timelineQaIssues(
         if (index >= translations.length) continue;
         const srcRaw = String(cues[index]?.text ?? '');
         const trRaw = String(translations[index] ?? '');
+        if (
+          collapseTrailingBlanks &&
+          index > lastTranslatedIdx &&
+          !visibleText(trRaw).trim()
+        ) {
+          continue;
+        }
         const finding = detectUntranslatedIssues(srcRaw, trRaw, opts.targetLang);
         if (finding) {
           if (!details.includes(finding.detail)) details.push(finding.detail);
@@ -1043,6 +1074,28 @@ export function timelineQaIssues(
         dismissible: true,
       });
     }
+  }
+
+  if (collapseTrailingBlanks) {
+    const firstIdx = trailingBlankIndices[0];
+    const lastIdx = trailingBlankIndices[trailingBlankIndices.length - 1];
+    const firstCue = cues[firstIdx];
+    issues.push({
+      id: `untranslated:tail:${firstIdx}:${lastIdx}`,
+      kind: 'untranslated',
+      severity: 'warn',
+      start: firstCue.start,
+      end: firstCue.end,
+      cue_index: firstIdx,
+      indices: [...trailingBlankIndices],
+      prev_indices: [],
+      next_indices: [],
+      text: visibleText(String(firstCue.text ?? '')).trim(),
+      detail: `尾部连续 ${trailingBlankIndices.length} 条尚未翻译（#${firstIdx + 1}–#${lastIdx + 1}）`,
+      track: 'target',
+      fix: null,
+      dismissible: true,
+    });
   }
 
   issues.sort((a, b) => a.start - b.start || a.kind.localeCompare(b.kind));

@@ -30,7 +30,8 @@ test('随包技能目录是完整的', () => {
   assert.ok(files.includes('references/proposal.schema.json'), '缺 schema');
 
   const skillDoc = fs.readFileSync(path.join(SOURCE, 'SKILL.md'), 'utf8');
-  assert.ok(skillDoc.split('\n').length <= 260, 'SKILL.md 超过 260 行预算');
+  assert.ok(skillDoc.split('\n').length <= 220, 'SKILL.md 超过 220 行预算');
+  assert.ok(skillDoc.length <= 16500, `SKILL.md 超过 16500 字符硬顶（当前 ${skillDoc.length}）`);
   assert.ok(!skillDoc.includes('kikusub batch'), 'SKILL.md 不应包含被禁用的 kikusub batch');
   assert.ok(!skillDoc.includes('kikusub anki'), 'SKILL.md 不应包含被禁用的 kikusub anki');
   assert.ok(!skillDoc.includes('kikusub ui'), 'SKILL.md 不应包含被禁用的 kikusub ui');
@@ -39,8 +40,15 @@ test('随包技能目录是完整的', () => {
   assert.ok(skillDoc.includes('Sensitive Zero-Leak Mode SOP'), '缺少 Sensitive Zero-Leak Mode SOP');
   assert.ok(skillDoc.includes('kikusub mode sensitive'), '缺少强制敏感隔离命令');
   assert.ok(skillDoc.includes('绝不读取敏感帧原图'), '缺少零泄露红线声明');
-  assert.ok(skillDoc.includes('channel_stats.dominant'), '缺少双声道选轨 channel_stats 约束');
+  assert.ok(skillDoc.includes('channel_stats.effective_dominant'), '缺少双声道选轨 channel_stats.effective_dominant 约束');
   assert.ok(skillDoc.includes('style_warnings'), '缺少 style_warnings 核查约束');
+  assert.ok(skillDoc.includes('missing_target_count'), '缺少专名未译人工确认约束');
+  assert.ok(skillDoc.includes('active_profile'), '缺少 style status active_profile 核对约束');
+  assert.ok(skillDoc.includes('kikusub session new'), '缺少多音频会话隔离指引');
+  const cliRef = fs.readFileSync(path.join(SOURCE, 'references', 'cli-reference.md'), 'utf8');
+  assert.ok(cliRef.includes('--session'), 'cli-reference.md 缺少 --session 说明');
+  assert.ok(cliRef.includes('items'), 'cli-reference.md 缺少 cues --json items 字段说明');
+  assert.ok(cliRef.includes('--no-metrics'), 'cli-reference.md 缺少 cues --no-metrics 说明');
 });
 
 /**

@@ -815,3 +815,42 @@ test('timelineQaCounts 与 KIND_META 覆盖全部 11 类且 dlsite 预设兼容'
   });
   assert.deepEqual(kinds(dlGl), ['glossary']);
 });
+
+test('尾部连续未译 >= 10 条折叠为 1 条汇总告警且不漏检中间空漏与假名残留', () => {
+  const cues = Array.from({ length: 30 }, (_, i) => cue(i * 2, i * 2 + 1.5, `台詞${i + 1}`));
+
+  // 1. 前 10 条已翻、后 20 条为空 -> 1 条汇总告警
+  const tr20 = cues.map((_, i) => (i < 10 ? `译文${i + 1}` : ''));
+  const ut20 = timelineQaIssues(cues, { translations: tr20, targetLang: 'zh-Hans' }).filter(
+    (it) => it.kind === 'untranslated',
+  );
+  assert.equal(ut20.length, 1);
+  assert.equal(ut20[0].cue_index, 10);
+  assert.match(ut20[0].detail, /尾部连续 20 条尚未翻译/);
+
+  // 2. 中间第 5 条空漏 + 尾部 20 条为空 -> 2 条告警
+  const trHole = cues.map((_, i) => (i < 10 && i !== 4 ? `译文${i + 1}` : ''));
+  const utHole = timelineQaIssues(cues, { translations: trHole, targetLang: 'zh-Hans' }).filter(
+    (it) => it.kind === 'untranslated',
+  );
+  assert.deepEqual(
+    utHole.map((it) => it.cue_index).sort((a, b) => a - b),
+    [4, 10],
+  );
+
+  // 3. 仅末尾 5 条为空 (< 10) -> 照常逐条报 5 条
+  const tr5 = cues.map((_, i) => (i < 25 ? `译文${i + 1}` : ''));
+  const ut5 = timelineQaIssues(cues, { translations: tr5, targetLang: 'zh-Hans' }).filter(
+    (it) => it.kind === 'untranslated',
+  );
+  assert.equal(ut5.length, 5);
+
+  // 4. 尾部位置残留假名 -> 照常逐条报警
+  const trKana = cues.map((_, i) => (i < 10 ? `译文${i + 1}` : ''));
+  trKana[20] = '你好あいうえお';
+  const utKana = timelineQaIssues(cues, { translations: trKana, targetLang: 'zh-Hans' }).filter(
+    (it) => it.kind === 'untranslated',
+  );
+  assert.ok(utKana.some((it) => it.cue_index === 20));
+});
+

@@ -4,6 +4,7 @@
 
 - `--json`：输出机器可读 JSON（Agent 默认携带）
 - `--runtime <path>`：显式指定 `runtime.json` 路径（默认自动发现运行中的 App）
+- `--session <id>`：覆盖会话 ID（也可设环境变量 `KIKUSUB_SESSION`）；用于多工程隔离后台 CLI，不抢占 GUI 当前窗口
 
 所有请求自动附带 `X-Kikusub-Actor: cli`，写操作触发 GUI 1.5–2 秒内增量实时刷新与底栏动态提示。
 **所有时间参数（`--from` / `--to` / `--start` / `--end` / `--at`）均原生支持 `MM:SS(.mmm)`（兼容 `MM >= 60` 自动进位）、`HH:MM:SS(.mmm)` 与浮点秒数**（例如 `--from 00:10.656 --to 14:05.930`）。
@@ -12,6 +13,7 @@
 
 | 命令 | 常用参数 | 说明 | `sensitive` 模式行为 |
 | :--- | :--- | :--- | :--- |
+| `kikusub session` | `new [--json]` | 本地生成独立 CLI 会话 ID（`cli-<12位hex>`）并给出 `export KIKUSUB_SESSION=<id>` 提示，不强依赖 GUI 会话已存在 | 正常返回（零正文） |
 | `kikusub project` | `--json` | 工程概览（媒体、条数、digest、模式、`active_scope`、提案） | 正常返回（零正文） |
 | `kikusub status` | `--json` | 工作区版本号、活跃任务（含 `active_job` / `active_local_batch` ETA 与速率）、`active_scope`、`agent_timeline`、`trace_html`、译文轨覆盖统计（`translations` 含 `missing`/`stale`）、`last_anomaly_scan` | 正常返回（零正文） |
 | `kikusub scope` | `{set --chapter C \| set --from T1 --to T2 [--label L] \| show \| clear}` | 锁定/查看/解除会话级活跃作用域；锁定后 `scan-gaps`/`qa`/`diff`/`cues`/`local-llm`/`handoff` 默认聚焦该章 | 正常返回（零正文） |
@@ -96,7 +98,8 @@
 - **`kikusub retry --json`**：`range`（含 `start_tc`/`end_tc`/`range_tc`）, `cue_count`, `char_count`, **`quality_flag`**（`clean`/`noisy_sfx`/`repetitive`/`weak`/`empty`）, **`quality`**（`effective_char_count`/`punct_only_count`/`sfx_moan_ratio`/`dup_adjacent_count`/`repeat_cue_ratio`）, `short_clip_fallback`, `similarity`, `rejected_reason`
 - **`kikusub rescue --json`**：`applied`, `engine`, `range`（含 `start_tc`/`end_tc`/`range_tc`）, `channels`, `channel_stats`（`channels`/`dominant`/`L_dbfs`/`R_dbfs`/`pan_db`，归一化前电平，敏感模式保留）, `b_track`（`exists`/`engine`/`text`/`char_count`；敏感模式剥离 `text`）, `elapsed`, `candidate_count`, `candidates[]`（每项含 `id`/`label`/`recipe`/`cue_count`/`char_count`/`quality`；敏感模式剥离 `text`/`cues`/`audio_url`）, `baseline`（敏感模式仅 `char_count`）, `adopted`/`inserted`/`removed`/`checkpoint_label`（传 `--adopt` 时）, `mode`/`redacted`（敏感模式）
 - **`kikusub diff --low-sim --limit 300 --json`**：`stats`（`a_count`, `b_count`, `same`, `diff`, `only_a`, `only_b`）；`items[]` 含 `kind`（`diff`/`only_a`/`only_b`）、`a_index`、`b_index`、`start`、`end`、`ratio`、`a_char_count`、`b_char_count`
-- **`kikusub cues --with-b --json`**：`items[]` 含 `i`、`start`、`end`、`raw_dbfs`、`vocals_dbfs`、`char_count`；**加 `--with-b` 才含 `b_char_count`、`b_kind`、`b_ratio`**
+- **`kikusub cues --json`**：顶层字段为 `total` / `from` / `to` / **`items`**（注意列表键名是 **`items`** 而非 `cues`）。每项含 `i`、`start`、`end`、`start_tc`、`end_tc`、`raw_dbfs`、`vocals_dbfs`（敏感模式剥离 `text` 留 `char_count`）；**纯文本读取优先加 `--no-metrics`** 避免全片 WAV 电平计算耗时；**加 `--with-b` 才含 `b_char_count`、`b_kind`、`b_ratio`**
+- **`kikusub glossary list --json`**：`entities[]`、`entries[]`、`missing_target_count`（`standard` 与 `sensitive` 均返回）、`missing_target_canonicals[]`（仅非敏感模式）、`warning`（存在未译词条时提示）
 - **`kikusub scan-gaps --json`**：`items[]`（含 `range_tc`/`vad_mean`/`raw_dbfs`/`score`）、**`large_gaps[]`**（≥15s 长空档含 `only_b_count`/`only_b_chars`）、**`only_b_clusters[]`**（第二轨独有台词簇）
 - **`kikusub diag --json`**：`digest`（含 `wall_s`/`active_api_s`/`cue_trajectory`/`ops_breakdown`/`local_llm`/`anomalies`/`timeline`/`files`），零正文
 - **`kikusub clean-punct --apply --json`**：`applied`, `dry_run`, `tracks`, `lang`, `range`, `total_in_scope`, `changed_source`, `changed_target`, `end_marks`, `mid_marks`, `skipped`, `rebased_count`, `stale_count`, `redacted`（敏感模式省略 `samples`，物理零正文）
