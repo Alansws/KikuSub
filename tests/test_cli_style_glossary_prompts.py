@@ -67,7 +67,7 @@ def test_prompts_select_uses_query_param_and_crud(server, tmp_path, capsys):
     assert kikusub.main(["prompts", "list", "--json", "--runtime", str(rt)]) == 0
     assert json.loads(capsys.readouterr().out)["selected"]["translate"] == "t1"
 
-    assert kikusub.main(["prompts", "create", "--name", "自定义", "--category", "translate", "--content", "你好", "--json", "--runtime", str(rt)]) == 0
+    assert kikusub.main(["prompts", "create", "--name", "自定义", "--category", "translate", "--content", "你好\n{{SRT}}", "--json", "--runtime", str(rt)]) == 0
     assert json.loads(capsys.readouterr().out)["created"] == "t2"
 
     assert kikusub.main(["prompts", "select", "t2", "--category", "translate", "--json", "--runtime", str(rt)]) == 0
@@ -213,3 +213,121 @@ def test_glossary_add_preserves_existing_v2_translation_entities(server, tmp_pat
     assert by_canonical["栞那"]["target"] == "环奈"
     assert by_canonical["模範囚"]["target"] == "模范囚犯"
     assert by_canonical["カンナ"]["aliases"] == ["甘夏"]
+
+
+def test_style_export_profiles_import_batch_move_pin_and_candidates(server, tmp_path, capsys):
+    seen: list[tuple[str, dict | None]] = []
+
+    def _cap(path: str, resp: dict):
+        def _fn(h, b):
+            seen.append((path, b))
+            return (200, resp)
+        return _fn
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("GET", "/api/style-memory"): lambda h, b: (
+            200,
+            {
+                "version": 1,
+                "active_profile": "p1",
+                "profiles": [{"id": "p1"}, {"id": "p2"}, {"id": "p3"}],
+                "examples": [
+                    {"id": "e1", "profile": "p1", "jp": "a", "good_zh": "A"},
+                    {"id": "e2", "profile": "p2", "jp": "b", "good_zh": "B"},
+                    {"id": "e3", "profile": "p3", "jp": "c", "good_zh": "C"},
+                ],
+                "term_prefs": [
+                    {"id": "t1", "profile": "p1", "jp": "x"},
+                    {"id": "t3", "profile": "p3", "jp": "z"},
+                ],
+            },
+        ),
+        ("POST", "/api/style-memory/import"): _cap("import", {"ok": True, "imported": 1}),
+        ("POST", "/api/style-memory/batch-move"): _cap("batch-move", {"ok": True, "copied": 2}),
+        ("POST", "/api/style-memory/batch-pin"): _cap("batch-pin", {"ok": True}),
+        ("GET", "/api/style-memory/candidates"): lambda h, b: (
+            200,
+            {"candidates": [], "skipped_source_changed": 3, "lang": "zh-Hans"},
+        ),
+    }
+    rt = _runtime(tmp_path, server)
+    out_json = tmp_path / "merged.json"
+    assert kikusub.main(["style", "export", "--profiles", "p1,p2", "--out", str(out_json), "--json", "--runtime", str(rt)]) == 0
+    meta = json.loads(capsys.readouterr().out)
+    assert meta["example_count"] == 2
+    assert meta["term_pref_count"] == 1
+    data = json.loads(out_json.read_text(encoding="utf-8"))
+    assert [p["id"] for p in data["profiles"]] == ["p1", "p2"]
+    assert [e["id"] for e in data["examples"]] == ["e1", "e2"]
+
+    # non-json refused with --profiles
+    assert kikusub.main(["style", "export", "--profiles", "p1", "--format", "md", "--out", str(tmp_path / "x.md"), "--runtime", str(rt)]) != 0
+    capsys.readouterr()
+
+    imp_file = tmp_path / "imp.json"
+    imp_file.write_text(json.dumps([{"jp": "hi", "good_zh": "嗨"}]), encoding="utf-8")
+    assert kikusub.main(["style", "import", "--file", str(imp_file), "--profile", "p1", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert seen[-1] == ("import", {"profile": "p1", "rows": [{"jp": "hi", "good_zh": "嗨"}]})
+
+    assert kikusub.main(["style", "batch-move", "--ids", "e1", "e2", "--to", "p3", "--copy", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert seen[-1] == ("batch-move", {"ids": ["e1", "e2"], "profile": "p3", "mode": "copy"})
+
+    assert kikusub.main(["style", "batch-pin", "--ids", "e1", "--unpin", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert seen[-1] == ("batch-pin", {"ids": ["e1"], "pinned": False})
+
+    assert kikusub.main(["style", "candidates", "--runtime", str(rt)]) == 0
+    assert "已自动跳过 3 条" in capsys.readouterr().out
+
+
+def test_prompts_placeholder_guard_and_dry_run(server, tmp_path, capsys):
+    writes: list[str] = []
+
+    def _post(h, b):
+        writes.append("POST")
+        return (201, {"created": "t_new"})
+
+    def _patch(h, b):
+        writes.append("PATCH")
+        return (200, {"ok": True})
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/prompts"): lambda h, b: (
+            200,
+            {"templates": [{"id": "d1", "category": "polish_dual", "name": "双轨"}]},
+        ),
+        ("POST", "/api/prompts"): _post,
+        ("PATCH", "/api/prompts/d1"): _patch,
+    }
+    rt = _runtime(tmp_path, server)
+
+    # create missing {{SRT}} blocked
+    assert kikusub.main(["prompts", "create", "--name", "bad", "--category", "translate", "--content", "no placeholder", "--runtime", str(rt)]) != 0
+    capsys.readouterr()
+    assert writes == []
+
+    # dry-run with valid placeholder does not write
+    assert kikusub.main(["prompts", "create", "--name", "ok", "--category", "translate", "--content", "翻:\n{{SRT}}", "--dry-run", "--json", "--runtime", str(rt)]) == 0
+    dry = json.loads(capsys.readouterr().out)
+    assert dry["dry_run"] is True and "{{SRT}}" in dry["placeholders"]
+    assert writes == []
+
+    # allow-missing-placeholder bypasses
+    assert kikusub.main(["prompts", "create", "--name", "force", "--category", "translate", "--content", "x", "--allow-missing-placeholder", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert writes == ["POST"]
+
+    # update checks polish_dual category from GET /api/prompts
+    assert kikusub.main(["prompts", "update", "d1", "--content", "only {{SRT_A}}", "--runtime", str(rt)]) != 0
+    capsys.readouterr()
+    assert writes == ["POST"]
+
+    assert kikusub.main(["prompts", "update", "d1", "--content", "{{SRT_A}}\n{{SRT_B}}", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert writes == ["POST", "PATCH"]
+

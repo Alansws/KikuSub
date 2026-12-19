@@ -898,3 +898,27 @@ def test_upsert_example_with_item_returns_persisted_row_on_edit_collision(store:
     persisted_ids = {row["id"] for row in style.load_store(store)["examples"]}
     assert saved["id"] in persisted_ids
     assert saved["id"] == row_a["id"]
+
+
+def test_extract_diff_candidates_skips_source_changed_but_keeps_punct_only():
+    from types import SimpleNamespace
+
+    cues = [
+        SimpleNamespace(text="これは新しい原文です"),  # 实质修改
+        SimpleNamespace(text="ありがとう。"),  # 仅补句号
+        SimpleNamespace(text="さようなら"),  # 未改
+    ]
+    out = style.extract_diff_candidates(
+        cues,
+        ["这是旧初译", "谢谢你啊", "再见啦"],
+        ["这是新终稿", "多谢啦", "再见啦"],
+        ai_initial_bases=["これは古い原文です", "ありがとう", "さようなら"],
+    )
+    assert out["skipped_source_changed"] == 1
+    assert out["with_ai"] == 2
+    assert out["accepted"] == 1
+    assert out["edited"] == 1
+    assert out["pass_rate"] == 0.5
+    assert [row["index"] for row in out["candidates"]] == [1]
+    assert out["candidates"][0]["jp"] == "ありがとう。"
+

@@ -13,6 +13,30 @@
  */
 import type { TranslationTrack } from './api';
 
+/** 与 `core/i18n.py:179` 的 PUNCT_NOISE 保持完全一致。 */
+const PUNCT_NOISE = new Set('、，。．｡､,.…⋯‥—―–');
+
+function punctuationSignature(text: string): string {
+  let out = '';
+  for (const ch of String(text || '')) {
+    if (PUNCT_NOISE.has(ch) || /\s/.test(ch)) continue;
+    out += ch;
+  }
+  return out;
+}
+
+/** 判断某条 AI 初译的原文快照是否仍与当前日语原文语义一致。 */
+export function isAiInitialSourceValid(
+  aiBase: string | undefined,
+  currentJp: string,
+): boolean {
+  const base = String(aiBase ?? '');
+  const jp = String(currentJp ?? '');
+  if (!base.trim()) return true;
+  if (base.trim() === jp.trim()) return true;
+  return punctuationSignature(base) === punctuationSignature(jp);
+}
+
 export interface RebaseCue {
   text: string;
 }
@@ -32,6 +56,10 @@ export function applyRebasedBases(
       const text = cues[index]?.text;
       if (typeof text !== 'string') continue;
       track.base[index] = text;
+      const aiBase = track.ai_initial_base?.[index];
+      if (track.ai_initial_base && typeof aiBase === 'string' && aiBase.trim() && isAiInitialSourceValid(aiBase, text)) {
+        track.ai_initial_base[index] = text;
+      }
       applied += 1;
     }
   }

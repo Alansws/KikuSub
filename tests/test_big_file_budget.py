@@ -163,7 +163,9 @@ BUDGET = {
     # 2026-12-18（Phase 5）：拆出 server/job_registry.py 与 server/job_runners/*.py，
     #              jobs.py 仅留门面与向后兼容再导出，实测 2471 → 386，预算按实测下调。
     "server/jobs.py": 386,
-    "server/sessions.py": 2121,
+    # 2026-12-19（Phase 1）：抽离 TranslationTrack / ai_initial_base 对齐逻辑到
+    #              server/translation_track.py，实测 2118 → 2079，预算按实测下调。
+    "server/sessions.py": 2079,
     # 2026-12-11（S2）：共享私有实现搬进 server/payloads.py，1599 → 1510。
     "server/routes_cues.py": 1510,
     # 主进程 / 前端传输层 / 对外 CLI：

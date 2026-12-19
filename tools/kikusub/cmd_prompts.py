@@ -12,6 +12,27 @@ except ImportError:  # pragma: no cover
     from cli_common import CliError, Client, _json_out, table  # type: ignore[no-redef]
 
 
+def _validate_prompt_placeholders(category: str, content: str) -> list[str]:
+    """校验模板内容是否包含该分类必需的占位符，返回缺失列表。"""
+    cat = str(category or "").strip()
+    text = str(content or "")
+    missing: list[str] = []
+    if cat in ("translate", "polish_single"):
+        if "{{SRT}}" not in text and "__SRT__" not in text:
+            missing.append("{{SRT}}")
+    elif cat == "polish_dual":
+        if "{{SRT_A}}" not in text and "__SRT_A__" not in text:
+            missing.append("{{SRT_A}}")
+        if "{{SRT_B}}" not in text and "__SRT_B__" not in text:
+            missing.append("{{SRT_B}}")
+    return missing
+
+
+def _detect_placeholders(content: str) -> list[str]:
+    candidates = ("{{SRT}}", "__SRT__", "{{SRT_A}}", "__SRT_A__", "{{SRT_B}}", "__SRT_B__", "{{LANG}}", "__LANG__")
+    return [tok for tok in candidates if tok in str(content or "")]
+
+
 def _read_prompt_content(args) -> str:
     file_arg = str(getattr(args, "file", "") or "").strip()
     if file_arg:
@@ -47,6 +68,28 @@ def cmd_prompts(client: Client, args) -> dict:
         content = _read_prompt_content(args)
         if not content.strip():
             raise CliError("请通过 --file 或 --content 提供非空提示词内容")
+        missing = _validate_prompt_placeholders(str(args.category), content)
+        if missing and not getattr(args, "allow_missing_placeholder", False):
+            raise CliError(
+                f"模板内容缺少必需占位符：{', '.join(missing)}"
+                "（如确需保存请显式传 --allow-missing-placeholder）"
+            )
+        if getattr(args, "dry_run", False):
+            payload = {
+                "dry_run": True,
+                "category": str(args.category),
+                "chars": len(content),
+                "placeholders": _detect_placeholders(content),
+                "missing_placeholders": missing,
+            }
+            if args.json:
+                _json_out(payload)
+            else:
+                print(
+                    f"[dry-run] 模板校验通过：{args.category} · {payload['chars']} 字"
+                    f" · 占位符 {', '.join(payload['placeholders']) or '无'}"
+                )
+            return payload
         payload = client.post(
             "/api/prompts",
             {
@@ -68,10 +111,44 @@ def cmd_prompts(client: Client, args) -> dict:
             patch["name"] = args.name
         if getattr(args, "description", None) is not None:
             patch["description"] = args.description
-        if getattr(args, "file", None) or getattr(args, "content", None) is not None:
-            patch["content"] = _read_prompt_content(args)
+        has_content = bool(getattr(args, "file", None)) or getattr(args, "content", None) is not None
+        missing: list[str] = []
+        cat = "translate"
+        if has_content:
+            content = _read_prompt_content(args)
+            patch["content"] = content
+            listing = client.get("/api/prompts")
+            for tpl in (listing.get("templates") or []):
+                if isinstance(tpl, dict) and str(tpl.get("id") or "") == str(args.template_id):
+                    cat = str(tpl.get("category") or "translate")
+                    break
+            missing = _validate_prompt_placeholders(cat, content)
+            if missing and not getattr(args, "allow_missing_placeholder", False):
+                raise CliError(
+                    f"模板内容缺少必需占位符：{', '.join(missing)}"
+                    "（如确需保存请显式传 --allow-missing-placeholder）"
+                )
         if not patch:
             raise CliError("请至少指定 --name / --description / --file / --content 之一")
+        if getattr(args, "dry_run", False):
+            content_val = str(patch.get("content") or "")
+            payload = {
+                "dry_run": True,
+                "template_id": str(args.template_id),
+                "category": cat,
+                "fields": sorted(patch.keys()),
+                "chars": len(content_val),
+                "placeholders": _detect_placeholders(content_val),
+                "missing_placeholders": missing,
+            }
+            if args.json:
+                _json_out(payload)
+            else:
+                print(
+                    f"[dry-run] 模板更新校验通过：{args.template_id}（{cat}）"
+                    f" · 字段 {', '.join(payload['fields'])}"
+                )
+            return payload
         payload = client.patch(f"/api/prompts/{args.template_id}", patch)
         if args.json:
             _json_out(payload)
@@ -194,6 +271,8 @@ def register_prompts_parser(sub, child: argparse.ArgumentParser, cmds: dict) -> 
     pc.add_argument("--description", default="", help="模板说明")
     pc.add_argument("--file", default="", help="从文本文件读取模板内容")
     pc.add_argument("--content", default="", help="直接传入模板内容")
+    pc.add_argument("--allow-missing-placeholder", dest="allow_missing_placeholder", action="store_true", help="允许缺少必需占位符")
+    pc.add_argument("--dry-run", dest="dry_run", action="store_true", help="仅做占位符校验与预览，不写库")
     pc.set_defaults(func=cmds["cmd_prompts"])
 
     pu = psub.add_parser("update", parents=[child], help="更新提示词模板")
@@ -202,6 +281,8 @@ def register_prompts_parser(sub, child: argparse.ArgumentParser, cmds: dict) -> 
     pu.add_argument("--description", default=None, help="新说明")
     pu.add_argument("--file", default="", help="从文件更新内容")
     pu.add_argument("--content", default=None, help="直接更新内容")
+    pu.add_argument("--allow-missing-placeholder", dest="allow_missing_placeholder", action="store_true", help="允许缺少必需占位符")
+    pu.add_argument("--dry-run", dest="dry_run", action="store_true", help="仅做占位符校验与预览，不写库")
     pu.set_defaults(func=cmds["cmd_prompts"])
 
     ps = psub.add_parser("select", parents=[child], help="设为当前启用模板")

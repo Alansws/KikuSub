@@ -914,7 +914,13 @@ def build_parser(
         help="卡片类型（只影响默认排序与徽标，不影响搜索；默认 mishearing）",
     )
     lx_add.add_argument("--file", default="", help='卡片 JSON 文件（数组或 {"cards":[…]}）；敏感模式唯一入口')
+    lx_add.add_argument("--dry-run", dest="dry_run", action="store_true", help="仅预览校验与去重估算，不写库")
     lx_add.set_defaults(func=cmds["cmd_lexicon"])
+
+    lx_upd = lexicon_sub.add_parser("update", parents=[child], help="按 id 批量原地更新词库卡片")
+    lx_upd.add_argument("--file", required=True, help='更新 JSON 文件（数组或 {"cards":[…]}，每项须含 id）')
+    lx_upd.add_argument("--dry-run", dest="dry_run", action="store_true", help="仅预览每张卡的变更字段，不写库")
+    lx_upd.set_defaults(func=cmds["cmd_lexicon"])
 
     lx_export = lexicon_sub.add_parser("export", parents=[child], help="导出整份词库到本地文件（唯一的读出口）")
     lx_export.add_argument(
@@ -948,6 +954,9 @@ def build_parser(
     lx_del = lexicon_sub.add_parser("delete", parents=[child], help="删除词库卡片")
     lx_del.add_argument("card_id", help="卡片 ID")
     lx_del.set_defaults(func=cmds["cmd_lexicon"])
+    lx_bdel = lexicon_sub.add_parser("batch-delete", parents=[child], help="批量删除词库卡片")
+    lx_bdel.add_argument("--ids", nargs="+", required=True, help="要删除的卡片 ID 列表")
+    lx_bdel.set_defaults(func=cmds["cmd_lexicon"])
     lx_af = lexicon_sub.add_parser("autofill", parents=[child], help="自动补全词条假名与释义")
     lx_af.add_argument("term", help="日语词条")
     lx_af.set_defaults(func=cmds["cmd_lexicon"])
@@ -960,6 +969,56 @@ def build_parser(
     lx_bt.add_argument("--tags", required=True, help="逗号分隔标签")
     lx_bt.add_argument("--mode", choices=["add", "remove", "set"], default="add", help="打标模式")
     lx_bt.set_defaults(func=cmds["cmd_lexicon"])
+
+    lx_tags = lexicon_sub.add_parser("tags", parents=[child], help="标签重构（重命名 / 删除 / 迁移方括号标签）")
+    lx_tags_sub = lx_tags.add_subparsers(dest="tags_action", required=True)
+    lx_tr = lx_tags_sub.add_parser("rename", parents=[child], help="重命名标签")
+    lx_tr.add_argument("--from", dest="old_tag", required=True, help="旧标签名")
+    lx_tr.add_argument("--to", dest="new_tag", required=True, help="新标签名")
+    lx_tr.set_defaults(func=cmds["cmd_lexicon"])
+    lx_td = lx_tags_sub.add_parser("delete", parents=[child], help="删除标签")
+    lx_td.add_argument("--tag", required=True, help="要删除的标签名")
+    lx_td.set_defaults(func=cmds["cmd_lexicon"])
+    lx_tm = lx_tags_sub.add_parser("migrate-brackets", parents=[child], help="迁移历史方括号标签")
+    lx_tm.set_defaults(func=cmds["cmd_lexicon"])
+
+    lx_fam = lexicon_sub.add_parser("family", parents=[child], help="词族树与关联关系")
+    lx_fam_sub = lx_fam.add_subparsers(dest="family_action", required=True)
+    lx_fam_sub.add_parser("tree", parents=[child], help="查看词族树").set_defaults(func=cmds["cmd_lexicon"])
+    lx_fam_sub.add_parser("suggest", parents=[child], help="生成词族建议").set_defaults(func=cmds["cmd_lexicon"])
+    lx_fl = lx_fam_sub.add_parser("link", parents=[child], help="建立或解除词族关系")
+    lx_fl.add_argument("--parent", required=True, help="父卡 ID（或 related 的 b_id）")
+    lx_fl.add_argument("--child", required=True, help="子卡 ID（或 related 的 a_id）")
+    lx_fl.add_argument(
+        "--action",
+        dest="link_action",
+        choices=["parent", "related", "unparent", "unrelate"],
+        default="parent",
+        help="关系类型（默认 parent）",
+    )
+    lx_fl.set_defaults(func=cmds["cmd_lexicon"])
+    lx_fi = lx_fam_sub.add_parser("ignore", parents=[child], help="忽略一对词族建议")
+    lx_fi.add_argument("--a", dest="a_id", required=True, help="左侧卡片 ID")
+    lx_fi.add_argument("--b", dest="b_id", required=True, help="右侧卡片 ID")
+    lx_fi.set_defaults(func=cmds["cmd_lexicon"])
+    lx_fam_sub.add_parser("ignore-all", parents=[child], help="忽略全部词族建议").set_defaults(func=cmds["cmd_lexicon"])
+
+    lx_nf = lexicon_sub.add_parser("near-forms", parents=[child], help="扫描近形重复候选")
+    lx_nf.add_argument("--limit", type=int, default=50, help="最多返回组数（默认 50）")
+    lx_nf.set_defaults(func=cmds["cmd_lexicon"])
+
+    lx_bf = lexicon_sub.add_parser("backfill-romaji", parents=[child], help="批量回填缺失罗马音")
+    lx_bf.set_defaults(func=cmds["cmd_lexicon"])
+
+    lx_cc = lexicon_sub.add_parser("capture-clip", parents=[child], help="从当前片源切原声并回写卡片例句")
+    lx_cc.add_argument("--card-id", dest="card_id", default="", help="目标卡片 ID（单条模式）")
+    lx_cc.add_argument("--cue", type=int, default=None, help="1-based 字幕条号（自动读取 start/end）")
+    lx_cc.add_argument("--start", type=float, default=None, help="起点秒数")
+    lx_cc.add_argument("--end", type=float, default=None, help="终点秒数")
+    lx_cc.add_argument("--example-index", dest="example_index", type=int, default=0, help="绑定到第几条例句（默认 0）")
+    lx_cc.add_argument("--file", default="", help="批量切条 JSON 清单路径")
+    lx_cc.add_argument("--no-bind", dest="no_bind", action="store_true", help="仅切条不回写卡片 examples")
+    lx_cc.set_defaults(func=cmds["cmd_lexicon"])
     lx_rq = lexicon_sub.add_parser("review-queue", parents=[child], help="获取今日词库复习队列")
     lx_rq.add_argument("--limit", type=int, default=20, help="最多返回条数")
     lx_rq.set_defaults(func=cmds["cmd_lexicon"])

@@ -424,6 +424,7 @@ def get_candidates(
             "with_ai": 0,
             "accepted": 0,
             "edited": 0,
+            "skipped_source_changed": 0,
             "pass_rate": 0.0,
             "media_key": session.media_key,
             "media_name": Path(session.media_path).name if session.media_path else "",
@@ -437,6 +438,7 @@ def get_candidates(
         track.ai_initial,
         track.texts,
         known,
+        ai_initial_bases=track.ai_initial_base,
         max_items=max(0, min(2000, int(max_items or 0))),
     )
     return {

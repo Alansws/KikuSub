@@ -194,7 +194,9 @@ kikusub diag --anomalies --json
   4. 人耳交接清单（引用 `range_tc` + `between_cues.label`，完整 `MM:SS` / `HH:MM:SS`）；
   5. 若走本机模型，附 `trace_html` 路径供用户自行查验。
 
-## 4. 进阶能力速查
-- **有台本优先对齐**：`kikusub script parse --file <txt|docx> --json` → `kikusub script align --file <txt|docx> --separate --json`
-- **多片批队列**：`kikusub batch enqueue <paths...> --json` + `kikusub batch wait --json`
-- **风格库 / 词表 / 内存**：`kikusub style status|profiles|preview|mine`、`kikusub glossary discover|scan|apply|global`、`kikusub system memory|release|unload-llm --managed-only`、`kikusub anki status|push`
+## 4. 进阶资产与台本工作流
+详细 SOP 见 `references/asset-workflows.md`：
+- **个人词库深度整理 & 双语词块切音**：`kikusub lexicon export --out` / `update --file --dry-run` / `family` / `tags` / `near-forms` / `backfill-romaji` / `capture-clip --file`
+- **多风格库融合 → 翻译 V3 提示词写回**：`kikusub style export --profiles p1,p2 --out` / `import` / `batch-move` / `batch-pin` → `kikusub prompts create --category translate --file v3.txt --dry-run`
+- **官方台本清洗对齐 & 风格收割纪律**：`kikusub script parse --file <txt|docx> --out cleaned.txt` → `kikusub script align --file cleaned.txt --preset dlsite --json` → `kikusub qa timeline --json`；收割时关注 `style candidates --json` 的 `skipped_source_changed`（原文已改/拆并的句子已被自动过滤）
+- **风格库 / 词表 / 内存**：`kikusub style status|profiles|preview|mine`、`kikusub glossary discover|scan|apply|global`、`kikusub system memory|release|unload-llm --managed-only`

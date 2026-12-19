@@ -28,6 +28,7 @@ import {
   selectPromptTemplate,
 } from './promptStore.svelte';
 import { app, play, toast, translationAt, updateTranslation } from './store.svelte';
+import { isAiInitialSourceValid } from './translationBase';
 import {
   buildHarvestCuratePrompt,
   formatStyleExamplesForCopy,
@@ -709,12 +710,18 @@ export async function removeStyleTermPref(id: string): Promise<void> {
 
 /* ---------------------------------------------------------------- 单句采集 */
 
-/** 某条当前译文对应的 AI 初译（没有轨 / 旧轨时为空串）。 */
+/** 某条当前译文对应的 AI 初译（没有轨 / 旧轨 / 原文已实质变更时为空串）。 */
 export function aiInitialAt(index: number): string {
   const track = app.translations?.[app.trackLang];
   if (!track) return '';
   const list = track.ai_initial || [];
-  return String(list[index] ?? '');
+  const ai = String(list[index] ?? '');
+  if (!ai) return '';
+  const aiBase = track.ai_initial_base?.[index];
+  if (!isAiInitialSourceValid(aiBase, app.cues[index]?.text ?? '')) {
+    return '';
+  }
+  return ai;
 }
 
 /** 这一句是否「改过 AI 初译」：有 AI 初译且与当前译文不同（决定按钮是否高亮）。 */
@@ -1504,7 +1511,7 @@ export async function recordCurrentPassRate(): Promise<boolean> {
   let withAi = 0;
   let accepted = 0;
   for (let index = 0; index < list.length; index += 1) {
-    const ai = String(list[index] ?? '').trim();
+    const ai = aiInitialAt(index).trim();
     if (!ai) continue;
     withAi += 1;
     const now = String(texts[index] ?? '').trim();

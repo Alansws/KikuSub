@@ -10,29 +10,83 @@ from tests.cli_test_helpers import _Handler, _runtime
 
 def test_script_parse_and_align(server, tmp_path, capsys):
     script_file = tmp_path / "script.txt"
-    script_file.write_text("（笑）\nおはよう\nさようなら\n", encoding="utf-8")
+    script_file.write_text("（ため息）\nユイ：おはよう\n【SE：ドア】\n---\nさようなら\n", encoding="utf-8")
+    out_clean = tmp_path / "cleaned.txt"
+    seen_parse = []
     seen_align = []
 
     _Handler.routes = {
         ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
         ("GET", "/api/session"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
         ("GET", "/api/state"): lambda h, b: (200, {"media": {"id": "m42", "name": "ep.wav"}}),
-        ("POST", "/api/script/parse"): lambda h, b: (200, {"lines": ["おはよう", "さようなら"]}),
+        ("POST", "/api/script/parse"): lambda h, b: (
+            seen_parse.append(b),
+            (
+                200,
+                {
+                    "lines": [
+                        {"line_no": 1, "text": "おはよう"},
+                        {"line_no": 2, "text": "さようなら"},
+                    ],
+                    "text": "おはよう\nさようなら",
+                    "line_count": 2,
+                },
+            ),
+        )[1],
         ("POST", "/api/script/align"): lambda h, b: (seen_align.append(b), (201, {"job_id": "j-align"}))[1],
         ("GET", "/api/jobs/j-align"): lambda h, b: (
             200,
-            {"id": "j-align", "kind": "script_align", "status": "done", "percent": 100, "result": {"cue_count": 2}},
+            {
+                "id": "j-align",
+                "kind": "script_align",
+                "status": "done",
+                "percent": 100,
+                "result": {
+                    "cue_count": 2,
+                    "matched_lines": 2,
+                    "unmatched": 0,
+                    "extra_speech": 1,
+                    "qa_pending": 1,
+                    "elapsed": 1.2,
+                },
+            },
         ),
     }
     rt = _runtime(tmp_path, server)
-    assert kikusub.main(["script", "parse", "--file", str(script_file), "--json", "--runtime", str(rt)]) == 0
+    assert kikusub.main(["script", "parse", "--file", str(script_file), "--out", str(out_clean), "--json", "--runtime", str(rt)]) == 0
     assert json.loads(capsys.readouterr().out)["lines"] == ["おはよう", "さようなら"]
+    assert out_clean.read_text(encoding="utf-8") == "おはよう\nさようなら\n"
 
-    assert kikusub.main(["script", "align", "--file", str(script_file), "--separate", "--quiet", "--json", "--runtime", str(rt)]) == 0
+    assert kikusub.main([
+        "script", "align",
+        "--file", str(script_file),
+        "--preset", "dlsite",
+        "--keep-speakers",
+        "--keep-separators",
+        "--reuse-existing-cues",
+        "--separate-vocals",
+        "--max-chunk-s", "18",
+        "--quiet",
+        "--json",
+        "--runtime", str(rt),
+    ]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["cue_count"] == 2
+    assert out["matched_lines"] == 2
+    assert out["extra_speech"] == 1
+    assert out["qa_pending"] == 1
+    assert out["next_step"] == "kikusub qa timeline --json"
+    assert seen_parse[-1]["options"] == {
+        "strip_brackets": True,
+        "strip_sfx": True,
+        "strip_speakers": False,
+        "strip_separators": False,
+    }
     assert seen_align[0]["media_id"] == "m42"
+    assert seen_align[0]["preset"] == "dlsite"
+    assert seen_align[0]["reuse_existing_cues"] is True
     assert seen_align[0]["separate_vocals"] is True
+    assert seen_align[0]["max_chunk_s"] == 18.0
     assert seen_align[0]["lines"] == ["おはよう", "さようなら"]
 
 

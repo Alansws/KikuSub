@@ -99,6 +99,7 @@ def track_payload(session: Session, lang: str) -> dict:
             "pending": 0,
             "stale": [],
             "ai_initial": [],
+            "ai_initial_base": [],
             "created_at": 0.0,
             "entry": "",
         }
@@ -112,6 +113,7 @@ def track_payload(session: Session, lang: str) -> dict:
         "base": list(track.base),
         # AI 初译快照只给本机 GUI：核对台「记入风格校准」要用它与当前译文对比。
         "ai_initial": list(track.ai_initial),
+        "ai_initial_base": list(track.ai_initial_base),
         "stale": session.stale_translation(lang),
         "created_at": track.created_at,
         "entry": track.entry,

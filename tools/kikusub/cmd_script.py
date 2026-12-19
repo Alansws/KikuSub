@@ -32,6 +32,29 @@ def _current_media_id(client: Client) -> str:
     return media_id
 
 
+def _extract_script_lines(data: dict) -> list[str]:
+    """兼容 `/api/script/parse` 返回的 `[{"line_no": int, "text": str}]` 或 `list[str]`。"""
+    raw = data.get("lines") or []
+    out: list[str] = []
+    for item in raw:
+        if isinstance(item, dict):
+            text = str(item.get("text") or "").strip()
+        else:
+            text = str(item or "").strip()
+        if text:
+            out.append(text)
+    return out
+
+
+def _build_clean_options(args) -> dict:
+    return {
+        "strip_brackets": not bool(getattr(args, "keep_brackets", False)),
+        "strip_sfx": not bool(getattr(args, "keep_sfx", False)),
+        "strip_speakers": not bool(getattr(args, "keep_speakers", False)),
+        "strip_separators": not bool(getattr(args, "keep_separators", False)),
+    }
+
+
 def cmd_script(client: Client, args) -> dict:
     action = str(getattr(args, "script_action", "") or "").strip()
     sensitive = client.is_sensitive()
@@ -43,20 +66,13 @@ def cmd_script(client: Client, args) -> dict:
             raise CliError("请指定 --file <txt|docx> 或 --text <str>")
         if sensitive and text_arg:
             raise CliError("敏感隔离模式下禁止通过 --text 明文传入台本，请改用 --file")
-        body: dict = {
-            "options": {
-                "strip_brackets": not bool(getattr(args, "keep_brackets", False)),
-                "strip_sfx": not bool(getattr(args, "keep_sfx", False)),
-                "strip_speakers": not bool(getattr(args, "keep_speakers", False)),
-                "strip_separators": True,
-            }
-        }
+        body: dict = {"options": _build_clean_options(args)}
         if file_arg:
             body["path"] = str(Path(file_arg).expanduser().resolve())
         else:
             body["text"] = text_arg
         data = client.post("/api/script/parse", body)
-        lines = list(data.get("lines") or [])
+        lines = _extract_script_lines(data)
         out_arg = str(getattr(args, "out", "") or "").strip()
         out_file = ""
         if out_arg:
@@ -67,7 +83,7 @@ def cmd_script(client: Client, args) -> dict:
         if sensitive:
             payload = {"line_count": len(lines), "out_file": out_file, "mode": "sensitive", "redacted": True}
         else:
-            payload = {**data, **({"out_file": out_file} if out_file else {})}
+            payload = {**data, "lines": lines, **({"out_file": out_file} if out_file else {})}
         if args.json:
             _json_out(payload)
         else:
@@ -86,9 +102,12 @@ def cmd_script(client: Client, args) -> dict:
         if file_arg:
             parsed = client.post(
                 "/api/script/parse",
-                {"path": str(Path(file_arg).expanduser().resolve())},
+                {
+                    "path": str(Path(file_arg).expanduser().resolve()),
+                    "options": _build_clean_options(args),
+                },
             )
-            lines = list(parsed.get("lines") or [])
+            lines = _extract_script_lines(parsed)
             if not lines:
                 raise CliError("台本解析后没有可对齐的有效台词行")
         body: dict = {
@@ -125,12 +144,29 @@ def cmd_script(client: Client, args) -> dict:
             "job_id": job_id,
             "status": state.get("status") or "done",
             "cue_count": result.get("cue_count"),
+            "matched_lines": result.get("matched_lines"),
+            "unmatched": result.get("unmatched"),
+            "extra_speech": result.get("extra_speech"),
+            "qa_pending": result.get("qa_pending"),
+            "elapsed": result.get("elapsed"),
+            "next_step": "kikusub qa timeline --json",
             **({"mode": "sensitive", "redacted": True} if sensitive else {}),
         }
         if args.json:
             _json_out(payload)
         else:
-            print(f"台本对齐完成（{payload.get('cue_count', '—')} 条）")
+            details = []
+            if payload.get("matched_lines") is not None:
+                details.append(f"命中 {payload['matched_lines']} 行")
+            if payload.get("unmatched") is not None:
+                details.append(f"未对齐 {payload['unmatched']} 行")
+            if payload.get("extra_speech") is not None:
+                details.append(f"多余语音 {payload['extra_speech']} 段")
+            if payload.get("qa_pending") is not None:
+                details.append(f"待复核 {payload['qa_pending']} 条")
+            suffix = f" · {' / '.join(details)}" if details else ""
+            print(f"台本对齐完成（{payload.get('cue_count', '—')} 条{suffix}）")
+            print("下一步：kikusub qa timeline --json")
         return payload
 
     raise CliError(f"未知的 script 子命令：{action}")
@@ -146,6 +182,7 @@ def register_script_parser(sub, child: argparse.ArgumentParser, cmds: dict, job_
     p_parse.add_argument("--keep-brackets", action="store_true", help="保留括号内动作/舞台提示")
     p_parse.add_argument("--keep-sfx", action="store_true", help="保留音效标记")
     p_parse.add_argument("--keep-speakers", action="store_true", help="保留说话人前缀")
+    p_parse.add_argument("--keep-separators", action="store_true", help="保留分隔线")
     p_parse.add_argument("--out", default="", help="输出清洗后的文本文件")
     p_parse.set_defaults(func=cmds["cmd_script"])
 
@@ -155,9 +192,13 @@ def register_script_parser(sub, child: argparse.ArgumentParser, cmds: dict, job_
     p_align.add_argument("--preset", choices=["standard", "dlsite"], default="standard", help="对齐预设")
     p_align.add_argument("--engine", default="whisper", help="对齐辅助 ASR 引擎")
     p_align.add_argument("--language", default="Japanese", help="语言")
-    p_align.add_argument("--reuse-cues", action="store_true", help="复用已有字幕时间轴")
-    p_align.add_argument("--separate", action="store_true", help="开启人声分离辅助对齐")
-    p_align.add_argument("--max-chunk", type=float, default=25.0, help="最大分块秒数")
+    p_align.add_argument("--keep-brackets", action="store_true", help="保留括号内动作/舞台提示")
+    p_align.add_argument("--keep-sfx", action="store_true", help="保留音效标记")
+    p_align.add_argument("--keep-speakers", action="store_true", help="保留说话人前缀")
+    p_align.add_argument("--keep-separators", action="store_true", help="保留分隔线")
+    p_align.add_argument("--reuse-cues", "--reuse-existing-cues", dest="reuse_cues", action="store_true", help="复用已有字幕时间轴")
+    p_align.add_argument("--separate", "--separate-vocals", dest="separate", action="store_true", help="开启人声分离辅助对齐")
+    p_align.add_argument("--max-chunk", "--max-chunk-s", dest="max_chunk", type=float, default=25.0, help="最大分块秒数")
     p_align.add_argument("--async", dest="run_async", action="store_true", help="异步提交")
     p_align.add_argument("--quiet", action="store_true", help="静默等待")
     p_align.add_argument("--timeout", type=float, default=job_timeout, help="等待超时秒数")
