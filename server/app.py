@@ -14,7 +14,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from core import agent_diag
 from core import local_model_idle
@@ -25,7 +25,7 @@ from core.procutil import reset_shutdown, terminate_all_processes
 from core import settings as settings_store
 from core.tts import TTSManager
 
-from . import API_VERSION
+from . import API_VERSION, diag_hooks
 from .batch_queue import BatchQueueManager
 from .config import ServerConfig
 from .deps import actor_label
@@ -143,7 +143,24 @@ def _session_diag_snapshot(session) -> dict:
         else:
             tr_parts.append(f"{lang}:misaligned")
     active_scope = getattr(session, "active_scope", None)
-    return {
+    audio_channels = None
+    media_obj = getattr(session, "media", None)
+    streams = (
+        media_obj.get("audio_streams")
+        if isinstance(media_obj, dict)
+        else getattr(media_obj, "audio_streams", None)
+    )
+    if isinstance(streams, list):
+        for st in streams:
+            if isinstance(st, dict) and st.get("channels"):
+                try:
+                    ch = int(st["channels"])
+                    if ch > 0:
+                        audio_channels = ch
+                        break
+                except (TypeError, ValueError):
+                    continue
+    snap = {
         "cue_count": total,
         "alt_cue_count": len(session.alt_review.cues) if getattr(session, "alt_review", None) else 0,
         "workspace_revision": getattr(session, "workspace_revision", 0),
@@ -152,6 +169,9 @@ def _session_diag_snapshot(session) -> dict:
         "scope_label": str(active_scope.get("label") or "") if isinstance(active_scope, dict) else "",
         "session_run_id": str(getattr(session, "diag_run_id", "") or ""),
     }
+    if audio_channels is not None:
+        snap["audio_channels"] = audio_channels
+    return snap
 
 
 _AUX_METADATA_GET_PATHS = frozenset(
@@ -315,6 +335,21 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             if pre_session is not None
             else None
         )
+        path = request.url.path
+        req_json = None
+        if actor_hdr == "cli" or path.startswith("/api/"):
+            cl_hdr = request.headers.get("content-length")
+            try:
+                cl_val = int(cl_hdr) if cl_hdr else None
+            except ValueError:
+                cl_val = None
+            if diag_hooks.should_capture_request_body(
+                request.method, path, request.headers.get("content-type", ""), cl_val
+            ):
+                try:
+                    req_json = diag_hooks.safe_parse_json_object(await request.body())
+                except Exception:  # noqa: BLE001
+                    req_json = None
         started = time.perf_counter()
         try:
             response = await call_next(request)
@@ -324,9 +359,25 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             raise
         elapsed = (time.perf_counter() - started) * 1000
         response.headers["X-Request-Id"] = req_id
-        path = request.url.path
         explicit_op = str(getattr(request.state, "diag_op", "") or "")
         if _should_record_diag(request.method, path, actor_hdr, response.status_code, explicit_op):
+            resp_json = None
+            if diag_hooks.should_capture_response_body(
+                path, response.status_code, response.headers.get("content-type", "")
+            ):
+                try:
+                    chunks = [chunk async for chunk in response.body_iterator]
+                    body_bytes = b"".join(chunks)
+                    resp_json = diag_hooks.safe_parse_json_object(body_bytes)
+                    rebuilt = Response(
+                        content=body_bytes,
+                        status_code=response.status_code,
+                        media_type=response.media_type,
+                    )
+                    rebuilt.raw_headers = list(response.raw_headers)
+                    response = rebuilt
+                except Exception:  # noqa: BLE001
+                    log.debug("捕获诊断响应体失败", exc_info=True)
             try:
                 bound_s = getattr(request.state, "session", None) or pre_session
                 media_p = getattr(bound_s, "media_path", "") if bound_s is not None else ""
@@ -339,6 +390,21 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 run_id = str(getattr(bound_s, "diag_run_id", "") or "") if bound_s is not None else ""
                 active_scope = getattr(bound_s, "active_scope", None) if bound_s is not None else None
                 scope_label = str(active_scope.get("label") or "") if isinstance(active_scope, dict) else ""
+                is_sensitive = getattr(bound_s, "mode", "standard") == "sensitive"
+                diag_params = diag_hooks.extract_diag_params(
+                    request.method,
+                    path,
+                    request.query_params,
+                    req_json,
+                    getattr(request.state, "diag_params", None),
+                )
+                diag_metrics, diag_error = diag_hooks.extract_diag_metrics_and_error(
+                    path,
+                    response.status_code,
+                    resp_json,
+                    getattr(request.state, "diag_metrics", None),
+                    sensitive=is_sensitive,
+                )
                 recorder = agent_diag.AgentRunRecorder(
                     app.state.config.output_dir,
                     media_stem=stem,
@@ -354,10 +420,11 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                     ok=200 <= response.status_code < 400,
                     elapsed_ms=int(elapsed),
                     req_id=req_id,
-                    params=getattr(request.state, "diag_params", None),
+                    params=diag_params,
                     state_before=state_before,
                     state_after=_session_diag_snapshot(bound_s),
-                    metrics=getattr(request.state, "diag_metrics", None),
+                    metrics=diag_metrics,
+                    error=diag_error,
                     session_run_id=run_id,
                     scope_label=scope_label,
                 )

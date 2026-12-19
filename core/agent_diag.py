@@ -28,9 +28,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .agent_diag_rules import detect_standard_anomalies
 from .ai_trace import traces_root
 from .textio import write_text_atomic
-
 log = logging.getLogger(__name__)
 
 RUNS_DIR_NAME = "agent_runs"
@@ -648,16 +648,14 @@ def detect_anomalies(
     arb_calls = (by_kind.get("arbitrate") or {}).get("calls", 0)
     pol_calls = (by_kind.get("polish") or {}).get("calls", 0)
     if arb_calls >= 50 and pol_calls >= 10:
-        alerts.append(
-            {
-                "code": "REDUNDANT_ARBITRATE_AND_POLISH",
-                "severity": "low",
-                "arbitrate_calls": arb_calls,
-                "polish_calls": pol_calls,
-                "detail": f"先逐条仲裁 {arb_calls} 次又做 {pol_calls} 批润色；建议仅对极低相似度（sim<0.35，≤30 条）做单句仲裁，其余交给 polish --dual",
-            }
-        )
-
+        alerts.append({
+            "code": "REDUNDANT_ARBITRATE_AND_POLISH",
+            "severity": "low",
+            "arbitrate_calls": arb_calls,
+            "polish_calls": pol_calls,
+            "detail": f"先逐条仲裁 {arb_calls} 次又做 {pol_calls} 批润色；建议仅对极低相似度（sim<0.35，≤30 条）做单句仲裁，其余交给 polish --dual",
+        })
+    alerts.extend(detect_standard_anomalies(events, trace_stats))
     return alerts
 
 
