@@ -39,6 +39,8 @@ test('随包技能目录是完整的', () => {
   assert.ok(skillDoc.includes('Sensitive Zero-Leak Mode SOP'), '缺少 Sensitive Zero-Leak Mode SOP');
   assert.ok(skillDoc.includes('kikusub mode sensitive'), '缺少强制敏感隔离命令');
   assert.ok(skillDoc.includes('绝不读取敏感帧原图'), '缺少零泄露红线声明');
+  assert.ok(skillDoc.includes('channel_stats.dominant'), '缺少双声道选轨 channel_stats 约束');
+  assert.ok(skillDoc.includes('style_warnings'), '缺少 style_warnings 核查约束');
 });
 
 /**

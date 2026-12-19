@@ -60,12 +60,14 @@ kikusub qa --json && kikusub diff --low-sim --limit 300 --json
 kikusub qa adopt --skip-noisy --json          # 零成本收割副稿干净漏句
 kikusub cues --with-b --json                  # 通读全文排查漏句、错字与断层
 ```
-- **双轨优先对照与视听取证**：主稿出现字面不通、疑似吞字或语境突兀的片段时，先对照 B 轨与前后文语境，B 轨已清晰时直接采纳；对 `scan-gaps` 报出的有声空档、章节末尾较长空白及明显断头/截尾句（`>12s` 严禁直接 `--whole-clip`），先 `kikusub probe --from T1 --to T2 --frames 4 --grid --audio --out /tmp/kikusub-probe --json` 定位有声窗（≤12s，双声道紧窗 3–6s）或适当外扩边界 `rescue` 核验后再冻结条数；确认有有效画面提示卡时可顺带 `kikusub local-llm vision-ocr --from T1 --to T2 --apply --json`。
+- **双轨优先对照与视听取证**：主稿出现字面不通、疑似吞字或语境突兀的片段时，先对照 B 轨与前后文语境，B 轨已清晰时直接采纳；对 `scan-gaps` 报出的有声空档、章节末尾较长空白及明显断头/截尾句（`>12s` 严禁直接 `--whole-clip`），先 `kikusub probe --from T1 --to T2 --frames 4 --grid --audio --out /tmp/kikusub-probe --json` 定位有声窗（≤12s，双声道紧窗 3–6s）或适当外扩边界 `rescue` 核验后再冻结条数（**纯音频 `.wav`/`.mp3`/`.flac` 等严禁传 `--frames`/`--grid`**；`probe` 检出 `>= -38 dBFS` 高电平子窗时即使在 `large_gaps` 内也必须按 `<=12s` 切窗 `rescue` 核验，禁主观定性为纯拟声）；确认有有效画面提示卡时可顺带 `kikusub local-llm vision-ocr --from T1 --to T2 --apply --json`。
 - **双声道急救与复听守卫（`audio_channels >= 2`）**：仅对**主副两轨俱糊、严重分歧、角色名不稳或准备进 `handoff`** 的区间跑分声道急救（勿盲扫几十次）；长 JSON 输出落 `/tmp` 文件解析复用，禁止对同一区间重复跑相同推理；`listen` 仅对 `project --json` 中 `reviewable: true` 的引擎调用：
   ```bash
   kikusub rescue --from T1 --to T2 --engine whisper --json
   kikusub rescue --from T1 --to T2 --engine whisper --adopt R --label "声道急救 R" --json
   ```
+  - **双声道选轨铁律**：优先看 `channel_stats.dominant` 与并列的 `b_track`；**严禁把同源混音 `B + M + M_lvl` 当成“多数投票”否决干净单声道 `[L]`/`[R]`**；混音崩坏或另一耳喘气时以主导单声道为准；遇违背语境的同音词必须交叉比对 `b_track`。
+  - **删条补时长与词表联动**：`delete` 碎片条若留下 `>1.5s` 异常断档，必须 `retime` 补齐相邻句边界；`edit` 修正角色名后同步 `glossary add ... --alias "<错写>"`。
   - 长片（>150 条）禁止攒几十次 `rescue` 到最后统一写，每 100–150 条或连续 10 次即落盘。
   - 单声道常规漏句用 `kikusub retry --from T1 --to T2 --engine whisper --vad silero --whole-clip --dry-run --json`，核验干净再 `--apply --reject-noisy`；默认不跑 Demucs `--separate to_asr`。
 - **未收敛禁脑补 + 诚实兜底**：2 轮复听仍物理不可收敛的糊段/极轻气声，登记 `handoff` 后保持原貌或保守占位，**严禁脑补未听清的新词强行写入正文或硬翻**：
@@ -102,10 +104,10 @@ kikusub cues --with-b --json                  # 通读全文排查漏句、错�
    kikusub clean-fillers --apply --json
    ```
 4. **翻译（二选一，严禁降级 `local-llm`）**：
-   - **路径 A（默认 · Agent 本体分批）**：每批（≤150 条）重新 `prompts render` 锚定当前模板（带前 5–10 条衔接），提交前按跨行整句通读译文，核查是否存在因断句截断导致的指代错位或语义断裂，并自检禁词、称呼、标点与字数；若译中识破原文错字，先 `edit` 回修原文再落译文。
+   - **路径 A（默认 · Agent 本体分批）**：建议 **`40–60` 条/批**（上限 120），每批重新 `prompts render` 锚定当前模板（带前 5–10 条衔接），**核对 `style_count > 0`**（活跃分组非空时）并完整阅读规则区与风格块（禁截断丢弃）；跨行翻译必须逐条核对**单条时间轴与日语语音的对应顺序**，严禁为中文通顺而互换前后两行语义；提交 `propose translate` 后若返回 `style_warning_count > 0`，必须先清零 `style_warnings` 告警条再进 `clean-punct`；若译中识破原文错字，先 `edit` 回修原文再落译文。
      ```bash
-     kikusub prompts render --kind translate --lang zh-Hans --from 1 --to 120 --json
-     kikusub propose translate --lang zh-Hans --file /tmp/zh_001_120.json --apply --json
+     kikusub prompts render --kind translate --lang zh-Hans --from 1 --to 60 --json
+     kikusub propose translate --lang zh-Hans --file /tmp/zh_001_060.json --apply --json
      ```
    - **路径 B（人工外带中转）**：Agent 无法直翻或用户要求自行翻译时，导出中转包并**暂停交由用户处理**：
      ```bash
