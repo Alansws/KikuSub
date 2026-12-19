@@ -31,6 +31,7 @@
   import type {
     CleanupFile,
     CleanupSummary,
+    QuitActiveJobs,
     QuitCleanupConfig,
     QuitCleanupPolicy,
   } from '../global';
@@ -40,6 +41,7 @@
     summary = null,
     policy = 'ask',
     config = null,
+    activeJobs = null,
     busy,
     onconfirm,
     oncancel,
@@ -49,6 +51,7 @@
     summary?: CleanupSummary | null;
     policy?: QuitCleanupPolicy;
     config?: QuitCleanupConfig | null;
+    activeJobs?: QuitActiveJobs | null;
     busy: boolean;
     onconfirm: (keep: string[], remember?: boolean) => void;
     oncancel: () => void;
@@ -103,6 +106,15 @@
     remember ? describeDerivedRule(files, deleteMap, config) : '',
   );
 
+  const hasActiveJobs = $derived(Boolean(activeJobs?.active));
+  const jobsOnly = $derived(hasActiveJobs && files.length === 0);
+  const sheetTitle = $derived(jobsOnly ? '仍有后台任务正在进行' : '退出 KikuSub');
+  const sheetSubtitle = $derived(
+    jobsOnly
+      ? '已完成并自动保存的工程进度不会丢失，但正在运行的任务会被立即中止'
+      : `发现 ${files.length} 项临时文件（共 ${formatBytes(totalBytes)}）· 勾选的会在退出时清理`,
+  );
+
   function confirm() {
     onconfirm(keepPaths, remember);
   }
@@ -110,8 +122,8 @@
 
 <ModalSheet
   open={true}
-  title="退出 KikuSub"
-  subtitle={`发现 ${files.length} 项临时文件（共 ${formatBytes(totalBytes)}）· 勾选的会在退出时清理`}
+  title={sheetTitle}
+  subtitle={sheetSubtitle}
   width={640}
   maxHeight="min(84vh, 660px)"
   closeOnBackdrop={!busy}
@@ -120,6 +132,15 @@
   }}
 >
   <div class="quit-body">
+    {#if hasActiveJobs}
+      <div class="quit-jobs-banner" role="alert">
+        <Icon name="warn" size={16} />
+        <span>
+          正在运行后台任务：{activeJobs?.labels?.length ? activeJobs.labels.join('、') : '后台任务'}。现在退出将立即中止这些任务，已完成并自动保存的工程进度不会丢失。
+        </span>
+      </div>
+    {/if}
+    {#if files.length > 0}
     <div class="quit-panes" class:split={groups.length >= 2}>
       {#each groups as group (group.kind)}
         {@const groupState = computeGroupState(files, deleteMap, group.kind)}
@@ -217,14 +238,25 @@
         <p class="rule-preview">当前默认策略非「每次询问」，本次仍按勾选处理。</p>
       {/if}
     </div>
+    {/if}
   </div>
 
   {#snippet footer()}
     <span class="quit-escape">连按两次 ⌘Q 可直接保留全部并退出</span>
     <MacButton variant="secondary" size="md" onclick={oncancel} disabled={busy}>
-      取消（不退出）
+      {jobsOnly ? '继续运行' : '取消（不退出）'}
     </MacButton>
-    {#if deleteCount > 0}
+    {#if jobsOnly}
+      <MacButton
+        variant="destructive"
+        destructiveSolid
+        size="md"
+        onclick={confirm}
+        disabled={busy}
+      >
+        {busy ? '正在退出…' : '仍要退出'}
+      </MacButton>
+    {:else if deleteCount > 0}
       <MacButton
         variant="destructive"
         destructiveSolid
@@ -248,6 +280,18 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
+  }
+  .quit-jobs-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--rad-sm);
+    border: 1px solid var(--danger);
+    background: var(--danger-soft, rgba(255, 59, 48, 0.08));
+    color: var(--ink);
+    font-size: var(--fs-sm);
+    line-height: 20px;
   }
   .quit-panes {
     display: grid;

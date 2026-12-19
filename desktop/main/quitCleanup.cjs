@@ -171,7 +171,11 @@ function registerQuitIpc(ipcMain, quit, deps = {}) {
   // 页面可能比 before-quit 晚挂载，启动时补问一次当前待确认的清单。
   ipcMain.handle('quit:get', () => {
     const files = quit.pendingFiles();
-    return files ? quitPayload(files, readConfig()) : null;
+    const activeJobs = quit.pendingActiveJobs ? quit.pendingActiveJobs() : null;
+    if (!files && !activeJobs?.active) return null;
+    const payload = quitPayload(files || [], readConfig());
+    if (activeJobs?.active) payload.activeJobs = activeJobs;
+    return payload;
   });
 
   // 渲染层收到 `quit:prompt` 后立刻回执：主进程据此确认「模态框真的挂出来了」，
@@ -211,10 +215,36 @@ function registerQuitIpc(ipcMain, quit, deps = {}) {
   });
 }
 
+/**
+ * 退出刷盘前给渲染层 ≤300ms 冲刷未失焦字幕编辑与最新播放头。
+ */
+function createRendererFlusher(ipcMain, sendToRenderer, timeoutMs = 300) {
+  return () =>
+    new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        ipcMain.removeListener('quit:flush-renderer-done', onDone);
+        resolve(ok);
+      };
+      const onDone = () => finish(true);
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      ipcMain.once('quit:flush-renderer-done', onDone);
+      try {
+        sendToRenderer('quit:flush-renderer');
+      } catch {
+        finish(false);
+      }
+    });
+}
+
 module.exports = {
   DEFAULT_CONFIG,
   POLICIES,
   createCleanupPolicyStore,
+  createRendererFlusher,
   deriveConfigFromSelection,
   legacyPolicyFromConfig,
   normalizeConfig,

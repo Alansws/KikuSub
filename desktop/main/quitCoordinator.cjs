@@ -46,6 +46,10 @@ function createQuitCoordinator({
   listCandidates = () => [],
   /** 删掉未勾选的文件，返回 {removed, failed, freed, errors} */
   deleteCandidates = () => ({ removed: 0, failed: 0, freed: 0, errors: [] }),
+  /** 退出刷盘前冲刷渲染层未失焦字幕编辑与最新播放头（硬超时 ≤ 300ms） */
+  flushRenderer = async () => false,
+  /** 退出前可选查询运行中后台任务（缺省时保持纯同步路径） */
+  listActiveJobs = null,
   /** 内核同步刷盘（K-1） */
   flush = async () => false,
   /** 卸载本机 LM Studio 托管模型 */
@@ -86,7 +90,9 @@ function createQuitCoordinator({
   let allowQuit = false;
   let quitting = false;
   let confirming = false;
-  /** @type {{kind:string, files:any[], promptAt:number, acked:boolean, ackTimer:any, longTimer:any}|null} */
+  let checking = false;
+  let checkAt = 0;
+  /** @type {{kind:string, files:any[], activeJobs:any, promptAt:number, acked:boolean, ackTimer:any, longTimer:any}|null} */
   let flow = null;
   let finalPromise = null;
 
@@ -134,6 +140,15 @@ function createQuitCoordinator({
     hideWindow();
     finalPromise = (async () => {
       let result = { removed: 0, failed: 0, freed: 0, errors: [] };
+      // 0) 给渲染层 ≤300ms 冲刷未失焦编辑与最新 play.time，确保后端 flush 拿到最新状态
+      try {
+        await Promise.race([
+          Promise.resolve(flushRenderer()),
+          new Promise((resolve) => setTimer(() => resolve(false), 300)),
+        ]);
+      } catch (err) {
+        log(`[quit] flushRenderer failed ${err && err.message ? err.message : err}`);
+      }
       // 1) 刷盘：必须在内核还活着的时候发（K-1 两阶段 Flush 的主进程一侧）
       try {
         await flush();
@@ -173,7 +188,7 @@ function createQuitCoordinator({
     return finalPromise;
   }
 
-  function startPrompt(kind, files) {
+  function startPrompt(kind, files, activeJobs = null) {
     if (!hasWindow()) {
       // 没有窗口可问：宁可保留文件，也不在无人确认时删除
       log(`[quit] no window, keep ${files.length} temp files`);
@@ -181,14 +196,26 @@ function createQuitCoordinator({
       void executeFinalQuit({ files, keep: [], remove: false, kind });
       return;
     }
-    flow = { kind, files, promptAt: now(), acked: false, ackTimer: null, longTimer: null };
-    log(`[quit] prompt kind=${kind} files=${files.length}`);
+    const normalizedJobs = activeJobs && activeJobs.active ? activeJobs : null;
+    flow = {
+      kind,
+      files,
+      activeJobs: normalizedJobs,
+      promptAt: now(),
+      acked: false,
+      ackTimer: null,
+      longTimer: null,
+    };
+    log(`[quit] prompt kind=${kind} files=${files.length} activeJobs=${Boolean(normalizedJobs)}`);
     let payload = promptPayload(files);
     if (
       (typeof getConfig === 'function' || typeof getPolicy?.getConfig === 'function') &&
       files.some((f) => f && typeof f === 'object' && 'path' in f)
     ) {
       payload = { ...(payload && typeof payload === 'object' ? payload : {}), ...buildQuitPayload(files, readConfig()) };
+    }
+    if (normalizedJobs) {
+      payload = { ...(payload && typeof payload === 'object' ? payload : {}), activeJobs: normalizedJobs };
     }
     sendToRenderer('quit:prompt', payload);
     // 渲染层卡死/陷入异常循环时，1.5s 内不会有任何回音。此时**不能**再等 5 分钟，
@@ -221,12 +248,20 @@ function createQuitCoordinator({
     return true;
   }
 
-  /** `app.on('before-quit')`：返回 true 表示调用方必须 `event.preventDefault()`。 */
+  /** `app.on('before-quit')`：返回 true 表示调用方必须 `event.preventDefault()`（严守同步返回布尔值）。 */
   function beforeQuit() {
     if (allowQuit) {
       quitting = true;
       onAllowedQuit();
       return false;
+    }
+    if (checking) {
+      if (now() - checkAt <= doublePressMs) {
+        checking = false;
+        log('[quit] 二次 ⌘Q（检测后台任务期间）：强制退出');
+        forceQuit('double-press');
+      }
+      return true;
     }
     if (confirming || flow) {
       // 逃生舱：退出面板弹出期间再按一次 ⌘Q（2 秒内）直接强制退出，
@@ -235,6 +270,40 @@ function createQuitCoordinator({
         log('[quit] 二次 ⌘Q：强制退出（保留全部临时文件）');
         forceQuit('double-press');
       }
+      return true;
+    }
+    if (typeof listActiveJobs === 'function') {
+      checking = true;
+      checkAt = now();
+      (async () => {
+        let activeJobs = { active: false, kinds: [], labels: [] };
+        try {
+          const res = await listActiveJobs();
+          if (res && res.active) {
+            activeJobs = {
+              active: true,
+              kinds: Array.isArray(res.kinds) ? res.kinds : [],
+              labels: Array.isArray(res.labels) ? res.labels : [],
+            };
+          }
+        } catch {
+          /* 查询失败安全降级为无运行任务 */
+        }
+        if (!checking || confirming || quitting || allowQuit) return;
+        checking = false;
+        const files = listCandidates();
+        if (activeJobs.active) {
+          startPrompt('quit', files, activeJobs);
+          return;
+        }
+        if (!files.length) {
+          confirming = true;
+          void executeFinalQuit({ files: [], keep: [], remove: false, kind: 'quit' });
+          return;
+        }
+        if (runByPolicy('quit', files)) return;
+        startPrompt('quit', files, null);
+      })();
       return true;
     }
     const files = listCandidates();
@@ -324,7 +393,7 @@ function createQuitCoordinator({
     clearFlowTimers(current);
     flow = null;
     const keep = Array.isArray(keepPaths) ? keepPaths : [];
-    if (remember) {
+    if (remember && current.files.length > 0) {
       const isObjectList =
         current.files.length > 0 &&
         current.files.every((item) => item && typeof item === 'object' && 'path' in item);
@@ -355,7 +424,7 @@ function createQuitCoordinator({
     return executeFinalQuit({
       files: current.files,
       keep,
-      remove: true,
+      remove: current.files.length > 0,
       kind: current.kind,
     });
   }
@@ -386,6 +455,10 @@ function createQuitCoordinator({
     return flow ? flow.files : null;
   }
 
+  function pendingActiveJobs() {
+    return flow ? flow.activeJobs : null;
+  }
+
   function snapshot() {
     return {
       state: finalPromise ? STATE.FINISHING : flow ? STATE.PROMPTING : STATE.IDLE,
@@ -406,6 +479,7 @@ function createQuitCoordinator({
     forceQuit,
     executeFinalQuit,
     pendingFiles,
+    pendingActiveJobs,
     snapshot,
   };
 }

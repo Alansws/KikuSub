@@ -37,7 +37,7 @@ const dockProgress = require('./dockProgress.cjs');
 const isolation = require('./isolation.cjs');
 const { createSidecarLifecycle } = require('./sidecarLifecycle.cjs');
 const { createQuitCoordinator } = require('./quitCoordinator.cjs');
-const { createCleanupPolicyStore, registerQuitIpc, quitPayload } = require('./quitCleanup.cjs');
+const { createCleanupPolicyStore, createRendererFlusher, registerQuitIpc, quitPayload } = require('./quitCleanup.cjs');
 const {
   classifyShellOpenTarget, deleteCleanupCandidates, listCleanupCandidates, pruneLogs, resolveKeepByPolicy,
 } = require('./files.cjs');
@@ -819,18 +819,16 @@ function sessionCleanupCandidates() {
  * 退出状态机（实现在 `quitCoordinator.cjs`，无 Electron 依赖）。
  *
  * 唯一的收尾路径是 `executeFinalQuit()`，顺序写死为：
- *   flush(1500ms) → 卸载托管本地模型(2000ms) → stopSidecarAndWait(4000ms) → 删文件 → app.exit(0)
- *
- * 两条逃生舱（2026-12-12 现场事故的直接修复）：
- *  - 渲染层 1.5s 内没回 `quit:ack`（卡在 Svelte 异常循环里）→ 跳过模态框、
- *    保留全部临时文件、直接退出，不再「等 5 分钟后反而取消退出」；
- *  - 退出面板弹出期间 2 秒内再按一次 ⌘Q → 取消模态框、保留全部临时文件、强制退出。
+ *   flushRenderer(300ms) → flush(1500ms) → 卸载托管本地模型(2000ms) → stopSidecarAndWait(4000ms) → 删文件 → app.exit(0)
+ * 两条逃生舱（2026-12-12 现场事故）：1.5s 未 ACK 自动兜底退出；2s 内二次 ⌘Q 强制退出。
  */
 const quit = createQuitCoordinator({
   log: mainLog,
   listCandidates: sessionCleanupCandidates,
   deleteCandidates: deleteCleanupCandidates,
   flush: () => flushWorkspaceBeforeQuit(1500),
+  flushRenderer: createRendererFlusher(ipcMain, sendToRenderer, 300),
+  listActiveJobs: () => sidecarLifecycle.getActiveJobsBeforeQuit(500),
   unloadLocalModel: () => unloadLocalModelBeforeQuit(2000),
   stopSidecar: () => stopSidecarAndWait(4000),
   exitApp: (code) => app.exit(code),
@@ -847,7 +845,7 @@ const quit = createQuitCoordinator({
   onTeardown: () => {
     quitting = true;
   },
-  // 退出前清理策略：`ask` 之外的三档跳过模态框直接收尾（逃生舱与刷盘顺序不变）。
+// 退出前清理策略：`ask` 之外的三档跳过模态框直接收尾（逃生舱与刷盘顺序不变）。
   getPolicy: cleanupPolicy.get,
   setPolicy: cleanupPolicy.set,
   resolveKeep: resolveKeepByPolicy,

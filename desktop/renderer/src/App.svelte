@@ -41,7 +41,7 @@
   import FloatingPreferencesWindow from './components/settings/FloatingPreferencesWindow.svelte';
   import { closeSettings, openSettings, settingsNav } from './lib/settings/nav.svelte';
   import { exitStageFullscreen, stageFullscreen } from './lib/stageFullscreen.svelte';
-  import { schedulePlayheadSync } from './lib/projectLifecycle.svelte';
+  import { prepareBeforeProjectSwitch, schedulePlayheadSync } from './lib/projectLifecycle.svelte';
   // 这两个动作直接来自各自的 lib 模块：store 再导出会与 lib 成环（S9）
   import { insertCueAt } from './lib/cueInsert.svelte';
   import { clearOriginalTrack, removeTranslationTrack } from './lib/trackRemoval.svelte';
@@ -213,14 +213,16 @@
   let quitSummary = $state<CleanupSummary | null>(null);
   let quitPolicy = $state<QuitCleanupPolicy>('ask');
   let quitConfig = $state<QuitCleanupConfig | null>(null);
+  let quitActiveJobs = $state<QuitPromptPayload['activeJobs']>(null);
   let quitBusy = $state(false);
 
-  /** 主进程给的 `{files, summary, policy, config}` 一律走这里，`quit:prompt` 与 `quit:get` 同口径。 */
+  /** 主进程给的 `{files, summary, policy, config, activeJobs}` 一律走这里，`quit:prompt` 与 `quit:get` 同口径。 */
   function applyQuitPayload(payload: QuitPromptPayload | null) {
     quitFiles = payload?.files ?? [];
     quitSummary = payload?.summary ?? null;
     quitPolicy = payload?.policy ?? 'ask';
     quitConfig = payload?.config ?? null;
+    quitActiveJobs = payload?.activeJobs ?? null;
   }
 
   $effect(() => {
@@ -268,18 +270,27 @@
     });
     const offCancelled = window.kikusub?.onQuitCancelled?.(() => {
       quitFiles = [];
+      quitActiveJobs = null;
       quitBusy = false;
     });
     // 主进程开始退出：收掉启动遮罩，别再让用户对着「正在启动转写内核」等 sidecar 收尾
     const offQuitting = window.kikusub?.onQuitting?.(() => {
       quitFiles = [];
+      quitActiveJobs = null;
       markQuitting();
+    });
+    const offFlushRenderer = window.kikusub?.onQuitFlushRenderer?.(() => {
+      void Promise.resolve(prepareBeforeProjectSwitch())
+        .catch(() => {})
+        .finally(() => {
+          window.kikusub?.notifyQuitFlushDone?.();
+        });
     });
     // 事件可能在 App 挂载前就发出（启动瞬间按 ⌘Q），补问一次
     window.kikusub
       ?.getQuitPrompt?.()
       .then((payload) => {
-        if (payload?.files?.length) applyQuitPayload(payload);
+        if (payload?.files?.length || payload?.activeJobs?.active) applyQuitPayload(payload);
       })
       .catch(() => {});
     const onTestPrompt = (ev: Event) => {
@@ -292,6 +303,7 @@
       offPrompt?.();
       offCancelled?.();
       offQuitting?.();
+      offFlushRenderer?.();
     };
   });
 
@@ -1260,12 +1272,13 @@
   </div>
 {/if}
 
-{#if !app.quitting && quitFiles.length}
+{#if !app.quitting && (quitFiles.length || quitActiveJobs?.active)}
   <QuitPrompt
     files={quitFiles}
     summary={quitSummary}
     policy={quitPolicy}
     config={quitConfig}
+    activeJobs={quitActiveJobs}
     busy={quitBusy}
     onconfirm={confirmQuit}
     oncancel={cancelQuit}

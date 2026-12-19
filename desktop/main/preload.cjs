@@ -132,6 +132,8 @@ contextBridge.exposeInMainWorld('kikusub', {
       cb(payload);
     }),
   onQuitCancelled: (cb) => on('quit:cancelled', cb),
+  onQuitFlushRenderer: (cb) => on('quit:flush-renderer', cb),
+  notifyQuitFlushDone: () => ipcRenderer.send('quit:flush-renderer-done'),
   // 主进程已在退出：之后的 sidecar:down 是收尾，不是内核崩溃，别弹重启遮罩
   onQuitting: (cb) => on('app:quitting', cb),
   // 页面可能比 before-quit 晚挂载：启动时补问一次当前待确认的清理清单

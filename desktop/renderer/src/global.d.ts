@@ -71,11 +71,18 @@ export interface QuitCleanupConfig {
   skipPromptWhenNothingToClean: boolean;
 }
 
+export interface QuitActiveJobs {
+  active: boolean;
+  kinds: string[];
+  labels: string[];
+}
+
 export interface QuitPromptPayload {
   files: CleanupFile[];
   summary: CleanupSummary;
   policy: QuitCleanupPolicy;
   config?: QuitCleanupConfig;
+  activeJobs?: QuitActiveJobs | null;
 }
 
 export interface MenuEvent {
@@ -282,6 +289,8 @@ declare global {
       onMenu(cb: (ev: MenuEvent) => void): () => void;
       onQuitPrompt(cb: (payload: QuitPromptPayload) => void): () => void;
       onQuitCancelled(cb: () => void): () => void;
+      onQuitFlushRenderer(cb: () => void): () => void;
+      notifyQuitFlushDone(): void;
       /** 主进程已在退出：之后的 sidecar:down 是收尾，不是内核崩溃（preload.cjs 的 app:quitting） */
       onQuitting(cb: () => void): () => void;
       getQuitPrompt(): Promise<QuitPromptPayload | null>;
