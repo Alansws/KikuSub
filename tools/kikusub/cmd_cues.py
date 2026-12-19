@@ -23,6 +23,7 @@ try:
     _resolve_cli_scope_cues,
     _tc,
     auto_checkpoint,
+    media_audio_channels,
     table,
     )
 except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻结态回退同级导入
@@ -41,6 +42,7 @@ except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻�
     _resolve_cli_scope_cues,
     _tc,
     auto_checkpoint,
+    media_audio_channels,
     table,
     )
 
@@ -75,6 +77,7 @@ def cmd_project(client: Client, args) -> dict:
             "name": media.get("name") or (Path(media.get("path") or "").name),
             "duration": media.get("duration"),
             "id": media.get("id") or session.get("media_id"),
+            "audio_channels": media_audio_channels(media),
         },
         "cues": {
             "count": cues.get("count", 0),
@@ -95,9 +98,15 @@ def cmd_project(client: Client, args) -> dict:
         return payload
     print(f"KikuSub {config.get('version') or '?'}  ·  {client.base}  ·  pid {client.pid}")
     if media:
+        ch = payload["media"].get("audio_channels")
+        ch_tag = (
+            f"  ·  {ch}ch 双声道（支持 rescue 拆声道）"
+            if ch and ch >= 2
+            else (f"  ·  {ch}ch" if ch else "")
+        )
         print(
             f"媒体    {media.get('path') or '—'}\n"
-            f"        {_tc(float(media.get('duration') or 0))}  ·  id {media.get('id') or '—'}"
+            f"        {_tc(float(media.get('duration') or 0))}  ·  id {media.get('id') or '—'}{ch_tag}"
         )
     else:
         print("媒体    —（还没打开影片）")

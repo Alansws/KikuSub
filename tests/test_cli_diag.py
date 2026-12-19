@@ -423,3 +423,181 @@ def test_sensitive_mode_redacts_all_readonly_commands_zero_leak(server, tmp_path
     assert frame_hits["cue_frame"] == 0
     assert frame_hits["range_frames"] == 0
 
+
+def test_project_exposes_audio_channels(server, tmp_path, capsys):
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/config"): lambda h, b: (200, {"version": "0.9.0", "engines": []}),
+        ("GET", "/api/session"): lambda h, b: (
+            200,
+            {
+                "media": {
+                    "id": "m1",
+                    "path": "/tmp/asmr.wav",
+                    "duration": 120.0,
+                    "audio_streams": [{"index": 0, "channels": 2, "sample_rate": 48000}],
+                },
+                "mode": "standard",
+            },
+        ),
+        ("GET", "/api/cues"): lambda h, b: (200, {"count": 10, "digest": "abc"}),
+        ("GET", "/api/proposals/status"): lambda h, b: (200, {"items": []}),
+    }
+    path = _runtime(tmp_path, server)
+    assert kikusub.main(["project", "--json", "--runtime", str(path)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["media"]["audio_channels"] == 2
+
+    assert kikusub.main(["project", "--runtime", str(path)]) == 0
+    txt = capsys.readouterr().out
+    assert "2ch 双声道" in txt
+
+
+def test_retry_warns_whole_clip_over_limit_and_suggests_rescue_on_stereo(server, tmp_path, capsys):
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("GET", "/api/session"): lambda h, b: (
+            200,
+            {
+                "media": {
+                    "id": "m1",
+                    "path": "/tmp/asmr.wav",
+                    "duration": 600.0,
+                    "audio_streams": [{"index": 0, "channels": 2}],
+                },
+                "review_source": {"engine": "qwen"},
+            },
+        ),
+        ("POST", "/api/jobs"): lambda h, b: (200, {"id": "j1"}),
+        ("GET", "/api/jobs/j1"): lambda h, b: (
+            200,
+            {
+                "status": "done",
+                "result": {
+                    "engine": "whisper",
+                    "cues": [],
+                    "char_count": 0,
+                    "short_clip_fallback": False,
+                },
+            },
+        ),
+    }
+    path = _runtime(tmp_path, server)
+    # 超过 20s 传 --whole-clip，且为双声道空结果 -> 双重告警 + suggest_rescue
+    assert (
+        kikusub.main(
+            [
+                "retry",
+                "--from",
+                "100",
+                "--to",
+                "145",
+                "--engine",
+                "whisper",
+                "--whole-clip",
+                "--json",
+                "--runtime",
+                str(path),
+            ]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["audio_channels"] == 2
+    assert out["suggest_rescue"] is True
+    assert len(out["warnings"]) == 2
+    assert "20s" in out["warnings"][0]
+    assert "kikusub rescue" in out["warnings"][1]
+
+    # 12s < dur <= 20s -> 命中 12s 告警
+    assert (
+        kikusub.main(
+            [
+                "retry",
+                "--from",
+                "100",
+                "--to",
+                "116",
+                "--engine",
+                "whisper",
+                "--whole-clip",
+                "--json",
+                "--runtime",
+                str(path),
+            ]
+        )
+        == 0
+    )
+    out2 = json.loads(capsys.readouterr().out)
+    assert "12s" in out2["warnings"][0]
+
+
+def test_handoff_add_warns_when_stereo_without_rescue(server, tmp_path, capsys):
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session"): lambda h, b: (
+            200,
+            {
+                "media": {
+                    "id": "m1",
+                    "audio_streams": [{"index": 0, "channels": 2}],
+                }
+            },
+        ),
+        ("POST", "/api/handoff"): lambda h, b: (
+            200,
+            {"item": {"id": "h1", "reason": b.get("reason")}, "pending": 1},
+        ),
+    }
+    path = _runtime(tmp_path, server)
+    assert (
+        kikusub.main(
+            [
+                "handoff",
+                "add",
+                "--from",
+                "350",
+                "--to",
+                "370",
+                "--reason",
+                "听不清",
+                "--tried",
+                "whisper whole-clip",
+                "--json",
+                "--runtime",
+                str(path),
+            ]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["suggest_rescue"] is True
+    assert "kikusub rescue" in out["warning"]
+
+    # 若已尝试过 rescue，则不重复告警
+    assert (
+        kikusub.main(
+            [
+                "handoff",
+                "add",
+                "--from",
+                "350",
+                "--to",
+                "370",
+                "--reason",
+                "听不清",
+                "--tried",
+                "rescue whisper L/R",
+                "--json",
+                "--runtime",
+                str(path),
+            ]
+        )
+        == 0
+    )
+    out2 = json.loads(capsys.readouterr().out)
+    assert "suggest_rescue" not in out2
+    assert "warning" not in out2
+
+

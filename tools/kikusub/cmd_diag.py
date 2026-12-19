@@ -10,29 +10,37 @@ from pathlib import Path
 
 try:
     from tools.kikusub.cli_common import (
+        LOW_THRESHOLD_MAX_S,
+        WHOLE_CLIP_MAX_S,
         CliError,
-    Client,
-    _current_engine_key,
-    _db,
-    _json_out,
-    _poll_job,
-    _range_with_tc,
-    _redact_text_meta,
-    _tc,
-    table,
+        Client,
+        _current_engine_key,
+        _db,
+        _json_out,
+        _poll_job,
+        _range_with_tc,
+        _redact_text_meta,
+        _tc,
+        media_audio_channels,
+        table,
+        try_session_audio_channels,
     )
 except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻结态回退同级导入
     from cli_common import (  # type: ignore[no-redef]
+        LOW_THRESHOLD_MAX_S,
+        WHOLE_CLIP_MAX_S,
         CliError,
-    Client,
-    _current_engine_key,
-    _db,
-    _json_out,
-    _poll_job,
-    _range_with_tc,
-    _redact_text_meta,
-    _tc,
-    table,
+        Client,
+        _current_engine_key,
+        _db,
+        _json_out,
+        _poll_job,
+        _range_with_tc,
+        _redact_text_meta,
+        _tc,
+        media_audio_channels,
+        table,
+        try_session_audio_channels,
     )
 
 
@@ -319,6 +327,28 @@ def cmd_retry(client: Client, args) -> dict:
         ]
 
     rng_info = _range_with_tc(s0, s1)
+    dur_s = s1 - s0
+    audio_channels = media_audio_channels(session.get("media"))
+    warnings: list[str] = []
+    if args.whole_clip and dur_s > LOW_THRESHOLD_MAX_S:
+        warnings.append(
+            f"--whole-clip 区间 {dur_s:.1f}s 超过 {LOW_THRESHOLD_MAX_S:.0f}s 上限，"
+            f"轻声兜底链与整段直识均已被后端跳过；请先 kikusub probe 定位有声小段，再用 ≤{WHOLE_CLIP_MAX_S:.0f}s 切片重试"
+        )
+    elif args.whole_clip and dur_s > WHOLE_CLIP_MAX_S:
+        warnings.append(
+            f"--whole-clip 区间 {dur_s:.1f}s 超过 {WHOLE_CLIP_MAX_S:.0f}s 整段直识上限，"
+            f"仅尝试低阈值 VAD 而未触发整段直识；如需整段直识请切至 ≤{WHOLE_CLIP_MAX_S:.0f}s"
+        )
+    qf = (quality or {}).get("quality_flag")
+    weak_or_empty = (len(raw_cues) == 0) or (qf in ("weak", "noisy", "empty"))
+    suggest_rescue = bool(audio_channels and audio_channels >= 2 and weak_or_empty)
+    if suggest_rescue:
+        warnings.append(
+            f"当前媒体为 {audio_channels} 声道且本次重识为空/偏弱，"
+            f"双声道/ASMR 请改用 kikusub rescue --from {s0:.1f} --to {s1:.1f} 拆左右声道+人声分离"
+        )
+
     payload: dict = {
         "applied": apply_write,
         "apply_mode": apply_mode,
@@ -332,7 +362,7 @@ def cmd_retry(client: Client, args) -> dict:
         "cue_count": len(raw_cues),
         "char_count": char_count,
         "quality": quality,
-        "quality_flag": (quality or {}).get("quality_flag"),
+        "quality_flag": qf,
         "short_clip_fallback": fallback_hit,
         "clipped_to_gap": bool(result.get("clipped_to_gap", False)),
         "dropped_noisy": int(result.get("dropped_noisy") or 0),
@@ -340,6 +370,13 @@ def cmd_retry(client: Client, args) -> dict:
         "elapsed": result.get("elapsed"),
         "cues": out_cues,
     }
+    if audio_channels is not None:
+        payload["audio_channels"] = audio_channels
+    if suggest_rescue:
+        payload["suggest_rescue"] = True
+    if warnings:
+        payload["warning"] = warnings[0]
+        payload["warnings"] = warnings
     if rejected_reason:
         payload["rejected_reason"] = rejected_reason
     if apply_write:
@@ -387,6 +424,8 @@ def cmd_retry(client: Client, args) -> dict:
                 )
     else:
         print("  （未识别出有效语音）")
+    for w in warnings:
+        print(f"⚠ 提示    {w}")
     if apply_write:
         print(
             f"落盘状态  共 {payload.get('session_cue_count')} 条"
@@ -425,10 +464,20 @@ def cmd_scan_gaps(client: Client, args) -> dict:
                     "gap_range_tc",
                     f"{_tc(float(item['gap_start']))}–{_tc(float(item['gap_end']))}",
                 )
+    audio_channels = try_session_audio_channels(client)
+    if audio_channels is not None:
+        payload["audio_channels"] = audio_channels
+    items = payload.get("items") or []
+    large_gaps = payload.get("large_gaps") or []
+    if audio_channels and audio_channels >= 2 and (items or large_gaps):
+        payload["suggest_rescue"] = True
+        payload["rescue_hint"] = (
+            "双声道媒体查漏请先 probe 定位有声小段，≤12s 再 retry --whole-clip，"
+            "或直接用 kikusub rescue 拆左右声道打捞（禁止对 >12s 长空档盲跑 retry --whole-clip）"
+        )
     if args.json:
         _json_out(payload)
         return payload
-    items = payload.get("items") or []
     track_label = "分离人声" if payload.get("track") == "vocals" else "原声"
     print(
         f"空洞扫描  {_tc(payload.get('from', 0))} → {_tc(payload.get('to', 0))}"
@@ -436,30 +485,29 @@ def cmd_scan_gaps(client: Client, args) -> dict:
     )
     if not items:
         print("未检出未覆盖语音空洞")
-        return payload
-    rows = []
-    for idx, item in enumerate(items, start=1):
-        rows.append(
-            [
-                str(idx),
-                _tc(float(item.get("start") or 0)),
-                _tc(float(item.get("end") or 0)),
-                f"{float(item.get('dur') or 0):.1f}s",
-                f"{_tc(float(item.get('gap_start') or 0))}–{_tc(float(item.get('gap_end') or 0))}",
-                _db(item.get("raw_dbfs")),
-                _db(item.get("vocals_dbfs")),
-                f"{float(item.get('vad_mean') or 0):.2f}",
-                f"{float(item.get('score') or 0):.2f}",
-            ]
+    else:
+        rows = []
+        for idx, item in enumerate(items, start=1):
+            rows.append(
+                [
+                    str(idx),
+                    _tc(float(item.get("start") or 0)),
+                    _tc(float(item.get("end") or 0)),
+                    f"{float(item.get('dur') or 0):.1f}s",
+                    f"{_tc(float(item.get('gap_start') or 0))}–{_tc(float(item.get('gap_end') or 0))}",
+                    _db(item.get("raw_dbfs")),
+                    _db(item.get("vocals_dbfs")),
+                    f"{float(item.get('vad_mean') or 0):.2f}",
+                    f"{float(item.get('score') or 0):.2f}",
+                ]
+            )
+        print(
+            table(
+                ["#", "开始", "结束", "时长", "所属间隙", "raw dBFS", "vocals dBFS", "VAD", "分数"],
+                rows,
+                max_widths=[4, 8, 8, 6, 15, 9, 11, 6, 6],
+            )
         )
-    print(
-        table(
-            ["#", "开始", "结束", "时长", "所属间隙", "raw dBFS", "vocals dBFS", "VAD", "分数"],
-            rows,
-            max_widths=[4, 8, 8, 6, 15, 9, 11, 6, 6],
-        )
-    )
-    large_gaps = payload.get("large_gaps") or []
     if large_gaps:
         print(f"\n长字幕空档（≥15s，共 {len(large_gaps)} 处）：")
         for g in large_gaps[:10]:
@@ -475,6 +523,8 @@ def cmd_scan_gaps(client: Client, args) -> dict:
                 f"  {cl.get('range_tc')}  {cl.get('dur')}s  "
                 f"b={cl.get('b_cue_count', 0)}条/{cl.get('b_char_count', 0)}字"
             )
+    if payload.get("rescue_hint"):
+        print(f"\n⚠ 提示    {payload['rescue_hint']}")
     if payload.get("recommended_next"):
         print(f"\n建议下一步  {payload['recommended_next']}")
     return payload
@@ -776,6 +826,9 @@ def cmd_diff(client: Client, args) -> dict:
             item["b_text"] = b_text
         items.append(item)
 
+    audio_channels = try_session_audio_channels(client)
+    has_low_sim = any(float(it.get("ratio") or 0.0) < 0.5 for it in items)
+    suggest_rescue = bool(audio_channels and audio_channels >= 2 and has_low_sim)
     payload = {
         "exists": True,
         "engine": data.get("engine") or "",
@@ -784,6 +837,15 @@ def cmd_diff(client: Client, args) -> dict:
         "total": total_matched,
         "shown": len(items),
         "items": items,
+        **({"audio_channels": audio_channels} if audio_channels is not None else {}),
+        **(
+            {
+                "suggest_rescue": True,
+                "rescue_hint": "双声道媒体遇低相似度/疑似乱码段，交接前请先用 kikusub rescue 拆左右声道核实",
+            }
+            if suggest_rescue
+            else {}
+        ),
         **({"mode": "sensitive", "redacted": True} if sensitive else {}),
     }
     if args.json:
@@ -829,6 +891,8 @@ def cmd_diff(client: Client, args) -> dict:
             max_widths=[6, 8, 8, 6, 36, 36],
         )
     )
+    if payload.get("rescue_hint"):
+        print(f"⚠ 提示    {payload['rescue_hint']}")
     return payload
 
 
