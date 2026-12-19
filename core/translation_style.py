@@ -206,6 +206,27 @@ def _dedupe(items: Iterable[str]) -> list[str]:
     return list(seen)
 
 
+def _clean_banned_zh(raw) -> list[str]:
+    """规整全局禁词列表：去空白、去重、单条 <= 20 字、上限 60 个。"""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        parts = re.split(r"[,，、/\n]+", raw)
+    else:
+        parts = list(raw)
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in parts:
+        word = _clip(item, 20)
+        if not word or word in seen:
+            continue
+        seen.add(word)
+        out.append(word)
+        if len(out) >= 60:
+            break
+    return out
+
+
 def _default_profile() -> dict:
     return {
         "id": "default",
@@ -214,6 +235,8 @@ def _default_profile() -> dict:
         "max_inject": DEFAULT_MAX_TOTAL,
         "max_pinned": DEFAULT_MAX_PINNED,
         "inherit_default": True,
+        "banned_zh": [],
+        "forbid_mid_ellipsis": False,
     }
 
 
@@ -293,6 +316,8 @@ def sanitize_store(data: dict) -> dict:
                 # 露骨实拍台词后，新建「ASMR 舔耳」分组也甩不掉它（实测串味）。
                 # `default` 自己恒为 True（它的"继承"就是它本身）。
                 "inherit_default": pid == "default" or bool(item.get("inherit_default")),
+                "banned_zh": _clean_banned_zh(item.get("banned_zh")),
+                "forbid_mid_ellipsis": bool(item.get("forbid_mid_ellipsis", False)),
             }
         )
         if len(profiles) >= MAX_PROFILES:
@@ -489,10 +514,32 @@ def upsert_profile(
                 if at >= 0
                 else _new_id("pf", raw_name or str(time.time()), {p["id"] for p in profiles})
             ),
-            "name": name,
-            "description": _clip(raw.get("description"), 200),
-            "max_inject": max(1, min(30, int(raw.get("max_inject") or DEFAULT_MAX_TOTAL))),
-            "max_pinned": max(0, min(10, int(raw.get("max_pinned") or DEFAULT_MAX_PINNED))),
+            "name": raw_name or (profiles[at].get("name") if at >= 0 else "") or name,
+            "description": (
+                profiles[at].get("description", "")
+                if (at >= 0 and raw.get("description") is None)
+                else _clip(raw.get("description"), 200)
+            ),
+            "max_inject": (
+                int(profiles[at].get("max_inject") or DEFAULT_MAX_TOTAL)
+                if (at >= 0 and raw.get("max_inject") is None)
+                else max(1, min(30, int(raw.get("max_inject") or DEFAULT_MAX_TOTAL)))
+            ),
+            "max_pinned": (
+                int(profiles[at].get("max_pinned") if profiles[at].get("max_pinned") is not None else DEFAULT_MAX_PINNED)
+                if (at >= 0 and raw.get("max_pinned") is None)
+                else max(0, min(10, int(raw.get("max_pinned") if raw.get("max_pinned") is not None else DEFAULT_MAX_PINNED)))
+            ),
+            "banned_zh": (
+                list(profiles[at].get("banned_zh") or [])
+                if (at >= 0 and raw.get("banned_zh") is None)
+                else _clean_banned_zh(raw.get("banned_zh"))
+            ),
+            "forbid_mid_ellipsis": (
+                bool(profiles[at].get("forbid_mid_ellipsis", False))
+                if (at >= 0 and raw.get("forbid_mid_ellipsis") is None)
+                else bool(raw.get("forbid_mid_ellipsis", False))
+            ),
         }
         if at >= 0:
             profiles[at] = {**profiles[at], **payload}
@@ -1265,6 +1312,8 @@ def select_for_batch(
 
     batch = [str(item or "") for item in (batch_jp or ())]
     batch_folded = [fold(item) for item in batch]
+    pair_folded = [fold(f"{batch[i]} / {batch[i + 1]}") for i in range(len(batch) - 1)]
+    match_folded = batch_folded + pair_folded
     batch_grams: set[str] = set()
     for text in batch:
         batch_grams |= _content_grams(text, 2)
@@ -1273,6 +1322,19 @@ def select_for_batch(
 
     # S-B5：分组强隔离——默认不继承 `default`，只有显式勾了才并上。
     scopes = _profiles_for(store, pid)
+    banned_zh: list[str] = []
+    seen_banned: set[str] = set()
+    for prof in store["profiles"]:
+        if prof["id"] not in scopes:
+            continue
+        for word in _clean_banned_zh(prof.get("banned_zh")):
+            if word not in seen_banned:
+                seen_banned.add(word)
+                banned_zh.append(word)
+                if len(banned_zh) >= 60:
+                    break
+        if len(banned_zh) >= 60:
+            break
     # 词级偏好：命中即进（最省 token，且 100% 精准防踩坑）。
     term_prefs = []
     for row in store["term_prefs"]:
@@ -1292,7 +1354,7 @@ def select_for_batch(
     pinned = [item for item in pool if item.pinned][:pinned_cap]
     rest = [item for item in pool if not item.pinned]
     scored = sorted(
-        ((_score_example(item, batch_folded, batch_grams), item) for item in rest),
+        ((_score_example(item, match_folded, batch_grams), item) for item in rest),
         key=lambda pair: -pair[0],
     )
 
@@ -1322,8 +1384,10 @@ def select_for_batch(
         limit -= 1
     return {
         "profile": pid,
+        "profile_name": str(profile_row.get("name") or pid),
         "examples": picked,
         "term_prefs": term_prefs,
+        "banned_zh": banned_zh,
         "pinned": len(pinned),
         "total": len(picked),
         "chars": used_chars,
@@ -1338,12 +1402,15 @@ def format_style_block(selection: dict, *, title: str = STYLE_BLOCK_TITLE) -> st
     """给 LLM 的对比示范块；空选择返回空串（调用方不必先判断）。"""
     examples = [row for row in (selection or {}).get("examples") or [] if row.get("jp")]
     prefs = [row for row in (selection or {}).get("term_prefs") or [] if row.get("jp")]
-    if not examples and not prefs:
+    banned_zh = _clean_banned_zh((selection or {}).get("banned_zh"))
+    if not examples and not prefs and not banned_zh:
         return ""
     lines = [
         f"{title}（请严格对齐「✓ 理想」的用词直白度、口语节奏与字数，"
         "避免「✕ 避免」中的翻译腔、委婉或啰嗦写法）】"
     ]
+    if banned_zh:
+        lines.append("全局禁词（严禁出现）：" + " / ".join(banned_zh))
     if prefs:
         parts = []
         for row in prefs[:8]:
@@ -1358,7 +1425,99 @@ def format_style_block(selection: dict, *, title: str = STYLE_BLOCK_TITLE) -> st
         lines.append(f"   ✓ 理想：{row['good_zh']}")
         if row.get("reason"):
             lines.append(f"   备注：{row['reason']}")
+        if " / " in str(row.get("jp") or ""):
+            lines.append("   [跨行示例：按 / 对应前后两条时间轴，严禁互换语序]")
     return "\n".join(lines)
+
+
+def lint_translation_items(
+    items: Iterable[dict],
+    *,
+    profile: str = "",
+    max_cpl: int = 14,
+    path: str | Path | None = None,
+) -> dict:
+    """对翻译提案条目执行零-token 确定性风格质检。"""
+    raw_profile = str(profile or "").strip()
+    if raw_profile.lower() == "off" or raw_profile == "关闭":
+        return {"profile": "", "warning_count": 0, "warnings": [], "counts": {}}
+    store = load_store(path)
+    if raw_profile in {"", "auto"} or raw_profile.lower() == "auto":
+        pid = str(store.get("active_profile") or "default").strip() or "default"
+    else:
+        pid = _clip(raw_profile, 40) or "default"
+    if pid not in {row["id"] for row in store["profiles"]}:
+        pid = "default"
+    scopes = profiles_in_scope(store, pid)
+
+    banned_zh: list[str] = []
+    seen_banned: set[str] = set()
+    forbid_mid_ellipsis = False
+    for prof in store["profiles"]:
+        if prof["id"] not in scopes:
+            continue
+        if prof.get("forbid_mid_ellipsis"):
+            forbid_mid_ellipsis = True
+        for word in _clean_banned_zh(prof.get("banned_zh")):
+            if word not in seen_banned:
+                seen_banned.add(word)
+                banned_zh.append(word)
+
+    scoped_prefs = [
+        row
+        for row in (store.get("term_prefs") or [])
+        if row.get("profile") in scopes and row.get("jp")
+    ]
+
+    warnings: list[dict] = []
+    counts: dict[str, int] = {}
+
+    def _add(idx, kind: str, detail: str, matched: str) -> None:
+        warnings.append({"i": idx, "kind": kind, "detail": detail, "matched": matched})
+        counts[kind] = counts.get(kind, 0) + 1
+
+    for raw in items or ():
+        if not isinstance(raw, dict):
+            continue
+        idx = raw.get("i")
+        before = str(raw.get("before") or "")
+        after = str(raw.get("after") or "").strip()
+        if not after:
+            continue
+        for word in banned_zh:
+            if word in after:
+                _add(idx, "banned_word", f"命中禁词：{word}", word)
+        folded_before = fold(before)
+        if folded_before:
+            for pref in scoped_prefs:
+                needle = fold(pref.get("jp"))
+                if not needle or needle not in folded_before:
+                    continue
+                for avoid in pref.get("avoid") or []:
+                    av = str(avoid or "").strip()
+                    if av and av in after:
+                        _add(
+                            idx,
+                            "term_avoid",
+                            f"{pref.get('jp')} 避免用「{av}」（推荐：{pref.get('prefer') or ''}）",
+                            av,
+                        )
+        if forbid_mid_ellipsis:
+            trimmed = re.sub(r"(?:……|\.\.\.|…)+\s*$", "", after)
+            if "……" in trimmed or "..." in trimmed:
+                matched = "……" if "……" in trimmed else "..."
+                _add(idx, "mid_ellipsis", "句中出现省略号", matched)
+        if max_cpl > 0:
+            compact_len = len(re.sub(r"\s+", "", after))
+            if compact_len > max_cpl:
+                _add(idx, "long_line", f"字数 {compact_len} > {max_cpl}", str(compact_len))
+
+    return {
+        "profile": pid,
+        "warning_count": len(warnings),
+        "warnings": warnings[:50],
+        "counts": counts,
+    }
 
 
 def format_preview(selection: dict) -> dict:

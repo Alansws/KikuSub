@@ -339,3 +339,54 @@ def test_run_rescue_stops_on_cancel(stereo_media: Path, rescue_root):
         )
     # 只跑了第一轨的第一个窗口就停了，没有把 4 条轨全部跑完。
     assert len(engine.calls) == 1
+
+
+def test_compute_channel_stats_modes():
+    sr = 16000
+    loud = np.full(sr, 0.25, dtype=np.float32)
+    quiet = np.full(sr, 0.01, dtype=np.float32)
+    left_dom = rescue._compute_channel_stats(np.stack([loud, quiet], axis=1))
+    assert left_dom["channels"] == 2
+    assert left_dom["dominant"] == "L"
+    assert left_dom["pan_db"] >= 6.0
+
+    right_dom = rescue._compute_channel_stats(np.stack([quiet, loud], axis=1))
+    assert right_dom["dominant"] == "R"
+    assert right_dom["pan_db"] <= -6.0
+
+    balanced = rescue._compute_channel_stats(np.stack([loud, loud], axis=1))
+    assert balanced["dominant"] == "balanced"
+    assert abs(balanced["pan_db"]) < 1.0
+
+    mono = rescue._compute_channel_stats(loud)
+    assert mono["channels"] == 1
+    assert mono["dominant"] == "mono"
+    assert mono["R_dbfs"] is None
+    assert mono["pan_db"] == 0.0
+
+
+def test_rescue_alt_text_extracts_overlapping_b_track():
+    from types import SimpleNamespace
+    from server.job_runners.transcribe_runner import rescue_alt_text
+
+    class _DummySession:
+        def __init__(self, alt):
+            import threading
+
+            self.lock = threading.Lock()
+            self.alt_review = alt
+
+    empty_res = rescue_alt_text(_DummySession(None), 1.0, 5.0)
+    assert empty_res == {"exists": False, "engine": "", "text": ""}
+
+    alt = SimpleNamespace(
+        engine="anime-whisper",
+        cues=[
+            SubtitleCue(0.0, 0.8, "外"),
+            SubtitleCue(1.2, 2.5, "一句目"),
+            SubtitleCue(3.0, 4.5, "二句目"),
+            SubtitleCue(6.0, 7.0, "後"),
+        ],
+    )
+    res = rescue_alt_text(_DummySession(alt), 1.0, 5.0)
+    assert res == {"exists": True, "engine": "anime-whisper", "text": "一句目\n二句目"}

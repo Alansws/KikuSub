@@ -61,14 +61,32 @@ def cmd_style(client: Client, args) -> dict:
     if action == "profiles":
         sub_act = str(getattr(args, "profiles_action", "") or "").strip()
         if sub_act in ("create", "update"):
-            body: dict = {
-                "name": str(args.name or "").strip(),
-                "description": str(getattr(args, "description", "") or ""),
-                "max_inject": int(getattr(args, "max_inject", 8)),
-                "activate": bool(getattr(args, "activate", False)),
-            }
-            if getattr(args, "id", None):
-                body["id"] = str(args.id)
+            prof_id = str(getattr(args, "id", "") or "").strip()
+            prof_name = str(getattr(args, "name", "") or "").strip()
+            if sub_act == "update" and not prof_id and not prof_name:
+                raise CliError("style profiles update 至少需要传入 --id 或 --name")
+            body: dict = {"activate": bool(getattr(args, "activate", False))}
+            if prof_id:
+                body["id"] = prof_id
+            if prof_name:
+                body["name"] = prof_name
+            desc = getattr(args, "description", None)
+            if desc is not None:
+                body["description"] = str(desc)
+            max_inj = getattr(args, "max_inject", None)
+            if max_inj is not None:
+                body["max_inject"] = int(max_inj)
+            banned_arg = getattr(args, "banned_zh", None)
+            if banned_arg is not None:
+                if sensitive and str(banned_arg).strip():
+                    raise CliError("敏感隔离模式下禁止明文传入 --banned-zh")
+                body["banned_zh"] = [
+                    w.strip() for w in str(banned_arg).replace("，", ",").split(",") if w.strip()
+                ]
+            if getattr(args, "forbid_mid_ellipsis", False):
+                body["forbid_mid_ellipsis"] = True
+            elif getattr(args, "allow_mid_ellipsis", False):
+                body["forbid_mid_ellipsis"] = False
             payload = client.post("/api/style-memory/profiles", body)
         elif sub_act == "delete":
             payload = client.delete(f"/api/style-memory/profiles/{args.profile_id}")
@@ -420,10 +438,14 @@ def register_style_parser(sub, child: argparse.ArgumentParser, cmds: dict) -> No
     psub = prof_p.add_subparsers(dest="profiles_action", required=True)
     for act in ("create", "update"):
         pp = psub.add_parser(act, parents=[child], help=f"{'新建' if act == 'create' else '更新'}风格分组")
-        pp.add_argument("--name", required=True, help="分组名称")
+        pp.add_argument("--name", required=(act == "create"), default="", help="分组名称（update 时可仅传 --id）")
         pp.add_argument("--id", default="", help="可选：分组 ID")
-        pp.add_argument("--description", default="", help="分组说明")
-        pp.add_argument("--max-inject", type=int, default=8, help="最多注入样例数")
+        pp.add_argument("--description", default=None, help="分组说明（未传则 update 保留原值）")
+        pp.add_argument("--max-inject", type=int, default=None, help="最多注入样例数（未传则 update 保留原值）")
+        pp.add_argument("--banned-zh", dest="banned_zh", default=None, help="逗号分隔的全局禁词（传空串清空）")
+        ell = pp.add_mutually_exclusive_group()
+        ell.add_argument("--forbid-mid-ellipsis", dest="forbid_mid_ellipsis", action="store_true", help="开启句中省略号告警")
+        ell.add_argument("--allow-mid-ellipsis", dest="allow_mid_ellipsis", action="store_true", help="关闭句中省略号告警")
         pp.add_argument("--activate", action="store_true", help="创建/更新后立即激活")
         pp.set_defaults(func=cmds["cmd_style"])
     p_del = psub.add_parser("delete", parents=[child], help="删除风格分组")

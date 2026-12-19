@@ -345,6 +345,29 @@ def rescue_baseline_text(session, start_s, end_s) -> str:
     return "\n".join(str(cue.text or "").strip() for cue in cues if str(cue.text or "").strip())
 
 
+def rescue_alt_text(session, start_s, end_s) -> dict:
+    """急救候选里并列展示的 B 轨同窗字幕（只读）。"""
+    empty = {"exists": False, "engine": "", "text": ""}
+    if session is None or start_s is None:
+        return empty
+    limit = float(end_s) if end_s is not None else float("inf")
+    try:
+        with session.lock:
+            alt = getattr(session, "alt_review", None)
+            if alt is None or not getattr(alt, "cues", None):
+                return empty
+            engine = str(getattr(alt, "engine", "") or "")
+            cues = [
+                cue
+                for cue in alt.cues
+                if _range_replaces_cue(cue, float(start_s), limit)
+            ]
+    except Exception:  # noqa: BLE001 - B 轨对照读不到不影响候选
+        return empty
+    joined = "\n".join(str(cue.text or "").strip() for cue in cues if str(cue.text or "").strip())
+    return {"exists": True, "engine": engine, "text": joined}
+
+
 def dry_run_summary(
     session,
     request,
@@ -406,6 +429,7 @@ def dry_run_summary(
     if rescue is not None:
         payload = rescue.to_dict()
         payload["baseline"]["text"] = rescue_baseline_text(session, start_s, end_s)
+        payload["b_track"] = rescue_alt_text(session, start_s, end_s)
         summary["rescue"] = payload
         summary["dry_run"] = True
     return summary

@@ -980,3 +980,56 @@ def test_translation_track_from_dict_legacy_migration():
     )
     assert legacy.ai_initial_base == ["いち", ""]
 
+
+def test_style_auto_prepend_and_lint_endpoint(client: TestClient, monkeypatch):
+    from server import routes_style_memory
+
+    res = client.post(
+        "/api/style-memory/profiles",
+        headers=AUTH,
+        json={
+            "id": "pf_auto",
+            "name": "自动分组",
+            "banned_zh": ["猛"],
+            "forbid_mid_ellipsis": True,
+            "activate": True,
+        },
+    )
+    assert res.status_code == 200
+    client.post(
+        "/api/style-memory/examples",
+        headers=AUTH,
+        json={"card": {"profile": "pf_auto", "jp": "おはよう", "good_zh": "早啊", "pinned": True}},
+    )
+
+    tpl = "翻译规则如下。\n\n内容如下：\n1\n00:00:00,000 --> 00:00:01,000\nおはよう"
+    rendered, count, resolved = routes_style_memory.append_style_to_prompt_ex(
+        tpl, ["おはよう"], "auto"
+    )
+    assert resolved == "pf_auto"
+    assert count == 1
+    assert rendered.index("【翻译风格校准示例") < rendered.index("\n内容如下：")
+    assert "全局禁词（严禁出现）：猛" in rendered
+
+    lint_res = client.post(
+        "/api/style-memory/lint",
+        headers=AUTH,
+        json={"items": [{"i": 1, "before": "激しく", "after": "猛舔……再来"}], "profile": "auto"},
+    )
+    assert lint_res.status_code == 200
+    body = lint_res.json()
+    assert body["warning_count"] == 2
+    assert {w["kind"] for w in body["warnings"]} == {"banned_word", "mid_ellipsis"}
+
+    # sensitive 模式剥离 detail/matched 正文
+    monkeypatch.setattr(routes_style_memory, "_is_sensitive", lambda _s: True)
+    sens_res = client.post(
+        "/api/style-memory/lint",
+        headers=AUTH,
+        json={"items": [{"i": 1, "before": "激しく", "after": "猛舔"}], "profile": "auto"},
+    )
+    assert sens_res.status_code == 200
+    sens_body = sens_res.json()
+    assert sens_body.get("redacted") is True
+    assert sens_body["warnings"] == [{"i": 1, "kind": "banned_word"}]
+

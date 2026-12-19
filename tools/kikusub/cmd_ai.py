@@ -126,6 +126,26 @@ def cmd_propose(client: Client, args) -> dict:
         }
         if args.kind == "translate":
             summary["lang"] = args.lang
+            raw_items = data.get("items") if isinstance(data.get("items"), list) else []
+            lint_items = [
+                {
+                    "i": it.get("i"),
+                    "before": str(it.get("before") or ""),
+                    "after": str(it.get("after") or ""),
+                }
+                for it in raw_items
+                if isinstance(it, dict)
+            ]
+            try:
+                lint_res = client.post(
+                    "/api/style-memory/lint",
+                    {"items": lint_items, "profile": "auto"},
+                )
+                if isinstance(lint_res, dict):
+                    summary["style_warnings"] = lint_res.get("warnings") or []
+                    summary["style_warning_count"] = int(lint_res.get("warning_count") or 0)
+            except CliError:
+                pass
         if apply_now:
             if args.kind == "polish":
                 auto_checkpoint(client, "应用 polish 提案前")
@@ -164,6 +184,8 @@ def cmd_propose(client: Client, args) -> dict:
         print(f"变更    {summary['changed']} 处")
     for warning in summary.get("warnings") or []:
         print(f"提醒    {warning}")
+    if summary.get("style_warning_count"):
+        print(f"风格质检 {summary['style_warning_count']} 处告警（见 JSON style_warnings）")
     print(summary["next"])
     return summary
 

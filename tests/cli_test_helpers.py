@@ -44,6 +44,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._reply(404, {"detail": "not found"})
             return
         self.last_query = self.path.split("?", 1)[1] if "?" in self.path else ""
+        type(self).last_path = self.path
         result = handler(self.headers, body)
         if isinstance(result, tuple) and len(result) == 3:
             status, payload, extra_headers = result

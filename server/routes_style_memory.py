@@ -62,10 +62,18 @@ class ImportRequest(BaseModel):
 class ProfileRequest(BaseModel):
     id: str = Field(default="", max_length=40)
     name: str = Field(default="", max_length=40)
-    description: str = Field(default="", max_length=200)
-    max_inject: int = Field(default=style_store.DEFAULT_MAX_TOTAL, ge=1, le=30)
-    max_pinned: int = Field(default=style_store.DEFAULT_MAX_PINNED, ge=0, le=10)
+    description: str | None = Field(default=None, max_length=200)
+    max_inject: int | None = Field(default=None, ge=1, le=30)
+    max_pinned: int | None = Field(default=None, ge=0, le=10)
+    banned_zh: list[str] | None = None
+    forbid_mid_ellipsis: bool | None = None
     activate: bool = False
+
+
+class LintItemsRequest(BaseModel):
+    items: list[dict] = Field(default_factory=list)
+    profile: str = Field(default="auto", max_length=40)
+    max_cpl: int = Field(default=14, ge=0, le=80)
 
 
 class ActiveProfileRequest(BaseModel):
@@ -329,7 +337,7 @@ def _find_profile(store: dict, payload: ProfileRequest) -> dict:
 
 @router.post("/api/style-memory/profiles")
 def save_profile(payload: ProfileRequest, session: Session = Depends(get_session)) -> dict:
-    store = style_store.upsert_profile(payload.model_dump(), activate=payload.activate)
+    store = style_store.upsert_profile(payload.model_dump(exclude_none=True), activate=payload.activate)
     # `profile` 回传实际落库的那一条：前端靠它拿到 id（同名分组被幂等复用时尤其重要，
     # 老前端取 `profiles[length-1]` 会指到一个不是刚建的分组上）。
     saved = _find_profile(store, payload)
@@ -341,6 +349,22 @@ def save_profile(payload: ProfileRequest, session: Session = Depends(get_session
         "active_profile": store.get("active_profile", "default"),
         "history": _history(),
     }
+
+
+@router.post("/api/style-memory/lint")
+def lint_style_items(payload: LintItemsRequest, session: Session = Depends(get_session)) -> dict:
+    result = style_store.lint_translation_items(
+        payload.items,
+        profile=payload.profile,
+        max_cpl=payload.max_cpl,
+    )
+    if _is_sensitive(session):
+        result["warnings"] = [
+            {"i": w.get("i"), "kind": w.get("kind")}
+            for w in (result.get("warnings") or [])
+        ]
+        result["redacted"] = True
+    return result
 
 
 @router.put("/api/style-memory/active-profile")
@@ -537,22 +561,39 @@ def distill_prompt(
     }
 
 
+def _insert_style_block(prompt: str, block: str) -> str:
+    """将风格块写入提示词：优先替换占位符，其次插在待译 SRT 边界之前，最后回退末尾。"""
+    if "{{STYLE_EXAMPLES}}" in prompt:
+        return prompt.replace("{{STYLE_EXAMPLES}}", block)
+    for marker in ("\n内容如下：", "\n【待译字幕】", "\n待译字幕："):
+        idx = prompt.find(marker)
+        if idx >= 0:
+            return prompt[:idx].rstrip() + "\n\n" + block + "\n" + prompt[idx:]
+    return prompt.rstrip() + "\n\n" + block
+
+
+def append_style_to_prompt_ex(
+    prompt: str, texts: list[str], style_profile: str
+) -> tuple[str, int, str]:
+    """把风格块拼进提示词并记账：返回 ``(提示词, 示例条数, 解析后的分组 ID)``。"""
+    block, selection = style_block_for(texts, style_profile)
+    resolved = str((selection or {}).get("profile") or "")
+    if not block:
+        return prompt, 0, resolved
+    prompt = _insert_style_block(prompt, block)
+    bump_style_used(selection)
+    return prompt, len(selection.get("examples") or []), resolved
+
+
 def append_style_to_prompt(prompt: str, texts: list[str], style_profile: str) -> tuple[str, int]:
     """把风格块拼进提示词并记账：返回 ``(提示词, 本次带的示例条数)``。
 
     翻译出口的两条通道（自动 API / 手动复制）必须**只差在怎么把 prompt 送出去**，
     拼装与记账一分都不能漂开，所以整段收在这里：
-    `{{STYLE_EXAMPLES}}` 占位符存在时替换，否则追加在末尾。
+    `{{STYLE_EXAMPLES}}` 占位符存在时替换，其次插在待译 SRT 边界之前，否则追加在末尾。
     """
-    block, selection = style_block_for(texts, style_profile)
-    if not block:
-        return prompt, 0
-    if "{{STYLE_EXAMPLES}}" in prompt:
-        prompt = prompt.replace("{{STYLE_EXAMPLES}}", block)
-    else:
-        prompt = prompt.rstrip() + "\n\n" + block
-    bump_style_used(selection)
-    return prompt, len(selection.get("examples") or [])
+    prompt, count, _resolved = append_style_to_prompt_ex(prompt, texts, style_profile)
+    return prompt, count
 
 
 def _is_sensitive(session: Session) -> bool:
@@ -570,12 +611,17 @@ def style_block_for(
 
     翻译出口有两条通道（自动 API / 手动复制提示词）都要用同一份规则，
     所以实现只能有一处：`routes_ai` 只调这一个函数。
-    `style_profile` 为空 / `off` / `关闭` 时返回空块（关闭态）。
+    `style_profile` 为空 / `off` / `关闭` 时返回空块（关闭态）；
+    为 `auto` 时自动解析 `store.active_profile`（为空回退 `"default"`）。
     """
     profile = str(style_profile or "").strip()
     if profile in {"", STYLE_OFF, "关闭"}:
-        return "", {"examples": [], "term_prefs": []}
+        return "", {"examples": [], "term_prefs": [], "profile": ""}
+    if profile.lower() == "auto":
+        store = style_store.load_store(path)
+        profile = str(store.get("active_profile") or "default").strip() or "default"
     selection = style_store.select_for_batch(texts, profile=profile, path=path)
+    selection.setdefault("profile", profile)
     return style_store.format_style_block(selection), selection
 
 
