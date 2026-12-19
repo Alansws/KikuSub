@@ -168,9 +168,9 @@ def build_parser(
     qa.add_argument(
         "qa_action",
         nargs="?",
-        choices=["list", "adopt", "sync", "mark", "skip", "timeline"],
+        choices=["list", "adopt", "sync", "mark", "skip", "timeline", "garble", "final"],
         default="list",
-        help="子动作（默认 list；可选 adopt / sync / mark / skip / timeline=时间轴11类自检与一键对齐）",
+        help="子动作（默认 list；可选 adopt / sync / mark / skip / timeline / garble=双层乱码哨兵 / final=5项红绿灯总检）",
     )
     qa.add_argument("--kind", default="", help="list/timeline 时只显示某一类（timeline 支持逗号分隔多类，如 glossary,untranslated）")
     qa.add_argument("--status", default="", help="list 时按状态筛选（pending/done/skipped）；mark 时设为目标状态")
@@ -186,6 +186,10 @@ def build_parser(
         help="timeline 时的体检规范（默认即 DLsite 官方规范，保留 standard 兼容旧脚本）",
     )
     qa.add_argument("--align", action="store_true", help="timeline 时一键 0ms 贴齐可自动收拢的重叠与极短间隙（一步可撤）")
+    qa.add_argument("--dismiss", default="", help="garble 时按 1-based 条号放行告警（如 1,5,10-12）")
+    qa.add_argument("--reset-dismiss", action="store_true", help="garble 时清空本会话全部 dismiss 放行")
+    qa.add_argument("--lang", default="zh-Hans", help="final 时检查的目标译文轨语种（默认 zh-Hans）")
+    qa.add_argument("--source-only", action="store_true", help="final 时跳过译文与风格验收")
     qa.add_argument("--chapter", default="", help="按章节名或 ID 限定质检范围")
     qa.add_argument("--from", dest="start", type=parse_timecode, default=None, help="按起始时间限定质检范围（秒或 MM:SS）")
     qa.add_argument("--to", dest="end", type=parse_timecode, default=None, help="按结束时间限定质检范围（秒或 MM:SS）")
@@ -306,6 +310,8 @@ def build_parser(
     translate.add_argument("--file", required=True)
     translate.add_argument("--lang", required=True, help="目标语种（如 zh-Hans）")
     translate.add_argument("--apply", action="store_true", help="校验通过后自动打检查点并直接应用到译文轨")
+    translate.add_argument("--allow-missing-glossary", action="store_true", help="显式跳过术语表空 target 硬门禁")
+    translate.add_argument("--allow-unreviewed", action="store_true", help="显式跳过区间乱码 error / 未处理 missed 硬门禁")
     translate.set_defaults(func=cmds["cmd_propose"])
 
     structure = propose_sub.add_parser("structure", parents=[child], help='结构建议 {"ops":[...]}')

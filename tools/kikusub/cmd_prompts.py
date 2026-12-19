@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import json
+import tempfile
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -31,6 +34,42 @@ def _validate_prompt_placeholders(category: str, content: str) -> list[str]:
 def _detect_placeholders(content: str) -> list[str]:
     candidates = ("{{SRT}}", "__SRT__", "{{SRT_A}}", "__SRT_A__", "{{SRT_B}}", "__SRT_B__", "{{LANG}}", "__LANG__")
     return [tok for tok in candidates if tok in str(content or "")]
+
+
+def _record_prompt_render_state(client: Client, payload: dict) -> None:
+    """将最近一次 prompts render 元信息按 (port, session_id) 隔离落盘，供 propose 做新鲜度提醒。"""
+    try:
+        kind = str(payload.get("category") or "").strip()
+        # normalize category -> CLI kind slot
+        if kind.startswith("polish"):
+            slot = "polish"
+        elif kind == "translate":
+            slot = "translate"
+        else:
+            slot = kind or "translate"
+        state_path = (
+            Path(tempfile.gettempdir())
+            / f"kikusub_prompt_state_{client.port}_{client.session_id}.json"
+        )
+        existing: dict = {}
+        if state_path.exists():
+            try:
+                loaded = json.loads(state_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    existing = loaded
+            except (OSError, ValueError):
+                existing = {}
+        existing[slot] = {
+            "kind": slot,
+            "lang": str(payload.get("lang") or ""),
+            "from": int(payload.get("from") or 1),
+            "to": int(payload.get("to") or 0),
+            "total": int(payload.get("total") or 0),
+            "ts": time.time(),
+        }
+        state_path.write_text(json.dumps(existing, ensure_ascii=False), encoding="utf-8")
+    except Exception:  # noqa: BLE001 - 新鲜度记录失败绝不阻断渲染
+        pass
 
 
 def _read_prompt_content(args) -> str:
@@ -210,6 +249,7 @@ def cmd_prompts(client: Client, args) -> dict:
             params["background"] = background
         qs = urllib.parse.urlencode(params)
         payload = client.get(f"/api/ai/prompt?{qs}")
+        _record_prompt_render_state(client, payload)
         prompt_text = str(payload.get("prompt") or "")
         if out_arg:
             out_path = Path(out_arg).expanduser()
