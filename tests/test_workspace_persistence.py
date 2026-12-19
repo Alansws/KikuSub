@@ -412,6 +412,27 @@ def test_clear_cues_then_flush_does_not_resurrect(tmp_path: Path) -> None:
     client2.post("/api/session/bind", headers=auth(), json={"media_id": media_id2})
     snap = client2.get("/api/cues", headers=auth()).json()
     assert snap["count"] == 0
+    draft = client2.get("/api/cues/draft", headers=auth()).json()
+    assert draft["exists"] is False
+    assert draft["count"] == 0
+
+
+def test_empty_workspace_snapshot_reports_no_restorable_draft(tmp_path: Path) -> None:
+    """仅有 export_ui / 0 条字幕的 .workspace.json 不得被 /api/cues/draft 标成 exists=True。"""
+    client = make_client(tmp_path)
+    media_id = open_media(client, tmp_path)
+    client.post("/api/session/bind", headers=auth(), json={"media_id": media_id})
+    session = client.app.state.sessions.all()[0]
+    session.checkpoint("仅导出面板状态", export_ui={"crf": 20})
+    client.post("/api/session/flush", headers=auth(), json={"reason": "test"})
+
+    client2 = make_client(tmp_path)
+    media_id2 = open_media(client2, tmp_path)
+    client2.post("/api/session/bind", headers=auth(), json={"media_id": media_id2})
+    draft = client2.get("/api/cues/draft", headers=auth()).json()
+    assert draft["exists"] is False
+    assert draft["count"] == 0
+    assert draft["source"] == "none"
 
 
 def test_relink_brackets_filename_after_delete_migrates_sidecars_and_workspace_media_path(

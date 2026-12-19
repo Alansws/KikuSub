@@ -965,7 +965,7 @@ export async function openMedia(
 
     if (!app.cues.length) setView('transcribe', { recordHistory: opts.recordHistory });
     if (shouldRestore && !app.cues.length && !restoredCues) {
-      if (reviewDraft.exists) await restoreDraft({ auto: true });
+      if (reviewDraft.exists && reviewDraft.count > 0) await restoreDraft({ auto: true });
       if (!app.cues.length) {
         const saved = savedLastSubtitle();
         if (saved?.mediaPath === info.path) {
@@ -1399,7 +1399,7 @@ export async function saveDraft(opts: { silent?: boolean } = {}) {
 
 /** 用工作草稿覆盖核对台；服务端会压一次撤回栈，⌘Z 一步退回。 */
 export async function restoreDraft(opts: { auto?: boolean } = {}) {
-  if (!reviewDraft.exists || reviewDraft.restoring) return;
+  if (!reviewDraft.exists || reviewDraft.count <= 0 || reviewDraft.restoring) return;
   reviewDraft.restoring = true;
   try {
     const res = await api.restoreDraft();
@@ -1423,7 +1423,13 @@ export async function restoreDraft(opts: { auto?: boolean } = {}) {
       : `已恢复暂存草稿：${res.count} 条${trTag}（⌘Z 可撤回）`;
     toast(`${head}${note}`, note ? 'warn' : 'info');
   } catch (err) {
-    toast(`恢复暂存失败：${(err as Error).message}`, 'error');
+    const msg = (err as Error).message || '';
+    if (opts.auto || msg.includes('还没有可恢复的暂存草稿')) {
+      reviewDraft.exists = false;
+      reviewDraft.count = 0;
+      return;
+    }
+    toast(`恢复暂存失败：${msg}`, 'error');
   } finally {
     reviewDraft.restoring = false;
   }

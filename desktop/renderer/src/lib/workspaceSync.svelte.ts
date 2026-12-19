@@ -277,8 +277,9 @@ registerProjectResetHook(resetWorkspaceSyncForSwitch);
 
 async function applyStatus(status: WorkspaceStatus): Promise<void> {
   if (devOverride) return;
-  if (typeof status.workspace_saved_at === 'number' && status.workspace_saved_at > 0) {
+  if (typeof status.workspace_saved_at === 'number' && status.workspace_saved_at > 0 && status.cue_count > 0) {
     reviewDraft.exists = true;
+    reviewDraft.count = status.cue_count;
     if (status.workspace_saved_at > reviewDraft.saved_at) {
       reviewDraft.saved_at = status.workspace_saved_at;
     }
