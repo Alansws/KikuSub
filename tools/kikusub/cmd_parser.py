@@ -168,9 +168,9 @@ def build_parser(
     qa.add_argument(
         "qa_action",
         nargs="?",
-        choices=["list", "adopt", "sync", "mark", "skip", "timeline", "garble", "final"],
+        choices=["list", "adopt", "sync", "mark", "skip", "timeline", "garble", "triage", "final"],
         default="list",
-        help="子动作（默认 list；可选 adopt / sync / mark / skip / timeline / garble=双层乱码哨兵 / final=5项红绿灯总检）",
+        help="子动作（默认 list；可选 triage=QA v2统一分诊 / adopt / sync / mark / skip / timeline / garble=双层乱码哨兵 / final=5项红绿灯总检）",
     )
     qa.add_argument("--kind", default="", help="list/timeline 时只显示某一类（timeline 支持逗号分隔多类，如 glossary,untranslated）")
     qa.add_argument("--status", default="", help="list 时按状态筛选（pending/done/skipped）；mark 时设为目标状态")
@@ -188,6 +188,10 @@ def build_parser(
     qa.add_argument("--align", action="store_true", help="timeline 时一键 0ms 贴齐可自动收拢的重叠与极短间隙（一步可撤）")
     qa.add_argument("--dismiss", default="", help="garble 时按 1-based 条号放行告警（如 1,5,10-12）")
     qa.add_argument("--reset-dismiss", action="store_true", help="garble 时清空本会话全部 dismiss 放行")
+    qa.add_argument("--auto-adopt", action="store_true", help="triage 时一步采纳干净补漏（clean ensemble）并返回最新分诊")
+    qa.add_argument("--top-gaps", type=int, default=15, help="triage 时返回的高能声学空档 Top-K（默认 15）")
+    qa.add_argument("--max-diffs", type=int, default=40, help="triage 时返回的低相似度分歧上限（默认 40）")
+    qa.add_argument("--low-sim", type=float, default=0.55, help="triage 时的低相似度阈值（默认 0.55）")
     qa.add_argument("--lang", default="zh-Hans", help="final 时检查的目标译文轨语种（默认 zh-Hans）")
     qa.add_argument("--source-only", action="store_true", help="final 时跳过译文与风格验收")
     qa.add_argument("--chapter", default="", help="按章节名或 ID 限定质检范围")
@@ -853,9 +857,12 @@ def build_parser(
     gl_list.set_defaults(func=cmds["cmd_glossary"])
 
     gl_add = glossary_sub.add_parser("add", parents=[child], help="添加或更新一条专名词条（敏感模式禁用，请改用 set --file）")
-    gl_add.add_argument("src", help="原文规范术语（或未传 --alias 时的错写）")
-    gl_add.add_argument("dst", help="固定译名或规范写法")
-    gl_add.add_argument("--alias", action="append", default=[], help="可重复传入的错写别名（显式挂入 src 实体的 aliases）")
+    gl_add.add_argument("src", nargs="?", default="", help="原文规范术语（或未传 --alias 时的错写）")
+    gl_add.add_argument("dst", nargs="?", default="", help="固定译名或规范写法")
+    gl_add.add_argument("--canonical", default="", help="显式指定日文规范名（可不传位置参数）")
+    gl_add.add_argument("--target", default="", help="显式指定中文译名（配合 --canonical 使用）")
+    gl_add.add_argument("--alias", action="append", default=[], help="可重复传入的错写别名（显式挂入规范名实体的 aliases）")
+    gl_add.add_argument("--alias-only", action="store_true", help="明确仅登记日文错听别名映射（位置参数模式下 src 归入 dst 的 aliases）")
     gl_add.add_argument("--note", default="", help="可选备注")
     gl_add.set_defaults(func=cmds["cmd_glossary"])
 
