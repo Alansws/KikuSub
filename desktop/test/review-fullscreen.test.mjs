@@ -175,4 +175,51 @@ describe('核对台全屏播放器结构与接线守卫', () => {
       'App.svelte 的 review .view-enter 必须在 stageFullscreen.active 为真时关闭 .animated',
     );
   });
+
+  it('App.svelte 全屏键盘白名单守卫排在 ⌘,（openSettings）与 commandPalette 之前', () => {
+    const appSrc = read('renderer/src/App.svelte');
+    assert.match(appSrc, /\bFULLSCREEN_ALLOWED_ACTIONS\b/);
+    const onKeyIdx = appSrc.indexOf('function onKey(');
+    assert.ok(onKeyIdx !== -1, 'App.svelte 未找到 function onKey');
+    const fsGuardIdx = appSrc.indexOf('if (stageFullscreen.active)', onKeyIdx);
+    const settingsIdx = appSrc.indexOf('openSettings()', onKeyIdx);
+    const cmdEscapeIdx = appSrc.indexOf("commandPalette.open && e.key === 'Escape'", onKeyIdx);
+    assert.ok(fsGuardIdx !== -1, 'App.svelte 缺少 stageFullscreen.active 键盘白名单守卫');
+    assert.ok(settingsIdx !== -1, 'App.svelte onKey 内未找到 openSettings()');
+    assert.ok(fsGuardIdx < settingsIdx, '全屏键盘白名单守卫必须排在 ⌘, openSettings() 之前');
+    assert.ok(fsGuardIdx < cmdEscapeIdx, '全屏键盘白名单守卫必须排在 commandPalette 之前');
+  });
+
+  it('ReviewFullscreenHud.svelte 修复了反转布尔值并接入悬停保活与节流擦洗', () => {
+    const hudSrc = read('renderer/src/components/review/ReviewFullscreenHud.svelte');
+    assert.doesNotMatch(
+      hudSrc,
+      /pingFullscreenHud\(!play\.playing\)/,
+      '不得传反 !play.playing 给 pingFullscreenHud',
+    );
+    assert.match(hudSrc, /\bholdFullscreenHud\b/);
+    assert.match(hudSrc, /\breleaseFullscreenHud\b/);
+    assert.match(hudSrc, /\bpausePlayback\b/);
+    assert.match(hudSrc, /\bresetCondensedTracking\b/);
+    assert.match(hudSrc, /tabindex="-1"/);
+  });
+
+  it('ReviewStage.svelte 支持全屏光标隐藏、长字幕折行与关闭画面态保护', () => {
+    const stageSrc = read('renderer/src/components/review/ReviewStage.svelte');
+    assert.match(stageSrc, /class:cursor-hidden=\{stageFullscreen\.active\s*&&\s*!stageFullscreen\.hudVisible\}/);
+    assert.match(stageSrc, /\.cursor-hidden\s*\{[^}]*cursor:\s*none/);
+    assert.match(stageSrc, /\.frame\.is-fullscreen\s+\.caption\s+span[\s\S]*?white-space:\s*normal/);
+    assert.match(stageSrc, /if\s*\(stageFullscreen\.active\)\s*closed\s*=\s*false/);
+    assert.doesNotMatch(stageSrc, /hud-open/);
+  });
+
+  it('waveformCanvas.ts 全屏态短路绘制，stageFullscreen.svelte.ts 持有悬停锁并退出补绘', () => {
+    const waveSrc = read('renderer/src/lib/waveformCanvas.ts');
+    const fsSrc = read('renderer/src/lib/stageFullscreen.svelte.ts');
+    assert.match(waveSrc, /dataset\.stageFullscreen\s*===\s*'1'/);
+    assert.match(waveSrc, /export function flushDeferredWaveformPaint\b/);
+    assert.match(fsSrc, /\bhudHeld\b/);
+    assert.match(fsSrc, /\bflushDeferredWaveformPaint\b/);
+    assert.match(fsSrc, /\bpendingDesired\b/);
+  });
 });

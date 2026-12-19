@@ -51,7 +51,15 @@ export function binsForWidth(width: number): number {
   return Math.max(512, Math.min(12000, Math.round(width * 3)));
 }
 
+let pendingFullscreenPaint: WaveformPaintInput | null = null;
+
 export function paintReviewCanvas(input: WaveformPaintInput): void {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.stageFullscreen === '1') {
+    pendingFullscreenPaint = input;
+    return;
+  }
+  pendingFullscreenPaint = null;
+
   const { canvas, waveWrap } = input;
   const w = waveWrap.clientWidth;
   const h = waveWrap.clientHeight;
@@ -92,4 +100,15 @@ export function paintReviewCanvas(input: WaveformPaintInput): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   renderWaveformFrame(ctx, canvas, frame);
+}
+
+/**
+ * 退出全屏后立刻补绘被短路缓存的最新一帧波形，保证暂停态退出时播放头与画面同步。
+ */
+export function flushDeferredWaveformPaint(): void {
+  if (!pendingFullscreenPaint) return;
+  if (typeof document !== 'undefined' && document.documentElement.dataset.stageFullscreen === '1') return;
+  const next = pendingFullscreenPaint;
+  pendingFullscreenPaint = null;
+  paintReviewCanvas(next);
 }

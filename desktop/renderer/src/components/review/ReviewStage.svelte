@@ -99,6 +99,11 @@
     }
   });
 
+  // 进入全屏时自动解除「关闭画面」态，避免面对死黑屏且无 HUD。
+  $effect(() => {
+    if (stageFullscreen.active) closed = false;
+  });
+
   // 同步原生 fullscreenchange，并在组件卸载时退出全屏。
   $effect(() => {
     const unbind = bindFullscreenSync(frameEl);
@@ -150,6 +155,7 @@
     <div
       class="frame"
       class:is-fullscreen={stageFullscreen.active}
+      class:cursor-hidden={stageFullscreen.active && !stageFullscreen.hudVisible}
       bind:this={frameEl}
       ondblclick={onFrameDblClick}
       onpointermove={() => {
@@ -437,6 +443,9 @@
   .stage .player .frame::backdrop {
     background: var(--surface-stage);
   }
+  .stage .player .frame.is-fullscreen.cursor-hidden {
+    cursor: none;
+  }
   .stage .player .frame:fullscreen .frame-close,
   .stage .player .frame.is-fullscreen .frame-close,
   .stage .player .frame:fullscreen .frame-fullscreen,
@@ -544,6 +553,13 @@
     max-width: 86%;
     /* 全屏字幕固定在底部安全区（始终高于 60px 的 .fs-hud），不随控制条显隐上下跳动 */
     bottom: clamp(72px, 8vh, 88px);
+  }
+  .stage .player .frame:fullscreen .caption span,
+  .stage .player .frame.is-fullscreen .caption span {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
   }
 
   /* 高度分隔条：6px 命中区 + 1px 视觉线；hover / 拖动时亮起来 */

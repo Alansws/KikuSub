@@ -8,18 +8,22 @@
   import Icon from '../Icon.svelte';
   import { IconButton, MacButton } from '../ui';
   import { app, play, seekTo } from '../../lib/store.svelte';
-  import { setRate, togglePlayback, transport } from '../../lib/transport.svelte';
+  import { pausePlayback, setRate, togglePlayback, transport } from '../../lib/transport.svelte';
   import { speedLabel } from '../../lib/playbackRate';
   import { setTrackMode } from '../../lib/translations.svelte';
   import { tc } from '../../lib/time';
   import {
     exitStageFullscreen,
+    holdFullscreenHud,
     pingFullscreenHud,
+    releaseFullscreenHud,
     stageFullscreen,
   } from '../../lib/stageFullscreen.svelte';
+  import { resetCondensedTracking } from '../../lib/condensedState.svelte';
   import type { TrackMode } from '../../lib/api';
 
   const SPEED_CYCLE = [1, 1.25, 1.5, 2, 0.75] as const;
+  const SCRUB_THROTTLE_MS = 110;
   const TRACK_MODES: { id: TrackMode; label: string }[] = [
     { id: 'source', label: '原文' },
     { id: 'target', label: '译文' },
@@ -28,6 +32,11 @@
 
   let scrubbing = $state(false);
   let scrubTrackEl = $state<HTMLDivElement | null>(null);
+  let wasPlayingBeforeScrub = false;
+  let lastScrubSeekAt = 0;
+  let pendingScrubTime: number | null = null;
+  let scrubThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+  let pointerInsideHud = false;
 
   const totalDuration = $derived(play.duration || app.media?.duration || 0);
   const progressPct = $derived(
@@ -35,38 +44,87 @@
   );
   const hasTranslation = $derived(Object.keys(app.translations).length > 0);
 
-  function seekFromPointer(clientX: number): void {
-    if (!scrubTrackEl || totalDuration <= 0) return;
+  function clearScrubTimer(): void {
+    if (scrubThrottleTimer !== null) {
+      clearTimeout(scrubThrottleTimer);
+      scrubThrottleTimer = null;
+    }
+  }
+
+  function timeFromPointer(clientX: number): number | null {
+    if (!scrubTrackEl || totalDuration <= 0) return null;
     const rect = scrubTrackEl.getBoundingClientRect();
-    if (rect.width <= 0) return;
+    if (rect.width <= 0) return null;
     const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-    seekTo(ratio * totalDuration);
+    return ratio * totalDuration;
+  }
+
+  function scheduleScrubPreview(target: number): void {
+    pendingScrubTime = target;
+    const now = performance.now();
+    if (now - lastScrubSeekAt >= SCRUB_THROTTLE_MS && !transport.video?.seeking) {
+      clearScrubTimer();
+      lastScrubSeekAt = now;
+      seekTo(target);
+      return;
+    }
+    if (scrubThrottleTimer !== null) return;
+    scrubThrottleTimer = setTimeout(() => {
+      scrubThrottleTimer = null;
+      if (!scrubbing || pendingScrubTime === null) return;
+      if (transport.video?.seeking) {
+        scheduleScrubPreview(pendingScrubTime);
+        return;
+      }
+      lastScrubSeekAt = performance.now();
+      seekTo(pendingScrubTime);
+    }, SCRUB_THROTTLE_MS);
   }
 
   function onScrubDown(e: PointerEvent): void {
-    if (totalDuration <= 0) return;
+    if (e.button !== 0 || totalDuration <= 0) return;
     e.preventDefault();
     scrubbing = true;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    pingFullscreenHud(play.playing);
-    seekFromPointer(e.clientX);
+    wasPlayingBeforeScrub = play.playing;
+    if (wasPlayingBeforeScrub) pausePlayback();
+    holdFullscreenHud();
+    const target = timeFromPointer(e.clientX);
+    if (target !== null) {
+      play.time = target;
+      pendingScrubTime = target;
+      scheduleScrubPreview(target);
+    }
   }
 
   function onScrubMove(e: PointerEvent): void {
     if (!scrubbing) return;
-    pingFullscreenHud(play.playing);
-    seekFromPointer(e.clientX);
+    const target = timeFromPointer(e.clientX);
+    if (target !== null) {
+      play.time = target;
+      scheduleScrubPreview(target);
+    }
   }
 
   function onScrubUp(e: PointerEvent): void {
     if (!scrubbing) return;
     scrubbing = false;
+    clearScrubTimer();
     try {
       (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
     } catch {
       // 忽略已释放的 pointer
     }
-    pingFullscreenHud(play.playing);
+    const finalTarget =
+      e.type === 'pointercancel'
+        ? (pendingScrubTime ?? play.time)
+        : (timeFromPointer(e.clientX) ?? pendingScrubTime ?? play.time);
+    pendingScrubTime = null;
+    seekTo(finalTarget, { play: wasPlayingBeforeScrub });
+    resetCondensedTracking(finalTarget);
+    if (!pointerInsideHud) {
+      releaseFullscreenHud(wasPlayingBeforeScrub);
+    }
   }
 
   function cycleSpeed(): void {
@@ -80,6 +138,12 @@
     if (!stageFullscreen.active) return;
     pingFullscreenHud(play.playing);
   });
+
+  $effect(() => {
+    return () => {
+      clearScrubTimer();
+    };
+  });
 </script>
 
 {#if stageFullscreen.active}
@@ -88,6 +152,17 @@
     class:visible={stageFullscreen.hudVisible}
     role="region"
     aria-label="全屏播放控制"
+    onpointerdown={(e) => {
+      if ((e.target as HTMLElement | null)?.closest('button')) e.preventDefault();
+    }}
+    onpointerenter={() => {
+      pointerInsideHud = true;
+      holdFullscreenHud();
+    }}
+    onpointerleave={() => {
+      pointerInsideHud = false;
+      if (!scrubbing) releaseFullscreenHud(play.playing);
+    }}
     onpointermove={() => pingFullscreenHud(play.playing)}
   >
     <IconButton
@@ -96,7 +171,7 @@
       class="fs-btn"
       onclick={() => {
         togglePlayback();
-        pingFullscreenHud(!play.playing);
+        pingFullscreenHud(play.playing);
       }}
     >
       <Icon name={play.playing ? 'pause' : 'play'} size={14} />
@@ -108,7 +183,7 @@
       class="fs-scrub"
       bind:this={scrubTrackEl}
       role="slider"
-      tabindex="0"
+      tabindex="-1"
       aria-label="播放进度"
       aria-valuemin={0}
       aria-valuemax={totalDuration}

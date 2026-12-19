@@ -6,6 +6,8 @@
  * 自动降级为 CSS 剧场全屏（`fallback = true`，`.frame.is-fullscreen` 铺满视口）。
  */
 
+import { flushDeferredWaveformPaint } from './waveformCanvas';
+
 export const stageFullscreen = $state({
   active: false,
   fallback: false,
@@ -19,6 +21,27 @@ const EXIT_VEIL_FADE_MS = 90;
 let hudTimer: ReturnType<typeof setTimeout> | null = null;
 let veilTimer: ReturnType<typeof setTimeout> | null = null;
 let transitioning = false;
+let pendingDesired: boolean | null = null;
+let lastTargetEl: HTMLElement | null = null;
+let hudHeld = false;
+
+function syncFullscreenDomFlag(active: boolean): void {
+  if (typeof document === 'undefined') return;
+  if (active) {
+    document.documentElement.dataset.stageFullscreen = '1';
+  } else {
+    delete document.documentElement.dataset.stageFullscreen;
+  }
+}
+
+function dismissOpenPopovers(): void {
+  if (typeof document === 'undefined' || !document.body) return;
+  const evt =
+    typeof PointerEvent === 'function'
+      ? new PointerEvent('pointerdown', { bubbles: true })
+      : new MouseEvent('pointerdown', { bubbles: true });
+  document.body.dispatchEvent(evt);
+}
 
 function nextFrame(): Promise<void> {
   return new Promise((r) =>
@@ -41,16 +64,34 @@ function clearVeilTimer(): void {
 }
 
 /**
- * 刷新全屏 HUD 显隐：播放中静止 2.5s 后自动淡出；暂停时保持常驻。
+ * 悬停或拖动 HUD 时锁定可见态，阻止 `onpointermove` 重启 2.5s 自动隐藏计时器。
+ */
+export function holdFullscreenHud(): void {
+  hudHeld = true;
+  stageFullscreen.hudVisible = true;
+  clearHudTimer();
+}
+
+/**
+ * 释放 HUD 悬停锁，并按当前播放状态恢复自动隐藏计时。
+ */
+export function releaseFullscreenHud(playing: boolean): void {
+  hudHeld = false;
+  pingFullscreenHud(playing);
+}
+
+/**
+ * 刷新全屏 HUD 显隐：播放中静止 2.5s 后自动淡出；暂停或悬停锁定时保持常驻。
  */
 export function pingFullscreenHud(playing: boolean): void {
   if (!stageFullscreen.active) return;
   stageFullscreen.hudVisible = true;
   clearHudTimer();
+  if (hudHeld) return;
   if (playing) {
     hudTimer = setTimeout(() => {
       hudTimer = null;
-      if (stageFullscreen.active) {
+      if (stageFullscreen.active && !hudHeld) {
         stageFullscreen.hudVisible = false;
       }
     }, HUD_IDLE_MS);
@@ -69,12 +110,20 @@ function blurActiveControl(): void {
  * 将 `.frame` 容器切入全屏；Electron 桌面环境走 Simple Fullscreen 零闪屏，否则回退 HTML5 / 剧场全屏。
  */
 export async function enterStageFullscreen(el: HTMLElement | null): Promise<void> {
-  if (!el || transitioning) return;
+  if (el) lastTargetEl = el;
+  if (!el) return;
+  if (transitioning) {
+    pendingDesired = true;
+    return;
+  }
   transitioning = true;
   try {
     clearHudTimer();
     clearVeilTimer();
+    hudHeld = false;
     stageFullscreen.exitVeil = 'idle';
+    syncFullscreenDomFlag(true);
+    dismissOpenPopovers();
     blurActiveControl();
     stageFullscreen.hudVisible = true;
     stageFullscreen.active = true;
@@ -105,6 +154,12 @@ export async function enterStageFullscreen(el: HTMLElement | null): Promise<void
     stageFullscreen.fallback = !nativeOk;
   } finally {
     transitioning = false;
+    if (pendingDesired === false && stageFullscreen.active) {
+      pendingDesired = null;
+      void exitStageFullscreen();
+    } else if (pendingDesired === true) {
+      pendingDesired = null;
+    }
   }
 }
 
@@ -112,11 +167,15 @@ export async function enterStageFullscreen(el: HTMLElement | null): Promise<void
  * 退出全屏（Simple Fullscreen、原生或剧场降级态），并用纯黑溶解幕平滑过渡回工作台。
  */
 export async function exitStageFullscreen(): Promise<void> {
-  if (transitioning) return;
+  if (transitioning) {
+    pendingDesired = false;
+    return;
+  }
   transitioning = true;
   try {
     clearHudTimer();
     clearVeilTimer();
+    hudHeld = false;
     blurActiveControl();
     if (typeof window !== 'undefined' && typeof window.kikusub?.setStageFullscreen === 'function') {
       // 1. 先铺满一层纯黑溶解幕（与当前全屏黑底无接缝），把缩窗、Raycast Maximize bounds 还原、
@@ -131,8 +190,10 @@ export async function exitStageFullscreen(): Promise<void> {
       stageFullscreen.active = false;
       stageFullscreen.fallback = false;
       stageFullscreen.hudVisible = true;
-      // 2. 等常规工作台首帧落盘后立刻以 90ms 轻快淡出，既消除亮色白闪，又不留黑屏停顿感。
+      syncFullscreenDomFlag(false);
+      // 2. 等常规工作台首帧落盘后立刻补绘波形并以 90ms 轻快淡出，既消除亮色白闪，又不留黑屏停顿感。
       await nextFrame();
+      flushDeferredWaveformPaint();
       stageFullscreen.exitVeil = 'fade';
       window.focus?.();
       veilTimer = setTimeout(() => {
@@ -155,11 +216,22 @@ export async function exitStageFullscreen(): Promise<void> {
     stageFullscreen.fallback = false;
     stageFullscreen.hudVisible = true;
     stageFullscreen.exitVeil = 'idle';
+    syncFullscreenDomFlag(false);
+    flushDeferredWaveformPaint();
     if (typeof window !== 'undefined') {
       window.focus?.();
     }
   } finally {
     transitioning = false;
+    if (pendingDesired === true && !stageFullscreen.active) {
+      pendingDesired = null;
+      const target =
+        lastTargetEl ??
+        (typeof document !== 'undefined' ? document.querySelector<HTMLElement>('.stage .player .frame') : null);
+      if (target) void enterStageFullscreen(target);
+    } else if (pendingDesired === false) {
+      pendingDesired = null;
+    }
   }
 }
 
@@ -185,12 +257,16 @@ export function bindFullscreenSync(el: HTMLElement | null): () => void {
     if (document.fullscreenElement === el) {
       stageFullscreen.fallback = false;
       stageFullscreen.active = true;
+      syncFullscreenDomFlag(true);
       return;
     }
     if (!stageFullscreen.fallback && stageFullscreen.active) {
       clearHudTimer();
+      hudHeld = false;
       stageFullscreen.active = false;
       stageFullscreen.hudVisible = true;
+      syncFullscreenDomFlag(false);
+      flushDeferredWaveformPaint();
     }
   };
   document.addEventListener('fullscreenchange', onChange);
