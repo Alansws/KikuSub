@@ -5,8 +5,9 @@
   import OfflineSessionCard from '../components/OfflineSessionCard.svelte';
   import SessionCard from '../components/import/SessionCard.svelte';
   import ImportModeDialog from '../components/ImportModeDialog.svelte';
+  import ProjectPurgeDialog from '../components/ProjectPurgeDialog.svelte';
   import { Badge, EmptyState, InsetGroup, MacButton, SegmentedControl, type SegmentOption } from '../components/ui';
-  import { app, openMedia, relinkOfflineSession, setView, toast } from '../lib/store.svelte';
+  import { app, openMedia, relinkOfflineSession, setView, syncAfterProjectPurge, toast } from '../lib/store.svelte';
   import { api, mediaThumbUrl } from '../lib/api';
   import { portal } from '../lib/portal';
   import { formatBytes, formatDuration } from '../lib/time';
@@ -14,6 +15,7 @@
   import {
     activeThumbVersion,
     buildImportContextMenu,
+    clearLocalMediaState,
     excludeCurrentProject,
     importMenuHeight,
     MAX_RECENTS,
@@ -46,6 +48,8 @@
   let relinkingPath = $state('');
   let mediaImportMode = $state<MediaImportMode>('leave');
   let pendingImport = $state<{ path: string; name: string } | null>(null);
+  let pendingPurge = $state<{ path: string; name: string; mode: 'reset' | 'delete' } | null>(null);
+  let purging = $state(false);
 
   $effect(() => {
     if (!app.connected) return;
@@ -232,12 +236,62 @@
     }
   }
 
-  /** 单条删除最近打开记录；不影响磁盘上的视频与字幕。 */
-  function removeRecent(path: string) {
+  /** 打开「重置工程进度 / 删除工程」确认弹层（原媒体文件绝不删除）。 */
+  function requestPurge(path: string, mode: 'reset' | 'delete', name?: string) {
     const prev = untrack(() => recents);
     const item = prev.find((r) => r.path === path);
-    persistRecents(prev.filter((r) => r.path !== path));
-    toast(item ? `已从最近打开中移除「${item.name}」` : '已从最近打开中移除');
+    const label =
+      name ||
+      item?.name ||
+      (app.media?.path === path ? app.media.name : '') ||
+      path.split(/[\\/]/).pop() ||
+      path;
+    pendingPurge = { path, name: label, mode };
+  }
+
+  async function confirmPurge(deleteExports: boolean) {
+    const target = pendingPurge;
+    if (!target || purging) return;
+    purging = true;
+    try {
+      const res = await api.purgeProject({
+        media_path: target.path,
+        mode: target.mode,
+        delete_exports: target.mode === 'delete' ? deleteExports : false,
+      });
+      await syncAfterProjectPurge(target.path, target.mode);
+      clearLocalMediaState(target.path, { clearLastMedia: target.mode === 'delete' });
+      if (target.mode === 'delete') {
+        const prev = untrack(() => recents);
+        persistRecents(prev.filter((r) => r.path !== target.path));
+      }
+      const nextPaths = untrack(() => recents).map((r) => r.path);
+      if (nextPaths.length) {
+        api
+          .getRecentStatus(nextPaths)
+          .then((s) => {
+            recentStatus = s.items ?? {};
+            failedThumbs = {};
+          })
+          .catch(() => {});
+      } else {
+        recentStatus = {};
+      }
+      pendingPurge = null;
+      const freedLabel = res.freed > 0 ? `，释放 ${formatBytes(res.freed)}` : '';
+      toast(
+        target.mode === 'delete'
+          ? `已删除工程「${target.name}」（清理 ${res.removed} 个文件${freedLabel}；原媒体未动）`
+          : `已重置「${target.name}」的工程进度（清理 ${res.removed} 个文件${freedLabel}）`,
+      );
+    } catch (err) {
+      toast(
+        `${target.mode === 'delete' ? '删除工程' : '重置进度'}失败：${(err as Error).message}`,
+        'error',
+      );
+    } finally {
+      purging = false;
+    }
   }
 
   function openExportFolder() {
@@ -436,8 +490,11 @@
       case 'consolidate':
         void consolidate(item.path, isCurrent);
         return;
-      case 'remove-recent':
-        removeRecent(item.path);
+      case 'reset-project':
+        requestPurge(item.path, 'reset', item.name);
+        return;
+      case 'delete-project':
+        requestPurge(item.path, 'delete', item.name);
         return;
     }
   }
@@ -769,9 +826,9 @@
               </button>
               <button
                 class="recent-del"
-                onclick={() => removeRecent(r.path)}
-                title="从最近打开中移除（不删除文件）"
-                aria-label={`从最近打开中移除 ${r.name}`}
+                onclick={() => requestPurge(r.path, 'delete', r.name)}
+                title="删除工程（不删原媒体）"
+                aria-label={`删除工程 ${r.name}`}
               >
                 <Icon name="trash" size={12} />
               </button>
@@ -797,7 +854,7 @@
               missing={meta?.missing === true}
               relinking={relinkingPath === r.path}
               onOpen={openMedia}
-              onRemove={removeRecent}
+              onRemove={(p) => requestPurge(p, 'delete')}
               onRelink={(p) => void relink(p)}
               onContextMenu={openRecentMenu}
               onThumbError={markThumbFailed}
@@ -861,6 +918,17 @@
       onchoose={(mode, remember) => void handleImportChoice(mode, remember)}
       oncancel={() => {
         pendingImport = null;
+      }}
+    />
+
+    <ProjectPurgeDialog
+      open={Boolean(pendingPurge)}
+      mode={pendingPurge?.mode ?? 'delete'}
+      fileName={pendingPurge?.name ?? ''}
+      busy={purging}
+      onconfirm={(deleteExports) => void confirmPurge(deleteExports)}
+      oncancel={() => {
+        if (!purging) pendingPurge = null;
       }}
     />
   </div>

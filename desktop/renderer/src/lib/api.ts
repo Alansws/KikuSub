@@ -1126,6 +1126,28 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  /** 重置工程进度或彻底删除该工程在输出目录中的派生文件（绝不删原媒体）。 */
+  purgeProject: (body: {
+    media_path?: string;
+    mode: 'reset' | 'delete';
+    delete_exports?: boolean;
+  }) =>
+    req<{
+      ok: boolean;
+      mode: 'reset' | 'delete';
+      media_path: string;
+      delete_exports: boolean;
+      removed: number;
+      freed: number;
+      removed_by_group: Record<string, number>;
+      removed_files: string[];
+      errors: string[];
+      affected_sessions: number;
+    }>('/api/projects/purge', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 };
 
 export { ApiError };
