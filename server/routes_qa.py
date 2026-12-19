@@ -22,20 +22,17 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core import garble_qa
-from core import glossary as glossary_store
-from core import handoff as handoff_store
 from core import qa
 from core import timeline_qa
 from core.audit import _audit_counts, empty_audit_payload, load_audit_payload
 
+from . import qa_helpers
 from .errors import ApiError
-from .deps import get_session, media_path as resolve_media_path, note_actor_activity, resolve_scope
+from .deps import get_session, note_actor_activity, resolve_scope
 from .payloads import (
-    _output_dir,
     _parse,
     _review_source,
     garble_state,
-    is_qa_detached,
 )
 from .security import require_token
 from .sessions import Session
@@ -77,19 +74,11 @@ def _detached_reason(session: Session) -> str:
 
 
 def _is_detached(session: Session, media_path: str | None = None) -> bool:
-    return is_qa_detached(session, media_path)
+    return qa_helpers.is_detached(session, media_path)
 
 
 def _filter_qa_items(items: list[dict], start_s: float, end_s: float) -> list[dict]:
-    lo = float(start_s)
-    hi = float(end_s)
-    out: list[dict] = []
-    for item in items:
-        it_s = float(item.get("start", 0.0) or 0.0)
-        it_e = float(item.get("end", it_s) or it_s)
-        if it_e > lo and it_s < hi:
-            out.append(item)
-    return out
+    return qa_helpers.filter_qa_items(items, start_s, end_s)
 
 
 def _detached_payload(session: Session, media_path: str) -> dict:
@@ -342,33 +331,15 @@ class TimelineAlignRequest(BaseModel):
 
 
 def _session_fps(request: Request, session: Session) -> float:
-    """读取会话绑定媒体的视频帧率；纯导入 SRT、纯音频或未知帧率回退 24.0。"""
-    if session.media_id:
-        try:
-            info = request.app.state.media.get(session.media_id)
-            fps = float(getattr(info, "video_fps", 0.0) or 0.0)
-            if fps > 0.0:
-                return fps
-        except Exception:
-            pass
-    return 24.0
+    return qa_helpers.session_fps(request, session)
 
 
 def _active_translation_track(session: Session):
-    """当前译文轨：与 routes_glossary.py 同口径（zh-Hans 优先，其次字母序首个）。"""
-    if "zh-Hans" in session.translations:
-        return session.translations["zh-Hans"]
-    if session.translations:
-        return session.translations[sorted(session.translations.keys())[0]]
-    return None
+    return qa_helpers.active_translation_track(session)
 
 
 def _load_session_glossary(request: Request, session: Session):
-    scope_name = str(getattr(session, "glossary_scope", "") or "").strip().lower()
-    if scope_name not in glossary_store.SCOPES:
-        scope_name = "series"
-    mpath = resolve_media_path(request, session)
-    return glossary_store.load_entities(_output_dir(request), mpath, scope=scope_name)
+    return qa_helpers.load_session_glossary(request, session)
 
 
 def _evaluate_session_timeline(
@@ -378,27 +349,9 @@ def _evaluate_session_timeline(
     preset: str,
     scope: dict | None,
 ) -> tuple[list[dict], float]:
-    cues = list(session.review_cues)
-    fps = _session_fps(request, session)
-    track = _active_translation_track(session)
-    translations = (
-        list(track.texts)
-        if (track is not None and len(track.texts) == len(cues))
-        else None
+    return qa_helpers.evaluate_session_timeline(
+        request, session, preset=preset, scope=scope
     )
-    target_lang = str(track.lang) if track is not None else "zh-Hans"
-    glossary_entities = _load_session_glossary(request, session)
-    issues = timeline_qa.evaluate_timeline_qa(
-        cues,
-        translations=translations,
-        target_lang=target_lang,
-        fps=fps,
-        preset=preset,
-        glossary_entities=glossary_entities,
-    )
-    if scope is not None:
-        issues = _filter_qa_items(issues, scope["start"], scope["end"])
-    return issues, fps
 
 
 _TIMELINE_SAFE_KEYS = (
@@ -570,53 +523,11 @@ class GarbleDismissRequest(BaseModel):
 
 
 def _rescued_ranges(request: Request, session: Session) -> list[tuple[float, float]]:
-    """合并已写回的急救/重识区间（严格排除 dry_run 与被拒重识）。"""
-    out: list[tuple[float, float]] = list(garble_state(request, session)["rescued_ranges"])
-    for att in getattr(session, "recent_attempts", None) or []:
-        if not isinstance(att, dict):
-            continue
-        if str(att.get("kind") or "") != "retry":
-            continue
-        details = att.get("details") if isinstance(att.get("details"), dict) else {}
-        if str(details.get("apply") or "") != "replace_range":
-            continue
-        if details.get("rejected_reason"):
-            continue
-        raw_cnt = details.get("cues") if details.get("cues") is not None else details.get("cue_count")
-        try:
-            cue_cnt = int(raw_cnt or 0)
-        except (TypeError, ValueError):
-            cue_cnt = 0
-        if cue_cnt <= 0:
-            continue
-        try:
-            s0 = float(att.get("start", 0.0))
-            s1 = float(att.get("end", s0))
-        except (TypeError, ValueError):
-            continue
-        out.append((s0, s1))
-    return out
+    return qa_helpers.rescued_ranges(request, session)
 
 
 def _handoff_ranges(request: Request, session: Session) -> list[tuple[float, float]]:
-    mpath = resolve_media_path(request, session)
-    if not mpath:
-        return []
-    try:
-        items = handoff_store.load_handoffs(_output_dir(request), mpath)
-    except Exception:  # noqa: BLE001
-        return []
-    ranges: list[tuple[float, float]] = []
-    for it in items or []:
-        if not isinstance(it, dict):
-            continue
-        try:
-            s0 = float(it.get("start", 0.0))
-            s1 = float(it.get("end", s0))
-        except (TypeError, ValueError):
-            continue
-        ranges.append((s0, s1))
-    return ranges
+    return qa_helpers.handoff_ranges(request, session)
 
 
 def _redact_garble_item(item: dict) -> dict:
@@ -646,31 +557,7 @@ def get_qa_garble(
         all_scopes=all_scopes,
         use_active_scope=True,
     )
-    cues = list(session.review_cues)
-    if scope is not None:
-        if scope.get("cue_from") is not None and scope.get("cue_to") is not None:
-            lo = max(0, int(scope["cue_from"]) - 1)
-            hi = min(len(cues) - 1, int(scope["cue_to"]) - 1)
-            index_map = list(range(lo + 1, hi + 2))
-            scoped_cues = cues[lo : hi + 1]
-        else:
-            index_map = []
-            scoped_cues = []
-    else:
-        index_map = list(range(1, len(cues) + 1))
-        scoped_cues = cues
-
-    alt = session.alt_review
-    scoped_alt_cues = None
-    if alt is not None and alt.cues:
-        if scope is not None:
-            s_lo = float(scope["start"])
-            s_hi = float(scope["end"])
-            scoped_alt_cues = [
-                c for c in alt.cues if float(c.end) > s_lo and float(c.start) < s_hi
-            ]
-        else:
-            scoped_alt_cues = list(alt.cues)
+    scoped_cues, index_map, scoped_alt_cues = qa_helpers.slice_cues_for_scope(session, scope)
 
     g_state = garble_state(request, session)
     result = garble_qa.scan_garble_cues(

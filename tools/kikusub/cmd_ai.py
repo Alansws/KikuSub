@@ -193,10 +193,9 @@ def cmd_propose(client: Client, args) -> dict:
                     if exc.status != 404:
                         pass
 
-            # 硬门禁 2：当前提交条号区间内乱码 error 与 pending missed 拦截（404 优雅跳过）
+            # 硬门禁 2：当前提交条号区间内仅拦截高置信乱码 error（声学空档 missed 已降级为 advisory）
             garble_all_indices: set[int] = set()
             garble_errors: list[dict] = []
-            pending_missed: list[dict] = []
             qs_range = f"?from_index={min_i}&to_index={max_i}" if (min_i is not None and max_i is not None) else ""
             try:
                 g_res = client.get(f"/api/qa/garble{qs_range}")
@@ -208,30 +207,12 @@ def cmd_propose(client: Client, args) -> dict:
             except CliError as exc:
                 if exc.status not in (404, 405):
                     pass
-            try:
-                q_res = client.get(f"/api/qa{qs_range}")
-                if isinstance(q_res, dict):
-                    pending_missed = [
-                        it
-                        for it in (q_res.get("items") or [])
-                        if isinstance(it, dict)
-                        and it.get("kind") == "missed"
-                        and (it.get("status") or "pending") == "pending"
-                    ]
-            except CliError as exc:
-                if exc.status not in (404, 405):
-                    pass
-            if (garble_errors or pending_missed) and not getattr(args, "allow_unreviewed", False):
+            if garble_errors and not getattr(args, "allow_unreviewed", False):
                 err_obj = {
                     "gate": "pre_translate_qa",
                     "garble_error_count": len(garble_errors),
                     "garble_error_indices": [
                         int(e["cue_index"]) for e in garble_errors if e.get("cue_index") is not None
-                    ],
-                    "pending_missed_count": len(pending_missed),
-                    "pending_missed_ranges": [
-                        {"start": it.get("start"), "end": it.get("end")}
-                        for it in pending_missed
                     ],
                     "hint": "请先通过 polish 修正 / rescue 急救 / handoff 登记 / qa garble --dismiss 清零，或显式传 --allow-unreviewed",
                 }
@@ -1260,22 +1241,95 @@ def cmd_glossary(client: Client, args) -> dict:
                 "敏感隔离模式（sensitive）禁止在命令行参数中明文传敏感词条，"
                 "请改用 `kikusub glossary set --file <json>` 本地文件导入"
             )
-        src = str(args.src or "").strip()
-        dst = str(args.dst or "").strip()
+        explicit_canonical = str(getattr(args, "canonical", "") or "").strip()
+        explicit_target = str(getattr(args, "target", "") or "").strip()
+        alias_only = bool(getattr(args, "alias_only", False))
+        src = str(getattr(args, "src", "") or "").strip()
+        dst = str(getattr(args, "dst", "") or "").strip()
         note = str(getattr(args, "note", "") or "").strip()
-        extra_aliases: list[str] = []
-        for raw_alias in (getattr(args, "alias", None) or []):
-            token = str(raw_alias or "").strip()
-            if token and token != src and token not in extra_aliases:
-                extra_aliases.append(token)
-        if not src or not dst:
-            raise CliError("词条的原文（src）与指定写法/译法（dst）均不能为空")
+        raw_alias_list = list(getattr(args, "alias", None) or [])
+
+        if explicit_canonical and (src or dst):
+            raise CliError("使用 --canonical 时请勿同时传位置参数 src/dst，以免语义歧义")
+        if explicit_canonical:
+            mode = "explicit"
+            primary_key = explicit_canonical
+            extra_aliases = [
+                tok
+                for tok in (str(a or "").strip() for a in raw_alias_list)
+                if tok and tok != explicit_canonical
+            ]
+            extra_aliases = list(dict.fromkeys(extra_aliases))
+        else:
+            if not src or not dst:
+                raise CliError("词条的原文（src）与指定写法/译法（dst）均不能为空（或显式传 --canonical）")
+            mode = "positional"
+            primary_key = src
+            extra_aliases = [
+                tok
+                for tok in (str(a or "").strip() for a in raw_alias_list)
+                if tok and tok != src
+            ]
+            extra_aliases = list(dict.fromkeys(extra_aliases))
+
         current = client.get("/api/glossary")
         cur_scope = str(current.get("scope") or "").strip()
+        written_entity: dict | None = None
+        needs_target = False
         if "entities" in current:
             entities = [dict(item) for item in (current.get("entities") or []) if isinstance(item, dict)]
             updated = False
-            if extra_aliases:
+            if mode == "explicit":
+                for item in entities:
+                    if str(item.get("canonical") or "").strip() == explicit_canonical:
+                        aliases = [str(a).strip() for a in (item.get("aliases") or []) if str(a).strip()]
+                        for a in extra_aliases:
+                            if a not in aliases:
+                                aliases.append(a)
+                        item["aliases"] = aliases
+                        if explicit_target:
+                            item["target"] = explicit_target
+                        if note:
+                            item["note"] = note
+                        written_entity = item
+                        needs_target = not str(item.get("target") or "").strip()
+                        updated = True
+                        break
+                if not updated:
+                    written_entity = {
+                        "canonical": explicit_canonical,
+                        "target": explicit_target,
+                        "aliases": extra_aliases,
+                        "note": note,
+                    }
+                    needs_target = not explicit_target
+                    entities.append(written_entity)
+            elif alias_only:
+                target_canon = dst
+                for item in entities:
+                    if str(item.get("canonical") or "").strip() == target_canon:
+                        aliases = [str(a).strip() for a in (item.get("aliases") or []) if str(a).strip()]
+                        for a in [src, *extra_aliases]:
+                            if a and a != target_canon and a not in aliases:
+                                aliases.append(a)
+                        item["aliases"] = aliases
+                        if note:
+                            item["note"] = note
+                        written_entity = item
+                        needs_target = not str(item.get("target") or "").strip()
+                        updated = True
+                        break
+                if not updated:
+                    init_aliases = [a for a in [src, *extra_aliases] if a and a != target_canon]
+                    written_entity = {
+                        "canonical": target_canon,
+                        "target": "",
+                        "aliases": init_aliases,
+                        "note": note,
+                    }
+                    needs_target = True
+                    entities.append(written_entity)
+            elif extra_aliases:
                 target_val = "" if src == dst else dst
                 for item in entities:
                     if str(item.get("canonical") or "").strip() == src:
@@ -1288,18 +1342,42 @@ def cmd_glossary(client: Client, args) -> dict:
                             item["target"] = target_val
                         if note:
                             item["note"] = note
+                        written_entity = item
+                        needs_target = not str(item.get("target") or "").strip()
                         updated = True
                         break
                 if not updated:
-                    entities.append(
-                        {"canonical": src, "target": target_val, "aliases": extra_aliases, "note": note}
-                    )
+                    written_entity = {
+                        "canonical": src,
+                        "target": target_val,
+                        "aliases": extra_aliases,
+                        "note": note,
+                    }
+                    needs_target = not target_val
+                    entities.append(written_entity)
+            elif src == dst:
+                for item in entities:
+                    if str(item.get("canonical") or "").strip() == src:
+                        if note:
+                            item["note"] = note
+                        written_entity = item
+                        needs_target = not str(item.get("target") or "").strip()
+                        updated = True
+                        break
+                if not updated:
+                    written_entity = {
+                        "canonical": src,
+                        "target": explicit_target,
+                        "aliases": [],
+                        "note": note,
+                    }
+                    needs_target = not explicit_target
+                    entities.append(written_entity)
             else:
-                has_kana_dst = any("\u3040" <= ch <= "\u30ff" for ch in dst)
+                # 仅保留 existing_dst_target 兼容规则；彻底移除 has_kana_dst 启发式。
                 canonicals = {str(item.get("canonical") or "").strip() for item in entities}
-                existing_dst_target = (src != dst) and (dst in canonicals) and (src not in canonicals)
-                is_correction = (has_kana_dst and src != dst) or existing_dst_target
-                if is_correction:
+                existing_dst_target = (dst in canonicals) and (src not in canonicals)
+                if existing_dst_target:
                     for item in entities:
                         if str(item.get("canonical") or "").strip() == dst:
                             aliases = [str(a).strip() for a in (item.get("aliases") or []) if str(a).strip()]
@@ -1308,26 +1386,29 @@ def cmd_glossary(client: Client, args) -> dict:
                             item["aliases"] = aliases
                             if note:
                                 item["note"] = note
+                            written_entity = item
+                            needs_target = not str(item.get("target") or "").strip()
                             updated = True
                             break
-                    if not updated:
-                        entities.append(
-                            {"canonical": dst, "target": "", "aliases": [src], "note": note}
-                        )
                 else:
-                    target_val = "" if src == dst else dst
                     for item in entities:
                         if str(item.get("canonical") or "").strip() == src:
-                            if target_val:
-                                item["target"] = target_val
+                            item["target"] = dst
                             if note:
                                 item["note"] = note
+                            written_entity = item
+                            needs_target = not str(item.get("target") or "").strip()
                             updated = True
                             break
                     if not updated:
-                        entities.append(
-                            {"canonical": src, "target": target_val, "aliases": [], "note": note}
-                        )
+                        written_entity = {
+                            "canonical": src,
+                            "target": dst,
+                            "aliases": [],
+                            "note": note,
+                        }
+                        needs_target = False
+                        entities.append(written_entity)
             post_body: dict = {"entities": entities}
             if cur_scope:
                 post_body["scope"] = cur_scope
@@ -1336,26 +1417,31 @@ def cmd_glossary(client: Client, args) -> dict:
         else:
             entries = list(current.get("entries") or [])
             updated = False
+            dst_out = explicit_target if mode == "explicit" else dst
             for item in entries:
-                if str(item.get("src") or "").strip() == src:
-                    item["dst"] = dst
+                if str(item.get("src") or "").strip() == primary_key:
+                    item["dst"] = dst_out
                     if note or "note" not in item:
                         item["note"] = note
                     updated = True
                     break
             if not updated:
-                entries.append({"src": src, "dst": dst, "note": note})
+                entries.append({"src": primary_key, "dst": dst_out, "note": note})
             post_body = {"entries": entries}
             if cur_scope:
                 post_body["scope"] = cur_scope
             saved = client.post("/api/glossary", post_body)
             count = saved.get("count", len(entries))
+            written_entity = {"canonical": primary_key, "target": dst_out, "aliases": extra_aliases, "note": note}
+            needs_target = not dst_out
         payload = {
             **saved,
             "added": not updated,
             "updated": updated,
-            "src": src,
-            "dst": dst,
+            "entity": written_entity,
+            "needs_target": needs_target,
+            "src": primary_key,
+            "dst": explicit_target if mode == "explicit" else dst,
             "aliases": extra_aliases,
         }
         if args.json:
@@ -1363,7 +1449,8 @@ def cmd_glossary(client: Client, args) -> dict:
             return payload
         verb = "已更新词条" if updated else "已添加词条"
         alias_suffix = f"（别名：{', '.join(extra_aliases)}）" if extra_aliases else ""
-        print(f"{verb}  {src} → {dst}{alias_suffix}（词表共 {count} 条）")
+        disp_dst = (written_entity or {}).get("target") or "—"
+        print(f"{verb}  {primary_key} → {disp_dst}{alias_suffix}（词表共 {count} 条）")
         return payload
 
     if action == "set":
@@ -1374,23 +1461,69 @@ def cmd_glossary(client: Client, args) -> dict:
             raw = json.loads(src_path.read_text(encoding="utf-8-sig"))
         except ValueError as exc:
             raise CliError(f"不是合法的词表 JSON：{src_path}（{exc}）") from exc
-        raw_entries = raw.get("entries") if isinstance(raw, dict) else raw
-        if not isinstance(raw_entries, list):
-            raise CliError('词表 JSON 需为数组或包含 "entries" 数组的对象')
-        entries: list[dict] = []
-        for idx, item in enumerate(raw_entries, start=1):
-            if not isinstance(item, dict):
-                raise CliError(f"第 {idx} 条词表项必须是对象")
-            src = str(item.get("src") or item.get("source") or "").strip()
-            dst = str(item.get("dst") or item.get("target") or "").strip()
-            note = str(item.get("note") or "").strip()
-            if not src or not dst:
-                raise CliError(f"第 {idx} 条词表项缺少非空的 src/dst")
-            entries.append({"src": src, "dst": dst, "note": note})
-        saved = client.post("/api/glossary", {"entries": entries})
+        cur_scope = ""
+        try:
+            current = client.get("/api/glossary")
+            if isinstance(current, dict):
+                cur_scope = str(current.get("scope") or "").strip()
+        except CliError:
+            pass
+
+        use_entities = False
+        raw_items: list | None = None
+        if isinstance(raw, dict):
+            if isinstance(raw.get("entities"), list):
+                use_entities = True
+                raw_items = raw["entities"]
+            elif isinstance(raw.get("entries"), list):
+                raw_items = raw["entries"]
+        elif isinstance(raw, list):
+            raw_items = raw
+            use_entities = any(isinstance(it, dict) and "canonical" in it for it in raw_items)
+        if not isinstance(raw_items, list):
+            raise CliError('词表 JSON 需为数组或包含 "entities" / "entries" 数组的对象')
+
+        post_body: dict = {}
+        if cur_scope:
+            post_body["scope"] = cur_scope
+        if use_entities:
+            entities_out: list[dict] = []
+            for idx, item in enumerate(raw_items, start=1):
+                if not isinstance(item, dict):
+                    raise CliError(f"第 {idx} 条词表项必须是对象")
+                canonical = str(item.get("canonical") or item.get("src") or item.get("source") or "").strip()
+                if not canonical:
+                    raise CliError(f"第 {idx} 条词表项缺少非空的 canonical")
+                row_ent: dict = {
+                    "canonical": canonical,
+                    "target": str(item.get("target") if item.get("target") is not None else (item.get("dst") or "")).strip(),
+                    "aliases": list(item.get("aliases") or []) if isinstance(item.get("aliases"), list) else [],
+                    "note": str(item.get("note") or "").strip(),
+                }
+                for opt_key in ("id", "kind", "reading", "asr_hint"):
+                    if opt_key in item:
+                        row_ent[opt_key] = item[opt_key]
+                entities_out.append(row_ent)
+            post_body["entities"] = entities_out
+            item_count = len(entities_out)
+        else:
+            entries: list[dict] = []
+            for idx, item in enumerate(raw_items, start=1):
+                if not isinstance(item, dict):
+                    raise CliError(f"第 {idx} 条词表项必须是对象")
+                src = str(item.get("src") or item.get("source") or "").strip()
+                dst = str(item.get("dst") or item.get("target") or "").strip()
+                note = str(item.get("note") or "").strip()
+                if not src or not dst:
+                    raise CliError(f"第 {idx} 条词表项缺少非空的 src/dst")
+                entries.append({"src": src, "dst": dst, "note": note})
+            post_body["entries"] = entries
+            item_count = len(entries)
+        saved = client.post("/api/glossary", post_body)
         if sensitive:
             payload = {
-                "count": saved.get("count", len(entries)),
+                "count": saved.get("count", item_count),
+                "missing_target_count": int(saved.get("missing_target_count") or 0),
                 "media_path": saved.get("media_path") or "",
                 "mode": "sensitive",
                 "redacted": True,
@@ -1401,7 +1534,7 @@ def cmd_glossary(client: Client, args) -> dict:
             _json_out(payload)
             return payload
         tag = " · [敏感脱敏]" if sensitive else ""
-        print(f"已更新专名词表  共 {payload.get('count', len(entries))} 条{tag}")
+        print(f"已更新专名词表  共 {payload.get('count', item_count)} 条{tag}")
         return payload
 
     if action == "discover":

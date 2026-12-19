@@ -136,6 +136,7 @@ def scan_garble_cues(
     handoff_ranges: Sequence[tuple[float, float]] | None = None,
     dismissed_ids: Iterable[str] | None = None,
     index_map: list[int] | None = None,
+    precomputed_review: dict | None = None,
 ) -> dict:
     """扫描字幕集合中的高置信乱码（error）与中度双轨分歧（warn）。
 
@@ -147,6 +148,8 @@ def scan_garble_cues(
         handoff_ranges: 人耳交接区间列表，豁免全部 4 类 ``error``。
         dismissed_ids: 显式放行的 ``cue.id`` 集合，豁免全部 4 类 ``error``。
         index_map: 可选 1-based 全局条号映射（长度与 ``cues`` 一致）。
+        precomputed_review: 可选已计算好的 ``dual_review.build_review`` 结果
+            （要求局部 0 基 ``a_indices``，不可提前传 ``a_map``），传入时直接复用避免重复比对。
     """
     cue_list = list(cues or [])
     edited = {str(cid) for cid in (edited_ids or []) if cid}
@@ -155,8 +158,13 @@ def scan_garble_cues(
     handoff = list(handoff_ranges or [])
 
     ab_diff_by_local_idx: dict[int, dict] = {}
-    if alt_cues:
+    if precomputed_review is not None:
+        review = precomputed_review
+    elif alt_cues:
         review = build_review(cue_list, list(alt_cues), ignore_punct=True)
+    else:
+        review = None
+    if review is not None:
         for row in review.get("rows") or []:
             if row.get("kind") != "diff":
                 continue

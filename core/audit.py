@@ -13,6 +13,7 @@ import re
 import time
 from pathlib import Path
 
+from . import sidecar
 from .cues import _coerce_cues, _unique_sorted_cues
 from .paths import OUTPUT_DIR
 from .report import (
@@ -176,6 +177,7 @@ def _ensemble_item_from_span(span: dict, cue_list: list[SubtitleCue]) -> dict | 
         "id": _audit_item_id("ensemble", start, end),
         "kind": "ensemble",
         "group": GROUP_BY_KIND["ensemble"],
+        "severity": "advisory",
         "start": start,
         "end": end,
         "dur": round(end - start, 2),
@@ -307,6 +309,7 @@ def merge_uncovered_missed_items(
             "id": item_id,
             "kind": "missed",
             "group": "miss",
+            "severity": "advisory",
             "start": start,
             "end": end,
             "dur": round(end - start, 2),
@@ -413,6 +416,7 @@ def merge_audit_payload_range(
         phase=phase,
         scanned=scanned,
         transcribed_at=transcribed_at,
+        media_identity=str(fresh.get("media_identity") or existing.get("media_identity") or ""),
     )
 
 
@@ -723,6 +727,7 @@ def make_audit_payload(
     phase: str = "done",
     scanned: dict | None = None,
     transcribed_at: float | None = None,
+    media_identity: str = "",
 ) -> str:
     """把 item 与状态合并成前端可直接渲染的 JSON。
 
@@ -768,6 +773,8 @@ def make_audit_payload(
         "revision": int(revision or 0),
         "last_action": last_action,
     }
+    if media_identity:
+        payload["media_identity"] = str(media_identity)
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -784,8 +791,14 @@ def write_audit_payload(media_file, payload_text: str) -> Path | None:
     path = audit_state_path(media_file)
     if path is None:
         return None
+    text_to_write = payload_text
+    if media_file:
+        parsed = _parse_audit_payload(payload_text)
+        if parsed and not str(parsed.get("media_identity") or "").strip():
+            parsed["media_identity"] = sidecar.media_identity(media_file)
+            text_to_write = json.dumps(parsed, ensure_ascii=False)
     try:
-        write_text_atomic(path, payload_text)
+        write_text_atomic(path, text_to_write)
     except OSError:
         log.debug("质检队列落盘失败 | %s", path, exc_info=True)
         return None
@@ -793,7 +806,7 @@ def write_audit_payload(media_file, payload_text: str) -> Path | None:
 
 
 def load_audit_payload(media_file) -> str:
-    """读取同名媒体的历史质检队列；没有/损坏时返回空队列。"""
+    """读取同名媒体的历史质检队列；没有/损坏/同名异片时返回空队列。"""
     path = audit_state_path(media_file)
     if path is None:
         log.info("质检队列路径不可用 | media=%s", media_file)
@@ -809,10 +822,18 @@ def load_audit_payload(media_file) -> str:
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
         log.warning("质检队列格式不对 | path=%s | keys=%s", path, list(data)[:8] if isinstance(data, dict) else type(data).__name__)
         return empty_audit_payload()
-    # 跨进程不恢复：重启应用后默认就是空队列，不把上一次的核对进度带进来。
-    if str(data.get("session") or "") != AUDIT_SESSION_ID:
-        log.info("忽略上次进程的质检队列 | %s", path.name)
-        return empty_audit_payload()
+    expected_id = sidecar.media_identity(media_file) if media_file else ""
+    stored_id = str(data.get("media_identity") or "").strip()
+    if stored_id and expected_id:
+        if stored_id != expected_id:
+            log.info("质检队列媒体指纹不匹配（同名异片），已隔离 | %s", path.name)
+            return empty_audit_payload()
+    else:
+        stored_media = str(data.get("media") or "").strip()
+        expected_media = Path(media_file).name if media_file else ""
+        if stored_media and expected_media and stored_media != expected_media:
+            log.info("质检队列媒体名不匹配，已隔离 | %s", path.name)
+            return empty_audit_payload()
     data.setdefault("statuses", {})
     data.setdefault("revision", 0)
     data.setdefault("latest_cue_count", 0)
@@ -843,4 +864,5 @@ def load_audit_payload(media_file) -> str:
         phase=data.get("phase") or "done",
         scanned=data.get("scanned") or {},
         transcribed_at=data.get("transcribed_at") or 0.0,
+        media_identity=stored_id or expected_id,
     )

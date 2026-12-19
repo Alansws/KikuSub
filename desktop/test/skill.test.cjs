@@ -169,8 +169,8 @@ test('Standard 模式硬约束：严禁走 local-llm 润色翻译、索引防漂
     'SOP 缺少收尾 qa timeline 自检命令',
   );
   assert.ok(
-    skillDoc.includes('kikusub qa garble --json'),
-    'SOP 缺少乱码哨兵 qa garble 命令',
+    skillDoc.includes('kikusub qa triage --auto-adopt --json'),
+    'SOP 缺少 QA v2 统一分诊 qa triage 命令',
   );
   assert.ok(
     skillDoc.includes('kikusub qa final --json'),

@@ -87,7 +87,7 @@ def test_propose_translate_blocks_missing_glossary_and_allows_escape(tmp_path):
     assert res["kind"] == "translate"
 
 
-def test_propose_translate_blocks_garble_and_pending_missed_only(tmp_path):
+def test_propose_translate_blocks_garble_and_allows_pending_missed(tmp_path):
     prop = _write_proposal(tmp_path, [{"i": 1, "before": "さみみみみ", "after": "今天天气真好啊"}])
     client = _FakeClient(
         {
@@ -115,18 +115,20 @@ def test_propose_translate_blocks_garble_and_pending_missed_only(tmp_path):
     err = json.loads(str(exc_info.value))
     assert err["gate"] == "pre_translate_qa"
     assert err["garble_error_indices"] == [1]
-    assert err["pending_missed_count"] == 1
+    assert "pending_missed_count" not in err
+    assert not any(p.startswith("/api/qa?") or p == "/api/qa" for _, p in client.calls)
 
-    # 仅带 done 的 missed 时不应拦截
-    client_done = _FakeClient(
+    # 仅带 pending missed（无 garble error）时不再拦截，且不发起 GET /api/qa
+    client_missed_only = _FakeClient(
         {
             "/api/glossary": {"missing_target_count": 0},
             "/api/qa/garble": {"errors": [], "warnings": []},
-            "/api/qa": {"items": [{"kind": "missed", "status": "done", "start": 1.0, "end": 2.0}]},
+            "/api/qa": {"items": [{"kind": "missed", "status": "pending", "start": 5.0, "end": 7.0}]},
         }
     )
-    res_ok = cmd_ai.cmd_propose(client_done, args)
+    res_ok = cmd_ai.cmd_propose(client_missed_only, args)
     assert res_ok["kind"] == "translate"
+    assert not any(p.startswith("/api/qa?") or p == "/api/qa" for _, p in client_missed_only.calls)
 
     # --allow-unreviewed 放行并附带反脑补软提醒
     args.allow_unreviewed = True
@@ -172,13 +174,24 @@ def test_prompt_freshness_warning(tmp_path):
 def test_qa_final_all_green_and_blockers():
     green_client = _FakeClient(
         {
-            "/api/qa": {"items": [{"kind": "missed", "status": "done"}]},
-            "/api/qa/garble": {"counts": {"error": 0, "warn": 0}},
-            "/api/glossary": {"missing_target_count": 0},
-            "/api/qa/timeline": {"summary": {"total": 0, "errors": 0, "warnings": 0}, "counts": {}},
-            "/api/cues": {"cues": [{"text": "こんにちは"}]},
-            "/api/translations": {"items": [{"lang": "zh-Hans", "texts": ["你好"], "stale": []}]},
-            "/api/style-memory/lint": {"warning_count": 0, "warnings": []},
+            "/api/qa/final": {
+                "version": 2,
+                "passed": True,
+                "source_only": False,
+                "scope": None,
+                "checks": {
+                    "garble": {"passed": True, "error_count": 0, "warn_count": 0},
+                    "glossary": {"passed": True, "missing_target_count": 0},
+                    "timeline": {"passed": True, "error_count": 0, "warn_count": 0},
+                    "translation_and_style": {"passed": True, "skipped": False, "lang": "zh-Hans"},
+                    "acoustic_gaps": {"advisory_only": True, "total": 3},
+                },
+                "blockers": [],
+                "blocking_reasons": [],
+                "advisories": {"acoustic_gaps_total": 3, "handoff_count": 0},
+                "sensitive": False,
+                "redacted": False,
+            }
         }
     )
     args = argparse.Namespace(
@@ -194,23 +207,40 @@ def test_qa_final_all_green_and_blockers():
     res_green = cmd_diag.cmd_qa(green_client, args)
     assert res_green["passed"] is True
     assert res_green["blockers"] == []
+    assert len(green_client.calls) == 1
+    assert green_client.calls[0][1].startswith("/api/qa/final")
 
-    # source_only 跳过译文与风格验收
+    # source_only 跳过译文与风格验收；声学空档仅进 advisories 不进 blockers
     red_client = _FakeClient(
         {
-            "/api/qa": {"items": [{"kind": "missed", "status": "pending"}]},
-            "/api/qa/garble": {"counts": {"error": 1, "warn": 0}},
-            "/api/glossary": {"missing_target_count": 1},
-            "/api/qa/timeline": {"summary": {"total": 2, "errors": 2, "warnings": 0}, "counts": {}},
+            "/api/qa/final": {
+                "version": 2,
+                "passed": False,
+                "source_only": True,
+                "scope": None,
+                "checks": {
+                    "garble": {"passed": False, "error_count": 1, "warn_count": 0},
+                    "glossary": {"passed": False, "missing_target_count": 1},
+                    "timeline": {"passed": False, "error_count": 2, "warn_count": 0},
+                    "translation_and_style": {"passed": True, "skipped": True, "lang": "zh-Hans"},
+                    "acoustic_gaps": {"advisory_only": True, "total": 5},
+                },
+                "blockers": [
+                    {"check": "garble", "count": 1, "message": "garble", "fix": "fix garble"},
+                    {"check": "glossary", "count": 1, "message": "glossary", "fix": "fix glossary"},
+                    {"check": "timeline", "count": 2, "message": "timeline", "fix": "fix timeline"},
+                ],
+                "blocking_reasons": ["garble", "glossary", "timeline"],
+                "advisories": {"acoustic_gaps_total": 5, "handoff_count": 1},
+                "sensitive": False,
+                "redacted": False,
+            }
         }
     )
     args.source_only = True
     res_red = cmd_diag.cmd_qa(red_client, args)
     assert res_red["passed"] is False
     assert res_red["checks"]["translation_and_style"]["skipped"] is True
-    assert {b["check"] for b in res_red["blockers"]} == {
-        "high_energy_missed",
-        "garble",
-        "glossary",
-        "timeline",
-    }
+    assert {b["check"] for b in res_red["blockers"]} == {"garble", "glossary", "timeline"}
+    assert "high_energy_missed" not in {b["check"] for b in res_red["blockers"]}
+    assert res_red["advisories"]["acoustic_gaps_total"] == 5
