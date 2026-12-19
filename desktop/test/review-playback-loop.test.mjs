@@ -579,3 +579,26 @@ test('play 上没声明 stalled 的旧夹具不炸（可选字段）', () => {
   assert.equal(play.playing, true);
   assert.equal('stalled' in play, false, '不该给旧夹具凭空加字段');
 });
+
+test('原生 video.seeking === true 时（即使 seekGate.busy === false）绝不触发 onPlayingTick', () => {
+  const play = { time: 5, playing: false, stopAt: 0 };
+  let ticks = 0;
+  const tracker = createPlayheadTracker({
+    stepPan: () => {},
+    getVideo: () => fakeVideo({ readyState: 4, currentTime: 5, seeking: true }),
+    scrubActive: () => false,
+    play,
+    follow: () => false,
+    getView: () => ({ start: 0, span: 100 }),
+    setViewStart: () => {},
+    duration: () => 600,
+    clampView: (start) => ({ start }),
+    seeking: () => false,
+    onPlayingTick: () => {
+      ticks += 1;
+      return false;
+    },
+  });
+  tracker.step();
+  assert.equal(ticks, 0, '原生解码器在途 seeking 期间不得触发浓缩跳句回调');
+});

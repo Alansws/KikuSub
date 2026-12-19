@@ -554,7 +554,7 @@
     duration: () => duration,
     clampView: (start, span) => clampTimelineView(start, span, duration, MIN_SPAN),
     seeking: () => seekGate.busy,
-    onPlayingTick: (t, vid) => stepCondensedPlayback(t, vid, (target) => seekGate.request(target)),
+    onPlayingTick: (t, vid) => stepCondensedPlayback(t, vid, (target, onLanded) => seekGate.request(target, { exact: true, onLanded })),
   });
   const playbackLoop = createFramePump({
     shouldRun: () =>
