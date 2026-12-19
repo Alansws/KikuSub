@@ -9,6 +9,7 @@ from __future__ import annotations
 try:
     from tools.kikusub import cmd_ai as _cmd_ai_mod
     from tools.kikusub import cmd_ai_cloud as _cmd_ai_cloud_mod
+    from tools.kikusub import cmd_backup as _cmd_backup_mod
     from tools.kikusub import cmd_batch as _cmd_batch_mod
     from tools.kikusub import cmd_cues as _cmd_cues_mod
     from tools.kikusub import cmd_diag as _cmd_diag_mod
@@ -23,6 +24,7 @@ try:
 except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻结态回退同级导入
     import cmd_ai as _cmd_ai_mod  # type: ignore[no-redef]
     import cmd_ai_cloud as _cmd_ai_cloud_mod  # type: ignore[no-redef]
+    import cmd_backup as _cmd_backup_mod  # type: ignore[no-redef]
     import cmd_batch as _cmd_batch_mod  # type: ignore[no-redef]
     import cmd_cues as _cmd_cues_mod  # type: ignore[no-redef]
     import cmd_diag as _cmd_diag_mod  # type: ignore[no-redef]
@@ -49,6 +51,7 @@ CMD_MODULES = (
     _cmd_script_mod,
     _cmd_ai_cloud_mod,
     _cmd_lexicon_mod,
+    _cmd_backup_mod,
 )
 
 SUB_ATTRS = (
@@ -75,6 +78,7 @@ SUB_ATTRS = (
     "draft_action",
     "ai_action",
     "anki_action",
+    "backup_action",
 )
 
 __all__ = ["CMD_MODULES", "SUB_ATTRS", "_cmd_rescue_mod"]
