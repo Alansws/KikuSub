@@ -393,10 +393,10 @@
     padding: 10px var(--sp-3);
     border-radius: var(--rad-sheet);
     border: 1px solid var(--line);
-    background: color-mix(in srgb, var(--surface) 92%, transparent);
-    backdrop-filter: saturate(180%) blur(24px);
-    -webkit-backdrop-filter: saturate(180%) blur(24px);
+    background: var(--raise);
     box-shadow: var(--shadow-pop);
+    isolation: isolate;
+    contain: layout paint;
     color: var(--ink);
     font-size: 12px;
     font-variant-numeric: tabular-nums;
@@ -704,9 +704,13 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
+    overscroll-behavior: contain;
+    contain: layout paint;
+    transform: translateZ(0);
   }
   .ad-row {
     margin: 0;
+    contain: layout style;
   }
   .ad-row-btn,
   .ad-row-static {
