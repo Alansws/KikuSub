@@ -26,7 +26,9 @@ test('LexiconCardGrid 单击切换抽屉、双击进入释义行内编辑、高�
   assert.match(src, /ondblclick=\{\(e\)\s*=>\s*handleCardDblClick\(card,\s*e\)\}/, '卡片必须绑定 ondblclick');
   assert.match(src, /function handleCardDblClick[\s\S]*?void startInline\(card\)/, '双击卡片必须进入行内释义编辑');
   assert.match(src, /class:active=\{lexicon\.drawerId === card\.id\}/, '打开抽屉的卡片必须具备 active 高亮态');
-  assert.match(src, /\.card\.active\s*\{/, '必须定义 .card.active 高亮样式');
+  assert.match(src, /\.card:focus\s*\{\s*outline:\s*none;\s*\}/, '卡片鼠标点击不得残留原生焦点外框');
+  assert.match(src, /\.card\.active\s*\{[^}]*inset 0 0 0 1\.5px var\(--accent-line\)/, '.card.active 必须使用内嵌 --accent-line 避免越界裁切');
+  assert.doesNotMatch(src, /setTimeout\(/, '单击卡片必须 0ms 即时响应，不得用 setTimeout 拖慢抽屉开关');
 
   // 非遮罩 .meaning 不再是单击触发 startInline 的按钮
   assert.doesNotMatch(

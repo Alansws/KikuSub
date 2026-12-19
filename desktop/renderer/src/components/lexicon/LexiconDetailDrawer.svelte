@@ -77,7 +77,7 @@
   const manualRelatedSet = $derived(new Set(card?.related_ids ?? []));
   const relatedCards = $derived(card ? autoRelatedForCard(card, allCards, 8) : []);
   const relateCandidates = $derived.by(() => {
-    if (!card) return [];
+    if (!card || !relateOpen) return [];
     const q = relateQuery.trim().toLowerCase();
     return allCards
       .filter((item) => {

@@ -6,7 +6,7 @@
    * - 元数据降噪：影片/例句数与 ×N 改为无底色淡灰小字；标签可点击直接筛选；
    *   仅标签 / 词族胶囊保留极淡底色；掌握度三圆点收进底栏右侧。
    */
-  import { onDestroy, tick } from 'svelte';
+  import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
   import { CheckBox, IconButton, TagChip, VirtualList } from '../ui';
   import { sidebarPrefs } from '../../lib/sidebarPrefs.svelte';
@@ -80,18 +80,8 @@
     inlineId = '';
   }
 
-  let clickTimer: ReturnType<typeof setTimeout> | null = null;
-
-  function clearClickTimer() {
-    if (clickTimer !== null) {
-      clearTimeout(clickTimer);
-      clickTimer = null;
-    }
-  }
-
-  onDestroy(() => {
-    clearClickTimer();
-  });
+  let preClickCardId = '';
+  let preClickDrawerId = '';
 
   function isInteractiveTarget(target: EventTarget | null): boolean {
     return Boolean((target as HTMLElement | null)?.closest('button, input, textarea, select, a, [data-no-drawer]'));
@@ -99,33 +89,25 @@
 
   function selectCard(card: LexiconCard, e: MouseEvent) {
     if (lexicon.selecting) {
-      clearClickTimer();
       toggleSelectCard(card.id, visibleIds, e);
       return;
     }
     if (inlineId === card.id) return;
     if (isInteractiveTarget(e.target)) return;
-    if (e.detail === 0) {
-      clearClickTimer();
-      toggleLexiconDrawer(card.id);
-      return;
-    }
-    if (e.detail >= 2) {
-      clearClickTimer();
-      return;
-    }
-    clearClickTimer();
-    clickTimer = setTimeout(() => {
-      clickTimer = null;
-      toggleLexiconDrawer(card.id);
-    }, 200);
+    if (e.detail >= 2) return;
+    preClickCardId = card.id;
+    preClickDrawerId = lexicon.drawerId;
+    toggleLexiconDrawer(card.id);
   }
 
   function handleCardDblClick(card: LexiconCard, e: MouseEvent) {
-    clearClickTimer();
     if (lexicon.selecting || inlineId === card.id) return;
     if (masked(card, 'meaning')) return;
     if (isInteractiveTarget(e.target)) return;
+    if (preClickCardId === card.id) {
+      lexicon.drawerId = preClickDrawerId;
+      preClickCardId = '';
+    }
     void startInline(card);
   }
 
@@ -374,15 +356,23 @@
     min-width: 0;
     transition: box-shadow var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
   }
+  .card:focus {
+    outline: none;
+  }
+  .card:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--accent-ring), var(--shadow-card);
+  }
   .card:hover {
-    box-shadow: var(--shadow-card), 0 0 0 0.5px var(--line-2);
+    box-shadow: inset 0 0 0 0.5px var(--line-2), var(--shadow-card);
   }
   .card.active {
-    box-shadow: var(--shadow-card), 0 0 0 1.5px var(--accent-ring-color);
-    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1.5px var(--accent-line), var(--shadow-card);
+  }
+  .card.active .term {
+    color: var(--accent-text);
   }
   .card.selected {
-    outline: 1.5px solid var(--accent-ring-color);
+    box-shadow: inset 0 0 0 1.5px var(--accent-line), var(--shadow-card);
     background: var(--accent-soft);
   }
   .card-acts {
