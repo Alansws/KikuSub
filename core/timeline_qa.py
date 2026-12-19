@@ -3,8 +3,8 @@
 与前端 ``desktop/renderer/src/lib/timelineQa.ts`` 保持 100% 同口径：
 - 完整覆盖全部 11 类规则：``cps`` / ``flash`` / ``ghost`` / ``overlap`` / ``gap`` /
   ``newline`` / ``charset`` / ``omit`` / ``glossary`` / ``untranslated`` / ``cpl``；
-- ``charset`` / ``omit`` 仅在 ``preset == "dlsite"`` 下启用，其余 9 类（含新增 3 类）在
-  ``standard`` 与 ``dlsite`` 预设下均启用；
+- 统一采用 **DLsite 官方规范**作为唯一默认体检标准（全 11 类启用、`1.0s–12.0s`、
+  多人对白 ``- `` 换行豁免），保留 ``preset`` 入参与 ``LANG_PROFILES`` 常量向后兼容；
 - 舍入统一采用 ``int(math.floor(x + 0.5))`` 对齐 JS ``Math.round``（避免 Python 银行家舍入
   在 ``*.5`` 边界差 1ms 导致前后端 ``id`` 或 ``deltaMs`` 漂移）；
 - 仅依赖标准库与 :class:`core.subtitles.SubtitleCue`，冷导入零 torch / FastAPI 依赖。
@@ -381,18 +381,20 @@ def evaluate_timeline_qa(
     translations: Sequence[str] | None = None,
     target_lang: str = "zh-Hans",
     fps: float | None = 24.0,
-    preset: str = "standard",
+    preset: str = "dlsite",
     glossary_entities: Sequence[Any] | None = None,
     check_newlines: bool = True,
     skip_long_cards_for_newline: bool = True,
 ) -> list[dict[str, Any]]:
-    """一次算出全部 11 类时间轴与文本规范告警，按时间排序。"""
+    """一次算出全部 11 类时间轴与文本规范告警，按时间排序（唯一默认 DLsite 规范）。"""
     if not cues:
         return []
     issues: list[dict[str, Any]] = []
     gap_limit = min_gap_ms(fps)
-    is_dlsite = str(preset or "standard").strip().lower() == "dlsite"
-    profiles = DLSITE_LANG_PROFILES if is_dlsite else LANG_PROFILES
+    # 唯一默认 DLsite 官方规范：保留 preset 参数签名向后兼容，非空旧值（含 "standard"）统一归一。
+    _ = preset
+    is_dlsite = True
+    profiles = DLSITE_LANG_PROFILES
     blocks = _time_blocks(cues)
 
     for block in blocks:

@@ -149,8 +149,12 @@ test('Standard 模式硬约束：严禁走 local-llm 润色翻译、索引防漂
     'SOP 缺少增删条后刷新索引的防漂移铁律',
   );
   assert.ok(
-    skillDoc.includes('kikusub qa timeline --preset standard --json'),
+    skillDoc.includes('kikusub qa timeline --json'),
     'SOP 缺少收尾 qa timeline 自检命令',
+  );
+  assert.ok(
+    !skillDoc.includes('kikusub qa timeline --preset standard'),
+    'SOP 不应再写废弃的 qa timeline --preset standard',
   );
   assert.ok(
     skillDoc.includes('kikusub glossary scan --json && kikusub glossary apply --json'),

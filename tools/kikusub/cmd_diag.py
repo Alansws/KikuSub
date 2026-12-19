@@ -103,7 +103,8 @@ def cmd_qa(client: Client, args) -> dict:
     all_scopes = bool(getattr(args, "all_scopes", False))
 
     if action == "timeline":
-        preset = str(getattr(args, "preset", None) or "standard").strip().lower()
+        # 唯一默认 DLsite 官方规范（保留 --preset 入参向后兼容，统一归一为 dlsite）。
+        preset = "dlsite"
         if bool(getattr(args, "align", False)):
             body: dict = {
                 "preset": preset,

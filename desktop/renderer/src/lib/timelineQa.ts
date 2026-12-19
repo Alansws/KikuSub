@@ -57,7 +57,7 @@ export type TimelineQaKind =
   | 'untranslated'
   | 'cpl';
 export type TimelineQaSeverity = 'warn' | 'error';
-/** 体检规范：`standard` 影视通用（默认，与现网逐字节一致）/ `dlsite` DLsite 音声规范。 */
+/** 体检规范：统一采用 DLsite 官方规范（保留 `standard` 联合类型向后兼容）。 */
 export type TimelineQaPreset = 'standard' | 'dlsite';
 
 export interface TimelineQaIssue {
@@ -103,7 +103,7 @@ export interface TimelineQaOptions {
   checkNewlines?: boolean;
   /** 检查句内硬换行时是否跳过 `>maxDur` 的静态长驻多行画面提示卡（默认 true）。 */
   skipLongCardsForNewline?: boolean;
-  /** 体检规范（默认 `standard` 影视通用；`dlsite` 启用 DLsite 音声规范）。 */
+  /** 体检规范（默认即 `dlsite` 唯一规范，保留可选参数兼容旧调用）。 */
   preset?: TimelineQaPreset;
   /** 专名词表实体列表（可选；为空时不触发 glossary 检查）。 */
   glossaryEntities?: readonly GlossaryQaEntity[];
@@ -165,7 +165,7 @@ export const KIND_META: Record<
 > = {
   cps: { label: '阅读速度超标', short: '速度', icon: '跑' },
   flash: { label: '闪轴（太短）', short: '闪轴', icon: '闪' },
-  ghost: { label: '单条超时（>7s）', short: '超时', icon: '长' },
+  ghost: { label: '单条超时（>12s）', short: '超时', icon: '长' },
   overlap: { label: '时间轴碰撞', short: '碰撞', icon: '叠' },
   gap: { label: '间隙过短', short: '间隙', icon: '隙' },
   newline: { label: '句内硬换行', short: '换行', icon: '折' },
@@ -176,12 +176,11 @@ export const KIND_META: Record<
   cpl: { label: '单行过长', short: '过长', icon: '宽' },
 };
 
-/** 展示用类别标题：DLsite 规范下「单条超时」上限是 12s（标准档保持 >7s）。 */
+/** 展示用类别标题：唯一默认 DLsite 规范（保留 `_preset` 可选参数兼容旧调用）。 */
 export function timelineKindLabel(
   kind: TimelineQaKind,
-  preset: TimelineQaPreset = 'standard',
+  _preset: TimelineQaPreset = 'dlsite',
 ): string {
-  if (preset === 'dlsite' && kind === 'ghost') return '单条超时（>12s）';
   return KIND_META[kind].label;
 }
 
@@ -635,8 +634,9 @@ export function timelineQaIssues(
   const translations = opts.translations;
   const checkNewlines = opts.checkNewlines !== false;
   const skipLongCardsForNewline = opts.skipLongCardsForNewline !== false;
-  const isDlsite = opts.preset === 'dlsite';
-  const profiles = isDlsite ? DLSITE_LANG_PROFILES : LANG_PROFILES;
+  // 唯一默认 DLsite 官方规范：保留 opts.preset 签名兼容，内部统一按 DLsite 口径评估。
+  const isDlsite = true;
+  const profiles = DLSITE_LANG_PROFILES;
   const blocks = timeBlocks(cues);
 
   for (const block of blocks) {
