@@ -1002,6 +1002,27 @@ def cmd_glossary(client: Client, args) -> dict:
     if action == "list":
         data = client.get("/api/glossary")
         entries = list(data.get("entries") or [])
+        entities_list = list(data.get("entities") or [])
+        missing_canonicals: list[str] = []
+        if entities_list:
+            for item in entities_list:
+                if not isinstance(item, dict):
+                    continue
+                if not str(item.get("target") or "").strip():
+                    c = str(item.get("canonical") or "").strip()
+                    if c:
+                        missing_canonicals.append(c)
+        else:
+            for item in entries:
+                if not isinstance(item, dict):
+                    continue
+                if not str(item.get("dst") or "").strip():
+                    c = str(item.get("src") or "").strip()
+                    if c:
+                        missing_canonicals.append(c)
+        missing_target_count = len(missing_canonicals)
+        warning_msg = "存在未译词条，请先补齐或向用户确认" if missing_target_count > 0 else ""
+
         out_arg = str(getattr(args, "out", "") or "").strip()
         out_file = ""
         if out_arg:
@@ -1026,13 +1047,20 @@ def cmd_glossary(client: Client, args) -> dict:
             payload: dict = {
                 "count": len(entries),
                 "media_path": data.get("media_path") or "",
+                "missing_target_count": missing_target_count,
+                **({"warning": warning_msg} if warning_msg else {}),
                 "mode": "sensitive",
                 "redacted": True,
             }
             if out_file:
                 payload["out_file"] = out_file
         else:
-            payload = {**data}
+            payload = {
+                **data,
+                "missing_target_count": missing_target_count,
+                "missing_target_canonicals": missing_canonicals,
+                **({"warning": warning_msg} if warning_msg else {}),
+            }
             if out_file:
                 payload["out_file"] = out_file
 
@@ -1041,12 +1069,13 @@ def cmd_glossary(client: Client, args) -> dict:
             return payload
         if sensitive:
             print(f"专名词表  共 {len(entries)} 条  ·  [敏感脱敏]")
+            if warning_msg:
+                print(f"提醒      {warning_msg}（共 {missing_target_count} 条）")
             if out_file:
                 print(f"已导出    {out_file}（敏感词条未回显到终端）")
             else:
                 print("提示      敏感模式下不回显词条正文；如需本地读写请传 --out <file> / set --file <file>")
             return payload
-        entities_list = list(data.get("entities") or [])
         if not entries and not entities_list:
             print("专名词表为空")
             if out_file:
@@ -1071,6 +1100,8 @@ def cmd_glossary(client: Client, args) -> dict:
             ]
             print(table(["原文", "指定写法/译法", "备注"], rows, max_widths=[28, 28, 36]))
             print(f"\n共 {len(entries)} 条词表")
+        if warning_msg:
+            print(f"提醒      {warning_msg}（共 {missing_target_count} 条：{', '.join(missing_canonicals[:8])}）")
         if out_file:
             print(f"已导出    {out_file}")
         return payload

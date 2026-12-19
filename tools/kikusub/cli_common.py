@@ -242,7 +242,8 @@ def auto_checkpoint(client: Client, label: str, *, enabled: bool = True) -> dict
     return client.post("/api/history/checkpoint", {"label": clean, "record": True})
 
 
-def connect(explicit: str | None) -> Client:
+def connect(explicit: str | None, *, session_id: str | None = None) -> Client:
+    override_sid = str(session_id if session_id is not None else os.environ.get("KIKUSUB_SESSION") or "").strip()
     tried: list[str] = []
     for path in runtime_candidates(explicit):
         if not path.exists():
@@ -256,6 +257,8 @@ def connect(explicit: str | None) -> Client:
             tried.append(f"{path}（pid {pid} 已退出，是旧文件）")
             continue
         client = Client(data)
+        if override_sid:
+            client.session_id = override_sid
         try:
             client.get("/api/health", timeout=3)
         except CliError as exc:

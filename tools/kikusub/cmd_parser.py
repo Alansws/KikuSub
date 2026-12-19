@@ -40,10 +40,12 @@ def build_parser(
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", help="输出机器可读 JSON（agent 默认用它）")
     common.add_argument("--runtime", default=None, help="runtime.json 路径（默认自动发现）")
+    common.add_argument("--session", default=None, help="覆盖会话 ID（隔离后台 CLI；也可设环境变量 KIKUSUB_SESSION）")
 
     child = argparse.ArgumentParser(add_help=False)
     child.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     child.add_argument("--runtime", default=argparse.SUPPRESS)
+    child.add_argument("--session", default=argparse.SUPPRESS)
 
     parser = argparse.ArgumentParser(
         prog="kikusub",
@@ -51,6 +53,11 @@ def build_parser(
         parents=[common],
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    sess_p = sub.add_parser("session", parents=[child], help="管理 CLI 独立隔离会话（不抢占 GUI）")
+    sess_sub = sess_p.add_subparsers(dest="session_action", required=True)
+    sess_new = sess_sub.add_parser("new", parents=[child], help="本地生成一个独立 CLI 会话 ID（cli-<12位hex>）")
+    sess_new.set_defaults(func=cmds["cmd_session"])
 
     open_p = sub.add_parser("open", parents=[child], help="导入并绑定媒体（触发 GUI 自动同步打开）")
     open_p.add_argument("path", help="本地媒体文件路径")
