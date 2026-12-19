@@ -155,7 +155,8 @@ export type ImportMenuAction =
   | 'set-cover'
   | 'apply-cover-siblings'
   | 'consolidate'
-  | 'remove-recent';
+  | 'reset-project'
+  | 'delete-project';
 
 export interface ImportMenuItem {
   action: ImportMenuAction;
@@ -238,15 +239,23 @@ export function buildImportContextMenu(opts: ImportMenuOptions): ImportMenuItem[
       hint: '防原片丢失',
     });
   }
-  if (opts.inRecents) {
+  if (!opts.missing) {
     items.push({
-      action: 'remove-recent',
-      label: '从最近打开中移除',
-      icon: 'trash',
-      // 当前工程移除记录 ≠ 关闭工程：文案要说清，否则用户不敢点。
-      hint: opts.isCurrent ? '保留当前打开' : '不删除文件',
-      danger: true,
+      action: 'reset-project',
+      label: '重置工程进度',
+      icon: 'refresh',
+      hint: '保留原片与导出',
       sep: true,
+    });
+  }
+  if (opts.inRecents || opts.isCurrent) {
+    items.push({
+      action: 'delete-project',
+      label: '删除工程',
+      icon: 'trash',
+      hint: '不删原媒体',
+      danger: true,
+      sep: opts.missing,
     });
   }
   return items;
@@ -330,6 +339,39 @@ export function migrateLocalMediaState(oldPath: string, newPath: string): void {
     // 4. lastMedia
     if (localStorage.getItem('kikusub.lastMedia') === oldPath) {
       localStorage.setItem('kikusub.lastMedia', newPath);
+    }
+  } catch {
+    /* 忽略 localStorage 异常 */
+  }
+}
+
+/** 清理单个工程在 localStorage 中缓存的轨偏好、视窗、断点与上次字幕引用。 */
+export function clearLocalMediaState(path: string, opts: { clearLastMedia?: boolean } = {}): void {
+  if (!path) return;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    for (const key of [
+      'kikusub.mediaTrackPrefs',
+      'kikusub.reviewViewports',
+      'kikusub.reviewBookmarks',
+    ]) {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === 'object' && path in obj) {
+        delete obj[path];
+        localStorage.setItem(key, JSON.stringify(obj));
+      }
+    }
+    const lastSubRaw = localStorage.getItem('kikusub.lastSubtitle');
+    if (lastSubRaw) {
+      const lastSub = JSON.parse(lastSubRaw);
+      if (lastSub && typeof lastSub === 'object' && lastSub.mediaPath === path) {
+        localStorage.removeItem('kikusub.lastSubtitle');
+      }
+    }
+    if (opts.clearLastMedia && localStorage.getItem('kikusub.lastMedia') === path) {
+      localStorage.removeItem('kikusub.lastMedia');
     }
   } catch {
     /* 忽略 localStorage 异常 */

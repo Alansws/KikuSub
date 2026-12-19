@@ -115,8 +115,8 @@
   <button
     class="gcard-del"
     onclick={() => onRemove(item.path)}
-    title="从最近打开中移除（不删除文件）"
-    aria-label={`从最近打开中移除 ${item.name}`}
+    title="删除工程（不删原媒体）"
+    aria-label={`删除工程 ${item.name}`}
   >
     <Icon name="trash" size={12} />
   </button>

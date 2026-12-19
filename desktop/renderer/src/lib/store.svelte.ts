@@ -923,6 +923,50 @@ export async function relinkOfflineSession(newPath: string) {
   await openMedia(newPath, { restoreDraft: true });
 }
 
+/** 工程重置或删除后同步清理当前渲染层会话状态，防止旧字幕/译文残留在内存里。 */
+export async function syncAfterProjectPurge(
+  path: string,
+  mode: 'reset' | 'delete',
+): Promise<void> {
+  if (app.lastSessionOffline?.path === path) {
+    app.lastSessionOffline = null;
+  }
+  if (!app.media || app.media.path !== path) return;
+  clearTimeout(draftTimer);
+  draftAgain = false;
+  app.cues = [];
+  app.translations = {};
+  app.reviewSource = null;
+  app.canUndo = false;
+  app.canRedo = false;
+  app.undoLabel = '';
+  app.redoLabel = '';
+  cueHistory.items = [];
+  cueHistory.cursor = -1;
+  cueHistory.open = false;
+  qa.payload = null;
+  qa.open = false;
+  reviewDraft.exists = false;
+  reviewDraft.path = '';
+  reviewDraft.count = 0;
+  reviewDraft.saved_at = 0;
+  play.time = 0;
+  play.playing = false;
+  play.selected = 0;
+  play.stopAt = 0;
+  play.focus = null;
+  if (mode === 'delete') {
+    stopTts();
+    app.media = null;
+    app.report = null;
+    app.lastSavedPath = '';
+    app.lastExportPath = '';
+    setView('import');
+  } else {
+    await Promise.all([refreshCues(), loadTranslations(), refreshQa(), refreshDraftInfo()]);
+  }
+}
+
 export async function openMedia(
   path: string,
   opts: { restoreDraft?: boolean; recordHistory?: boolean } = {},

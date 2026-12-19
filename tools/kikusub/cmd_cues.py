@@ -48,6 +48,35 @@ except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻�
 
 
 def cmd_project(client: Client, args) -> dict:
+    action = str(getattr(args, "project_action", "status") or "status").strip()
+    if action in ("reset", "delete"):
+        if not bool(getattr(args, "yes", False)):
+            raise CliError(
+                f"project {action} 会清空磁盘工程数据，请显式传入 --yes 确认（原媒体文件绝不会被删）。"
+            )
+        target_path = str(getattr(args, "path", "") or "").strip()
+        if target_path:
+            target_path = str(Path(target_path).expanduser().resolve())
+        delete_exports = bool(getattr(args, "delete_exports", False)) and action == "delete"
+        res = client.post(
+            "/api/projects/purge",
+            {
+                "media_path": target_path,
+                "mode": action,
+                "delete_exports": delete_exports,
+            },
+        )
+        if args.json:
+            _json_out(res)
+            return res
+        verb = "已重置工程进度" if action == "reset" else "已删除工程数据"
+        freed_kb = round(float(res.get("freed") or 0) / 1024, 1)
+        print(
+            f"{verb}：{res.get('media_path') or '当前工程'} "
+            f"（清理 {res.get('removed', 0)} 个文件，释放 {freed_kb} KB；原媒体文件未动）"
+        )
+        return res
+
     config = client.get("/api/config")
     session = client.get("/api/session")
     cues = client.get("/api/cues")

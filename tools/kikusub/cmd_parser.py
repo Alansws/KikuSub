@@ -121,7 +121,21 @@ def build_parser(
     job_resume.add_argument("job_id", nargs="?", default="", help="可选：任务 ID（省略则恢复当前活跃任务）")
     job_resume.set_defaults(func=cmds["cmd_job"])
 
-    project = sub.add_parser("project", parents=[child], help="工程概览")
+    project = sub.add_parser("project", parents=[child], help="工程概览 / 重置进度 / 删除工程")
+    project.add_argument(
+        "project_action",
+        nargs="?",
+        choices=["status", "reset", "delete"],
+        default="status",
+        help="子动作（默认 status=工程概览；reset=清空字幕与边车进度；delete=彻底删除工程数据）",
+    )
+    project.add_argument("--yes", action="store_true", help="reset / delete 时确认执行（防止误清）")
+    project.add_argument(
+        "--delete-exports",
+        action="store_true",
+        help="仅 delete 生效：同时删除输出目录中该工程已导出的 .srt/.vtt（默认不删）",
+    )
+    project.add_argument("--path", default="", help="可选：目标媒体绝对路径（省略时作用于当前打开的工程）")
     project.set_defaults(func=cmds["cmd_project"])
 
     cues = sub.add_parser("cues", parents=[child], help="字幕表 + 电平证据")
