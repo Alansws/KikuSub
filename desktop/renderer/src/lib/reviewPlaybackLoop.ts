@@ -229,7 +229,7 @@ export function createPlayheadTracker(deps: PlayheadTrackerDeps) {
         play.stopAt = 0;
         return;
       }
-      if (ready && play.playing && !deps.scrubActive() && !deps.seeking?.()) {
+      if (ready && play.playing && !deps.scrubActive() && !deps.seeking?.() && !video.seeking) {
         if (deps.onPlayingTick?.(t, video)) return;
       }
       // 放大后播放：按「整页平移」跟随播放头，落点约在窗口左侧 15%

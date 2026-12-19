@@ -12,7 +12,7 @@
    */
   import Icon from './Icon.svelte';
   import type { AgentCategory, AgentTimelineEntry } from '../lib/api';
-  import { handoff, openHandoffPanel } from '../lib/handoff.svelte';
+  import { handoff, openHandoffPanel, refreshHandoff } from '../lib/handoff.svelte';
   import {
     agentTaskLabel,
     cancelActiveAgentTask,
@@ -48,6 +48,12 @@
   $effect(() => {
     if (!running || !workspaceSync.drawerOpen) {
       confirmCancel = false;
+    }
+  });
+
+  $effect(() => {
+    if (workspaceSync.drawerOpen) {
+      void refreshHandoff();
     }
   });
 

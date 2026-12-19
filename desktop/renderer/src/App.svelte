@@ -851,6 +851,23 @@
     'view.toggleLast',
   ]);
 
+  // 全屏观影模式只允许走带/切句/步进/倍速快捷键，阻断编辑、切页、命令面板与设置弹窗穿透。
+  const FULLSCREEN_ALLOWED_ACTIONS = new Set([
+    'review.togglePlay',
+    'review.prevCue',
+    'review.nextCue',
+    'review.stepBack',
+    'review.stepForward',
+    'review.stepBackSecond',
+    'review.stepForwardSecond',
+    'review.speedDown',
+    'review.speedDownCoarse',
+    'review.speedPause',
+    'review.speedUp',
+    'review.speedUpCoarse',
+    'review.speedReset',
+  ]);
+
   function onKey(e: KeyboardEvent) {
     // 日语输入法组合中不抢键（否则 J/K/L、[ / ]、数字键会被当成命令）。
     if (e.isComposing || e.keyCode === 229) return;
@@ -860,6 +877,27 @@
     // 「播放 / 暂停」先吃掉，组件自己的 keydown 永远收不到（2026-12-09 实测）。
     if (handleRescueKey(e)) return;
 
+    if (stageFullscreen.active && e.key === 'Escape') {
+      e.preventDefault();
+      void exitStageFullscreen();
+      return;
+    }
+    if (stageFullscreen.active) {
+      // 放行系统级窗口键（⌘Q 退出 / ⌘H 隐藏 / ⌘M 最小化）
+      if (e.metaKey && !e.ctrlKey && !e.altKey && ['q', 'h', 'm'].includes(e.key.toLowerCase())) {
+        return;
+      }
+      const fsAction = resolveShortcut(e, 'review', { findOpen: false });
+      if (fsAction && FULLSCREEN_ALLOWED_ACTIONS.has(fsAction.id)) {
+        e.preventDefault();
+        if (e.repeat && NO_REPEAT_ACTIONS.has(fsAction.id)) return;
+        runShortcut(fsAction.id, e.target);
+        return;
+      }
+      e.preventDefault();
+      return;
+    }
+
     // ⌘, 是 macOS 的「设置…」惯例。菜单里也绑了同一条，但菜单快捷键在
     // 输入框聚焦时会被输入法/文本框吃掉，这里再兜一层。
     // （⌃⌘S 折叠侧栏不再在这里特判：它已是注册表里的 `global.toggleSidebar`，
@@ -868,12 +906,6 @@
     if (mod && (e.key === ',' || e.code === 'Comma')) {
       e.preventDefault();
       openSettings();
-      return;
-    }
-
-    if (stageFullscreen.active && e.key === 'Escape') {
-      e.preventDefault();
-      void exitStageFullscreen();
       return;
     }
 

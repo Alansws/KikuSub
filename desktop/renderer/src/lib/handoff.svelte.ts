@@ -130,6 +130,7 @@ function applyPayload(payload: {
 }
 
 export function resetHandoff(): void {
+  queued = false;
   handoff.items = [];
   handoff.total = 0;
   handoff.pending = 0;
@@ -139,13 +140,18 @@ export function resetHandoff(): void {
 }
 
 let inflight = false;
+let queued = false;
 
 export async function refreshHandoff(): Promise<void> {
   if (!app.connected || !app.media) {
+    queued = false;
     resetHandoff();
     return;
   }
-  if (inflight) return;
+  if (inflight) {
+    queued = true;
+    return;
+  }
   inflight = true;
   handoff.loading = true;
   try {
@@ -161,6 +167,10 @@ export async function refreshHandoff(): Promise<void> {
   } finally {
     handoff.loading = false;
     inflight = false;
+    if (queued) {
+      queued = false;
+      void refreshHandoff();
+    }
   }
 }
 

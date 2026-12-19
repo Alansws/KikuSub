@@ -29,6 +29,7 @@ import { loadChapters, refreshChapterCoverage } from './chapters.svelte';
 import { coverageSyncPlan, type CueSyncOutcome } from './chapterCoverage';
 import { refreshAltReview } from './dualReview.svelte';
 import { loadGlossary } from './glossary.svelte';
+import { refreshHandoff } from './handoff.svelte';
 import {
   app,
   applyCueSnapshot,
@@ -248,6 +249,7 @@ async function syncMediaSwitch(mediaId: string): Promise<void> {
   await Promise.allSettled([
     loadTranslations({ keepPref: true }),
     refreshQa(),
+    refreshHandoff(),
     loadChapters(true),
     loadGlossary(true),
     refreshAltReview(),
@@ -302,6 +304,7 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
     ) {
       await refreshChapterCoverage();
     }
+    if (app.media) void refreshHandoff();
     return;
   }
 
@@ -355,7 +358,7 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
   if (translationsAdvanced) tasks.push(translationsTask);
   if (qaAdvanced) {
     tasks.push(
-      refreshQa().then(() => {
+      Promise.allSettled([refreshQa(), refreshHandoff()]).then(() => {
         touched = true;
       }),
     );
