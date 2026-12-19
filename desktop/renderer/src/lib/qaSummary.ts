@@ -3,7 +3,11 @@
  * 供 `Inspector.svelte` 与 `StatusBar.svelte` 共用，保证两处计数、色调与提示完全一致。
  */
 import type { Cue } from './api';
-import { timelineQaIssues, type TimelineQaPreset } from './timelineQa.ts';
+import {
+  timelineQaIssues,
+  type GlossaryQaEntity,
+  type TimelineQaPreset,
+} from './timelineQa.ts';
 
 export interface QaSummaryInput {
   qaPayload: Record<string, any> | null;
@@ -14,6 +18,7 @@ export interface QaSummaryInput {
   translations?: readonly string[];
   targetLang?: string;
   timelinePreset?: TimelineQaPreset;
+  glossaryEntities?: readonly GlossaryQaEntity[];
   dismissedTimelineIds?: ReadonlySet<string>;
 }
 
@@ -43,6 +48,7 @@ export function summarizeQaState(input: QaSummaryInput): QaSummary {
     translations: input.translations,
     targetLang: input.targetLang,
     preset: input.timelinePreset,
+    glossaryEntities: input.glossaryEntities,
   }).filter((it) => !dismissed?.has(it.id));
   const timelineCount = timelineActive.length;
   const timelineErrors = timelineActive.filter((it) => it.severity === 'error').length;

@@ -102,6 +102,75 @@ def cmd_qa(client: Client, args) -> dict:
     end_arg = getattr(args, "end", None)
     all_scopes = bool(getattr(args, "all_scopes", False))
 
+    if action == "timeline":
+        preset = str(getattr(args, "preset", None) or "standard").strip().lower()
+        if bool(getattr(args, "align", False)):
+            body: dict = {
+                "preset": preset,
+                "label": str(getattr(args, "label", None) or "").strip(),
+                "all_scopes": all_scopes,
+            }
+            if chapter_arg:
+                body["chapter"] = chapter_arg
+            if start_arg is not None:
+                body["start"] = float(start_arg)
+            if end_arg is not None:
+                body["end"] = float(end_arg)
+            payload = client.post("/api/qa/timeline/align", body)
+            if args.json:
+                _json_out(payload)
+                return payload
+            rem_total = int((payload.get("summary") or {}).get("total", 0))
+            print(
+                f"时间轴对齐  修改 {payload.get('changed', 0)} 条  ·  "
+                f"消除重叠 {payload.get('fixed_overlaps', 0)} / 贴齐间隙 {payload.get('fixed_gaps', 0)} / "
+                f"跳过 {payload.get('skipped', 0)}  ·  剩余问题 {rem_total} 项"
+            )
+            return payload
+
+        qparams: dict[str, str] = {"preset": preset}
+        if chapter_arg:
+            qparams["chapter"] = chapter_arg
+        if start_arg is not None:
+            qparams["start"] = f"{float(start_arg):.3f}"
+        if end_arg is not None:
+            qparams["end"] = f"{float(end_arg):.3f}"
+        if all_scopes:
+            qparams["all_scopes"] = "1"
+        if getattr(args, "kind", ""):
+            qparams["kind"] = str(args.kind).strip()
+        if getattr(args, "limit", 0):
+            qparams["limit"] = str(int(args.limit))
+        payload = client.get(f"/api/qa/timeline?{urllib.parse.urlencode(qparams)}")
+        if args.json:
+            _json_out(payload)
+            return payload
+        is_redacted = bool(payload.get("redacted"))
+        counts = payload.get("counts") or {}
+        non_zero = [
+            f"{k} {v}" for k, v in counts.items() if k != "total" and int(v or 0) > 0
+        ]
+        summary_line = "  ".join(non_zero) if non_zero else "全部通过（0 项）"
+        print(
+            f"时间轴体检 [{payload.get('preset', preset)}]  {summary_line}"
+            + ("  ·  [敏感脱敏]" if is_redacted else "")
+        )
+        issues = payload.get("issues") or []
+        if issues:
+            rows = [
+                [
+                    str(int(it.get("cue_index", 0)) + 1),
+                    _tc(float(it.get("start") or 0)),
+                    str(it.get("kind") or "—"),
+                    str(it.get("severity") or "warn"),
+                    "[已脱敏]" if is_redacted else str(it.get("text") or "")[:36],
+                    "[已脱敏]" if is_redacted else str(it.get("detail") or "")[:52],
+                ]
+                for it in issues
+            ]
+            print(table(["#", "时间", "类型", "级别", "文本", "说明"], rows, max_widths=[6, 8, 12, 6, 38, 54]))
+        return payload
+
     if action in {"adopt", "sync", "mark", "skip"}:
         ids = _parse_qa_ids(getattr(args, "ids", None))
         if action in {"mark", "skip"} and not ids:

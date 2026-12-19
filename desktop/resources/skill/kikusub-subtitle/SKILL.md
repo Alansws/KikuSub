@@ -164,6 +164,8 @@ kikusub transcribe --engine parakeet --json
    ```
    > 绝不按音量大小自动盲选声道（双耳场景中音量更小的一侧往往才是干净人声）；若 `whisper` 某句仍不稳，可对照再试 `--engine qwen`。
    > **严禁盲信捞回文本**：`rescue` / `retry` 捞回来的句子必须与前后文核对语义合理性——若出现与剧情毫不相干的离谱同音幻觉（例如把普通动作听成“窃贼”`盗みのくせに`），绝不可直接采纳硬翻，应复听或记入 `handoff`。
+   > **长片 `rescue` 防上下文遗忘铁律**：字幕 > 150 条或片长 > 20 分钟时，严禁把全片几十上百次 `rescue` 攒在上下文里留到最后才写；必须按章节或每 **100–150 条**做「本段 `rescue` → 立刻切片 `propose polish --apply`」闭环滑窗。单批内若连续跑 `rescue` 超过 **10 次**，须先将已确认纠错写入 `/tmp/kikusub-rescue-notes-<stem>.md` 或先落盘一批 `polish`，严禁依赖上下文跨越压缩记忆。
+   > **`large_gaps` 紧窗铁律**：遇到长空档，禁止直接按 12s 上限盲切 `rescue`（易卷入舔耳水声导致 R 轨漂移）；须先 `kikusub probe` 定位具体有声峰，再按 **3–6 秒紧窗**跑 `rescue`。
 4. **物理人耳边界兜底（最后一道防线）**：
    - 经过「听音频 + 看画面 + 换引擎/分声道重听（双声道必须先跑 `rescue`）」（最多 2 轮）后仍物理不可收敛（极轻气声、耳语、强噪彻底覆盖）→ 立刻登记人工交接清单并跳过，继续下一处（双声道务必在 `--tried` 中记录 `rescue`）：
      ```bash
@@ -179,8 +181,9 @@ kikusub transcribe --engine parakeet --json
 ```bash
 kikusub chapters list --json
 kikusub glossary list --json
-kikusub glossary add "原文专名" "固定写法/译名" --note "角色名" --json
+kikusub glossary add "规范原文" "固定译名" --alias "错写1" --alias "错写2" --note "角色名" --json
 ```
+> 若仅录入错写纠错或规范原文为**纯汉字**（如 `美咲`），务必使用可重复的 `--alias` 显式挂到规范名下（例如 `kikusub glossary add "美咲" "美咲" --alias "みさき" --alias "美沙紀" --note "角色名" --json`），避免纯汉字目标被误建为独立词条。
 
 **两个词表不是一回事，别混**：`glossary` 是「本片专名必须严格统一」（按媒体指纹隔离、
 上限 200 条、是法条）；个人词库是「我的语言知识」（跨片、长期、可搜、含例句，是**提示**
@@ -211,10 +214,11 @@ kikusub lexicon export --out /tmp/lexicon.json --json
 
 **核心铁律（润色与翻译前必做）**：
 1. **绝不凭空脑补风格**：开始润色或翻译前，必须通过 `kikusub prompts render` 拉取用户在软件中**当前选中的提示词模板**（如 `翻译 V1 / 翻译 V2`），该命令会自动拼入本片术语表（`glossary`）与当前启用的翻译风格记忆库（`style`）示例；
-2. **绝不对长片一把梭**：字幕超过 **150 条**（常见 500–2,000 条影片）时，严禁把全片塞进单轮上下文一次性输出（极易截断、漏条或后半段遗忘提示词），必须按章节或每 **100–150 条**滑窗分批，**每批重新渲染提示词、带上前 5–10 条衔接上下文、译完立刻分段落盘**；
-3. **猎杀同音离谱错字 + 严禁硬翻 ASR 乱码 + 译中回修原文**：润色阶段专门排查字面不通的同音误识（如把 `頭真っ白` 听成 `お腹も白`、把 `無能` 听成 `胸の`、短句截断）；**严禁把明显不通的 ASR 乱码硬译成中文**，遇到可疑怪句必须先跑 `rescue` / `retry` 核实或记入 `handoff`。**翻译阶段若靠上下文识破了原文听写错字，必须顺手用 `kikusub edit <index> --text "..."` 回修日语原文后再落译文**，绝不允许双语字幕里出现“译文猜对了、原文还留着错字”；
-4. **`clean-fillers` 必须在「润色后、翻译前」执行**：句首气声清理只改原文，放到翻译前既避免把废话气声带进翻译，也能保证翻译与导出后 `stale == 0`；
-5. **译前重锚提示词 + 提交前标点/禁词自检**：分批翻译时每批均重新执行 `kikusub prompts render --kind translate` 锚定当前选中提示词，每批提交前对照提示词规则自检标点（省略号、问号/感叹号）、人称称呼与禁词，防止后半段风格漂移。
+2. **专名落盘硬门禁**：若本片存在明确角色名或高频专名且 `kikusub glossary list` 为空，**必须**在 `prompts render` 前先调用 `kikusub glossary add` 写入人名卡（含错写别名 `--alias` 与固定译名），严禁仅在脑内统一而不落盘；
+3. **绝不对长片一把梭**：字幕超过 **150 条**（常见 500–2,000 条影片）时，严禁把全片塞进单轮上下文一次性输出（极易截断、漏条或后半段遗忘提示词），必须按章节或每 **100–150 条**滑窗分批，**每批重新渲染提示词、带上前 5–10 条衔接上下文、译完立刻分段落盘**；
+4. **猎杀同音离谱错字 + 严禁硬翻 ASR 乱码 + 译中回修原文**：润色阶段专门排查字面不通的同音误识（如把 `頭真っ白` 听成 `お腹も白`、把 `無能` 听成 `胸の`、短句截断）；**严禁把明显不通的 ASR 乱码硬译成中文**，遇到可疑怪句必须先跑 `rescue` / `retry` 核实或记入 `handoff`。**翻译阶段若靠上下文识破了原文听写错字，必须顺手用 `kikusub edit <index> --text "..."` 回修日语原文后再落译文**，绝不允许双语字幕里出现“译文猜对了、原文还留着错字”；
+5. **`clean-fillers` 必须在「润色后、翻译前」执行**：句首气声清理只改原文，放到翻译前既避免把废话气声带进翻译，也能保证翻译与导出后 `stale == 0`；整条纯重复呼吸（如 `すーすー` / `すぅ`）受「绝不产出空条」与词边界保护，不属于句首剥离对象，按需 `delete` 或保留即可，**禁止重复多次调用 `clean-fillers`**；
+6. **译前重锚提示词 + 提交前标点/禁词自检**：分批翻译时每批均重新执行 `kikusub prompts render --kind translate` 锚定当前选中提示词，每批提交前对照提示词规则自检标点（省略号、问号/感叹号）、人称称呼与禁词，防止后半段风格漂移。
 
 **分段提案最小 JSON 契约（一次通过，零 422/409）**：
 - `source.range` 写 `{"from": N, "to": M}`（1-based 闭区间），`source.count` 为该段条数（`M - N + 1`），`source.digest` 为该切片 `items[].before` 的 `sha256`（即 `"\n".join(texts)` 的 hex，或整片时直接用 `kikusub project --json` 的 `digest`）；`items[].i` 使用**全局 1-based 条号** `N..M`：
@@ -271,6 +275,10 @@ kikusub translate-gap --lang zh-Hans --file /tmp/gap.json --apply --json
 ```bash
 # 导出前固定执行一次双轨标点收尾（默认 --pause half 单半角空格对齐官方 SRT，且保证译文 stale == 0；若未翻译改 --tracks source；整片省略 --chapter）
 kikusub clean-punct --chapter "<章名>" --tracks both --apply --json
+# 可选收尾时间轴与专名/漏翻/单行过长自检（音声/DLsite 目标换 --preset dlsite；支持 --chapter 与作用域继承）：
+kikusub qa timeline --preset standard --json
+# 若检出 overlap 或 gap，可一键 0ms 贴齐（单步入统一历史栈，⌘Z / undo 可撤）：
+kikusub qa timeline --align --json
 kikusub export srt --format SRT --track both --lang zh-Hans --json
 # 若用户需要压制成片，先规划再执行：
 kikusub export video --plan-only --track both --lang zh-Hans --json

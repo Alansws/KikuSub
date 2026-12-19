@@ -12,6 +12,7 @@
   import { MacButton, SelectControl } from '../ui';
   import { api } from '../../lib/api';
   import { chapters } from '../../lib/chapters.svelte';
+  import { glossary } from '../../lib/glossary.svelte';
   import { flattenNewlines } from '../../lib/punctuation';
   import { cuesWithIds } from '../../lib/replaceAllCues';
   import {
@@ -72,6 +73,7 @@
       translations: translationTexts,
       targetLang: app.trackLang,
       preset: qaView.timelinePreset,
+      glossaryEntities: glossary.entries,
     }),
   );
   const activeAll = $derived(allIssues.filter((it) => !dismissedIds.has(it.id)));
@@ -124,13 +126,25 @@
     {
       key: 'all',
       label: '全部',
-      kinds: ['cps', 'flash', 'ghost', 'overlap', 'gap', 'newline', 'charset', 'omit'],
+      kinds: [
+        'cps',
+        'flash',
+        'ghost',
+        'overlap',
+        'gap',
+        'newline',
+        'charset',
+        'omit',
+        'glossary',
+        'untranslated',
+        'cpl',
+      ],
     },
     { key: 'read', label: '速度', kinds: ['cps'] },
     { key: 'time', label: '长短', kinds: ['flash', 'ghost'] },
     { key: 'collide', label: '碰撞', kinds: ['overlap', 'gap'] },
     { key: 'newline', label: '换行', kinds: ['newline'] },
-    { key: 'text', label: '规范', kinds: ['charset', 'omit'] },
+    { key: 'text', label: '规范', kinds: ['charset', 'omit', 'glossary', 'untranslated', 'cpl'] },
   ];
 
   const PRESET_OPTIONS: { value: TimelineQaPreset; label: string }[] = [
@@ -587,7 +601,7 @@
         {@const cueObj = app.cues[issue.cue_index]}
         {@const canSplit =
           !isDismissedView &&
-          (issue.kind === 'ghost' || issue.kind === 'cps') &&
+          (issue.kind === 'ghost' || issue.kind === 'cps' || issue.kind === 'cpl') &&
           Boolean(cueObj && chooseSplitTime(cueObj.start, cueObj.end, play.time) !== null)}
         <article class="item" class:error={issue.severity === 'error'} class:dismissed={isDismissedView}>
           <button class="main" onclick={() => locate(issue)} title="定位到这一句">
