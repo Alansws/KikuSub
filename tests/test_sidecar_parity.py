@@ -25,7 +25,16 @@ from pathlib import Path
 
 import pytest
 
-from core import chapters, glossary, handoff, review_bookmark, review_flags, sensitive, sidecar
+from core import (
+    chapters,
+    glossary,
+    handoff,
+    report_v2,
+    review_bookmark,
+    review_flags,
+    sensitive,
+    sidecar,
+)
 from server import sessions
 
 pytestmark = pytest.mark.regression
@@ -101,6 +110,8 @@ CASES = [
     ("sensitive", lambda out, m: _legacy_plain(out, m, "modes", "mode.json"),
      lambda out, m: sensitive.store_path(out, m)),
     ("alt_cache", _legacy_alt_cache, lambda out, m: sessions.alt_cache_path(out, m)),
+    ("report_v2", lambda out, m: _legacy_plain(out, str(m or "").strip(), "reports", "report.json"),
+     lambda out, m: report_v2.receipt_path(out, m)),
 ]
 
 

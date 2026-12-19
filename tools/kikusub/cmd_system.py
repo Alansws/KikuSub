@@ -159,6 +159,22 @@ def cmd_report(client: Client, args) -> dict:
     if args.json:
         _json_out(payload)
         return payload
+    if payload.get("version") == 2 and isinstance(payload.get("readiness"), dict):
+        rd = payload["readiness"]
+        metrics = payload.get("metrics") or {}
+        tr = metrics.get("translation") or {}
+        print(f"工程体检  {payload.get('media_name') or '当前工程'}  ·  {rd.get('headline') or '—'}")
+        print(
+            f"字幕实况  {metrics.get('cue_count', 0)} 条 / {metrics.get('char_count', 0)} 字 / "
+            f"平均语速 {metrics.get('avg_cps', 0.0)} 字/秒"
+        )
+        if tr.get("exists"):
+            print(
+                f"译文进度  {tr.get('lang') or 'zh-Hans'} · "
+                f"已译 {tr.get('translated', 0)} / 漏翻 {tr.get('missing', 0)} / 过期 {tr.get('stale', 0)}"
+            )
+        print(f"问题汇总  硬阻断 {rd.get('blocker_count', 0)} 项 · 建议复核 {rd.get('advisory_count', 0)} 项")
+        return payload
     print(f"任务详报  {payload.get('job_id') or '—'}  ·  {payload.get('out_filename') or '—'}")
     quality = payload.get("quality") or {}
     if quality:
