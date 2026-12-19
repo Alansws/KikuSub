@@ -221,6 +221,115 @@ def merge_ensemble_items(
     return out
 
 
+def merge_uncovered_missed_items(
+    existing_items: list[dict],
+    missed_spans: list[dict] | None,
+    cues,
+    *,
+    min_dur: float = 1.0,
+    min_rms: float = 0.025,
+    fallback_peak: float = 0.15,
+    max_overlap_ratio: float = 0.30,
+    dedupe_tol: float = 0.5,
+) -> list[dict]:
+    """将副引擎的高能未覆盖 `missed_spans` 并入 `qa.json` 的 `missed` 待办桶。
+
+    严格过滤短噪音、低音量静音、主稿已覆盖区间，以及已被现有
+    `coverage`/`ensemble`/`missed` 项覆盖（含 `±dedupe_tol` 容差）的空档。
+    显式标记 `group="miss"` 以归入漏检组，同时保留 `kind="missed"` 兼容
+    `qa sync` 与 `reconcile_qa_range`。
+    """
+    if not missed_spans:
+        return list(existing_items)
+    cue_list = _coerce_cues(cues or [])
+    out = list(existing_items)
+    seen_ids = {str(it.get("id") or "") for it in out if it.get("id")}
+    blocking_items = [
+        it
+        for it in out
+        if str(it.get("kind") or "") in {"coverage", "ensemble", "missed"}
+    ]
+    meta = AUDIT_KIND_META["missed"]
+    added = False
+    for span in sorted(missed_spans, key=lambda s: float(s.get("start", 0.0) or 0.0)):
+        if not isinstance(span, dict):
+            continue
+        start = round(max(0.0, float(span.get("start", 0.0) or 0.0)), 3)
+        end = round(max(start, float(span.get("end", start) or start)), 3)
+        dur = float(span.get("dur") if span.get("dur") is not None else (end - start))
+        if dur < min_dur or end <= start:
+            continue
+        raw_rms = span.get("rms")
+        raw_peak = span.get("peak")
+        if isinstance(raw_rms, (int, float)):
+            if float(raw_rms) < min_rms:
+                continue
+        elif isinstance(raw_peak, (int, float)):
+            if float(raw_peak) < fallback_peak:
+                continue
+        else:
+            continue
+        # 与主稿累计重叠占比过滤（按区间合并防止多条重叠字幕重复累加）
+        covered = 0.0
+        intervals = []
+        for cue in cue_list:
+            ov_s = max(start, float(cue.start))
+            ov_e = min(end, float(cue.end))
+            if ov_e > ov_s:
+                intervals.append((ov_s, ov_e))
+        if intervals:
+            intervals.sort()
+            cur_s, cur_e = intervals[0]
+            for nx_s, nx_e in intervals[1:]:
+                if nx_s <= cur_e:
+                    cur_e = max(cur_e, nx_e)
+                else:
+                    covered += cur_e - cur_s
+                    cur_s, cur_e = nx_s, nx_e
+            covered += cur_e - cur_s
+            if covered / max(0.001, end - start) >= max_overlap_ratio:
+                continue
+        # 已有 coverage / ensemble / missed 项覆盖（含 ±dedupe_tol 容差）则跳过
+        already = False
+        for it in blocking_items:
+            it_s = float(it.get("start", 0.0) or 0.0)
+            it_e = float(it.get("end", it_s) or it_s)
+            if (it_e + dedupe_tol) >= start and (it_s - dedupe_tol) <= end:
+                already = True
+                break
+        if already:
+            continue
+        item_id = _audit_item_id("missed", start, end)
+        if item_id in seen_ids:
+            continue
+        seen_ids.add(item_id)
+        item = {
+            "id": item_id,
+            "kind": "missed",
+            "group": "miss",
+            "start": start,
+            "end": end,
+            "dur": round(end - start, 2),
+            "peak": round(float(raw_peak), 3) if isinstance(raw_peak, (int, float)) else None,
+            "rms": round(float(raw_rms), 4) if isinstance(raw_rms, (int, float)) else None,
+            "rule": "high_energy_gap",
+            "rule_label": "高音量漏句空档",
+            "text": f"副引擎检出高音量空档（{round(end - start, 1)}s）",
+            "cues": [],
+            "label": meta["name"],
+            "plain": meta["plain"],
+            "hint": meta["hint"],
+            "status": "pending",
+            "resolution": "",
+        }
+        out.append(item)
+        blocking_items.append(item)
+        added = True
+    if added:
+        out.sort(key=lambda item: (float(item.get("start", 0.0)), AUDIT_KIND_ORDER.get(item["kind"], 9)))
+    return out
+
+
 def _audit_item_in_range(item: dict, start_s: float, end_s: float | None) -> bool:
     """判断一条质检项是否落在 ``[start_s, end_s]`` 区间内（用于分章替换而非误伤邻章）。"""
     lo = float(start_s)

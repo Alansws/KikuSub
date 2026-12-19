@@ -169,6 +169,23 @@ test('Standard 模式硬约束：严禁走 local-llm 润色翻译、索引防漂
     'SOP 缺少收尾 qa timeline 自检命令',
   );
   assert.ok(
+    skillDoc.includes('kikusub qa garble --json'),
+    'SOP 缺少乱码哨兵 qa garble 命令',
+  );
+  assert.ok(
+    skillDoc.includes('kikusub qa final --json'),
+    'SOP 缺少终检红绿灯 qa final 命令',
+  );
+  assert.ok(
+    skillDoc.includes('拟声词顺承语境意译'),
+    'SOP 缺少拟声词顺承语境意译规范',
+  );
+  const cliRef = fs.readFileSync(path.join(SOURCE, 'references', 'cli-reference.md'), 'utf8');
+  assert.ok(cliRef.includes('--allow-missing-glossary'), 'cli-reference 缺少 --allow-missing-glossary 说明');
+  assert.ok(cliRef.includes('--allow-unreviewed'), 'cli-reference 缺少 --allow-unreviewed 说明');
+  assert.ok(cliRef.includes('kikusub qa garble --json'), 'cli-reference 缺少 qa garble --json 说明');
+  assert.ok(cliRef.includes('kikusub qa final --json'), 'cli-reference 缺少 qa final --json 说明');
+  assert.ok(
     !skillDoc.includes('kikusub qa timeline --preset standard'),
     'SOP 不应再写废弃的 qa timeline --preset standard',
   );

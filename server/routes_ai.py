@@ -40,7 +40,7 @@ from core.subtitles import cues_to_srt
 from .deps import get_session, note_actor_activity, settings_path
 from .errors import ApiError
 from .jobs import JobConflict
-from .payloads import _media_stem, _snapshot, _output_dir, ai_settings as _ai_settings
+from .payloads import _media_stem, _snapshot, _output_dir, ai_settings as _ai_settings, mark_garble_edited
 from .routes_ai_local import router
 from . import routes_ai_arbitrate as _arbitrate_routes  # noqa: E402, F401
 from . import routes_style_memory as style_memory_routes
@@ -346,12 +346,6 @@ def list_ai_models(payload: AiTestRequest, request: Request) -> dict:
         return ai_client.list_models(base_url, request.headers.get("x-ai-key") or "")
     except ai_client.AiError as exc:
         raise ApiError("AI_UPSTREAM_ERROR", message=exc.message, status=424) from exc
-
-
-
-
-
-
 
 
 
@@ -1197,6 +1191,7 @@ def apply_proposal(
             else f"应用 AI 提案（{changed} 处）"
         )
         session.replace_review(new_cues, label=label)
+        mark_garble_edited(request, session, [old.id for old, new in zip(cues, new_cues) if old.text != new.text])
         note_actor_activity(request, session, label, focus_index=span[0] - 1)
 
     return {

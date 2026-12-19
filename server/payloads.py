@@ -492,3 +492,88 @@ def clean_text_key(text: str) -> str:
     from core.dual_review import compare_key, fold_kana
 
     return _CLAMP_TRIM_RE.sub("", fold_kana(compare_key(text, ignore_punct=True)))
+
+
+def sync_qa_after_range(
+    request,
+    session,
+    start: float,
+    end: float,
+    *,
+    resolution: str = "filled",
+) -> bool:
+    """区间写回（如 rescue --adopt）后同步消项 `coverage`/`missed`/`ensemble`。
+
+    绝不误伤 `dropped`/`suspect`/`nonverbal`；会话处于 detached 状态或无媒体时跳过。
+    """
+    mpath = str(getattr(session, "media_path", "") or "")
+    if not mpath and getattr(session, "media_id", ""):
+        try:
+            mpath = str(request.app.state.media.get(session.media_id).path)
+        except Exception:  # noqa: BLE001
+            mpath = ""
+    if not mpath or is_qa_detached(session, mpath):
+        return False
+    try:
+        from core import qa as qa_core
+        from core.audit import load_audit_payload
+
+        cur_qa = session.qa_payload or load_audit_payload(mpath)
+        new_qa, synced = qa_core.reconcile_qa_range(
+            cur_qa,
+            mpath,
+            float(start),
+            float(end),
+            status="done",
+            resolution=resolution,
+            cue_count=len(session.review_cues),
+            kinds={"coverage", "missed", "ensemble"},
+        )
+        if synced > 0:
+            session.set_qa_payload(new_qa, bump=True)
+            return True
+    except Exception:  # noqa: BLE001 - QA 联动绝不阻断写回主流程
+        logging.getLogger(__name__).debug("sync_qa_after_range 失败", exc_info=True)
+    return False
+
+
+def garble_state(request, session) -> dict:
+    """按 ``(session.id, session.media_key)`` 隔离的乱码豁免状态。
+
+    挂载在 ``request.app.state``，零修改 ``server/sessions.py``；切新片时
+    ``media_key`` 变化自动得到空状态。
+    """
+    store = getattr(request.app.state, "_garble_state", None)
+    if not isinstance(store, dict):
+        store = {}
+        request.app.state._garble_state = store
+    key = (str(getattr(session, "id", "") or ""), str(getattr(session, "media_key", "") or ""))
+    entry = store.get(key)
+    if entry is None:
+        entry = {
+            "edited_ids": set(),
+            "rescued_ranges": [],
+            "dismissed_ids": set(),
+        }
+        store[key] = entry
+    return entry
+
+
+def mark_garble_edited(request, session, cue_ids) -> None:
+    """记录实质文本改写过的 ``cue.id``（仅豁免 ``extreme_ab_diff``）。"""
+    ids = [str(cid) for cid in (cue_ids or []) if cid]
+    if not ids:
+        return
+    garble_state(request, session)["edited_ids"].update(ids)
+
+
+def mark_garble_rescued_range(request, session, start: float, end: float) -> None:
+    """记录真实写回的急救/补录区间（豁免该区间内全部 4 类乱码 ``error``）。"""
+    lo = float(start)
+    hi = float(end)
+    if hi < lo:
+        lo, hi = hi, lo
+    ranges = garble_state(request, session)["rescued_ranges"]
+    pair = (round(lo, 3), round(hi, 3))
+    if pair not in ranges:
+        ranges.append(pair)

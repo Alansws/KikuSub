@@ -17,6 +17,7 @@ try:
         _current_engine_key,
         _db,
         _json_out,
+        _parse_indices_spec,
         _poll_job,
         _range_with_tc,
         _redact_text_meta,
@@ -34,6 +35,7 @@ except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻�
         _current_engine_key,
         _db,
         _json_out,
+        _parse_indices_spec,
         _poll_job,
         _range_with_tc,
         _redact_text_meta,
@@ -101,6 +103,246 @@ def cmd_qa(client: Client, args) -> dict:
     start_arg = getattr(args, "start", None)
     end_arg = getattr(args, "end", None)
     all_scopes = bool(getattr(args, "all_scopes", False))
+
+    if action == "garble":
+        dismiss_spec = str(getattr(args, "dismiss", "") or "").strip()
+        reset_dismiss = bool(getattr(args, "reset_dismiss", False))
+        if dismiss_spec or reset_dismiss:
+            indices = _parse_indices_spec(dismiss_spec) if dismiss_spec else []
+            d_res = client.post(
+                "/api/qa/garble/dismiss",
+                {"cue_indices": indices, "reset": reset_dismiss},
+            )
+        else:
+            d_res = None
+        gparams: dict[str, str] = {}
+        if chapter_arg:
+            gparams["chapter"] = chapter_arg
+        if start_arg is not None:
+            gparams["start"] = f"{float(start_arg):.3f}"
+        if end_arg is not None:
+            gparams["end"] = f"{float(end_arg):.3f}"
+        if all_scopes:
+            gparams["all_scopes"] = "1"
+        g_url = f"/api/qa/garble?{urllib.parse.urlencode(gparams)}" if gparams else "/api/qa/garble"
+        payload = client.get(g_url)
+        if d_res is not None:
+            payload = {**payload, "dismissed_count": d_res.get("dismissed_count", 0)}
+        if args.json:
+            _json_out(payload)
+            return payload
+        cnt = payload.get("counts") or {}
+        print(
+            f"乱码哨兵  error {cnt.get('error', 0)} · warn {cnt.get('warn', 0)} · "
+            f"豁免 {cnt.get('exempted', 0)}"
+            + ("  ·  [敏感脱敏]" if payload.get("redacted") else "")
+        )
+        rows = [
+            [
+                str(it.get("cue_index") or "—"),
+                _tc(float(it.get("start") or 0)),
+                str(it.get("severity") or ""),
+                str(it.get("kind") or ""),
+                "[已脱敏]" if payload.get("redacted") else str(it.get("text") or "")[:36],
+            ]
+            for it in (list(payload.get("errors") or []) + list(payload.get("warnings") or []))
+        ]
+        if rows:
+            print(table(["#", "时间", "级别", "规则", "文本"], rows, max_widths=[6, 8, 8, 26, 38]))
+        else:
+            print("未检出乱码或极端双轨分歧")
+        return payload
+
+    if action == "final":
+        sensitive = client.is_sensitive()
+        source_only = bool(getattr(args, "source_only", False))
+        target_lang = str(getattr(args, "lang", None) or "zh-Hans").strip() or "zh-Hans"
+        fparams: dict[str, str] = {}
+        if chapter_arg:
+            fparams["chapter"] = chapter_arg
+        if start_arg is not None:
+            fparams["start"] = f"{float(start_arg):.3f}"
+        if end_arg is not None:
+            fparams["end"] = f"{float(end_arg):.3f}"
+        if all_scopes:
+            fparams["all_scopes"] = "1"
+        fqs = f"?{urllib.parse.urlencode(fparams)}" if fparams else ""
+
+        qa_res = client.get(f"/api/qa{fqs}")
+        pending_missed = [
+            it
+            for it in (qa_res.get("items") or [])
+            if isinstance(it, dict)
+            and it.get("kind") == "missed"
+            and (it.get("status") or "pending") == "pending"
+        ]
+        missed_cnt = len(pending_missed)
+
+        garble_res = client.get(f"/api/qa/garble{fqs}")
+        garble_err_cnt = int(((garble_res.get("counts") or {}).get("error")) or 0)
+        garble_warn_cnt = int(((garble_res.get("counts") or {}).get("warn")) or 0)
+
+        gl_res = client.get("/api/glossary")
+        gl_missing_cnt = int((gl_res.get("missing_target_count")) or 0) if isinstance(gl_res, dict) else 0
+
+        tl_res = client.get(f"/api/qa/timeline{fqs}")
+        tl_summary = tl_res.get("summary") if isinstance(tl_res.get("summary"), dict) else {}
+        tl_err_cnt = int(tl_summary.get("errors") or 0)
+
+        scope_obj = garble_res.get("scope") or qa_res.get("scope") or tl_res.get("scope")
+        tr_check: dict
+        if source_only:
+            tr_check = {"passed": True, "skipped": True, "lang": target_lang}
+        else:
+            cues_res = client.get("/api/cues")
+            cues_list = list(cues_res.get("cues") or []) if isinstance(cues_res, dict) else []
+            total_cues = len(cues_list)
+            if isinstance(scope_obj, dict) and scope_obj.get("cue_from") is not None and scope_obj.get("cue_to") is not None:
+                lo = max(0, int(scope_obj["cue_from"]) - 1)
+                hi = min(total_cues - 1, int(scope_obj["cue_to"]) - 1)
+            else:
+                lo = 0
+                hi = total_cues - 1
+            in_scope_total = max(0, hi - lo + 1) if total_cues > 0 else 0
+
+            tr_res = client.get("/api/translations")
+            tr_items = list(tr_res.get("items") or []) if isinstance(tr_res, dict) else []
+            track = next((t for t in tr_items if isinstance(t, dict) and t.get("lang") == target_lang), None)
+            if track is None:
+                tr_missing = in_scope_total
+                tr_stale = 0
+                style_warn_cnt = 0
+            else:
+                texts = list(track.get("texts") or [])
+                stale_raw = list(track.get("stale") or [])
+                tr_missing = sum(
+                    1
+                    for idx in range(lo, hi + 1)
+                    if idx >= len(texts) or not str(texts[idx] or "").strip()
+                )
+                tr_stale = sum(1 for s_idx in stale_raw if isinstance(s_idx, int) and lo <= s_idx <= hi)
+                lint_items = [
+                    {
+                        "i": idx + 1,
+                        "before": str((cues_list[idx] or {}).get("text") or ""),
+                        "after": str(texts[idx] or ""),
+                    }
+                    for idx in range(lo, hi + 1)
+                    if idx < len(cues_list) and idx < len(texts) and str(texts[idx] or "").strip()
+                ]
+                style_warn_cnt = 0
+                if lint_items:
+                    try:
+                        lint_res = client.post(
+                            "/api/style-memory/lint",
+                            {"items": lint_items, "profile": "auto"},
+                        )
+                        if isinstance(lint_res, dict):
+                            style_warn_cnt = int(lint_res.get("warning_count") or 0)
+                    except CliError:
+                        style_warn_cnt = 0
+            tr_passed = (tr_missing == 0 and tr_stale == 0 and style_warn_cnt == 0)
+            tr_check = {
+                "passed": tr_passed,
+                "skipped": False,
+                "lang": target_lang,
+                "track_exists": track is not None,
+                "translation_missing": tr_missing,
+                "translation_stale": tr_stale,
+                "style_warning_count": style_warn_cnt,
+            }
+
+        checks = {
+            "high_energy_missed": {
+                "passed": missed_cnt == 0,
+                "pending_count": missed_cnt,
+            },
+            "garble": {
+                "passed": garble_err_cnt == 0,
+                "error_count": garble_err_cnt,
+                "warn_count": garble_warn_cnt,
+            },
+            "glossary": {
+                "passed": gl_missing_cnt == 0,
+                "missing_target_count": gl_missing_cnt,
+            },
+            "translation_and_style": tr_check,
+            "timeline": {
+                "passed": tl_err_cnt == 0,
+                "error_count": tl_err_cnt,
+            },
+        }
+        blockers: list[dict] = []
+        if missed_cnt > 0:
+            blockers.append({
+                "check": "high_energy_missed",
+                "count": missed_cnt,
+                "fix": "kikusub qa list --kind missed --status pending --json（急救后 rescue --adopt 自动消项）",
+            })
+        if garble_err_cnt > 0:
+            blockers.append({
+                "check": "garble",
+                "count": garble_err_cnt,
+                "fix": "kikusub qa garble --json（修正 / rescue / handoff 或 --dismiss 放行）",
+            })
+        if gl_missing_cnt > 0:
+            blockers.append({
+                "check": "glossary",
+                "count": gl_missing_cnt,
+                "fix": "kikusub glossary list --json（补齐空 target）",
+            })
+        if not source_only and not tr_check["passed"]:
+            blockers.append({
+                "check": "translation_and_style",
+                "translation_missing": tr_check.get("translation_missing", 0),
+                "translation_stale": tr_check.get("translation_stale", 0),
+                "style_warning_count": tr_check.get("style_warning_count", 0),
+                "fix": f"kikusub translate-gap --lang {target_lang} --file <gap.json> --apply",
+            })
+        if tl_err_cnt > 0:
+            blockers.append({
+                "check": "timeline",
+                "count": tl_err_cnt,
+                "fix": "kikusub qa timeline --align --json",
+            })
+
+        out_final = {
+            "passed": len(blockers) == 0,
+            "source_only": source_only,
+            "scope": scope_obj,
+            "checks": checks,
+            "blockers": blockers,
+            "sensitive": sensitive,
+            "redacted": sensitive,
+        }
+        if args.json:
+            _json_out(out_final)
+            return out_final
+        rows = [
+            ["高能空档 missed", "PASS" if missed_cnt == 0 else f"FAIL ({missed_cnt})"],
+            ["乱码哨兵 error", "PASS" if garble_err_cnt == 0 else f"FAIL ({garble_err_cnt})"],
+            ["术语表缺译名", "PASS" if gl_missing_cnt == 0 else f"FAIL ({gl_missing_cnt})"],
+            [
+                "译文与风格",
+                "SKIP"
+                if source_only
+                else (
+                    "PASS"
+                    if tr_check["passed"]
+                    else (
+                        f"FAIL (漏{tr_check['translation_missing']} / "
+                        f"过期{tr_check['translation_stale']} / "
+                        f"风格{tr_check['style_warning_count']})"
+                    )
+                ),
+            ],
+            ["时间轴 error", "PASS" if tl_err_cnt == 0 else f"FAIL ({tl_err_cnt})"],
+        ]
+        print(table(["检查项", "状态"], rows))
+        print("总检结论  " + ("ALL GREEN · 可交付" if out_final["passed"] else f"BLOCKED · {len(blockers)} 项未通过"))
+        for blk in blockers:
+            print(f"修复建议  [{blk['check']}] {blk['fix']}")
+        return out_final
 
     if action == "timeline":
         # 唯一默认 DLsite 官方规范（保留 --preset 入参向后兼容，统一归一为 dlsite）。

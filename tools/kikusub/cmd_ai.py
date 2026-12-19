@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import tempfile
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -40,6 +42,46 @@ except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻�
     table,
     try_session_audio_channels,
     )
+
+
+def _check_prompt_freshness(
+    client: Client,
+    kind: str,
+    min_i: int | None,
+    max_i: int | None,
+) -> str:
+    """检查最近一次 `prompts render` 是否覆盖当前提交批次（软提醒，读取失败静默跳过）。"""
+    try:
+        state_path = (
+            Path(tempfile.gettempdir())
+            / f"kikusub_prompt_state_{client.port}_{client.session_id}.json"
+        )
+        if not state_path.exists():
+            return f"尚未检测到 {kind} 模板渲染记录，建议先执行 `kikusub prompts render --kind {kind}`。"
+        raw = json.loads(state_path.read_text(encoding="utf-8"))
+        slot = raw.get(kind) if isinstance(raw, dict) else None
+        if not isinstance(slot, dict):
+            return f"尚未检测到 {kind} 模板渲染记录，建议先执行 `kikusub prompts render --kind {kind}`。"
+        ts = float(slot.get("ts") or 0.0)
+        if ts > 0 and (time.time() - ts) > 1800.0:
+            return f"上次渲染 {kind} 模板已超过 30 分钟，建议重新执行 `kikusub prompts render --kind {kind}`。"
+        rendered_total = int(slot.get("total") or 0)
+        if rendered_total > 0:
+            try:
+                cues_res = client.get("/api/cues")
+                cur_total = len(cues_res.get("cues") or []) if isinstance(cues_res, dict) else 0
+                if cur_total > 0 and cur_total != rendered_total:
+                    return f"字幕总条数已变化（渲染时 {rendered_total} 条 → 当前 {cur_total} 条），建议重新渲染模板。"
+            except CliError:
+                pass
+        r_from = int(slot.get("from") or 1)
+        r_to = int(slot.get("to") or 0)
+        if min_i is not None and max_i is not None and r_to > 0:
+            if max_i < r_from or min_i > r_to:
+                return f"当前提交区间 {min_i}-{max_i} 与上次渲染区间 {r_from}-{r_to} 无交集，建议先渲染当前批次模板。"
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
 
 
 def cmd_propose(client: Client, args) -> dict:
@@ -112,6 +154,92 @@ def cmd_propose(client: Client, args) -> dict:
             raise CliError(f"不是合法的提案 JSON：{path}（{exc}）") from exc
         if not isinstance(data, dict):
             raise CliError("提案 JSON 顶层必须是对象（见 docs/contracts/ai-proposal.md）")
+        if args.kind == "translate":
+            raw_items = data.get("items") if isinstance(data.get("items"), list) else []
+            item_indices = [
+                int(it["i"])
+                for it in raw_items
+                if isinstance(it, dict) and isinstance(it.get("i"), int) and int(it["i"]) >= 1
+            ]
+            min_i = min(item_indices) if item_indices else None
+            max_i = max(item_indices) if item_indices else None
+            sensitive = client.is_sensitive()
+
+            # 硬门禁 1：词表缺译名拦截（404 优雅跳过）
+            if not getattr(args, "allow_missing_glossary", False):
+                try:
+                    gl_res = client.get("/api/glossary")
+                    if isinstance(gl_res, dict):
+                        missing_cnt = int(gl_res.get("missing_target_count") or 0)
+                        if missing_cnt > 0:
+                            err_obj: dict = {
+                                "gate": "glossary_missing_target",
+                                "missing_target_count": missing_cnt,
+                                "hint": "请先补齐术语表空 target（或显式传 --allow-missing-glossary 跳过）",
+                            }
+                            if not sensitive:
+                                err_obj["missing_target_canonicals"] = (
+                                    gl_res.get("missing_target_canonicals")
+                                    or gl_res.get("missing_targets")
+                                    or []
+                                )
+                            raise CliError(
+                                json.dumps(err_obj, ensure_ascii=False),
+                                error_code="GLOSSARY_MISSING_TARGET",
+                            )
+                except CliError as exc:
+                    if exc.error_code == "GLOSSARY_MISSING_TARGET":
+                        raise
+                    if exc.status != 404:
+                        pass
+
+            # 硬门禁 2：当前提交条号区间内乱码 error 与 pending missed 拦截（404 优雅跳过）
+            garble_all_indices: set[int] = set()
+            garble_errors: list[dict] = []
+            pending_missed: list[dict] = []
+            qs_range = f"?from_index={min_i}&to_index={max_i}" if (min_i is not None and max_i is not None) else ""
+            try:
+                g_res = client.get(f"/api/qa/garble{qs_range}")
+                if isinstance(g_res, dict):
+                    garble_errors = list(g_res.get("errors") or [])
+                    for entry in garble_errors + list(g_res.get("warnings") or []):
+                        if isinstance(entry, dict) and entry.get("cue_index") is not None:
+                            garble_all_indices.add(int(entry["cue_index"]))
+            except CliError as exc:
+                if exc.status not in (404, 405):
+                    pass
+            try:
+                q_res = client.get(f"/api/qa{qs_range}")
+                if isinstance(q_res, dict):
+                    pending_missed = [
+                        it
+                        for it in (q_res.get("items") or [])
+                        if isinstance(it, dict)
+                        and it.get("kind") == "missed"
+                        and (it.get("status") or "pending") == "pending"
+                    ]
+            except CliError as exc:
+                if exc.status not in (404, 405):
+                    pass
+            if (garble_errors or pending_missed) and not getattr(args, "allow_unreviewed", False):
+                err_obj = {
+                    "gate": "pre_translate_qa",
+                    "garble_error_count": len(garble_errors),
+                    "garble_error_indices": [
+                        int(e["cue_index"]) for e in garble_errors if e.get("cue_index") is not None
+                    ],
+                    "pending_missed_count": len(pending_missed),
+                    "pending_missed_ranges": [
+                        {"start": it.get("start"), "end": it.get("end")}
+                        for it in pending_missed
+                    ],
+                    "hint": "请先通过 polish 修正 / rescue 急救 / handoff 登记 / qa garble --dismiss 清零，或显式传 --allow-unreviewed",
+                }
+                raise CliError(
+                    json.dumps(err_obj, ensure_ascii=False),
+                    error_code="PRE_TRANSLATE_QA_BLOCKED",
+                )
+
         body = {"kind": args.kind, "proposal": data}
         if args.kind == "translate":
             body["lang"] = args.lang
@@ -146,6 +274,26 @@ def cmd_propose(client: Client, args) -> dict:
                     summary["style_warning_count"] = int(lint_res.get("warning_count") or 0)
             except CliError:
                 pass
+            # 译后反脑补软提醒（纯 stdlib 内联，零 core/ 导入）
+            if garble_all_indices:
+                import re as _re
+                _clean_re = _re.compile(r"[\s\u3000、。，．,.!！?？…‥・:：;；「」『』（）()【】〔〕“”‘’\"'`\-—―ー〜～♪♫]+")
+                mismatch_warnings: list[dict] = []
+                for it in lint_items:
+                    raw_i = it.get("i")
+                    if raw_i is None or int(raw_i) not in garble_all_indices:
+                        continue
+                    if len(_clean_re.sub("", str(it.get("after") or ""))) >= 6:
+                        entry = {"i": int(raw_i), "kind": "source_garble_fluent_target"}
+                        if not sensitive:
+                            entry["message"] = "原文疑似乱码但译文流畅，请先核查并回修原文"
+                        mismatch_warnings.append(entry)
+                if mismatch_warnings:
+                    summary["source_mismatch_warnings"] = mismatch_warnings
+            # prompts render 批次新鲜度软提醒
+            freshness_warn = _check_prompt_freshness(client, "translate", min_i, max_i)
+            if freshness_warn:
+                summary["prompt_freshness_warning"] = freshness_warn
         if apply_now:
             if args.kind == "polish":
                 auto_checkpoint(client, "应用 polish 提案前")
