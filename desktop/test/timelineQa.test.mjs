@@ -590,3 +590,214 @@ test('planCharsetFix：一键净化只改命中行，原文译文同步，署名
   assert.notEqual(cpsIssue.kind, 'charset');
   assert.deepEqual(planCharsetFix(cpsIssue, cues), []);
 });
+
+test('glossary：专名表为空零触发', () => {
+  const cues = [cue(0, 2, 'みさきちゃん、おはよう')];
+  assert.deepEqual(kinds(timelineQaIssues(cues, { glossaryEntities: [] })), []);
+  assert.deepEqual(kinds(timelineQaIssues(cues)), []);
+});
+
+test('glossary：原文命中错写 alias 报警且为可忽略 warn', () => {
+  const entities = [{ canonical: '美咲', target: '美咲', aliases: ['みさき', '美沙紀'] }];
+  const issues = timelineQaIssues([cue(0, 2, 'みさきちゃん、おはよう')], {
+    glossaryEntities: entities,
+  });
+  const gl = issues.find((it) => it.kind === 'glossary');
+  assert.ok(gl);
+  assert.equal(gl.severity, 'warn');
+  assert.equal(gl.dismissible, true);
+  assert.equal(gl.fix, null);
+  assert.equal(gl.track, 'source');
+  assert.match(gl.detail, /みさき/);
+  assert.match(gl.detail, /美咲/);
+});
+
+test('glossary：alias 为 canonical 子串与多实体长短重叠时不误报；纯 ASCII 走词边界', () => {
+  const entities = [
+    { canonical: '百合', target: '百合', aliases: ['ゆり'] },
+    { canonical: '小百合', target: '小百合', aliases: ['百合', 'さゆり'] },
+    { canonical: 'KikuSub', target: 'KikuSub', aliases: ['sub'] },
+  ];
+  // 正确句含 "小百合"，不应触发 alias="百合" 误报
+  assert.deepEqual(
+    kinds(timelineQaIssues([cue(0, 2, '小百合さん、おはよう')], { glossaryEntities: entities })),
+    [],
+  );
+  // 纯 ASCII alias "sub" 不应误伤 "subtitle"
+  assert.deepEqual(
+    kinds(timelineQaIssues([cue(0, 2, 'subtitle file')], { glossaryEntities: entities })),
+    [],
+  );
+  // 独立词 "sub" 命中报警
+  const hit = timelineQaIssues([cue(0, 2, 'load sub file')], { glossaryEntities: entities });
+  assert.deepEqual(kinds(hit), ['glossary']);
+});
+
+test('glossary：译文漏用固定译名报警，命中通过，空译或仅 ASS 标签时不重复报 glossary', () => {
+  const entities = [{ canonical: 'カンナ', target: '环奈', aliases: ['甘夏'] }];
+  const cues = [cue(0, 2, 'カンナちゃん、来て')];
+
+  const missed = timelineQaIssues(cues, {
+    translations: ['甘奈，过来吧'],
+    targetLang: 'zh-Hans',
+    glossaryEntities: entities,
+  });
+  const gl = missed.find((it) => it.kind === 'glossary');
+  assert.ok(gl);
+  assert.equal(gl.track, 'target');
+  assert.match(gl.detail, /环奈/);
+
+  // 译文命中固定译名 → 零告警
+  assert.deepEqual(
+    kinds(
+      timelineQaIssues(cues, {
+        translations: ['环奈，过来吧'],
+        targetLang: 'zh-Hans',
+        glossaryEntities: entities,
+      }),
+    ),
+    [],
+  );
+
+  // 译文为空或仅 ASS 标签 → 只报 untranslated，不重复报 glossary
+  const emptyTr = timelineQaIssues(cues, {
+    translations: ['{\\an8}  '],
+    targetLang: 'zh-Hans',
+    glossaryEntities: entities,
+  });
+  assert.deepEqual(kinds(emptyTr), ['untranslated']);
+});
+
+test('glossary：双轨同时违规时合并 detail 并标 track=both', () => {
+  const entities = [
+    { canonical: '美咲', target: '美咲', aliases: ['みさき'] },
+    { canonical: 'カンナ', target: '环奈', aliases: [] },
+  ];
+  const issues = timelineQaIssues([cue(0, 3, 'みさきとカンナ')], {
+    translations: ['美咲和甘奈'],
+    targetLang: 'zh-Hans',
+    glossaryEntities: entities,
+  });
+  const gl = issues.find((it) => it.kind === 'glossary');
+  assert.ok(gl);
+  assert.equal(gl.track, 'both');
+  assert.match(gl.detail, /みさき/);
+  assert.match(gl.detail, /环奈/);
+});
+
+test('untranslated：漏翻空译报警，无译文轨/纯标点原文不误报，仅 ASS 标签空译能检出', () => {
+  // 无译文轨 → 不报
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 2, 'おはよう')])), []);
+
+  // 有效原文 + 空译 → 报 untranslated
+  const miss = timelineQaIssues([cue(0, 2, 'おはよう')], {
+    translations: [''],
+    targetLang: 'zh-Hans',
+  });
+  assert.deepEqual(kinds(miss), ['untranslated']);
+  assert.equal(miss[0].track, 'target');
+  assert.match(miss[0].detail, /译文为空/);
+
+  // 纯标点原文 + 空译 → 不误报
+  assert.deepEqual(
+    kinds(
+      timelineQaIssues([cue(0, 2, '……♪')], {
+        translations: [''],
+        targetLang: 'zh-Hans',
+      }),
+    ),
+    [],
+  );
+
+  // 译文仅含 ASS 标签 → 视为漏翻
+  const tagOnly = timelineQaIssues([cue(0, 2, 'おはよう')], {
+    translations: ['{\\an8}'],
+    targetLang: 'zh-Hans',
+  });
+  assert.deepEqual(kinds(tagOnly), ['untranslated']);
+});
+
+test('untranslated：中文译文残留连续 ≥2 假名字母报警，单假名/纯中文/ーー/・・不误报', () => {
+  const cues = [cue(0, 2, 'おはようございます')];
+  const kanaLeak = timelineQaIssues(cues, {
+    translations: ['早上好おはよう'],
+    targetLang: 'zh-Hans',
+  });
+  assert.deepEqual(kinds(kanaLeak), ['untranslated']);
+  assert.match(kanaLeak[0].detail, /残留假名/);
+
+  // 单个假名、纯中文、日文中点/长音符符号不误报
+  for (const okTr of ['早上好の', '早上好', '爱丽丝・・莉洁', '唔ーー嗯']) {
+    assert.deepEqual(
+      kinds(timelineQaIssues(cues, { translations: [okTr], targetLang: 'zh-Hans' })),
+      [],
+      `unexpected untranslated for: ${okTr}`,
+    );
+  }
+});
+
+test('cpl：中文>26 / 日文>28 / 英文>52 报单行过长，整数可见字数与 ASS 标签剥离', () => {
+  const zh27 = '这是一句非常长非常长非常长非常长非常长非常长的中文字幕';
+  assert.equal(zh27.length, 27);
+  const zhHit = timelineQaIssues([cue(0, 5, zh27)]);
+  const zhCpl = zhHit.find((it) => it.kind === 'cpl');
+  assert.ok(zhCpl);
+  assert.equal(zhCpl.track, 'source');
+  assert.match(zhCpl.detail, /27 字 · 上限 26/);
+
+  const ja29 = 'あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへ';
+  assert.equal(ja29.length, 29);
+  const jaCpl = timelineQaIssues([cue(0, 5, ja29)]).find((it) => it.kind === 'cpl');
+  assert.ok(jaCpl);
+  assert.match(jaCpl.detail, /29 字 · 上限 28/);
+
+  const en53 = 'a'.repeat(53);
+  const enCpl = timelineQaIssues([cue(0, 5, en53)]).find((it) => it.kind === 'cpl');
+  assert.ok(enCpl);
+  assert.match(enCpl.detail, /53 字 · 上限 52/);
+
+  // 20 字正常长句与带 ASS 标签短句不误报
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 5, '这是一句长度二十字的正常中文长句字幕测试')])), []);
+  assert.deepEqual(
+    kinds(timelineQaIssues([cue(0, 5, '{\\an8\\pos(640,100)}这是一句带标签的短句')])),
+    [],
+  );
+
+  // 译文超长标 track=target 且 detail 带「译文 · 」前缀
+  const trHit = timelineQaIssues([cue(0, 5, '短い原文')], {
+    translations: [zh27],
+    targetLang: 'zh-Hans',
+  });
+  const trCpl = trHit.find((it) => it.kind === 'cpl');
+  assert.ok(trCpl);
+  assert.equal(trCpl.track, 'target');
+  assert.match(trCpl.detail, /^译文 · 单行过长（27 字 · 上限 26/);
+});
+
+test('timelineQaCounts 与 KIND_META 覆盖全部 11 类且 dlsite 预设兼容', () => {
+  const counts = timelineQaCounts([]);
+  assert.deepEqual(Object.keys(counts).sort(), [
+    'charset',
+    'cpl',
+    'cps',
+    'flash',
+    'gap',
+    'ghost',
+    'glossary',
+    'newline',
+    'omit',
+    'overlap',
+    'total',
+    'untranslated',
+  ]);
+  assert.equal(KIND_META.glossary.short, '专名');
+  assert.equal(KIND_META.untranslated.short, '漏翻');
+  assert.equal(KIND_META.cpl.short, '过长');
+
+  // dlsite 预设下 glossary 同样生效
+  const dlGl = timelineQaIssues([cue(0, 2, 'みさき')], {
+    preset: 'dlsite',
+    glossaryEntities: [{ canonical: '美咲', aliases: ['みさき'] }],
+  });
+  assert.deepEqual(kinds(dlGl), ['glossary']);
+});

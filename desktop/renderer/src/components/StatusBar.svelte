@@ -13,6 +13,7 @@
   import { telemetryOf } from '../lib/exportProgress';
   import { etaChipText, percentText } from '../lib/exportTelemetryText';
   import { handoff } from '../lib/handoff.svelte';
+  import { glossary } from '../lib/glossary.svelte';
   import { summarizeQaState } from '../lib/qaSummary';
   import { qaView } from '../lib/qaView.svelte';
   import { dismissedSetFor, mediaDismissKey } from '../lib/timelineQaDismiss.svelte';
@@ -55,6 +56,7 @@
       translations: activeTranslationTexts,
       targetLang: app.trackLang,
       timelinePreset: qaView.timelinePreset,
+      glossaryEntities: glossary.entries,
       dismissedTimelineIds: dismissedSetFor(mediaDismissKey(app.media)),
     }),
   );

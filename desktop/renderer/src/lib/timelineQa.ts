@@ -52,7 +52,10 @@ export type TimelineQaKind =
   | 'gap'
   | 'newline'
   | 'charset'
-  | 'omit';
+  | 'omit'
+  | 'glossary'
+  | 'untranslated'
+  | 'cpl';
 export type TimelineQaSeverity = 'warn' | 'error';
 /** 体检规范：`standard` 影视通用（默认，与现网逐字节一致）/ `dlsite` DLsite 音声规范。 */
 export type TimelineQaPreset = 'standard' | 'dlsite';
@@ -83,6 +86,12 @@ export interface TimelineQaIssue {
   dismissible: boolean;
 }
 
+export interface GlossaryQaEntity {
+  canonical: string;
+  target?: string;
+  aliases?: readonly string[];
+}
+
 export interface TimelineQaOptions {
   /** 帧率：间隙阈值按「2 帧」换算（24fps → 83ms，25 → 80，30 → 67）。 */
   fps?: number;
@@ -96,6 +105,8 @@ export interface TimelineQaOptions {
   skipLongCardsForNewline?: boolean;
   /** 体检规范（默认 `standard` 影视通用；`dlsite` 启用 DLsite 音声规范）。 */
   preset?: TimelineQaPreset;
+  /** 专名词表实体列表（可选；为空时不触发 glossary 检查）。 */
+  glossaryEntities?: readonly GlossaryQaEntity[];
 }
 
 export interface LangProfile {
@@ -160,6 +171,9 @@ export const KIND_META: Record<
   newline: { label: '句内硬换行', short: '换行', icon: '折' },
   charset: { label: '乱码 / 禁带文本', short: '规范', icon: '净' },
   omit: { label: '省略占位词', short: '省略', icon: '略' },
+  glossary: { label: '专名不一致', short: '专名', icon: '名' },
+  untranslated: { label: '漏翻 / 残留原文', short: '漏翻', icon: '译' },
+  cpl: { label: '单行过长', short: '过长', icon: '宽' },
 };
 
 /** 展示用类别标题：DLsite 规范下「单条超时」上限是 12s（标准档保持 >7s）。 */
@@ -445,6 +459,141 @@ export function detectOmissionPlaceholder(text: string): boolean {
   const raw = String(text ?? '').trim();
   if (!raw) return false;
   return OMIT_WHOLE_RE.test(raw) || OMIT_INLINE_RE.test(raw);
+}
+
+const ASCII_ALNUM_ONLY_RE = /^[A-Za-z0-9]+$/;
+/** 仅匹配平假名 / 片假名字母，严格排除 `・` (U+30FB)、`ー` (U+30FC) 等符号。 */
+const KANA_LETTER_RUN_RE = /[\u3041-\u3096\u30a1-\u30fa]{2,}/u;
+export const CPL_LIMITS: Record<'zh' | 'ja' | 'en', number> = {
+  zh: 26,
+  ja: 28,
+  en: 52,
+};
+
+export interface GlossaryQaFinding {
+  track: 'source' | 'target';
+  detail: string;
+  sample: string;
+}
+
+/**
+ * 专名一致性检查（原文错写别名 + 译文固定译名）。
+ * 先剥离 ASS/HTML 标签，再按长度降序将所有规范名替换为 `\u0000` 占位分隔符，
+ * 防止多实体长短词子串互相切碎或误报。
+ */
+export function detectGlossaryIssues(
+  srcText: string,
+  trText: string | undefined,
+  entities?: readonly GlossaryQaEntity[],
+): GlossaryQaFinding[] {
+  if (!entities?.length) return [];
+  const srcVisible = visibleText(srcText);
+  const trVisible = visibleText(trText ?? '');
+  const srcTrim = srcVisible.trim();
+  const trTrim = trVisible.trim();
+  if (!srcTrim && !trTrim) return [];
+
+  const canonicals = Array.from(
+    new Set(
+      entities
+        .map((ent) => String(ent?.canonical ?? '').trim())
+        .filter((val) => val.length > 0),
+    ),
+  ).sort((a, b) => b.length - a.length);
+
+  let maskedSrc = srcVisible;
+  for (const canonical of canonicals) {
+    maskedSrc = maskedSrc.split(canonical).join('\u0000');
+  }
+
+  const findings: GlossaryQaFinding[] = [];
+  const seen = new Set<string>();
+  const push = (track: 'source' | 'target', detail: string, sample: string) => {
+    const key = `${track}|${detail}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    findings.push({ track, detail, sample });
+  };
+
+  for (const ent of entities) {
+    const canonical = String(ent?.canonical ?? '').trim();
+    if (!canonical) continue;
+
+    if (srcTrim && ent.aliases?.length) {
+      for (const rawAlias of ent.aliases) {
+        const alias = String(rawAlias ?? '').trim();
+        if (!alias || alias === canonical || plainLength(alias) < 2) continue;
+        const matched = ASCII_ALNUM_ONLY_RE.test(alias)
+          ? new RegExp(`(?<![A-Za-z0-9])${alias}(?![A-Za-z0-9])`).test(maskedSrc)
+          : maskedSrc.includes(alias);
+        if (matched) {
+          push('source', `原文残留专名错写「${alias}」（规范：${canonical}）`, srcTrim);
+        }
+      }
+    }
+
+    const target = String(ent?.target ?? '').trim();
+    if (trTrim && target && srcVisible.includes(canonical) && !trVisible.includes(target)) {
+      push('target', `译文未命中固定译名「${target}」（对应原文：${canonical}）`, trTrim);
+    }
+  }
+
+  return findings;
+}
+
+export interface UntranslatedFinding {
+  detail: string;
+  sample: string;
+}
+
+/** 漏翻（有效原文对应空译文）或中文译文残留连续 ≥ 2 个假名字母。 */
+export function detectUntranslatedIssues(
+  srcText: string,
+  trText: string | undefined,
+  targetLang?: string,
+): UntranslatedFinding | null {
+  const srcVisible = visibleText(srcText);
+  const trVisible = visibleText(trText ?? '');
+  const trTrim = trVisible.trim();
+  if (weightedLength(srcVisible) > 0 && trTrim.length === 0) {
+    return { detail: '译文为空（疑似漏翻）', sample: srcVisible.trim() };
+  }
+  if (
+    trTrim.length > 0 &&
+    String(targetLang || '').toLowerCase().startsWith('zh') &&
+    KANA_LETTER_RUN_RE.test(trVisible)
+  ) {
+    return { detail: '中文译文残留假名（疑似未翻译）', sample: trTrim };
+  }
+  return null;
+}
+
+export interface CplFinding {
+  length: number;
+  limit: number;
+  ratio: number;
+  lang: 'zh' | 'ja' | 'en';
+  sample: string;
+}
+
+/** 单行过长检测（剥离 ASS/HTML 标签，按可见码点数与语种温和阈值判定）。 */
+export function detectCplIssues(rawText: string, langHint?: string): CplFinding | null {
+  const lines = visibleText(rawText)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  let best: CplFinding | null = null;
+  for (const line of lines) {
+    const length = plainLength(line);
+    const lang = detectTrackLang(line, langHint);
+    const limit = CPL_LIMITS[lang];
+    if (length <= limit) continue;
+    const ratio = length / limit;
+    if (!best || ratio > best.ratio || (ratio === best.ratio && length > best.length)) {
+      best = { length, limit, ratio, lang, sample: line };
+    }
+  }
+  return best;
 }
 
 /**
@@ -741,6 +890,117 @@ export function timelineQaIssues(
         });
       }
     }
+
+    // 专名一致性、漏翻/残留假名、单行过长（standard 与 dlsite 预设均启用，均为可忽略 warn）。
+    if (opts.glossaryEntities?.length) {
+      let hasSrc = false;
+      let hasTr = false;
+      const details: string[] = [];
+      let sample = '';
+      for (const index of block.indices) {
+        const srcRaw = String(cues[index]?.text ?? '');
+        const trRaw =
+          translations && index < translations.length ? String(translations[index] ?? '') : undefined;
+        for (const finding of detectGlossaryIssues(srcRaw, trRaw, opts.glossaryEntities)) {
+          if (finding.track === 'source') hasSrc = true;
+          else hasTr = true;
+          if (!details.includes(finding.detail)) details.push(finding.detail);
+          if (!sample && finding.sample) sample = finding.sample;
+        }
+      }
+      if (details.length) {
+        const glossaryTrack: 'source' | 'target' | 'both' =
+          hasSrc && hasTr ? 'both' : hasSrc ? 'source' : 'target';
+        issues.push({
+          id: `glossary:${block.start}:${block.end}`,
+          kind: 'glossary',
+          severity: 'warn',
+          start: block.start,
+          end: block.end,
+          cue_index: block.indices[0],
+          indices: [...block.indices],
+          prev_indices: [],
+          next_indices: [],
+          text: sample || text,
+          detail: details.join('；'),
+          track: glossaryTrack,
+          fix: null,
+          dismissible: true,
+        });
+      }
+    }
+
+    if (translations) {
+      const details: string[] = [];
+      let sample = '';
+      for (const index of block.indices) {
+        if (index >= translations.length) continue;
+        const srcRaw = String(cues[index]?.text ?? '');
+        const trRaw = String(translations[index] ?? '');
+        const finding = detectUntranslatedIssues(srcRaw, trRaw, opts.targetLang);
+        if (finding) {
+          if (!details.includes(finding.detail)) details.push(finding.detail);
+          if (!sample && finding.sample) sample = finding.sample;
+        }
+      }
+      if (details.length) {
+        issues.push({
+          id: `untranslated:${block.start}:${block.end}`,
+          kind: 'untranslated',
+          severity: 'warn',
+          start: block.start,
+          end: block.end,
+          cue_index: block.indices[0],
+          indices: [...block.indices],
+          prev_indices: [],
+          next_indices: [],
+          text: sample || text,
+          detail: details.join('；'),
+          track: 'target',
+          fix: null,
+          dismissible: true,
+        });
+      }
+    }
+
+    let bestCpl: (CplFinding & { track: 'source' | 'target' }) | null = null;
+    const considerCpl = (raw: string, track: 'source' | 'target', langHint?: string) => {
+      const finding = detectCplIssues(raw, langHint);
+      if (!finding) return;
+      if (
+        !bestCpl ||
+        finding.ratio > bestCpl.ratio ||
+        (finding.ratio === bestCpl.ratio && finding.length > bestCpl.length)
+      ) {
+        bestCpl = { ...finding, track };
+      }
+    };
+    for (const index of block.indices) {
+      considerCpl(String(cues[index]?.text ?? ''), 'source');
+      if (translations && index < translations.length && translations[index]) {
+        considerCpl(String(translations[index] ?? ''), 'target', opts.targetLang);
+      }
+    }
+    if (bestCpl) {
+      const hit = bestCpl as CplFinding & { track: 'source' | 'target' };
+      const prefix = hit.track === 'target' ? '译文 · ' : '';
+      issues.push({
+        id: `cpl:${block.start}:${block.end}`,
+        kind: 'cpl',
+        severity: 'warn',
+        start: block.start,
+        end: block.end,
+        cue_index: block.indices[0],
+        indices: [...block.indices],
+        prev_indices: [],
+        next_indices: [],
+        text: hit.sample,
+        detail: `${prefix}单行过长（${hit.length} 字 · 上限 ${hit.limit}，建议切分以防多行遮挡）`,
+        track: hit.track,
+        fix: null,
+        dismissible: true,
+      });
+    }
   }
 
   for (let i = 1; i < blocks.length; i += 1) {
@@ -803,6 +1063,9 @@ export function timelineQaCounts(
     newline: 0,
     charset: 0,
     omit: 0,
+    glossary: 0,
+    untranslated: 0,
+    cpl: 0,
   };
   for (const issue of issues) counts[issue.kind] += 1;
   return counts;

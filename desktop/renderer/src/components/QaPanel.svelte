@@ -31,6 +31,7 @@
     toast,
     transcribeRange,
   } from '../lib/store.svelte';
+  import { glossary, loadGlossary } from '../lib/glossary.svelte';
   import { timelineQaCounts, timelineQaIssues } from '../lib/timelineQa';
   import { dismissedSetFor, mediaDismissKey } from '../lib/timelineQaDismiss.svelte';
   import { chapters } from '../lib/chapters.svelte';
@@ -181,6 +182,11 @@
     }
   });
 
+  $effect(() => {
+    void app.media?.id;
+    if (app.connected) untrack(() => void loadGlossary());
+  });
+
   const activeTrack = $derived(app.translations[app.trackLang]);
   const translationTexts = $derived(
     activeTrack && activeTrack.texts.length === app.cues.length ? activeTrack.texts : undefined,
@@ -192,6 +198,7 @@
       translations: translationTexts,
       targetLang: app.trackLang,
       preset: qaView.timelinePreset,
+      glossaryEntities: glossary.entries,
     }),
   );
   const timelineActiveAll = $derived(timelineAllIssues.filter((it) => !dismissedTimeline.has(it.id)));
