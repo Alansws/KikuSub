@@ -176,11 +176,17 @@ def _resolve_purge_target(payload: ProjectPurgeRequest, request: Request) -> str
         return direct
     sessions = getattr(request.app.state, "sessions", None)
     if sessions is not None:
-        sid = payload.session_id or request.headers.get("x-kikusub-session")
+        sid = (payload.session_id or request.headers.get("x-kikusub-session") or "").strip()
         if sid:
             sess = sessions.peek(sid)
             if sess is not None and str(getattr(sess, "media_path", "") or "").strip():
                 return str(sess.media_path)
+        actor = (request.headers.get("x-kikusub-actor") or "").strip()
+        runtime = getattr(request.app.state, "runtime", None)
+        runtime_sid = str(getattr(runtime, "_session_id", "") or "").strip() if runtime is not None else ""
+        # 外部 CLI 或携带独立 session_id 的空会话严禁兜底遍历 sessions.all()，防止误删 GUI 当前工程。
+        if actor or (sid and runtime_sid and sid != runtime_sid) or (sid and not runtime_sid):
+            return ""
         for sess in sessions.all():
             mp = str(getattr(sess, "media_path", "") or "").strip()
             if mp:
@@ -202,7 +208,7 @@ def purge_project_route(payload: ProjectPurgeRequest, request: Request) -> dict:
     target_path = _resolve_purge_target(payload, request)
     if not target_path:
         raise ApiError(
-            "MEDIA_REQUIRED",
+            "SESSION_NO_MEDIA",
             message="未指定要清理的工程路径，且当前会话未打开媒体",
             hint="请传入 media_path 或先打开一个工程。",
             status=400,

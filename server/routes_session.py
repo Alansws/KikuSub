@@ -129,9 +129,10 @@ def workspace_status(
     """极轻量工作区同步状态：返回版本号、活跃任务、时间线、安全模式与最近一次 Agent 动态。"""
     active = request.app.state.jobs.active()
     active_job = None
+    background_job = None
     if active is not None:
         snap = active.snapshot()
-        active_job = {
+        job_payload = {
             "id": snap["id"],
             "kind": snap["kind"],
             "status": snap["status"],
@@ -146,22 +147,50 @@ def workspace_status(
             "cancelable": bool(snap.get("cancelable", True)),
             "silent_finish": bool(snap.get("silent_finish", False)),
         }
-    local_batch = active_local_batch(request.app)
-    if active_job is None and local_batch is not None:
-        active_job = {
-            "id": local_batch.get("id", ""),
-            "kind": local_batch.get("kind", "local_batch"),
-            "status": local_batch.get("status", "running"),
-            "percent": local_batch.get("percent", 0),
-            "stage": local_batch.get("stage", ""),
-            "elapsed_s": local_batch.get("elapsed_s", 0.0),
-            "eta_s": local_batch.get("eta_s"),
-            "rate_label": local_batch.get("rate_label", ""),
-            "scope_label": local_batch.get("scope_label", ""),
-            "model": local_batch.get("model", ""),
-            "context_length": local_batch.get("context_length"),
-            "cancelable": bool(local_batch.get("cancelable", True)),
-        }
+        job_sid = str(snap.get("session_id") or getattr(active, "session_id", "") or "")
+        if not job_sid or job_sid == session.id:
+            active_job = job_payload
+        else:
+            background_job = {**job_payload, "session_id": job_sid}
+    raw_local_batch = active_local_batch(request.app)
+    local_batch = None
+    if raw_local_batch is not None:
+        lb_sid = str(raw_local_batch.get("session_id") or "")
+        if not lb_sid or lb_sid == session.id:
+            local_batch = raw_local_batch
+            if active_job is None:
+                active_job = {
+                    "id": local_batch.get("id", ""),
+                    "kind": local_batch.get("kind", "local_batch"),
+                    "status": local_batch.get("status", "running"),
+                    "percent": local_batch.get("percent", 0),
+                    "stage": local_batch.get("stage", ""),
+                    "elapsed_s": local_batch.get("elapsed_s", 0.0),
+                    "eta_s": local_batch.get("eta_s"),
+                    "rate_label": local_batch.get("rate_label", ""),
+                    "scope_label": local_batch.get("scope_label", ""),
+                    "model": local_batch.get("model", ""),
+                    "context_length": local_batch.get("context_length"),
+                    "cancelable": bool(local_batch.get("cancelable", True)),
+                }
+        elif background_job is None:
+            background_job = {
+                "id": raw_local_batch.get("id", ""),
+                "kind": raw_local_batch.get("kind", "local_batch"),
+                "status": raw_local_batch.get("status", "running"),
+                "percent": raw_local_batch.get("percent", 0),
+                "stage": raw_local_batch.get("stage", ""),
+                "session_id": lb_sid,
+            }
+    concurrent_session_warning = False
+    cur_mp = str(session.media_path or "").strip()
+    if cur_mp:
+        sessions_store = getattr(request.app.state, "sessions", None)
+        if sessions_store is not None:
+            for other in sessions_store.all():
+                if other is not session and str(getattr(other, "media_path", "") or "").strip() == cur_mp:
+                    concurrent_session_warning = True
+                    break
     revs = session.revisions()
     cues = session.review_cues
     total_cues = len(cues)
@@ -221,6 +250,8 @@ def workspace_status(
         "last_anomaly_scan": last_anom_summary,
         "active_job": active_job,
         "active_local_batch": local_batch,
+        "background_job": background_job,
+        "concurrent_session_warning": concurrent_session_warning,
         "active_scope": _active_scope_payload(request, session),
         "agent_activity": dict(session.agent_activity) if session.agent_activity else None,
         "agent_timeline": session.timeline_snapshot(
@@ -361,13 +392,21 @@ def bind_media(payload: BindRequest, request: Request, session: Session = Depend
     session.media_path = str(info.path)
     if changed:
         # 音频急救候选是一次性试听素材（几秒钟的 wav），换片要清掉**上一部片**的
-        # 候选（方案 §2.6 生命周期）。只清属于旧媒体指纹的那些：候选目录是进程级
-        # 共享的，另一个窗口可能正在看别的片子。
+        # 候选（方案 §2.6 生命周期）。只清属于旧媒体指纹且没有其他活跃会话正绑定的那些：
+        # 候选目录是进程级共享的，另一个会话（如后台 CLI）可能正在用它。
         try:
             from core.rescue import store as rescue_store
 
             if previous_media_path:
-                rescue_store.clear_for_media(previous_media_path)
+                sessions_store = getattr(request.app.state, "sessions", None)
+                still_in_use = False
+                if sessions_store is not None:
+                    for other in sessions_store.all():
+                        if other is not session and str(getattr(other, "media_path", "") or "").strip() == previous_media_path:
+                            still_in_use = True
+                            break
+                if not still_in_use:
+                    rescue_store.clear_for_media(previous_media_path)
         except Exception:  # noqa: BLE001 - 清理失败不能挡住换片
             log.debug("清理急救候选目录失败", exc_info=True)
         # 换片必须清空上一部片的字幕 / 译文 / 历史：否则新片核对台会继续

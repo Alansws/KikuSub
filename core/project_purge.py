@@ -234,7 +234,11 @@ def plan_project_purge(
             p = out_dir / f"{stem}{suffix}"
             if p.is_file():
                 groups["legacy"].append(p)
-        for pattern in (f"{glob.escape(stem)}_*.missed.json", f"{glob.escape(stem)}.*.ai-*.json"):
+        for pattern in (
+            f"{glob.escape(stem)}_*.missed.json",
+            f"{glob.escape(stem)}.ai-*.json",
+            f"{glob.escape(stem)}.*.ai-*.json",
+        ):
             try:
                 for p in out_dir.glob(pattern):
                     if p.is_file():

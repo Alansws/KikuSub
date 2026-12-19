@@ -37,9 +37,10 @@ def get_session(request: Request, response: Response) -> Session:
     store = session_store(request)
     sid = (request.headers.get(SESSION_HEADER) or "").strip() or request.cookies.get(SESSION_COOKIE)
     session = store.get(sid)
-    # 只有「客户端带着已有 id 回来」才算 App 的活跃会话；CLI 新建的空会话不能抢注，
-    # 否则下一次 CLI 会读到空工程而不是界面上正在编辑的字幕。
-    if sid and sid == session.id:
+    # 只有「非外部 Actor（桌面端 GUI 自身）带着已有 id 回来」才算 App 的活跃会话；
+    # CLI 显式带独立会话 ID 或新建空会话时不能反向抢注 runtime.json，
+    # 否则会劫持其他默认附着命令的目标，或让 GUI 与后台 CLI 串扰。
+    if sid and sid == session.id and not request_actor(request):
         runtime = getattr(request.app.state, "runtime", None)
         if runtime is not None:
             runtime.note_session(session.id)

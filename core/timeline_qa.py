@@ -375,6 +375,9 @@ def _text_of(cues: Sequence[SubtitleCue | Mapping[str, Any]], indices: Sequence[
     return ""
 
 
+IN_PROGRESS_TAIL_MIN = 10
+
+
 def evaluate_timeline_qa(
     cues: Sequence[SubtitleCue | Mapping[str, Any]],
     *,
@@ -396,6 +399,24 @@ def evaluate_timeline_qa(
     is_dlsite = True
     profiles = DLSITE_LANG_PROFILES
     blocks = _time_blocks(cues)
+
+    last_translated_idx = -1
+    trailing_blank_indices: list[int] = []
+    if translations is not None:
+        limit = min(len(cues), len(translations))
+        for i in range(limit):
+            if visible_text(str(translations[i] or "")).strip():
+                last_translated_idx = i
+        if last_translated_idx >= 0:
+            for i in range(last_translated_idx + 1, limit):
+                _, _, src_raw = _cue_fields(cues[i])
+                if weighted_length(visible_text(src_raw)) <= 0:
+                    continue
+                if not visible_text(str(translations[i] or "")).strip():
+                    trailing_blank_indices.append(i)
+    collapse_trailing_blanks = (
+        last_translated_idx >= 0 and len(trailing_blank_indices) >= IN_PROGRESS_TAIL_MIN
+    )
 
     for block in blocks:
         b_start: float = block["start"]
@@ -689,6 +710,8 @@ def evaluate_timeline_qa(
                     continue
                 _, _, src_raw = _cue_fields(cues[idx])
                 tr_raw = str(translations[idx] or "")
+                if collapse_trailing_blanks and idx > last_translated_idx and not visible_text(tr_raw).strip():
+                    continue
                 ut = detect_untranslated_issues(src_raw, tr_raw, target_lang)
                 if ut is not None:
                     if ut["detail"] not in ut_details:
@@ -804,6 +827,30 @@ def evaluate_timeline_qa(
                 }
             )
 
+    if collapse_trailing_blanks:
+        first_idx = trailing_blank_indices[0]
+        last_idx = trailing_blank_indices[-1]
+        f_start, f_end, f_text = _cue_fields(cues[first_idx])
+        issues.append(
+            {
+                "id": f"untranslated:tail:{first_idx}:{last_idx}",
+                "kind": "untranslated",
+                "severity": "warn",
+                "start": f_start,
+                "end": f_end,
+                "cue_index": first_idx,
+                "indices": list(trailing_blank_indices),
+                "prev_indices": [],
+                "next_indices": [],
+                "text": visible_text(f_text).strip(),
+                "detail": f"尾部连续 {len(trailing_blank_indices)} 条尚未翻译（#{first_idx + 1}–#{last_idx + 1}）",
+                "track": "target",
+                "fix": None,
+                "dismissible": True,
+                "trailing_untranslated_count": len(trailing_blank_indices),
+            }
+        )
+
     issues.sort(key=lambda item: (item["start"], item["kind"]))
     return issues
 
@@ -900,6 +947,7 @@ def summarize_timeline_qa(issues: Sequence[Mapping[str, Any]]) -> dict[str, Any]
     counts: dict[str, int] = {"total": len(issues), **{k: 0 for k in ALL_KINDS}}
     errors = 0
     warnings = 0
+    trailing_untranslated_count = 0
     for issue in issues:
         kind = str(issue.get("kind") or "")
         if kind in counts:
@@ -908,9 +956,13 @@ def summarize_timeline_qa(issues: Sequence[Mapping[str, Any]]) -> dict[str, Any]
             errors += 1
         else:
             warnings += 1
+        tc = issue.get("trailing_untranslated_count")
+        if isinstance(tc, int) and tc > 0:
+            trailing_untranslated_count += tc
     return {
         "total": len(issues),
         "errors": errors,
         "warnings": warnings,
         "counts": counts,
+        "trailing_untranslated_count": trailing_untranslated_count,
     }
