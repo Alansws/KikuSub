@@ -547,3 +547,34 @@ def test_cli_glossary_add_alias_preserve_and_kanji_fallback(server, tmp_path, ca
     assert store[0]["canonical"] == "桜庭"
     assert store[0]["target"] == "樱庭"
     assert "桜端" in store[0]["aliases"]
+
+
+def test_trailing_untranslated_collapse_python():
+    cues = [{"start": float(i * 2), "end": float(i * 2 + 1.5), "text": f"台詞{i + 1}"} for i in range(30)]
+
+    # 1. 前 10 条已翻、后 20 条连续为空 -> 折叠为 1 条汇总告警
+    tr_20_tail = [f"译文{i + 1}" if i < 10 else "" for i in range(30)]
+    issues = timeline_qa.evaluate_timeline_qa(cues, translations=tr_20_tail, target_lang="zh-Hans")
+    ut = [it for it in issues if it["kind"] == "untranslated"]
+    assert len(ut) == 1
+    assert ut[0]["cue_index"] == 10
+    assert ut[0]["trailing_untranslated_count"] == 20
+    assert timeline_qa.summarize_timeline_qa(issues)["trailing_untranslated_count"] == 20
+
+    # 2. 第 5 条（index 4）中间漏翻 + 后 20 条连续为空 -> 2 条告警
+    tr_hole = [f"译文{i + 1}" if (i < 10 and i != 4) else "" for i in range(30)]
+    ut_hole = [it for it in timeline_qa.evaluate_timeline_qa(cues, translations=tr_hole, target_lang="zh-Hans") if it["kind"] == "untranslated"]
+    assert len(ut_hole) == 2
+    assert sorted(it["cue_index"] for it in ut_hole) == [4, 10]
+
+    # 3. 仅末尾 5 条为空（< 10） -> 照常逐条报 5 条
+    tr_5_tail = [f"译文{i + 1}" if i < 25 else "" for i in range(30)]
+    ut_5 = [it for it in timeline_qa.evaluate_timeline_qa(cues, translations=tr_5_tail, target_lang="zh-Hans") if it["kind"] == "untranslated"]
+    assert len(ut_5) == 5
+
+    # 4. 尾部位置残留连续假名 -> 照常逐条报警，不折叠
+    tr_kana = [f"译文{i + 1}" if i < 10 else "" for i in range(30)]
+    tr_kana[20] = "你好あいうえお"
+    ut_kana = [it for it in timeline_qa.evaluate_timeline_qa(cues, translations=tr_kana, target_lang="zh-Hans") if it["kind"] == "untranslated"]
+    assert any(it["cue_index"] == 20 for it in ut_kana)
+

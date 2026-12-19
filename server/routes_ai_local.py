@@ -964,6 +964,7 @@ def local_batch_run(
     batch_state["cancel"] = cancel_ev
     batch_state["active"] = {
         "id": batch_id,
+        "session_id": str(getattr(session, "id", "") or ""),
         "kind": f"local_{kind}",
         "status": "running",
         "percent": 0,

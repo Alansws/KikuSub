@@ -10,7 +10,7 @@
  * 只在面板打开时刷新；断句重排只提示，由用户在页面上点「载入外部提案」。
  */
 
-import { api } from './api';
+import { api, SID } from './api';
 import { ai, aiBatchActive, loadAiProposal } from './aiWorkspace.svelte';
 import { loadStructure, structure } from './structure.svelte';
 import { focusReshapeRange, reshape, setMode } from './reshape.svelte';
@@ -143,6 +143,7 @@ export function startProposalWatcher(): void {
   started = true;
   acquireWorkspaceSocket();
   unsubWs = onWorkspaceEvent((ev) => {
+    if (ev.type === 'proposals_changed' && ev.session_id && ev.session_id !== SID) return;
     if ((ev.type === 'proposals_changed' || ev.type === 'connected') && document.visibilityState === 'visible') {
       void poll();
     }

@@ -1655,3 +1655,24 @@ def cmd_bookmark(client: Client, args) -> dict:
     return payload
 
 
+def cmd_session(client: Client | None, args) -> dict:
+    """本地生成独立 CLI 会话 ID（不依赖 runtime.json["session_id"]，不抢占 GUI）。"""
+    import secrets
+
+    action = str(getattr(args, "session_action", "") or "new").strip()
+    if action != "new":
+        raise CliError(f"未知的 session 子命令：{action}")
+    sid = f"cli-{secrets.token_hex(6)}"
+    payload = {
+        "session_id": sid,
+        "env_hint": f"export KIKUSUB_SESSION={sid}",
+    }
+    if getattr(args, "json", False):
+        _json_out(payload)
+    else:
+        print(sid)
+        print(f"export KIKUSUB_SESSION={sid}")
+    return payload
+
+
+

@@ -278,3 +278,27 @@ def test_purge_then_reimport_clean_slate(tmp_path: Path) -> None:
     assert rebound["workspace"]["restored"] is False
     assert client.get("/api/cues", headers=headers).json()["count"] == 0
 
+
+def test_purge_removes_single_dot_ai_sidecars_and_keeps_series_glossary(tmp_path: Path):
+    media = tmp_path / "demo.mp4"
+    media.write_bytes(b"video")
+    out_dir = tmp_path / "outputs"
+    out_dir.mkdir()
+
+    ai_polish = out_dir / "demo.ai-polish.json"
+    ai_structure = out_dir / "demo.ai-structure.json"
+    ai_reshape = out_dir / "demo.ai-reshape.json"
+    ai_translate = out_dir / "demo.zh-Hans.ai-translate.json"
+    series_glossary = out_dir / "series.myseries.glossary.json"
+    for p in (ai_polish, ai_structure, ai_reshape, ai_translate, series_glossary):
+        p.write_text("{}", encoding="utf-8")
+
+    for mode in ("reset", "delete"):
+        for p in (ai_polish, ai_structure, ai_reshape, ai_translate):
+            p.write_text("{}", encoding="utf-8")
+        project_purge.purge_project(out_dir, media, mode=mode, delete_exports=True)
+        for p in (ai_polish, ai_structure, ai_reshape, ai_translate):
+            assert not p.exists(), f"{mode} 应删除 {p.name}"
+        assert series_glossary.exists(), "不应误删系列共享词表"
+
+

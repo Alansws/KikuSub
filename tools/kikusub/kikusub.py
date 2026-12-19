@@ -107,7 +107,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        client = connect(args.runtime)
+        if getattr(args, "command", "") == "session" and getattr(args, "session_action", "") == "new":
+            args.func(None, args)
+            return 0
+        client = connect(args.runtime, session_id=getattr(args, "session", None))
         cmd_name = str(getattr(args, "command", "") or "")
         for sub_attr in _cmd_registry.SUB_ATTRS:
             sub_val = getattr(args, sub_attr, None)

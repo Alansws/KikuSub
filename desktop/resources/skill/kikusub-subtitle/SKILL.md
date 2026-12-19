@@ -15,7 +15,7 @@ description: >
 
 ## 0. 全局硬约束（MUST / NEVER）
 
-1. **附着探测（首步必做）**：所有解析命令一律加 `--json`。未启动时提示用户打开 KikuSub，禁止猜端口或扫磁盘。
+1. **附着探测（首步必做）**：所有解析命令一律加 `--json`。未启动时提示用户打开 KikuSub，禁止猜端口或扫磁盘。多文件串行且用户需在 GUI 自由切看时，先 `kikusub session new --json` 并 `export KIKUSUB_SESSION=<id>`；单片交互保持默认附着。
    ```bash
    command -v kikusub || ls -l ~/.local/bin/kikusub
    kikusub project --json && kikusub mode --json
@@ -60,13 +60,13 @@ kikusub qa --json && kikusub diff --low-sim --limit 300 --json
 kikusub qa adopt --skip-noisy --json          # 零成本收割副稿干净漏句
 kikusub cues --with-b --json                  # 通读全文排查漏句、错字与断层
 ```
-- **双轨优先对照与视听取证**：主稿出现字面不通、疑似吞字或语境突兀的片段时，先对照 B 轨与前后文语境，B 轨已清晰时直接采纳；对 `scan-gaps` 报出的有声空档、章节末尾较长空白及明显断头/截尾句（`>12s` 严禁直接 `--whole-clip`），先 `kikusub probe --from T1 --to T2 --frames 4 --grid --audio --out /tmp/kikusub-probe --json` 定位有声窗（≤12s，双声道紧窗 3–6s）或适当外扩边界 `rescue` 核验后再冻结条数（**纯音频 `.wav`/`.mp3`/`.flac` 等严禁传 `--frames`/`--grid`**；`probe` 检出 `>= -38 dBFS` 高电平子窗时即使在 `large_gaps` 内也必须按 `<=12s` 切窗 `rescue` 核验，禁主观定性为纯拟声）；确认有有效画面提示卡时可顺带 `kikusub local-llm vision-ocr --from T1 --to T2 --apply --json`。
+- **双轨对照与糊句硬门禁**：主稿字面不通时先对 B 轨；**主副两轨均字面不通、乱码或语境矛盾的片段严禁放行或脑补**，必按 `<=12s` 切窗 `rescue`，2 轮未收敛记 `handoff`。`scan-gaps` 有声空档与 `>= -38 dBFS` 高电平子窗（含 `large_gaps` 内）同样先 `probe` 再切窗 `rescue`（纯音频禁 `--frames`/`--grid`）。有画面提示卡时可跑 `local-llm vision-ocr --from T1 --to T2 --apply --json`。
 - **双声道急救与复听守卫（`audio_channels >= 2`）**：仅对**主副两轨俱糊、严重分歧、角色名不稳或准备进 `handoff`** 的区间跑分声道急救（勿盲扫几十次）；长 JSON 输出落 `/tmp` 文件解析复用，禁止对同一区间重复跑相同推理；`listen` 仅对 `project --json` 中 `reviewable: true` 的引擎调用：
   ```bash
   kikusub rescue --from T1 --to T2 --engine whisper --json
   kikusub rescue --from T1 --to T2 --engine whisper --adopt R --label "声道急救 R" --json
   ```
-  - **双声道选轨铁律**：优先看 `channel_stats.dominant` 与并列的 `b_track`；**严禁把同源混音 `B + M + M_lvl` 当成“多数投票”否决干净单声道 `[L]`/`[R]`**；混音崩坏或另一耳喘气时以主导单声道为准；遇违背语境的同音词必须交叉比对 `b_track`。
+  - **双声道选轨铁律**：先看各候选 `quality.flag` 与 `channel_stats.effective_dominant`（再看 `dominant` 与 `b_track`）：只要单声道 `[L]`/`[R]` 之一为 `clean` 而另一耳为 `noisy_sfx`/`weak`/`empty`，**即使 `dominant == balanced` 也以该唯一干净单声道为准**（需动用急救的糊段往往 AB 混音俱崩、仅单一干净声道准确）；**严禁把同源混音 `B + M + M_lvl` 当成“多数投票”否决唯一干净单声道 `[L]`/`[R]`**；仅当单声道出现明显违背语境的同音词时再与 `b_track` 交叉复核。
   - **删条补时长与词表联动**：`delete` 碎片条若留下 `>1.5s` 异常断档，必须 `retime` 补齐相邻句边界；`edit` 修正角色名后同步 `glossary add ... --alias "<错写>"`。
   - 长片（>150 条）禁止攒几十次 `rescue` 到最后统一写，每 100–150 条或连续 10 次即落盘。
   - 单声道常规漏句用 `kikusub retry --from T1 --to T2 --engine whisper --vad silero --whole-clip --dry-run --json`，核验干净再 `--apply --reject-noisy`；默认不跑 Demucs `--separate to_asr`。
@@ -76,7 +76,7 @@ kikusub cues --with-b --json                  # 通读全文排查漏句、错�
   ```
 
 ### 1.3 专名词表（`glossary`）与个人词库（`lexicon`）
-- **`glossary`（本片法条，润色前必落盘）**：存在角色名/高频专名且 `glossary list` 为空时，必须在 `prompts render` 前落盘并全片应用（纯汉字规范名务必用 `--alias` 挂错写，防误建独立词条）：
+- **`glossary`（本片法条，润色前必落盘）**：存在角色名/高频专名且词表为空时，`prompts render` 前落盘并全片应用（纯汉字用 `--alias` 挂错写）。**若 `glossary list --json` 检出 `missing_target_count > 0` 或专名译法存疑，先暂停向用户确认；严禁未译专名原样照抄进中文。**
   ```bash
   kikusub glossary list --json
   kikusub glossary add "规范原文" "固定译名" --alias "错写1" --note "角色名" --json
@@ -91,7 +91,7 @@ kikusub cues --with-b --json                  # 通读全文排查漏句、错�
   ```
 
 ### 1.4 润色、句首清理与翻译（严禁走 `local-llm`）
-1. **拉取模板与状态**：先 `kikusub project --json`、`kikusub prompts list --json`、`kikusub style status --json`，**绝不凭空脑补风格**。
+1. **拉取模板与状态**：先 `kikusub project --json`、`kikusub prompts list --json`、`kikusub style status --json`，**核对 `active_profile` 与当前作品系列匹配**（不匹配先切换/新建），绝不脑补风格。
 2. **原文润色（Agent 本体，≤150 条/批）**：猎杀同音离谱错字与乱码，严禁放过字面不通的词；有改动须填简短 `note`。
    ```bash
    kikusub prompts render --kind polish --mode dual --from 1 --to 150 --json
@@ -104,7 +104,7 @@ kikusub cues --with-b --json                  # 通读全文排查漏句、错�
    kikusub clean-fillers --apply --json
    ```
 4. **翻译（二选一，严禁降级 `local-llm`）**：
-   - **路径 A（默认 · Agent 本体分批）**：建议 **`40–60` 条/批**（上限 120），每批重新 `prompts render` 锚定当前模板（带前 5–10 条衔接），**核对 `style_count > 0`**（活跃分组非空时）并完整阅读规则区与风格块（禁截断丢弃）；跨行翻译必须逐条核对**单条时间轴与日语语音的对应顺序**，严禁为中文通顺而互换前后两行语义；提交 `propose translate` 后若返回 `style_warning_count > 0`，必须先清零 `style_warnings` 告警条再进 `clean-punct`；若译中识破原文错字，先 `edit` 回修原文再落译文。
+   - **路径 A（默认 · Agent 本体分批）**：建议 `40–60` 条/批（上限 120），每批重新 `prompts render` 并核对 `style_count > 0`；逐条核对时间轴顺序与短句/拟声词上文语境，禁为通顺互换前后行；`propose translate` 若返回 `style_warning_count > 0` 必须先清零 `style_warnings` 再进 `clean-punct`；译中识破原文错字先 `edit` 回修再落译文。
      ```bash
      kikusub prompts render --kind translate --lang zh-Hans --from 1 --to 60 --json
      kikusub propose translate --lang zh-Hans --file /tmp/zh_001_060.json --apply --json

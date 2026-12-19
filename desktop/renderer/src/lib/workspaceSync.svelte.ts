@@ -15,6 +15,7 @@
 
 import {
   api,
+  SID,
   type ActiveJobTelemetry,
   type ActiveLocalBatchTelemetry,
   type ActiveScope,
@@ -593,7 +594,14 @@ export function startWorkspaceSync(): void {
   let lastHiddenPoll = 0;
   acquireWorkspaceSocket();
   unsubWs = onWorkspaceEvent((ev) => {
-    if (ev.type === 'workspace_changed' || ev.type === 'job_progress' || ev.type === 'connected') {
+    if (ev.type === 'workspace_changed' || ev.type === 'job_progress') {
+      if (ev.session_id && ev.session_id !== SID) return;
+      if (document.visibilityState === 'visible' || isAgentTaskRunning()) {
+        void pollWorkspaceOnce();
+      }
+      return;
+    }
+    if (ev.type === 'connected') {
       if (document.visibilityState === 'visible' || isAgentTaskRunning()) {
         void pollWorkspaceOnce();
       }

@@ -547,7 +547,7 @@ let TOKEN = '';
  * 不能用 cookie —— 渲染进程是 file:// 源，对 127.0.0.1 的请求是跨源，
  * 浏览器默认不带 cookie，会话会每次新建（写入的字幕下次就读不到）。
  */
-const SID = (() => {
+export const SID = (() => {
   const key = 'kikusub.sid';
   let value = localStorage.getItem(key);
   if (!value) {
