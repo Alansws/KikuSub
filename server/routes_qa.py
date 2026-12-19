@@ -326,7 +326,7 @@ def post_qa_batch(
 
 
 class TimelineAlignRequest(BaseModel):
-    preset: Literal["standard", "dlsite"] = "standard"
+    preset: Literal["standard", "dlsite"] = "dlsite"
     chapter: str = ""
     start: float | None = None
     end: float | None = None
@@ -415,7 +415,7 @@ def _redact_timeline_issue(issue: dict) -> dict:
 @router.get("/api/qa/timeline")
 def get_qa_timeline(
     request: Request,
-    preset: Literal["standard", "dlsite"] = Query(default="standard"),
+    preset: Literal["standard", "dlsite"] = Query(default="dlsite"),
     kind: str = Query(default=""),
     limit: int = Query(default=0, ge=0),
     start: float | None = Query(default=None, ge=0.0),
@@ -425,6 +425,8 @@ def get_qa_timeline(
     session: Session = Depends(get_session),
 ) -> dict:
     """时间轴物理可读性与专名/漏翻/单行过长自检（与前端 timelineQa.ts 100% 同口径）。"""
+    _ = preset
+    effective_preset = "dlsite"
     scope = resolve_scope(
         session,
         request=request,
@@ -436,7 +438,7 @@ def get_qa_timeline(
     scoped_issues, fps = _evaluate_session_timeline(
         request,
         session,
-        preset=preset,
+        preset=effective_preset,
         scope=scope,
     )
     summary = timeline_qa.summarize_timeline_qa(scoped_issues)
@@ -453,7 +455,7 @@ def get_qa_timeline(
     is_sensitive = getattr(session, "mode", "standard") == "sensitive"
     items_out = [_redact_timeline_issue(it) for it in filtered] if is_sensitive else filtered
     return {
-        "preset": preset,
+        "preset": effective_preset,
         "fps": fps,
         "total": summary["total"],
         "shown": len(items_out),
@@ -507,10 +509,11 @@ def post_qa_timeline_align(
         session.replace_review(fresh, label=label)
         note_actor_activity(request, session, label)
 
+    effective_preset = "dlsite"
     remaining_issues, _ = _evaluate_session_timeline(
         request,
         session,
-        preset=payload.preset,
+        preset=effective_preset,
         scope=scope,
     )
     remaining_summary = timeline_qa.summarize_timeline_qa(remaining_issues)
@@ -528,7 +531,7 @@ def post_qa_timeline_align(
             "errors": remaining_summary["errors"],
             "warnings": remaining_summary["warnings"],
         },
-        "preset": payload.preset,
+        "preset": effective_preset,
         "fps": fps,
         "scope": scope,
         "can_undo": session.can_undo,

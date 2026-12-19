@@ -170,7 +170,12 @@ def build_parser(
     qa.add_argument("--resolution", default="", help="mark 时的解决标签（filled / kept / not-speech / checked / handoff）")
     qa.add_argument("--include-weak", action="store_true", help="adopt 时放宽质量过滤（默认仅采纳 clean）")
     qa.add_argument("--skip-noisy", action="store_true", help="adopt 时顺便将纯拟声/复读的 ensemble 项标为 not-speech")
-    qa.add_argument("--preset", choices=["standard", "dlsite"], default="standard", help="timeline 时的体检规范（默认 standard，音声可选 dlsite）")
+    qa.add_argument(
+        "--preset",
+        choices=["dlsite", "standard"],
+        default="dlsite",
+        help="timeline 时的体检规范（默认即 DLsite 官方规范，保留 standard 兼容旧脚本）",
+    )
     qa.add_argument("--align", action="store_true", help="timeline 时一键 0ms 贴齐可自动收拢的重叠与极短间隙（一步可撤）")
     qa.add_argument("--chapter", default="", help="按章节名或 ID 限定质检范围")
     qa.add_argument("--from", dest="start", type=parse_timecode, default=None, help="按起始时间限定质检范围（秒或 MM:SS）")

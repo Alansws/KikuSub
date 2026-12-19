@@ -72,17 +72,17 @@ def test_js_round_parity_with_half_integers():
     assert timeline_qa.min_gap_ms(None) == 83
 
 
-def test_evaluate_covers_all_eleven_kinds_standard_and_dlsite():
-    """11 类规则全覆盖，并校验 standard vs dlsite 阈值差异。"""
+def test_evaluate_covers_all_eleven_kinds_default_dlsite_and_legacy_compat():
+    """唯一默认 DLsite 规范：不传 preset 与传入旧 standard 均启用全部 11 类且结果一致。"""
     cues = [
-        # 0 & 1: overlap（0.10s 重叠）+ flash（0.30s < 0.35s）
+        # 0 & 1: overlap（0.10s 重叠）+ flash（0.30s < 1.0s）
         _cue(1.00, 1.80, "こんにちは"),
         _cue(1.70, 2.00, "はい"),
-        # 2: gap（仅 20ms < 83ms）+ ghost（13.0s > 12.0s，dlsite 与 standard 都报）
+        # 2: gap（仅 20ms < 83ms）+ ghost（13.0s > 12.0s）
         _cue(2.02, 15.02, "とても長い字幕のテストです"),
         # 3: cps（极短时间超多字符）+ newline（硬换行）+ cpl（中文单行 > 26 字）
         _cue(16.0, 17.0, "第一行内容超级无敌长而且已经明显超过了二十六个汉字的上限限制呢\n第二行内容"),
-        # 4: charset（残留 HTML 标签）+ omit（以下略，dlsite 档启用）
+        # 4: charset（残留 HTML 标签）+ omit（以下略，默认 DLsite 启用）
         _cue(18.0, 20.0, "<b>以下略</b>"),
         # 5: glossary（命中别名「みさき」）+ untranslated（译文残留日文假名）
         _cue(21.0, 23.0, "みさきちゃん、おはよう"),
@@ -102,8 +102,15 @@ def test_evaluate_covers_all_eleven_kinds_standard_and_dlsite():
         {"canonical": "美咲", "aliases": ["みさき"], "target": "美咲"},
     ]
 
-    # dlsite 档覆盖全部 11 类（含 charset 与 omit）
-    dl = timeline_qa.evaluate_timeline_qa(
+    # 默认（不传 preset）即启用全部 11 类（含 charset 与 omit）
+    default_issues = timeline_qa.evaluate_timeline_qa(
+        cues,
+        translations=translations,
+        target_lang="zh-Hans",
+        fps=24.0,
+        glossary_entities=glossary_entities,
+    )
+    dl_issues = timeline_qa.evaluate_timeline_qa(
         cues,
         translations=translations,
         target_lang="zh-Hans",
@@ -111,7 +118,18 @@ def test_evaluate_covers_all_eleven_kinds_standard_and_dlsite():
         preset="dlsite",
         glossary_entities=glossary_entities,
     )
-    kinds = {it["kind"] for it in dl}
+    legacy_issues = timeline_qa.evaluate_timeline_qa(
+        cues,
+        translations=translations,
+        target_lang="zh-Hans",
+        fps=24.0,
+        preset="standard",
+        glossary_entities=glossary_entities,
+    )
+    assert default_issues == dl_issues
+    assert legacy_issues == dl_issues
+
+    kinds = {it["kind"] for it in default_issues}
     expected = {
         "overlap",
         "gap",
@@ -127,11 +145,13 @@ def test_evaluate_covers_all_eleven_kinds_standard_and_dlsite():
     }
     assert expected.issubset(kinds), f"missing kinds: {expected - kinds}"
 
-    # dlsite 预设下 0.8s 日文报 flash，standard 下不报 flash（日文下限 0.35s）
+    # 统一 DLsite 规范下 0.8s 日文无论默认还是传 standard 均报 flash（下限 1.0s）
     flash_probe = [_cue(1.0, 1.8, "おはよう")]
+    default_flash = [it for it in timeline_qa.evaluate_timeline_qa(flash_probe) if it["kind"] == "flash"]
     std_flash = [it for it in timeline_qa.evaluate_timeline_qa(flash_probe, preset="standard") if it["kind"] == "flash"]
     dl_flash = [it for it in timeline_qa.evaluate_timeline_qa(flash_probe, preset="dlsite") if it["kind"] == "flash"]
-    assert len(std_flash) == 0
+    assert len(default_flash) == 1
+    assert len(std_flash) == 1
     assert len(dl_flash) == 1
 
 
@@ -206,8 +226,8 @@ def test_api_qa_timeline_full_filter_chapter_and_no_media_fps(api_ctx):
     client, session, _ = api_ctx
     session.replace_review(
         [
-            _cue(1.00, 1.80, "みさきちゃん、おはよう", cue_id="c1", confidence=0.91),
-            _cue(1.70, 2.50, "こんにちは", cue_id="c2", confidence=0.88),
+            _cue(1.00, 2.20, "みさきちゃん、おはよう", cue_id="c1", confidence=0.91),
+            _cue(2.10, 3.30, "こんにちは", cue_id="c2", confidence=0.88),
             _cue(100.00, 100.25, "短い", cue_id="c3", confidence=0.77),
         ],
         label="seed",
@@ -217,17 +237,24 @@ def test_api_qa_timeline_full_filter_chapter_and_no_media_fps(api_ctx):
         ChapterMark(id="ch2", title="Ending", start=90.0, end=120.0),
     ]
 
-    # 无媒体绑定时 fps 兜底 24.0
+    # 无媒体绑定时 fps 兜底 24.0，默认唯一规范为 dlsite
     resp = client.get("/api/qa/timeline", headers=AUTH)
     assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["fps"] == 24.0
-    assert data["preset"] == "standard"
+    assert data["preset"] == "dlsite"
     assert data["redacted"] is False
     assert data["total"] == data["counts"]["total"]
     assert data["total"] == sum(v for k, v in data["counts"].items() if k != "total")
     assert data["counts"]["overlap"] == 1
     assert data["counts"]["flash"] == 1
+
+    # 旧参数 ?preset=standard 平滑兼容，归一返回 dlsite 且结果一致
+    legacy_resp = client.get("/api/qa/timeline?preset=standard", headers=AUTH)
+    assert legacy_resp.status_code == 200, legacy_resp.text
+    legacy_data = legacy_resp.json()
+    assert legacy_data["preset"] == "dlsite"
+    assert legacy_data["counts"] == data["counts"]
 
     # kind + limit 过滤仅裁剪 issues，counts 与 total 仍反映当前作用域全量
     filtered = client.get("/api/qa/timeline?kind=overlap,flash&limit=1", headers=AUTH).json()
@@ -307,6 +334,7 @@ def test_api_qa_timeline_align_chained_scoped_preserves_metadata_and_undo(api_ct
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["ok"] is True
+    assert body["preset"] == "dlsite"
     assert body["fixed_overlaps"] == 1
     assert body["fixed_gaps"] == 1
     assert body["can_undo"] is True
@@ -403,18 +431,19 @@ def test_cli_qa_timeline_read_and_align(server, tmp_path, capsys):
     }
     rt = _runtime(tmp_path, server)
 
-    code1 = kikusub.main(["qa", "timeline", "--preset", "dlsite", "--json", "--runtime", str(rt)])
+    code1 = kikusub.main(["qa", "timeline", "--json", "--runtime", str(rt)])
     assert code1 == 0
     out1 = json.loads(capsys.readouterr().out)
     assert out1["preset"] == "dlsite"
     assert out1["total"] == 1
 
+    # 旧脚本传 --preset standard 也平滑归一为 dlsite 发送
     code2 = kikusub.main(
         [
             "qa",
             "timeline",
             "--preset",
-            "dlsite",
+            "standard",
             "--align",
             "--chapter",
             "Part1",
