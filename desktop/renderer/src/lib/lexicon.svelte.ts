@@ -1331,6 +1331,10 @@ export function closeLexiconDrawer(): void {
   lexicon.drawerId = '';
 }
 
+export function toggleLexiconDrawer(id: string): void {
+  lexicon.drawerId = lexicon.drawerId === id ? '' : id;
+}
+
 /** 保存从详情抽屉 / 编辑处返回的单卡（共享内存内同步）。 */
 export function syncCard(card: LexiconCard): void {
   patchCard(card);

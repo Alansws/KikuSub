@@ -73,6 +73,7 @@
   let draftDescription = $state('');
   let draftContent = $state('');
   let saving = $state(false);
+  let discardConfirming = $state(false);
   let editorEl = $state<HTMLTextAreaElement | null>(null);
   let bgExpanded = $state(false);
   let projectBg = $state('');
@@ -90,6 +91,22 @@
   const editingItem = $derived(
     isNew ? null : (prompts.items.find((item) => item.id === editingId) ?? null),
   );
+  const isDirty = $derived.by(() => {
+    if (!editingId) return false;
+    if (isNew) {
+      return Boolean(
+        draftName.trim() ||
+          draftDescription.trim() ||
+          draftContent !== (activeItem?.content || ''),
+      );
+    }
+    if (!editingItem) return false;
+    return (
+      draftName !== editingItem.name ||
+      draftDescription !== editingItem.description ||
+      draftContent !== editingItem.content
+    );
+  });
   const canCopy = $derived(app.cues.length > 0);
   const activePreviewLines = $derived.by(() => {
     const raw = activeItem?.content || '';
@@ -121,12 +138,16 @@
     writeProjectBackground(value, app.media?.path || '');
   }
 
-  function startEdit() {
+  async function startEdit(focusContent = false) {
     if (!activeItem) return;
     editingId = activeItem.id;
     draftName = activeItem.name;
     draftDescription = activeItem.description;
     draftContent = activeItem.content;
+    if (focusContent) {
+      await tick();
+      editorEl?.focus();
+    }
   }
 
   function startNew() {
@@ -141,6 +162,56 @@
     draftName = '';
     draftDescription = '';
     draftContent = '';
+  }
+
+  async function confirmDiscardEdit(): Promise<boolean> {
+    if (!editingId || !isDirty) return true;
+    if (discardConfirming) return false;
+    discardConfirming = true;
+    try {
+      return await confirmSheet({
+        title: '放弃未保存的修改？',
+        message: '当前提示词模板有尚未保存的改动，继续操作会丢失这些修改。',
+        confirmLabel: '放弃修改',
+        destructive: true,
+      });
+    } finally {
+      discardConfirming = false;
+    }
+  }
+
+  async function handleSelectCategory(nextCategory: PromptCategory) {
+    if (nextCategory === category && !editingId) return;
+    if (!(await confirmDiscardEdit())) return;
+    setActivePromptCategory(nextCategory);
+    cancelEdit();
+  }
+
+  async function handleSelectCard(itemId: string) {
+    if (itemId === selectedId && !editingId) return;
+    if (!(await confirmDiscardEdit())) return;
+    cancelEdit();
+    void selectPromptTemplate(itemId, category);
+  }
+
+  async function handleStartNew() {
+    if (!(await confirmDiscardEdit())) return;
+    startNew();
+  }
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (app.view !== 'prompts' || !editingId) return;
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      if (!saving) void saveDraft();
+      return;
+    }
+    if (e.key === 'Escape' && !e.isComposing && !discardConfirming) {
+      e.preventDefault();
+      void (async () => {
+        if (await confirmDiscardEdit()) cancelEdit();
+      })();
+    }
   }
 
   async function saveDraft() {
@@ -230,6 +301,8 @@
   }
 </script>
 
+<svelte:window onkeydown={handleWindowKeydown} />
+
 <div class="ph-shell">
   <aside class="ph-nav" aria-label="提示词分类">
     <div class="ph-nav-title">提示词分类</div>
@@ -241,10 +314,7 @@
           aria-selected={category === cat.id}
           class="ph-nav-item"
           class:active={category === cat.id}
-          onclick={() => {
-            setActivePromptCategory(cat.id);
-            cancelEdit();
-          }}
+          onclick={() => void handleSelectCategory(cat.id)}
         >
           <span class="ph-nav-left">
             <Icon name={cat.icon} size={13} />
@@ -303,7 +373,7 @@
 
         {#if !editingId && activeItem}
           <div class="ph-actions">
-            <MacButton variant="secondary" size="sm" onclick={startEdit}>
+            <MacButton variant="secondary" size="sm" onclick={() => void startEdit()}>
               <Icon name="pencil" size={12} />
               <span>编辑模板</span>
             </MacButton>
@@ -361,7 +431,11 @@
           </div>
         </div>
       {:else if activeItem}
-        <pre class="ph-preview">{activePreviewLines}</pre>
+        <pre
+          class="ph-preview"
+          title="双击进入编辑"
+          ondblclick={() => void startEdit(true)}
+        >{activePreviewLines}</pre>
       {/if}
     </section>
 
@@ -371,7 +445,7 @@
           <h3 class="ph-plaza-title">提示词广场</h3>
           <span class="ph-muted">点击任意卡片即可切换「{activeCategory.label}」的当前生效模板</span>
         </div>
-        <MacButton variant="primary" size="sm" onclick={startNew}>
+        <MacButton variant="primary" size="sm" onclick={() => void handleStartNew()}>
           <Icon name="plus" size={12} />
           <span>创建新提示词</span>
         </MacButton>
@@ -392,10 +466,7 @@
               aria-selected={item.id === selectedId}
               class="ph-card"
               class:active={item.id === selectedId}
-              onclick={() => {
-                cancelEdit();
-                void selectPromptTemplate(item.id, category);
-              }}
+              onclick={() => void handleSelectCard(item.id)}
             >
               <div class="ph-card-head">
                 <strong class="ph-card-title">{item.name}</strong>
@@ -598,6 +669,11 @@
     line-height: var(--lh-sm);
     white-space: pre-wrap;
     overflow-x: auto;
+    cursor: text;
+    transition: border-color var(--dur-fast) var(--ease);
+  }
+  .ph-preview:hover {
+    border-color: var(--line);
   }
   .ph-plaza {
     display: flex;
