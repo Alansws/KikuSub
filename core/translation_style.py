@@ -479,9 +479,15 @@ def _mutate(
         before = copy.deepcopy(store) if record_history else None
         fn(store)
         payload = sanitize_store(store)
-        _write_payload(target, payload)
         if before is not None and payload != before:
-            history.push(target, before, label() if callable(label) else label)
+            from . import asset_snapshots
+
+            resolved_label = label() if callable(label) else label
+            asset_snapshots.capture_before_write("style", target, label=resolved_label)
+            _write_payload(target, payload)
+            history.push(target, before, resolved_label)
+        else:
+            _write_payload(target, payload)
         return payload
 
 

@@ -659,12 +659,13 @@ def write_payload(
     import copy
     import json
 
-    from . import lexicon_history
+    from . import asset_snapshots, lexicon_history
     from .textio import write_text_atomic
 
     store = _store()
     if record_history:
         lexicon_history.push(path, snapshot_payload(store._read_payload(path)), label)
+        asset_snapshots.capture_before_write("lexicon", path, label=label)
     store._backup_payload(path)
     for card in cards:
         card.hits += store._HIT_DELTAS.pop(card.id, 0)

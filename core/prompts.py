@@ -32,13 +32,16 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from pathlib import Path
 
+from . import asset_snapshots
 from .paths import SETTINGS_PATH
 from .textio import write_text_atomic
 
 log = logging.getLogger(__name__)
+_LOCK = threading.RLock()
 
 LIBRARY_VERSION = 1
 MAX_NAME = 60
@@ -389,13 +392,40 @@ def load_library(path: str | Path | None = None, settings_path: str | Path | Non
     return _normalize_library(raw)
 
 
+def _backup_library(target: Path) -> None:
+    if not target.exists():
+        return
+    try:
+        raw = target.read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, ValueError):
+        return
+    if not (isinstance(data, dict) and data.get("templates")):
+        return
+    try:
+        backup = target.with_name(f"{target.name}.bak")
+        write_text_atomic(backup, raw)
+        asset_snapshots.chmod_private(backup)
+    except OSError as exc:  # pragma: no cover
+        log.warning("提示词库备份失败：%s（%s）", target, exc)
+
+
 def save_library(
-    library: dict, path: str | Path | None = None, settings_path: str | Path | None = None
+    library: dict,
+    path: str | Path | None = None,
+    settings_path: str | Path | None = None,
+    *,
+    record_snapshot: bool = True,
 ) -> dict:
     target = Path(path) if path is not None else default_prompts_path(settings_path)
     normalized = _normalize_library(library)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    write_text_atomic(target, json.dumps(normalized, ensure_ascii=False, indent=2) + "\n")
+    with _LOCK:
+        _backup_library(target)
+        if record_snapshot:
+            asset_snapshots.capture_before_write("prompts", target, label="修改提示词模板")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write_text_atomic(target, json.dumps(normalized, ensure_ascii=False, indent=2) + "\n")
+        asset_snapshots.chmod_private(target)
     return normalized
 
 
