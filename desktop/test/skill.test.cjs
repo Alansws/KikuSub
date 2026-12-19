@@ -168,6 +168,10 @@ test('Standard 模式硬约束：严禁走 local-llm 润色翻译、索引防漂
     skillDoc.includes('kikusub glossary scan --json && kikusub glossary apply --json'),
     'SOP 缺少专名词表 scan/apply 生效门禁',
   );
+  assert.ok(
+    skillDoc.includes('严禁自行新建覆盖全片的假章节或擅自改做全片'),
+    'SOP 缺少目标章节不存在时的停步询问红线',
+  );
   // 字数/体量预算：避免 SKILL.md 再度膨胀成大白话长文
   const lineCount = skillDoc.split('\n').length;
   assert.ok(lineCount <= 260, `SKILL.md 超过精简预算（当前 ${lineCount} 行 > 260 行）`);
