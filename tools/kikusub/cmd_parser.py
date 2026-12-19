@@ -155,21 +155,23 @@ def build_parser(
     cue.add_argument("--evidence", default="", help="导出目录（生成 frame.jpg / audio-original.wav）")
     cue.set_defaults(func=cmds["cmd_cue"])
 
-    qa = sub.add_parser("qa", parents=[child], help="质检待核队列（查看 / 批量采纳 / 同步 / 标记）")
+    qa = sub.add_parser("qa", parents=[child], help="质检待核队列与时间轴自检（查看 / 批量采纳 / 同步 / 标记 / 时间轴体检）")
     qa.add_argument(
         "qa_action",
         nargs="?",
-        choices=["list", "adopt", "sync", "mark", "skip"],
+        choices=["list", "adopt", "sync", "mark", "skip", "timeline"],
         default="list",
-        help="子动作（默认 list；可选 adopt=采纳干净B轨补漏 / sync=同步已覆盖项 / mark / skip）",
+        help="子动作（默认 list；可选 adopt / sync / mark / skip / timeline=时间轴11类自检与一键对齐）",
     )
-    qa.add_argument("--kind", default="", help="list 时只显示某一类（coverage / ensemble / suspect / …）")
+    qa.add_argument("--kind", default="", help="list/timeline 时只显示某一类（timeline 支持逗号分隔多类，如 glossary,untranslated）")
     qa.add_argument("--status", default="", help="list 时按状态筛选（pending/done/skipped）；mark 时设为目标状态")
     qa.add_argument("--limit", type=int, default=0, help="最多显示多少条（0 = 全部）")
     qa.add_argument("--ids", action="append", default=[], help="批量操作条目标识（支持逗号分隔或重复传入）")
     qa.add_argument("--resolution", default="", help="mark 时的解决标签（filled / kept / not-speech / checked / handoff）")
     qa.add_argument("--include-weak", action="store_true", help="adopt 时放宽质量过滤（默认仅采纳 clean）")
     qa.add_argument("--skip-noisy", action="store_true", help="adopt 时顺便将纯拟声/复读的 ensemble 项标为 not-speech")
+    qa.add_argument("--preset", choices=["standard", "dlsite"], default="standard", help="timeline 时的体检规范（默认 standard，音声可选 dlsite）")
+    qa.add_argument("--align", action="store_true", help="timeline 时一键 0ms 贴齐可自动收拢的重叠与极短间隙（一步可撤）")
     qa.add_argument("--chapter", default="", help="按章节名或 ID 限定质检范围")
     qa.add_argument("--from", dest="start", type=parse_timecode, default=None, help="按起始时间限定质检范围（秒或 MM:SS）")
     qa.add_argument("--to", dest="end", type=parse_timecode, default=None, help="按结束时间限定质检范围（秒或 MM:SS）")
@@ -831,8 +833,9 @@ def build_parser(
     gl_list.set_defaults(func=cmds["cmd_glossary"])
 
     gl_add = glossary_sub.add_parser("add", parents=[child], help="添加或更新一条专名词条（敏感模式禁用，请改用 set --file）")
-    gl_add.add_argument("src", help="原文术语")
-    gl_add.add_argument("dst", help="指定写法或译法")
+    gl_add.add_argument("src", help="原文规范术语（或未传 --alias 时的错写）")
+    gl_add.add_argument("dst", help="固定译名或规范写法")
+    gl_add.add_argument("--alias", action="append", default=[], help="可重复传入的错写别名（显式挂入 src 实体的 aliases）")
     gl_add.add_argument("--note", default="", help="可选备注")
     gl_add.set_defaults(func=cmds["cmd_glossary"])
 

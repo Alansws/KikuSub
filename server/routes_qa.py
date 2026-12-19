@@ -14,17 +14,22 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from core import glossary as glossary_store
 from core import qa
+from core import timeline_qa
 from core.audit import _audit_counts, empty_audit_payload, load_audit_payload
 
 from .errors import ApiError
-from .deps import get_session, note_actor_activity, resolve_scope
+from .deps import get_session, media_path as resolve_media_path, note_actor_activity, resolve_scope
 from .payloads import (
+    _output_dir,
     _parse,
     _review_source,
     is_qa_detached,
@@ -318,3 +323,216 @@ def post_qa_batch(
     if scope is not None:
         out["counts_all"] = all_counts
     return out
+
+
+class TimelineAlignRequest(BaseModel):
+    preset: Literal["standard", "dlsite"] = "standard"
+    chapter: str = ""
+    start: float | None = None
+    end: float | None = None
+    all_scopes: bool = False
+    label: str = ""
+
+
+def _session_fps(request: Request, session: Session) -> float:
+    """读取会话绑定媒体的视频帧率；纯导入 SRT、纯音频或未知帧率回退 24.0。"""
+    if session.media_id:
+        try:
+            info = request.app.state.media.get(session.media_id)
+            fps = float(getattr(info, "video_fps", 0.0) or 0.0)
+            if fps > 0.0:
+                return fps
+        except Exception:
+            pass
+    return 24.0
+
+
+def _active_translation_track(session: Session):
+    """当前译文轨：与 routes_glossary.py 同口径（zh-Hans 优先，其次字母序首个）。"""
+    if "zh-Hans" in session.translations:
+        return session.translations["zh-Hans"]
+    if session.translations:
+        return session.translations[sorted(session.translations.keys())[0]]
+    return None
+
+
+def _load_session_glossary(request: Request, session: Session):
+    scope_name = str(getattr(session, "glossary_scope", "") or "").strip().lower()
+    if scope_name not in glossary_store.SCOPES:
+        scope_name = "series"
+    mpath = resolve_media_path(request, session)
+    return glossary_store.load_entities(_output_dir(request), mpath, scope=scope_name)
+
+
+def _evaluate_session_timeline(
+    request: Request,
+    session: Session,
+    *,
+    preset: str,
+    scope: dict | None,
+) -> tuple[list[dict], float]:
+    cues = list(session.review_cues)
+    fps = _session_fps(request, session)
+    track = _active_translation_track(session)
+    translations = (
+        list(track.texts)
+        if (track is not None and len(track.texts) == len(cues))
+        else None
+    )
+    target_lang = str(track.lang) if track is not None else "zh-Hans"
+    glossary_entities = _load_session_glossary(request, session)
+    issues = timeline_qa.evaluate_timeline_qa(
+        cues,
+        translations=translations,
+        target_lang=target_lang,
+        fps=fps,
+        preset=preset,
+        glossary_entities=glossary_entities,
+    )
+    if scope is not None:
+        issues = _filter_qa_items(issues, scope["start"], scope["end"])
+    return issues, fps
+
+
+_TIMELINE_SAFE_KEYS = (
+    "id",
+    "kind",
+    "severity",
+    "start",
+    "end",
+    "cue_index",
+    "indices",
+    "track",
+    "fix",
+    "dismissible",
+)
+
+
+def _redact_timeline_issue(issue: dict) -> dict:
+    return {k: issue[k] for k in _TIMELINE_SAFE_KEYS if k in issue}
+
+
+@router.get("/api/qa/timeline")
+def get_qa_timeline(
+    request: Request,
+    preset: Literal["standard", "dlsite"] = Query(default="standard"),
+    kind: str = Query(default=""),
+    limit: int = Query(default=0, ge=0),
+    start: float | None = Query(default=None, ge=0.0),
+    end: float | None = Query(default=None, gt=0.0),
+    chapter: str = Query(default=""),
+    all_scopes: bool = Query(default=False),
+    session: Session = Depends(get_session),
+) -> dict:
+    """时间轴物理可读性与专名/漏翻/单行过长自检（与前端 timelineQa.ts 100% 同口径）。"""
+    scope = resolve_scope(
+        session,
+        request=request,
+        chapter=chapter or None,
+        from_time=start,
+        to_time=end,
+        all_scopes=all_scopes,
+    )
+    scoped_issues, fps = _evaluate_session_timeline(
+        request,
+        session,
+        preset=preset,
+        scope=scope,
+    )
+    summary = timeline_qa.summarize_timeline_qa(scoped_issues)
+
+    wanted_kinds = {tok.strip().lower() for tok in str(kind or "").split(",") if tok.strip()}
+    filtered = (
+        [it for it in scoped_issues if str(it.get("kind") or "").lower() in wanted_kinds]
+        if wanted_kinds
+        else list(scoped_issues)
+    )
+    if limit > 0:
+        filtered = filtered[:limit]
+
+    is_sensitive = getattr(session, "mode", "standard") == "sensitive"
+    items_out = [_redact_timeline_issue(it) for it in filtered] if is_sensitive else filtered
+    return {
+        "preset": preset,
+        "fps": fps,
+        "total": summary["total"],
+        "shown": len(items_out),
+        "counts": summary["counts"],
+        "summary": {
+            "total": summary["total"],
+            "errors": summary["errors"],
+            "warnings": summary["warnings"],
+        },
+        "issues": items_out,
+        "scope": scope,
+        "mode": getattr(session, "mode", "standard"),
+        "redacted": is_sensitive,
+    }
+
+
+@router.post("/api/qa/timeline/align")
+def post_qa_timeline_align(
+    payload: TimelineAlignRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """一键 0ms 贴齐作用域内可自动收拢的时间轴重叠与极短间隙（一步 ⌘Z 撤销）。"""
+    scope = resolve_scope(
+        session,
+        request=request,
+        chapter=payload.chapter or None,
+        from_time=payload.start,
+        to_time=payload.end,
+        all_scopes=payload.all_scopes,
+    )
+    cues = list(session.review_cues)
+    fps = _session_fps(request, session)
+    plan = timeline_qa.plan_align_fixes(
+        cues,
+        fps=fps,
+        scope_start=(scope["start"] if scope is not None else None),
+        scope_end=(scope["end"] if scope is not None else None),
+    )
+    changes = plan["changes"]
+    if changes:
+        by_idx = {ch["index"]: ch for ch in changes}
+        fresh = [
+            dataclasses.replace(cue, start=by_idx[i]["start"], end=by_idx[i]["end"])
+            if i in by_idx
+            else cue
+            for i, cue in enumerate(cues)
+        ]
+        fixed_total = plan["fixed_overlaps"] + plan["fixed_gaps"]
+        label = (payload.label or f"时间轴一键对齐（{fixed_total} 处）").strip()[:120]
+        session.replace_review(fresh, label=label)
+        note_actor_activity(request, session, label)
+
+    remaining_issues, _ = _evaluate_session_timeline(
+        request,
+        session,
+        preset=payload.preset,
+        scope=scope,
+    )
+    remaining_summary = timeline_qa.summarize_timeline_qa(remaining_issues)
+    is_sensitive = getattr(session, "mode", "standard") == "sensitive"
+    return {
+        "ok": True,
+        "changed": len(changes),
+        "fixed_overlaps": plan["fixed_overlaps"],
+        "fixed_gaps": plan["fixed_gaps"],
+        "skipped": plan["skipped"],
+        "cue_count": len(session.review_cues),
+        "counts": remaining_summary["counts"],
+        "summary": {
+            "total": remaining_summary["total"],
+            "errors": remaining_summary["errors"],
+            "warnings": remaining_summary["warnings"],
+        },
+        "preset": payload.preset,
+        "fps": fps,
+        "scope": scope,
+        "can_undo": session.can_undo,
+        "undo_label": session.undo_label(),
+        "mode": getattr(session, "mode", "standard"),
+        "redacted": is_sensitive,
+    }
