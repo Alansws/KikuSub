@@ -147,6 +147,44 @@ def test_probe_exports_grid_and_audio_in_standard_mode(server, tmp_path, capsys)
     assert Path(out["exports"]["vocals"]).read_bytes() == b"RIFFfakewavdata"
 
 
+def test_probe_skips_frames_for_audio_only_media(server, tmp_path, capsys):
+    frame_called = {"n": 0}
+
+    def range_frames(headers, body):
+        frame_called["n"] += 1
+        return 200, b"\xff\xd8fake", {"Content-Type": "image/jpeg"}
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("GET", "/api/session"): lambda h, b: (
+            200,
+            {"media": {"path": "/tmp/track3.wav", "name": "track3.wav"}},
+        ),
+        ("GET", "/api/evidence/range/metrics"): lambda h, b: (
+            200,
+            {
+                "from": 0.0,
+                "to": 5.0,
+                "raw_dbfs": -30.0,
+                "vocals_dbfs": None,
+                "vocals_cached": False,
+                "cues": [],
+            },
+        ),
+        ("GET", "/api/evidence/range/frames"): range_frames,
+    }
+    path = _runtime(tmp_path, server)
+    code = kikusub.main(
+        ["probe", "--from", "0", "--to", "5", "--frames", "2", "--grid", "--json", "--runtime", str(path)]
+    )
+    assert code == 0
+    out = json.loads(capsys.readouterr().out)
+    assert frame_called["n"] == 0
+    assert out.get("warnings")
+    assert "纯音频" in out["warnings"][0]
+
+
 def test_probe_blocks_frame_export_in_sensitive_mode(server, tmp_path, capsys):
     frame_called = {"n": 0}
 

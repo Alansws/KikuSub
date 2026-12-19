@@ -78,7 +78,7 @@ def test_prompts_render_supports_batch_params_and_sensitive_guard(server, tmp_pa
     seen_paths = []
 
     def _handle_render(h, b):
-        seen_paths.append(h.path)
+        seen_paths.append(_Handler.last_path)
         return (
             200,
             {
@@ -330,4 +330,60 @@ def test_prompts_placeholder_guard_and_dry_run(server, tmp_path, capsys):
     assert kikusub.main(["prompts", "update", "d1", "--content", "{{SRT_A}}\n{{SRT_B}}", "--json", "--runtime", str(rt)]) == 0
     capsys.readouterr()
     assert writes == ["POST", "PATCH"]
+
+
+def test_prompts_render_defaults_style_profile_auto_and_off(server, tmp_path, capsys):
+    seen_paths: list[str] = []
+
+    def _prompt(h, b):
+        seen_paths.append(_Handler.last_path)
+        return (200, {"prompt": "ok", "count": 1, "chars": 2, "style_count": 1, "style_profile": "pf_auto"})
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("GET", "/api/ai/prompt"): _prompt,
+    }
+    rt = _runtime(tmp_path, server)
+
+    assert kikusub.main(["prompts", "render", "--kind", "translate", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert "style_profile=auto" in seen_paths[-1]
+
+    assert kikusub.main(["prompts", "render", "--kind", "translate", "--style-profile", "off", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert "style_profile=off" in seen_paths[-1]
+
+
+def test_style_profiles_update_banned_zh_partial(server, tmp_path, capsys):
+    seen_bodies: list[dict] = []
+
+    def _save(h, b):
+        seen_bodies.append(b)
+        return (200, {"ok": True, "active_profile": "pf_rj01"})
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("POST", "/api/style-memory/profiles"): _save,
+    }
+    rt = _runtime(tmp_path, server)
+
+    assert kikusub.main(
+        [
+            "style", "profiles", "update",
+            "--id", "pf_rj01",
+            "--banned-zh", "猛,爽，咱们",
+            "--forbid-mid-ellipsis",
+            "--json",
+            "--runtime", str(rt),
+        ]
+    ) == 0
+    capsys.readouterr()
+    assert seen_bodies[-1] == {
+        "activate": False,
+        "id": "pf_rj01",
+        "banned_zh": ["猛", "爽", "咱们"],
+        "forbid_mid_ellipsis": True,
+    }
 

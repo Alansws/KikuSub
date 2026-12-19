@@ -921,6 +921,7 @@ def test_clean_fillers_and_fillers_against_real_server(tmp_path, capsys, monkeyp
         assert preview["hit_count"] == 3
         assert preview["changed"] == [0, 1, 2]
         assert preview["hits"][0]["after"] == "ダメダメ"
+        assert preview["hits"][0]["index_1based"] == preview["hits"][0]["index"] + 1
 
         # 2. 「以后别删 はぁ」→ 命中从 3 条掉到 2 条，且那条不再出现在 changed 里
         assert kikusub.main(["fillers", "mute", "はぁ", "--json", "--runtime", str(rt)]) == 0

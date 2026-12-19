@@ -922,3 +922,74 @@ def test_extract_diff_candidates_skips_source_changed_but_keeps_punct_only():
     assert [row["index"] for row in out["candidates"]] == [1]
     assert out["candidates"][0]["jp"] == "ありがとう。"
 
+
+def test_banned_zh_partial_update_and_lint_rules(store: Path):
+    saved = style.upsert_profile(
+        {
+            "id": "pf_rj01",
+            "name": "RJ01",
+            "description": "同人音声",
+            "max_inject": 10,
+            "banned_zh": ["猛", "爽"],
+            "forbid_mid_ellipsis": True,
+        },
+        activate=True,
+        path=store,
+    )
+    prof = next(row for row in saved["profiles"] if row["id"] == "pf_rj01")
+    assert prof["banned_zh"] == ["猛", "爽"]
+    assert prof["forbid_mid_ellipsis"] is True
+
+    # 局部更新不传 name/description/max_inject/forbid_mid_ellipsis 时保留原值
+    updated = style.upsert_profile(
+        {"id": "pf_rj01", "banned_zh": ["猛", "爽", "咱们"]},
+        path=store,
+    )
+    prof2 = next(row for row in updated["profiles"] if row["id"] == "pf_rj01")
+    assert prof2["name"] == "RJ01"
+    assert prof2["description"] == "同人音声"
+    assert prof2["max_inject"] == 10
+    assert prof2["forbid_mid_ellipsis"] is True
+    assert prof2["banned_zh"] == ["猛", "爽", "咱们"]
+
+    # 仅配禁词无样本时，format_style_block 仍渲染禁词行
+    sel = style.select_for_batch(["普通の台詞"], profile="pf_rj01", path=store)
+    block = style.format_style_block(sel)
+    assert "全局禁词（严禁出现）：猛 / 爽 / 咱们" in block
+
+    # term_pref + 双行跨句示例 + lint 四类规则
+    style.upsert_term_pref(
+        {"profile": "pf_rj01", "jp": "雑魚耳", "prefer": "菜耳朵", "avoid": ["废物耳朵"]},
+        path=store,
+    )
+    style.upsert_example(
+        {
+            "profile": "pf_rj01",
+            "jp": "軽く触れた / だけで",
+            "good_zh": "轻轻碰一下 / 就这样",
+            "bad_zh": "就这样 / 轻轻碰一下",
+        },
+        path=store,
+    )
+    sel_pair = style.select_for_batch(["軽く触れた", "だけで"], profile="pf_rj01", path=store)
+    pair_block = style.format_style_block(sel_pair)
+    assert "[跨行示例：按 / 对应前后两条时间轴，严禁互换语序]" in pair_block
+
+    lint = style.lint_translation_items(
+        [
+            {"i": 1, "before": "激しく", "after": "猛舔"},
+            {"i": 2, "before": "雑魚耳だね", "after": "真是废物耳朵"},
+            {"i": 3, "before": "なでなで", "after": "轻抚……轻抚……"},
+            {"i": 4, "before": "長い", "after": "这是一句明显超过十四个字的长译文"},
+        ],
+        profile="auto",
+        max_cpl=14,
+        path=store,
+    )
+    kinds = {(w["i"], w["kind"]) for w in lint["warnings"]}
+    assert (1, "banned_word") in kinds
+    assert (2, "term_avoid") in kinds
+    assert (3, "mid_ellipsis") in kinds
+    assert (4, "long_line") in kinds
+    assert lint["warning_count"] == 4
+
