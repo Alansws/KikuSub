@@ -22,6 +22,12 @@ import {
   releaseWorkspaceSocket,
   workspaceSocket,
 } from './workspaceSocket.svelte';
+import {
+  createEmptyProposalSnapshot,
+  reconcileProposalSnapshot,
+  type ProposalItemMeta,
+  type ProposalWatchSnapshot,
+} from './proposalWatchState';
 
 export const externalProposals = $state({
   revision: '',
@@ -36,12 +42,8 @@ let timer: number | undefined;
 let unsubWs: (() => void) | null = null;
 let kickHandler: (() => void) | null = null;
 let started = false;
-let seen: Map<string, number> | null = null;
+let snapshot: ProposalWatchSnapshot = createEmptyProposalSnapshot();
 let polling = false;
-
-function keyOf(item: { kind: string; lang: string }): string {
-  return `${item.kind}:${item.lang || ''}`;
-}
 
 function aiDirty(): boolean {
   if (ai.saving || ai.applying) return true;
@@ -68,15 +70,14 @@ async function refreshPolish(item: { kind: string; lang: string }): Promise<void
   );
 }
 
-async function watchRevision(items: { kind: string; lang: string; mtime: number }[]): Promise<void> {
-  const current = new Map(items.map((item) => [keyOf(item), item.mtime]));
-  if (seen === null) {
-    seen = current;
+async function watchRevision(mediaStem: string, items: ProposalItemMeta[]): Promise<void> {
+  const { next, changed, mediaSwitched } = reconcileProposalSnapshot(snapshot, mediaStem, items);
+  snapshot = next;
+  if (mediaSwitched) {
+    // 切换工程时丢掉上一部片的外部断句重排提示，并静默对齐新工程基线。
+    externalProposals.reshape = null;
     return;
   }
-  const changed = items.filter((item) => seen?.get(keyOf(item)) !== item.mtime);
-  // 被删除的提案不提示；把 seen 对齐到当前，重新出现时才会再次触发。
-  seen = current;
   if (!changed.length) return;
 
   const messages: string[] = [];
@@ -129,7 +130,7 @@ async function poll(): Promise<void> {
   try {
     const payload = await api.proposalStatus();
     externalProposals.revision = payload.revision || '';
-    await watchRevision(payload.items || []);
+    await watchRevision(payload.media_stem || '', payload.items || []);
   } catch {
     /* 轮询失败不打扰用户：下一次 tick 会再试 */
   } finally {
@@ -160,6 +161,13 @@ export function startProposalWatcher(): void {
   document.addEventListener('visibilitychange', kick);
   window.addEventListener('focus', kick);
   void poll();
+}
+
+/** 内核重启或会话清空时重置提案基线，避免重连后把已有提案误判成新提交。 */
+export function resetProposalWatcher(): void {
+  snapshot = createEmptyProposalSnapshot();
+  externalProposals.revision = '';
+  externalProposals.reshape = null;
 }
 
 /** 页面主动「载入外部提案」：只填粘贴框，解析/覆盖仍由用户点。 */
@@ -202,5 +210,5 @@ export function stopProposalWatcher(): void {
   }
   releaseWorkspaceSocket();
   started = false;
-  seen = null;
+  resetProposalWatcher();
 }

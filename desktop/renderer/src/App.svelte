@@ -104,7 +104,7 @@
     saveChapterDraft,
     setChapterDraftEdge,
   } from './lib/chapters.svelte';
-  import { startProposalWatcher } from './lib/externalProposals.svelte';
+  import { resetProposalWatcher, startProposalWatcher } from './lib/externalProposals.svelte';
   import { startWorkspaceSync, resetWorkspaceSync } from './lib/workspaceSync.svelte';
   import { setUiCommandHandler } from './lib/workspaceSocket.svelte';
   import { handleUiCommand } from './lib/uiAutopilot.svelte';
@@ -326,6 +326,7 @@
       lastPort = 0;
       markSidecarDown();
       resetWorkspaceSync();
+      resetProposalWatcher();
     });
     const offFile = window.kikusub.onFileOpened((path) => openMedia(path));
     const offUiCommand = setUiCommandHandler((ev) => {
