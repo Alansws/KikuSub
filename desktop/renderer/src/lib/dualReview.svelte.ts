@@ -10,6 +10,7 @@
 
 import { api, type Cue, type DualRow, type DualScope, type DualStats } from './api';
 import { confirmSheet } from './confirmSheet.svelte';
+import { registerProjectResetHook } from './projectLifecycle.svelte';
 import { app, applyCueSnapshot, scheduleDraftSave, toast, updateCue } from './store.svelte';
 
 export const dual = $state({
@@ -357,3 +358,5 @@ export async function adoptAltText(index: number, text: string): Promise<boolean
     dual.adopting = -1;
   }
 }
+
+registerProjectResetHook(resetAltReview);

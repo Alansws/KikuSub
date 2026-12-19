@@ -88,20 +88,20 @@ export function formatDraftStatus(
   currentCueCount: number,
 ): DraftStatusDisplay {
   const baseTitle = draft.path
-    ? `工作草稿：${draft.path}（⌘S 暂存，不影响导出文件）`
-    : '工作草稿会用「文件 → 暂存工作草稿（⌘S）」写入运行数据目录';
+    ? `每步修改已自动保存，无需手动 ⌘S；按 ⌘S 可立即强制落盘（${draft.path}）`
+    : '每步修改已自动保存，无需手动 ⌘S；按 ⌘S 可立即强制落盘';
 
   if (draft.saving) {
     return {
-      label: '正在暂存…',
-      title: draft.path ? baseTitle : '正在写入工作草稿…',
+      label: '正在自动保存…',
+      title: draft.path ? baseTitle : '正在自动保存工作区…',
       pending: false,
     };
   }
   if (!draft.exists) {
     return {
-      label: '草稿未暂存',
-      title: '工作草稿会用「文件 → 暂存工作草稿（⌘S）」写入运行数据目录',
+      label: '等待自动保存',
+      title: '每步修改已自动保存，无需手动 ⌘S；按 ⌘S 可立即强制落盘',
       pending: true,
     };
   }
@@ -114,11 +114,11 @@ export function formatDraftStatus(
         hour12: false,
       })
     : '';
-  const baseLabel = when ? `已暂存 ${when} · ${draft.count} 条` : `已暂存 · ${draft.count} 条`;
+  const baseLabel = when ? `已自动保存 ${when} · ${draft.count} 条` : `已自动保存 · ${draft.count} 条`;
   const drifted = currentCueCount > 0 && draft.count !== currentCueCount;
   const label = drifted ? `${baseLabel}（当前 ${currentCueCount} 条）` : baseLabel;
   const title = drifted
-    ? `${baseTitle}；当前字幕共 ${currentCueCount} 条，与已暂存的 ${draft.count} 条不一致，建议按 ⌘S 更新草稿`
+    ? `${baseTitle}；当前字幕共 ${currentCueCount} 条，后台即将自动同步（或按 ⌘S 立即落盘）`
     : baseTitle;
 
   return {

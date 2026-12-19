@@ -72,8 +72,10 @@ import {
   registerExportBridge,
 } from './exportStore.svelte';
 import {
-  flushDraftBeforeSwitch,
+  hydrateAfterProjectBind,
+  prepareBeforeProjectSwitch,
   registerProjectLifecycleBridge,
+  schedulePlayheadSync,
   syncAfterProjectPurge,
 } from './projectLifecycle.svelte';
 export { syncAfterProjectPurge };
@@ -334,6 +336,7 @@ export function seekTo(time: number, opts: { stopAt?: number; play?: boolean } =
   play.stopAt = opts.stopAt ?? 0;
   play.playAfterSeek = Boolean(opts.play);
   play.seekNonce += 1;
+  schedulePlayheadSync(play.time);
 }
 
 /** 聚焦并框选一个时间区间（不自动播放）。 */
@@ -876,15 +879,8 @@ export function setView(view: View, opts: { recordHistory?: boolean } = {}) {
   }
 }
 
-// ---------------------------------------------------------------------------
 // 媒体
-// ---------------------------------------------------------------------------
-
-
-/** 内核未就绪时双击/拖入的媒体：握手完成后自动补导入，不丢用户的操作。 */
 let pendingMediaPath = '';
-
-/** 换片前冲刷逻辑已抽离至 `./projectLifecycle.svelte.ts`。 */
 
 /**
  * 启动时恢复上一次的视频 / 字幕 / 播放头。
@@ -933,7 +929,7 @@ export async function openMedia(
     return;
   }
   const shouldRestore = opts.restoreDraft ?? true;
-  await flushDraftBeforeSwitch(path);
+  await prepareBeforeProjectSwitch(path);
   app.busy = true;
   try {
     const info = await api.importMedia(path);
@@ -961,6 +957,7 @@ export async function openMedia(
     play.time = Number.isFinite(savedPlayhead) && savedPlayhead > 0 && (!info.duration || savedPlayhead < info.duration) ? savedPlayhead : 0;
     play.selected = 0;
     play.focus = null;
+    hydrateAfterProjectBind(bindRes);
     rememberLastMedia(info.path);
 
     // 服务端已恢复出字幕时不要再走「回退上次导入的字幕」，否则会拿旧稿覆盖无损快照。

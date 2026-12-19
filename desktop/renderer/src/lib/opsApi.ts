@@ -190,6 +190,7 @@ export interface WorkspaceStatus {
   session_id: string;
   media_id: string | null;
   workspace_revision: number;
+  workspace_saved_at?: number;
   revisions: WorkspaceRevisions;
   cue_count: number;
   alt_cue_count?: number;

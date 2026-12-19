@@ -41,6 +41,7 @@
   import FloatingPreferencesWindow from './components/settings/FloatingPreferencesWindow.svelte';
   import { closeSettings, openSettings, settingsNav } from './lib/settings/nav.svelte';
   import { exitStageFullscreen, stageFullscreen } from './lib/stageFullscreen.svelte';
+  import { schedulePlayheadSync } from './lib/projectLifecycle.svelte';
   // 这两个动作直接来自各自的 lib 模块：store 再导出会与 lib 成环（S9）
   import { insertCueAt } from './lib/cueInsert.svelte';
   import { clearOriginalTrack, removeTranslationTrack } from './lib/trackRemoval.svelte';
@@ -243,6 +244,21 @@
     return () => {
       alive = false;
     };
+  });
+
+  let prevPlayingForSync = false;
+  $effect(() => {
+    const mediaId = app.media?.id;
+    const playing = play.playing;
+    const time = play.time;
+    if (mediaId) {
+      if (prevPlayingForSync && !playing) {
+        schedulePlayheadSync(time, { immediate: true });
+      } else if (playing) {
+        schedulePlayheadSync(time);
+      }
+    }
+    prevPlayingForSync = playing;
   });
 
   $effect(() => {

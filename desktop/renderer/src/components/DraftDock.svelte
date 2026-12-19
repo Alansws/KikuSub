@@ -29,7 +29,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  /* 「尚未暂存」是常规状态而不是风险：静默灰 + 小圆点，不靠颜色报警 */
+  /* 「等待自动保存」是常规状态而不是风险：静默灰 + 小圆点，不靠颜色报警 */
   .draft-state.pending::before {
     content: '';
     display: inline-block;

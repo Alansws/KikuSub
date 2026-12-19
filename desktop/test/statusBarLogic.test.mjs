@@ -183,14 +183,14 @@ test('formatDraftStatus: saving / !exists / saved_at===0 / 条数漂移兜底', 
   assert.deepEqual(
     formatDraftStatus({ saving: true, exists: true, saved_at: 0, count: 10, path: '' }, 10),
     {
-      label: '正在暂存…',
-      title: '正在写入工作草稿…',
+      label: '正在自动保存…',
+      title: '正在自动保存工作区…',
       pending: false,
     },
   );
   assert.equal(
     formatDraftStatus({ saving: false, exists: false, saved_at: 0, count: 0, path: '' }, 5).label,
-    '草稿未暂存',
+    '等待自动保存',
   );
   assert.equal(
     formatDraftStatus({ saving: false, exists: false, saved_at: 0, count: 0, path: '' }, 5).pending,
@@ -202,7 +202,7 @@ test('formatDraftStatus: saving / !exists / saved_at===0 / 条数漂移兜底', 
     { saving: false, exists: true, saved_at: 0, count: 12, path: '/tmp/a.srt' },
     12,
   );
-  assert.equal(epochZero.label, '已暂存 · 12 条');
+  assert.equal(epochZero.label, '已自动保存 · 12 条');
   assert.equal(epochZero.pending, false);
 
   // 条数漂移
@@ -210,7 +210,7 @@ test('formatDraftStatus: saving / !exists / saved_at===0 / 条数漂移兜底', 
     { saving: false, exists: true, saved_at: 0, count: 10, path: '/tmp/a.srt' },
     12,
   );
-  assert.equal(drifted.label, '已暂存 · 10 条（当前 12 条）');
+  assert.equal(drifted.label, '已自动保存 · 10 条（当前 12 条）');
   assert.equal(drifted.pending, true);
   assert.ok(drifted.title.includes('12'));
 });

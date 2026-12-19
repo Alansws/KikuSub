@@ -30,6 +30,7 @@ import { coverageSyncPlan, type CueSyncOutcome } from './chapterCoverage';
 import { refreshAltReview } from './dualReview.svelte';
 import { loadGlossary } from './glossary.svelte';
 import { refreshHandoff } from './handoff.svelte';
+import { registerProjectResetHook } from './projectLifecycle.svelte';
 import {
   app,
   applyCueSnapshot,
@@ -37,6 +38,7 @@ import {
   loadTranslations,
   refreshDraftInfo,
   refreshQa,
+  reviewDraft,
   seekTo,
   setView,
   toast,
@@ -256,8 +258,31 @@ async function syncMediaSwitch(mediaId: string): Promise<void> {
   ]);
 }
 
+export function resetWorkspaceSyncForSwitch(): void {
+  seenMediaId = null;
+  seenRevs = null;
+  seenActivityAt = 0;
+  workspaceSync.timeline = [];
+  workspaceSync.activity = null;
+  workspaceSync.activityVisible = false;
+  workspaceSync.activeScope = null;
+  workspaceSync.activeJob = null;
+  workspaceSync.activeLocalBatch = null;
+  workspaceSync.latestTraceHtml = '';
+  workspaceSync.deferredRefresh = false;
+  workspaceSync.deferredDomains = [];
+}
+
+registerProjectResetHook(resetWorkspaceSyncForSwitch);
+
 async function applyStatus(status: WorkspaceStatus): Promise<void> {
   if (devOverride) return;
+  if (typeof status.workspace_saved_at === 'number' && status.workspace_saved_at > 0) {
+    reviewDraft.exists = true;
+    if (status.workspace_saved_at > reviewDraft.saved_at) {
+      reviewDraft.saved_at = status.workspace_saved_at;
+    }
+  }
   workspaceSync.mode = status.mode;
   workspaceSync.sensitive = Boolean(status.sensitive);
   workspaceSync.revision = status.workspace_revision;
