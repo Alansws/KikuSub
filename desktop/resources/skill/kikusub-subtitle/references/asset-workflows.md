@@ -1,0 +1,102 @@
+# KikuSub 资产沉淀与官方台本工作流 SOP
+
+本文件沉淀 5 条可直接执行的标准流程（Standard 与 Sensitive 模式均适用；`sensitive` 模式下禁止在命令行明文传入词条/台本/标签，统一走 `--file` 与 `--out`）。
+
+---
+
+## 1. 个人词库深度整理
+
+```bash
+# 1) 导出全库做离线分析（唯一读出口，不回显正文到终端）
+kikusub lexicon export --out /tmp/lexicon.json --json
+
+# 2) 分析词族建议、近形重复与历史标签
+kikusub lexicon family suggest --json
+kikusub lexicon near-forms --limit 50 --json
+
+# 3) 预览按 id 原地更新（先 dry-run，确认 changed_fields 后再实写）
+kikusub lexicon update --file /tmp/updates.json --dry-run --json
+kikusub lexicon update --file /tmp/updates.json --json
+
+# 4) 按需合并、批量删除、标签重构与罗马音回填
+kikusub lexicon merge <keep_id> <drop_id...> --json
+kikusub lexicon batch-delete --ids <id...> --json
+kikusub lexicon tags migrate-brackets --json
+kikusub lexicon tags rename --from "<旧>" --to "<新>" --json
+kikusub lexicon backfill-romaji --json
+```
+
+> 说明：`lexicon batch-tag` 仅支持 `--mode add|remove`；若要整组覆盖 `tags`，请改用 `kikusub lexicon update --file <json>`。
+
+---
+
+## 2. 双语字幕高频词块提炼 → 仿个人风格入库 + 原声切条
+
+1. **抽样学风格**：`kikusub lexicon export --out /tmp/lexicon.json --json`，抽读 10–20 张现有卡片，对齐字段粒度、`kind` 与标签规范。
+2. **提炼高频词块**：读取当前 `cues` 与平行译文轨，筛选有复用价值的日语词块 / 误听 / 专名，写入 `/tmp/new_cards.json`。
+3. **预览校验与去重**：
+   ```bash
+   kikusub lexicon add --file /tmp/new_cards.json --dry-run --json
+   ```
+4. **实写并批量切原声（自动无损回写 `examples[].audio_clip`）**：
+   ```bash
+   kikusub lexicon add --file /tmp/new_cards.json --json
+   kikusub lexicon capture-clip --file /tmp/clips.json --json
+   ```
+   `/tmp/clips.json` 示例：`[{"card_id": "<id>", "cue": 12, "example_index": 0}]` 或 `[{"card_id": "<id>", "start": 10.5, "end": 13.2}]`。
+
+---
+
+## 3. 多块风格校准库融合 → 翻译 V3 提示词写回
+
+```bash
+# 1) 多分组联合导出为单一 JSON（仅支持 --format json）
+kikusub style export --profiles p1,p2,p3 --out /tmp/merged-style.json --json
+
+# 2) 在上下文中去重归纳冲突规则与正反例，写为 v3.txt（必须保留 {{SRT}}）
+
+# 3) 写前占位符校验（dry-run 不落库）
+kikusub prompts create --name "<V3名>" --category translate --file /tmp/v3.txt --dry-run --json
+
+# 4) 校验通过后实写并按需切换
+kikusub prompts create --name "<V3名>" --category translate --file /tmp/v3.txt --json
+kikusub prompts select <template_id> --category translate --json
+```
+
+风格库批量整理辅助命令：
+
+```bash
+kikusub style import --file /tmp/rows.json --profile p1 --json
+kikusub style batch-move --ids <id...> --to p2 [--copy] --json
+kikusub style batch-pin --ids <id...> [--unpin] --json
+```
+
+---
+
+## 4. 官方台本清洗 → 强制对齐 → 残差复核
+
+```bash
+# 1) 解析清洗官方台本（默认去掉括号动作、音效、说话人与分隔线）
+kikusub script parse --file /path/to/official.txt --out /tmp/cleaned.txt --json
+
+# 2) 核对清洗行数后执行强制对齐（默认同步等待）
+kikusub script align --file /tmp/cleaned.txt --preset dlsite --json
+
+# 3) 残差与时间轴复核（默认 dlsite 规范）
+kikusub qa timeline --json
+```
+
+> 可选清洗保留参数：`--keep-brackets`、`--keep-sfx`、`--keep-speakers`、`--keep-separators`；`align` 另支持 `--reuse-cues` / `--separate` / `--max-chunk`。
+
+---
+
+## 5. 风格校准库收割纪律（源句一致性）
+
+```bash
+kikusub style candidates --profile "<id>" --json
+```
+
+- 服务端会记录 `ai_initial_base`（AI 初译生成时的日语原文快照）。
+- 日语原文发生实质修改，或经历了 `split` / `merge` 的句子，会被自动跳过并计入 `skipped_source_changed`（不污染 `with_ai` / `pass_rate`）。
+- 仅修改标点 / 空白的句子仍保留有效初译候选。
+- **纪律**：不要强行把被跳过的旧 AI 初译手工塞进风格校准库的 `bad_zh`。
