@@ -43,7 +43,7 @@ description: >
 
 ## 1. Standard Mode SOP
 
-链路：`project/open → transcribe → 三层扫描 + 定向补漏 → glossary 落盘生效 → Agent 本体 propose polish → clean-fillers → Agent 本体 propose translate（或 relay 暂停） → clean-punct → qa timeline 自检 → [按需 export] → handoff 汇总`。
+链路：`project/open → transcribe → 统一分诊（qa triage --auto-adopt）+ 定点急救 → glossary 落盘生效 → Agent 本体 propose polish → clean-fillers → Agent 本体 propose translate（或 relay 暂停） → clean-punct → qa timeline 自检 → [按需 export] → handoff 汇总`。
 
 ### 1.1 双引擎转写（会话为空时）
 ```bash
@@ -53,14 +53,12 @@ kikusub transcribe --engine qwen --dual whisper --json
 # 中文用 --engine firered；英语/多语用 --engine parakeet；补第二轨用 --alt-review
 ```
 
-### 1.2 三层防漏扫描与定向补漏（单点上限 2 轮）
+### 1.2 统一分诊与定点急救（单点上限 2 轮）
 ```bash
-kikusub scan-gaps --min-gap 2.5 --min-run 0.6 --max-items 200 --json
-kikusub qa --json && kikusub qa garble --json && kikusub diff --low-sim --limit 300 --json
-kikusub qa adopt --skip-noisy --json          # 零成本收割副稿干净漏句
-kikusub cues --with-b --json                  # 通读全文排查漏句、错字与断层
+kikusub qa triage --auto-adopt --json          # 一步完成：副稿干净补漏自动采纳 + 乱码/词表硬门禁 + A/B分歧 + 声学空档Top-K
+kikusub cues --with-b --json                   # 通读全文排查漏句、同音错字与语义断层
 ```
-- **高能空档与乱码硬门禁**：双引擎高能未覆盖空档已自动汇入 `qa` 的 `missed` 待办，`rescue --adopt` 自动消项；须与 `qa garble`（`error` 级）一起清零后再进翻译（否则 `propose translate` 自动拦截）。主稿字面不通先对 B 轨，主副两轨均糊严禁放行或脑补，按 `<=12s` 切窗 `rescue`，2 轮未收敛记 `handoff`。轻声空档降阈值探测用 `kikusub retry --threshold <val>`（`rescue` 不走 VAD）。有画面提示卡时可跑 `local-llm vision-ocr --from T1 --to T2 --apply --json`。
+- **硬门禁与建议项分层**：翻译前硬门禁仅包含 `garble`（`error` 级）与术语表 `missing_target`（否则 `propose translate` 自动拦截）；`acoustic_gaps` 与 `low_sim_diffs` 属于建议项（`advisory`），仅在上下文明显断句、语义残缺或 A/B 分歧影响理解时按 `<=12s` 切窗定点 `rescue`（单点上限 2 轮），**禁止**为消项而对全片空档盲跑 `rescue` 或批量错标 `not-speech`。主稿字面不通先对 B 轨，主副两轨均糊严禁放行或脑补，2 轮未收敛记 `handoff`。
 - **双声道急救与复听守卫（`audio_channels >= 2`）**：仅对**主副两轨俱糊、严重分歧、角色名不稳或准备进 `handoff`** 的区间跑分声道急救（勿盲扫几十次）；长 JSON 输出落 `/tmp` 文件解析复用，禁止对同一区间重复跑相同推理；`listen` 仅对 `project --json` 中 `reviewable: true` 的引擎调用：
   ```bash
   kikusub rescue --from T1 --to T2 --engine whisper --json
@@ -104,7 +102,7 @@ kikusub cues --with-b --json                  # 通读全文排查漏句、错�
    kikusub clean-fillers --apply --json
    ```
 4. **翻译（二选一，严禁降级 `local-llm`）**：
-   - **路径 A（默认 · Agent 本体分批）**：建议 `40–60` 条/批（上限 120），每批重新 `prompts render` 并核对 `style_count > 0`；逐条核对时间轴顺序，禁为通顺互换前后行；`propose translate` 若返回 `style_warning_count > 0` 必须先清零 `style_warnings` 再进 `clean-punct`；译中识破原文错字先 `edit` 回修再落译文。**拟声词顺承语境意译**：前 1–3 句已明确交代动作时，紧随其后的轻声拟声词按前文动作体感意译，勿一刀切翻成“嗯/呼/啾”；无铺垫纯呼吸/亲吻声才直译拟声，且日文侧保持诚实不脑补。
+   - **路径 A（默认 · Agent 本体分批）**：建议 `40–60` 条/批（上限 120），每批重新 `prompts render` 并核对 `style_count > 0`；逐条核对时间轴顺序，禁为通顺互换前后行；`propose translate` 若返回 `style_warning_count > 0` 必须先清零 `style_warnings` 再进 `clean-punct`；译中识破原文错字先 `edit` 回修再落译文。**拟声词顺承语境意译**：顺承语境意译拟声词/语气词时，须先核对前后句语义与动作方向；若 ASR 原文仅为模糊音节或疑似听错，禁止脑补出与上下文相反的动作或含义；无铺垫纯呼吸/亲吻声才直译拟声，且日文侧保持诚实不脑补。**孤立短句前后文同音核对**：润色阶段重点扫视 1–2 词的孤立短句（尤其是叹词、副词、收尾短语），优先结合前后文语义纠正明显元音/同音听偏（如 `くす`→`くさっ`、`オトセサン`→`堕とせそう`），无需额外消耗 `rescue`。
      ```bash
      kikusub prompts render --kind translate --lang zh-Hans --from 1 --to 60 --json
      kikusub propose translate --lang zh-Hans --file /tmp/zh_001_060.json --apply --json
@@ -121,7 +119,7 @@ kikusub cues --with-b --json                  # 通读全文排查漏句、错�
 ```bash
 # 1) 双轨标点收尾（未翻译改 --tracks source；整片省略 --chapter）
 kikusub clean-punct --chapter "<章名>" --tracks both --apply --json
-# 2) 收尾必跑时间轴自检与 5 项红绿灯总检（全绿方可交付）
+# 2) 收尾必跑时间轴自检与 5 项红绿灯总检（garble error / glossary missing_target / timeline error / translation missing|stale / style_memory warning，不含声学空档；全绿方可交付）
 kikusub qa timeline --json
 kikusub qa timeline --align --json
 kikusub qa final --json
@@ -143,24 +141,22 @@ kikusub handoff list --json
 - ❌ **绝不临时切回 `standard` 偷看正文**。
 
 ### 2.2 盲操收敛红线
-- **单向冻结**：先一次性查完 `scan-gaps`（含 `large_gaps` 与 `only_b_clusters`）并补齐冻结条数，再进精修；后续零星增补只走 `--indices` 或 `--only-missing --only-stale`，严禁重跑全量。
+- **单向冻结**：先一次性跑 `qa triage --auto-adopt --json` 完成补漏采纳与分诊并冻结条数，再进精修；后续零星增补只走 `--indices` 或 `--only-missing --only-stale`，严禁重跑全量。
 - **单槽与 `--apply`**：重型 `local-llm` 加 `--out /tmp/result.json` 防截断重跑；必须直接带 `--apply`（自带 Checkpoint）；用户喊停立刻 `kikusub local-llm cancel --json`；禁止 `nohup`/并发启动（单槽锁会报 409）。
 - **消融瘦身**：❌ **默认不再执行 `local-llm arbitrate`**；❌ **默认不再执行 `local-llm structure`**（仅当 `structure-check` 检出大量碎片或用户明确要求时按需调用）；🟡 `local-llm polish --dual` 降为清晰段按需精修（统一 `4096` 档位，禁止在 `2048`/`4096` 间反复重载）。
 
 ### 2.3 盲操执行链路
 ```bash
-# 1) 首步物理隔离 + 作用域 + 转写与扫描
+# 1) 首步物理隔离 + 作用域 + 转写与统一分诊（零正文脱敏）
 kikusub mode sensitive --json
 kikusub chapters list --json && kikusub scope set --chapter "<章名>" --json
 kikusub transcribe --engine qwen --dual whisper --chapter "<章名>" --apply replace_range --json
-kikusub scan-gaps --chapter "<章名>" --min-gap 2.5 --min-run 0.6 --max-items 200 --json
-kikusub qa --chapter "<章名>" --json && kikusub diff --chapter "<章名>" --low-sim --limit 300 --json
+kikusub qa triage --chapter "<章名>" --auto-adopt --json
 
 # 2) 探测本机 LM Studio（vision: true 时 load 2048 用 vision / vision-ocr；false 则跳过视觉走声学降级）
 kikusub local-llm status --json
 
-# 3) 盲操补漏（原生 qa adopt + 声道急救优先，禁盲扫长纯音效 large_gaps）
-kikusub qa adopt --chapter "<章名>" --skip-noisy --json
+# 3) 盲操定点急救（禁盲扫声学空档；仅对高价值断层定点 rescue）
 kikusub rescue --from T1 --to T2 --engine whisper --json
 # 不可收敛批量登记后同步 QA 冻结补漏：
 kikusub handoff add --file /tmp/handoffs.json --json
