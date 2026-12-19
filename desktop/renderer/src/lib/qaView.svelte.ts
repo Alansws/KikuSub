@@ -37,14 +37,7 @@ function readSavedSource(): QaSource {
 }
 
 function readSavedPreset(): TimelineQaPreset {
-  if (typeof localStorage === 'undefined') return 'standard';
-  try {
-    const raw = localStorage.getItem(PRESET_KEY);
-    if (raw === 'standard' || raw === 'dlsite') return raw;
-  } catch {
-    /* 隐私模式忽略 */
-  }
-  return 'standard';
+  return 'dlsite';
 }
 
 export const qaView = $state<{
@@ -78,12 +71,12 @@ export function setQaSource(next: QaSource): void {
   }
 }
 
-/** 切换时间轴体检规范（`standard` 影视通用 / `dlsite` DLsite 音声），并持久化偏好。 */
-export function setTimelinePreset(next: TimelineQaPreset): void {
-  qaView.timelinePreset = next === 'dlsite' ? 'dlsite' : 'standard';
+/** 锁定时间轴体检唯一默认规范为 `dlsite`（保留导出符号兼容外部引用）。 */
+export function setTimelinePreset(_next: TimelineQaPreset): void {
+  qaView.timelinePreset = 'dlsite';
   if (typeof localStorage !== 'undefined') {
     try {
-      localStorage.setItem(PRESET_KEY, qaView.timelinePreset);
+      localStorage.setItem(PRESET_KEY, 'dlsite');
     } catch {
       /* 忽略存储失败 */
     }

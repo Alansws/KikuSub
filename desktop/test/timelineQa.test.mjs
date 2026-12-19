@@ -89,7 +89,7 @@ test('阈值：按原声转写与观影舒适度设定', () => {
   assert.equal(LANG_PROFILES.ja.minDur, 0.35);
   assert.equal(LANG_PROFILES.ja.minDurHard, 0.2);
   assert.equal(LANG_PROFILES.zh.maxDur, 7);
-  assert.equal(KIND_META.ghost.label, '单条超时（>7s）');
+  assert.equal(KIND_META.ghost.label, '单条超时（>12s）');
   assert.equal(KIND_META.newline.label, '句内硬换行');
 });
 
@@ -141,11 +141,12 @@ test('阅读速度：超过对应语种上限才报，双语取最紧的那一�
 });
 
 test('阅读速度：计数前剥掉 ASS 覆盖标签与 <i>，按可见文字算', () => {
-  // 10 个假名 + 覆盖标签：标签不该被算成字
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, '{\\an8}あいうえおかきくけこ')])), []);
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, '<i>あいうえおかきくけこ</i>')])), []);
-  // 剥完之后只剩 11 个字 → 才该报
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, '{\\an8}あいうえおかきくけこさ')])), ['cps']);
+  const cpsOnly = (cues) => timelineQaIssues(cues).filter((it) => it.kind === 'cps');
+  // 10 个假名 + 覆盖标签：标签不该被算成字（但默认 DLsite 规范下会同时报 charset）
+  assert.deepEqual(cpsOnly([cue(0, 1, '{\\an8}あいうえおかきくけこ')]), []);
+  assert.deepEqual(cpsOnly([cue(0, 1, '<i>あいうえおかきくけこ</i>')]), []);
+  // 剥完之后只剩 11 个字 → 才该报 cps
+  assert.equal(cpsOnly([cue(0, 1, '{\\an8}あいうえおかきくけこさ')]).length, 1);
 });
 
 test('阅读速度：0 时长按 1ms 保护，不抛 Infinity', () => {
@@ -156,24 +157,24 @@ test('阅读速度：0 时长按 1ms 保护，不抛 Infinity', () => {
   assert.ok(Number.isFinite(Number(cps.detail.split(' ')[0])));
 });
 
-test('闪轴：不到语种最短时长才报，日文放宽至 0.35s 减少正常短回应误报', () => {
-  // 中文最短 0.7s：0.3s → error；0.6s → warn
+test('闪轴：默认采用 DLsite 规范（三语种统一 1.0s warn / 0.5s error）', () => {
+  // 0.3s < 0.5s → error；0.8s < 1.0s → warn；空文本不报
   assert.equal(timelineQaIssues([cue(0, 0.3, '好')])[0].severity, 'error');
-  assert.equal(timelineQaIssues([cue(0, 0.6, '好')])[0].severity, 'warn');
+  assert.equal(timelineQaIssues([cue(0, 0.8, '好')])[0].severity, 'warn');
   assert.deepEqual(timelineQaIssues([cue(0, 0.3, '')]), []);
-  // 日文最短 0.35s（严重 0.2s）：0.45s 的正常短回应不误报
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 0.45, 'そう')])), []);
-  const jaWarn = timelineQaIssues([cue(0, 0.3, 'は')]);
+  // 日文同样按 1.0s / 0.5s：1.0s 通过，0.8s warn，0.4s error
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1.0, 'そう')])), []);
+  const jaWarn = timelineQaIssues([cue(0, 0.8, 'そう')]);
   assert.deepEqual(kinds(jaWarn), ['flash']);
   assert.equal(jaWarn[0].severity, 'warn');
-  const jaErr = timelineQaIssues([cue(0, 0.18, 'は')]);
+  const jaErr = timelineQaIssues([cue(0, 0.4, 'は')]);
   assert.deepEqual(kinds(jaErr), ['flash']);
   assert.equal(jaErr[0].severity, 'error');
 });
 
-test('死轴：单条空挂超过 7 秒报「该切了」', () => {
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 7.2, '慢慢来')])), ['ghost']);
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 7, '慢慢来')])), []);
+test('死轴：默认采用 DLsite 规范，单条空挂超过 12 秒报超时', () => {
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 12.2, '慢慢来')])), ['ghost']);
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 12, '慢慢来')])), []);
 });
 
 test('碰撞 / 极短间隙：重叠报 error，40ms 间隙报 warn，0ms 无缝不报', () => {
@@ -196,7 +197,7 @@ test('问题按时间排序，计数按类别汇总', () => {
   const issues = timelineQaIssues([
     cue(0, 0.3, '好'),
     cue(0.9, 2, '一二三四五六七八九十十一十二十三'),
-    cue(2.02, 3, '啊'),
+    cue(2.02, 3.2, '啊'),
   ]);
   const counts = timelineQaCounts(issues);
   assert.equal(counts.total, issues.length);
@@ -285,9 +286,9 @@ test('平行译文轨 CPS：日文原文合规但中文译文超速时准确报�
   assert.equal(hard[0].track, 'target');
 });
 
-test('句内硬换行（newline）：检测口语硬换行，默认跳过 >7s 静态画面提示卡', () => {
+test('句内硬换行（newline）：检测口语硬换行，默认跳过 >12s 静态画面提示卡', () => {
   const cues = [
-    cue(0.14, 10.39, 'タイトルカード\n第二行'), // 10.25s 静态提示卡：只报 ghost，不重复报 newline
+    cue(0.14, 13.0, 'タイトルカード\n第二行'), // 12.86s 静态提示卡：只报 ghost，不重复报 newline
     cue(100.0, 103.5, 'ちんぽのことしか\n考えられなかったんじゃない？'), // 口语硬换行
     cue(105.0, 108.0, '気持ちいいよ'), // 原文单行，但译文含硬换行
   ];
@@ -306,7 +307,7 @@ test('句内硬换行（newline）：检测口语硬换行，默认跳过 >7s �
   assert.equal(nlIssues[1].cue_index, 2);
   assert.equal(nlIssues[1].track, 'target');
 
-  // >7s 卡片走 ghost 且允许忽略；碰撞 overlap 不允许忽略
+  // >12s 卡片走 ghost 且允许忽略；碰撞 overlap 不允许忽略
   const ghost = issues.find((it) => it.kind === 'ghost');
   assert.ok(ghost);
   assert.equal(ghost.dismissible, true);
@@ -364,19 +365,23 @@ test('dlsite 阈值：三语种统一 1s–12s（0.5s 硬下限），CPS 沿用�
   assert.equal(DLSITE_LANG_PROFILES.ja.cpsHard, 13);
   assert.equal(DLSITE_LANG_PROFILES.en.cps, 22);
   assert.equal(DLSITE_LANG_PROFILES.en.cpsHard, 28);
-  // 标准档阈值不受影响
+  // 兼容常量保留，标签统一为 DLsite >12s
   assert.equal(LANG_PROFILES.ja.minDur, 0.35);
   assert.equal(LANG_PROFILES.zh.maxDur, 7);
-  assert.equal(KIND_META.ghost.label, '单条超时（>7s）');
-  assert.equal(timelineKindLabel('ghost'), '单条超时（>7s）');
+  assert.equal(KIND_META.ghost.label, '单条超时（>12s）');
+  assert.equal(timelineKindLabel('ghost'), '单条超时（>12s）');
+  assert.equal(timelineKindLabel('ghost', 'standard'), '单条超时（>12s）');
   assert.equal(timelineKindLabel('ghost', 'dlsite'), '单条超时（>12s）');
   assert.ok(KIND_META.charset.label.includes('乱码'));
   assert.ok(KIND_META.omit.label.includes('省略'));
 });
 
-test('dlsite 闪轴：0.8s 日文在 standard 通过、在 dlsite 报 flash；0.4s 为 error', () => {
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 0.8, 'そう')])), []);
+test('dlsite 闪轴：默认与旧 standard 入参均按 1.0s/0.5s 报 flash', () => {
+  const defWarn = timelineQaIssues([cue(0, 0.8, 'そう')]);
+  const stdWarn = timelineQaIssues([cue(0, 0.8, 'そう')], { preset: 'standard' });
   const warn = timelineQaIssues([cue(0, 0.8, 'そう')], DL);
+  assert.deepEqual(defWarn, warn);
+  assert.deepEqual(stdWarn, warn);
   assert.deepEqual(kinds(warn), ['flash']);
   assert.equal(warn[0].severity, 'warn');
   assert.match(warn[0].detail, /DLsite 规范建议 ≥ 1000ms/);
@@ -389,8 +394,9 @@ test('dlsite 闪轴：0.8s 日文在 standard 通过、在 dlsite 报 flash；0.
   assert.deepEqual(dlKinds([cue(0, 1.0, 'そう')]), []);
 });
 
-test('dlsite 超时：10.5s standard 报 ghost、dlsite 通过；12.5s 报 ghost 且标明 DLsite 上限', () => {
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 10.5, 'ゆっくり')])), ['ghost']);
+test('dlsite 超时：10.5s 默认与旧 standard 均通过；12.5s 报 ghost 且标明 DLsite 上限', () => {
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 10.5, 'ゆっくり')])), []);
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 10.5, 'ゆっくり')], { preset: 'standard' })), []);
   assert.deepEqual(dlKinds([cue(0, 10.5, 'ゆっくり')]), []);
   assert.deepEqual(dlKinds([cue(0, 12.0, 'ゆっくり')]), []);
 
@@ -434,8 +440,9 @@ test('dlsite 多人对白 - 换行豁免：每行都以 - / ー 空格 开头才
   assert.deepEqual(kinds(trNl), ['newline']);
   assert.equal(trNl[0].track, 'target');
 
-  // 标准档不做多人对白豁免（隔离性）
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 2, '- 甲\n- 乙')])), ['newline']);
+  // 默认与旧 standard 入参同样享受多人对白豁免（单一 DLsite 口径）
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 2, '- 甲\n- 乙')])), []);
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 2, '- 甲\n- 乙')], { preset: 'standard' })), []);
 });
 
 test('dlsite 字符合规：中文 / 日文常规全角标点零误报', () => {
@@ -505,11 +512,15 @@ test('dlsite 字符合规：命中乱码 / 控制符 / 残留标签 / 署名 / �
   assert.equal(tr[0].track, 'target');
   assert.equal(tr[0].fix, 'sanitize');
 
-  // 标准档不启用字符合规（隔离性）
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 2, '{\\an8}你好\uFFFD')])), []);
+  // 默认与旧 standard 入参同样启用字符合规（单一 DLsite 口径）
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 2, '{\\an8}你好\uFFFD')])), ['charset']);
+  assert.deepEqual(
+    kinds(timelineQaIssues([cue(0, 2, '{\\an8}你好\uFFFD')], { preset: 'standard' })),
+    ['charset'],
+  );
 });
 
-test('dlsite 省略占位词：以下略 / 同上 / ditto 命中 omit，标准档不启用', () => {
+test('dlsite 省略占位词：以下略 / 同上 / ditto 默认即命中 omit', () => {
   assert.equal(detectOmissionPlaceholder('（以下略）'), true);
   assert.equal(detectOmissionPlaceholder('同上'), true);
   assert.equal(detectOmissionPlaceholder('略'), true);
@@ -537,7 +548,8 @@ test('dlsite 省略占位词：以下略 / 同上 / ditto 命中 omit，标准�
   assert.deepEqual(kinds(tr), ['omit']);
   assert.equal(tr[0].track, 'target');
 
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 2, '（以下略）')])), []);
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 2, '（以下略）')])), ['omit']);
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 2, '（以下略）')], { preset: 'standard' })), ['omit']);
 
   // counts 包含新类别
   const counts = timelineQaCounts(timelineQaIssues([cue(0, 2, '（以下略）')], DL));
@@ -555,9 +567,9 @@ test('dlsite 间隙文案弱化帧率表述，碰撞仍为不可忽略 error', (
   assert.equal(overlap[0].severity, 'error');
   assert.equal(overlap[0].dismissible, false);
 
-  // 标准档保持原帧率文案
+  // 默认与旧 standard 入参统一采用 DLsite 0ms 贴齐文案
   const stdGap = timelineQaIssues([cue(0, 1, 'あいう'), cue(1.04, 2, 'えお')], { fps: 24 });
-  assert.match(stdGap[0].detail, /短于 2 帧（83ms）/);
+  assert.equal(stdGap[0].detail, '间隙仅 40ms · 建议贴齐为 0ms 无缝衔接');
 });
 
 test('planCharsetFix：一键净化只改命中行，原文译文同步，署名不静默删', () => {
@@ -659,13 +671,13 @@ test('glossary：译文漏用固定译名报警，命中通过，空译或仅 AS
     [],
   );
 
-  // 译文为空或仅 ASS 标签 → 只报 untranslated，不重复报 glossary
+  // 译文为空或仅 ASS 标签 → 报 untranslated（与残留标签 charset），不重复报 glossary
   const emptyTr = timelineQaIssues(cues, {
     translations: ['{\\an8}  '],
     targetLang: 'zh-Hans',
     glossaryEntities: entities,
   });
-  assert.deepEqual(kinds(emptyTr), ['untranslated']);
+  assert.deepEqual(kinds(emptyTr), ['charset', 'untranslated']);
 });
 
 test('glossary：双轨同时违规时合并 detail 并标 track=both', () => {
@@ -709,12 +721,12 @@ test('untranslated：漏翻空译报警，无译文轨/纯标点原文不误报�
     [],
   );
 
-  // 译文仅含 ASS 标签 → 视为漏翻
+  // 译文仅含 ASS 标签 → 视为漏翻（默认 DLsite 规范下同时报 charset）
   const tagOnly = timelineQaIssues([cue(0, 2, 'おはよう')], {
     translations: ['{\\an8}'],
     targetLang: 'zh-Hans',
   });
-  assert.deepEqual(kinds(tagOnly), ['untranslated']);
+  assert.deepEqual(kinds(tagOnly), ['charset', 'untranslated']);
 });
 
 test('untranslated：中文译文残留连续 ≥2 假名字母报警，单假名/纯中文/ーー/・・不误报', () => {
@@ -756,10 +768,12 @@ test('cpl：中文>26 / 日文>28 / 英文>52 报单行过长，整数可见字�
   assert.ok(enCpl);
   assert.match(enCpl.detail, /53 字 · 上限 52/);
 
-  // 20 字正常长句与带 ASS 标签短句不误报
+  // 20 字正常长句与带 ASS 标签短句不误报 cpl
   assert.deepEqual(kinds(timelineQaIssues([cue(0, 5, '这是一句长度二十字的正常中文长句字幕测试')])), []);
   assert.deepEqual(
-    kinds(timelineQaIssues([cue(0, 5, '{\\an8\\pos(640,100)}这是一句带标签的短句')])),
+    timelineQaIssues([cue(0, 5, '{\\an8\\pos(640,100)}这是一句带标签的短句')]).filter(
+      (it) => it.kind === 'cpl',
+    ),
     [],
   );
 

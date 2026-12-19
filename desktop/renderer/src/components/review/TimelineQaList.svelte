@@ -3,13 +3,13 @@
    * 「时间轴体检」列表 —— 质检待核面板的第二个来源（Phase 3 升级版）。
    *
    * 能力闭环（不逼用户来回切 Tab）：
-   * 1. 纳入平行译文轨 CPS 检测 + 句内硬换行检测 + 日文 0.35s 闪轴放宽 + 单条超时（>7s）明示；
+   * 1. 统一采用 DLsite 官方规范（单条 1.0s–12s、全 11 类、多人对白 `- ` 换行豁免）；
    * 2. 统一章节胶囊筛选（与人耳交接 / 听写补漏共享 `qaView.chapterId`）；
    * 3. 卡片原地闭环：「收拢重叠 / 贴齐间隙」「合为单行」「切分」「快编」「忽略（持久化）」；
    * 4. 顶部批量操作：「一键清理换行」「一键对齐全部」「恢复已忽略」，全部走一步 ⌘Z 历史。
    */
   import Icon from '../Icon.svelte';
-  import { MacButton, SelectControl } from '../ui';
+  import { MacButton } from '../ui';
   import { api } from '../../lib/api';
   import { chapters } from '../../lib/chapters.svelte';
   import { glossary } from '../../lib/glossary.svelte';
@@ -19,7 +19,6 @@
     buildQaChapterRanges,
     qaView,
     setQaChapter,
-    setTimelinePreset,
     spanInChapter,
     type TimelineFilter,
   } from '../../lib/qaView.svelte';
@@ -39,7 +38,6 @@
   import { tcShort } from '../../lib/time';
   import {
     DLSITE_LANG_PROFILES,
-    LANG_PROFILES,
     chooseSplitTime,
     minGapMs,
     planAllTimelineFixes,
@@ -50,7 +48,6 @@
     timelineQaIssues,
     type TimelineQaIssue,
     type TimelineQaKind,
-    type TimelineQaPreset,
   } from '../../lib/timelineQa';
   import {
     dismissTimelineIssue,
@@ -145,11 +142,6 @@
     { key: 'collide', label: '碰撞', kinds: ['overlap', 'gap'] },
     { key: 'newline', label: '换行', kinds: ['newline'] },
     { key: 'text', label: '规范', kinds: ['charset', 'omit', 'glossary', 'untranslated', 'cpl'] },
-  ];
-
-  const PRESET_OPTIONS: { value: TimelineQaPreset; label: string }[] = [
-    { value: 'standard', label: '影视通用' },
-    { value: 'dlsite', label: 'DLsite 音声' },
   ];
 
   $effect(() => {
@@ -512,19 +504,6 @@
 </script>
 
 <div class="tqa">
-  <div class="preset-bar">
-    <span class="preset-title">体检规范</span>
-    <SelectControl
-      class="tqa-preset"
-      selectClass="tqa-preset-sel"
-      size="sm"
-      value={qaView.timelinePreset}
-      options={PRESET_OPTIONS}
-      ariaLabel="时间轴体检规范"
-      title="切换时间轴体检采用的规范（影视通用 / DLsite 音声）"
-      onchange={(e) => setTimelinePreset(e.currentTarget.value as TimelineQaPreset)}
-    />
-  </div>
   {#if app.cues.length}
     {#if qaView.timelineFilter === 'dismissed'}
       <div class="batch-bar">
@@ -584,14 +563,9 @@
             : `没有「${FILTERS.find((f) => f.key === qaView.timelineFilter)?.label ?? '已忽略'}」问题`}
         </div>
         <div class="tqa-empty-sub">
-          {#if qaView.timelinePreset === 'dlsite'}
-            标准：单条 {DLSITE_LANG_PROFILES.ja.minDur}s–{DLSITE_LANG_PROFILES.ja.maxDur}s；仅多人对白(-
-            )允许换行；CPS 中文 ≤ {DLSITE_LANG_PROFILES.zh.cps}、日文 ≤ {DLSITE_LANG_PROFILES.ja.cps}、英文 ≤
-            {DLSITE_LANG_PROFILES.en.cps} 字/秒；间隙 ≥ {gapMs}ms（碰撞必须消除）。
-          {:else}
-            标准：中文 ≤ {LANG_PROFILES.zh.cps}、日文 ≤ {LANG_PROFILES.ja.cps}、英文 ≤
-            {LANG_PROFILES.en.cps} 字/秒；日文 ≥ {LANG_PROFILES.ja.minDur}s、单条 ≤ {LANG_PROFILES.zh.maxDur}s；间隙 ≥ {gapMs}ms。
-          {/if}
+          标准：单条 {DLSITE_LANG_PROFILES.ja.minDur}s–{DLSITE_LANG_PROFILES.ja.maxDur}s；仅多人对白(-
+          )允许换行；CPS 中文 ≤ {DLSITE_LANG_PROFILES.zh.cps}、日文 ≤ {DLSITE_LANG_PROFILES.ja.cps}、英文 ≤
+          {DLSITE_LANG_PROFILES.en.cps} 字/秒；间隙 ≥ {gapMs}ms（碰撞必须消除）。
         </div>
       </div>
     {:else}
@@ -782,28 +756,6 @@
     min-height: 0;
     height: 100%;
     color: var(--ink);
-  }
-  .preset-bar {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: 2px var(--sp-2) 6px;
-    flex: 0 0 auto;
-    min-width: 0;
-  }
-  .preset-title {
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-    white-space: nowrap;
-  }
-  .preset-bar :global(.tqa-preset) {
-    flex: 0 1 auto;
-    min-width: 0;
-  }
-  .preset-bar :global(.tqa-preset-sel) {
-    height: 22px;
-    font-size: var(--fs-label);
-    font-weight: 550;
   }
   .chapter-pills {
     display: flex;
