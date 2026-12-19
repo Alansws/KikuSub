@@ -142,15 +142,20 @@ kikusub transcribe --engine parakeet --json
        kikusub local-llm vision-ocr --from T1 --to T2 --apply --json
        ```
        默认保留干净纯文本（可选 `--prefix "【画面】"`），自动避让已有口语字幕、保持译文轨索引对齐且单步可撤；成功入轨后无需登记人耳交接，若返回 `inserted: 0`（确认仅水印/杂字）且无开口则直接跳过。
-2. **常规影片首选 · 定向换引擎重听 `retry`（默认 `--dry-run` 不改会话）**：
+2. **常规影片首选 · 定向换引擎重听 `retry`（默认 `--dry-run` 不改会话；严禁对 `>12s` 长空档盲跑 `--whole-clip`）**：
    - 常规日语/中英文影片的疑似漏句或误识段，优先切另一引擎重听：
      ```bash
      kikusub retry --from T1 --to T2 --engine whisper --vad silero --whole-clip --dry-run --json
      ```
      （若主稿是 Whisper 则换 `--engine qwen`）；确认文本干净、上下文逻辑接得上后再加 `--apply --reject-noisy --label "补全 02:14 漏句"` 原子写回。
+   - **长空档两步法铁律（`large_gaps` 必遵）**：后端 `--whole-clip` 整段直识上限为 **12 秒**（超过 **20 秒**连低阈值 VAD 兜底都会跳过）。遇到 `>12s` 长空档，**严禁直接整段跑 `retry --whole-clip`**；必须先 `kikusub probe` 看能量分布定位有声小段，再只对 **≤12s** 的有声窗跑 `retry --whole-clip`（双声道直接走下方 `rescue`）。
    - **`--separate to_asr`（Demucs）已移出默认轮次**：仅当明确存在「极强 BGM / 伴奏音乐覆盖人声」且确实需要时才手动尝试。
    - 局部微调直接用精细编辑原语：`edit`、`retime`、`merge`、`split`、`delete`、`insert`（均入 50 步统一历史）。
-3. **双耳 / ASMR / 混音糊段首选 · 4 候选分声道急救 `rescue`**：
+3. **双声道 / ASMR 强制前置门禁 · 4 候选分声道急救 `rescue`**：
+   - 先看 `kikusub project --json` 的 `media.audio_channels`：只要 **`audio_channels >= 2`（双声道/立体声/ASMR/同人音声）**，遇到以下三类情况**必须优先跑 `kikusub rescue`**，严禁仅靠混合单声道 `retry` 判空或直接交接人耳：
+     1. `diff --low-sim` 或通读发现的糊段、双耳重叠说话、字面不通的疑似乱码；
+     2. 角色名、称呼、关键名词听不稳或疑似漏识别第二位说话人；
+     3. **任何准备调用 `kikusub handoff add` 登记人耳交接的区间**（`rescue` 是 `handoff add` 的强制前置门禁）。
    ```bash
    # 只读拆 L / R / M_lvl / M 四轨重听，优先切 AnimeWhisper（不改会话）
    kikusub rescue --from T1 --to T2 --engine whisper --json
@@ -160,14 +165,16 @@ kikusub transcribe --engine parakeet --json
    > 绝不按音量大小自动盲选声道（双耳场景中音量更小的一侧往往才是干净人声）；若 `whisper` 某句仍不稳，可对照再试 `--engine qwen`。
    > **严禁盲信捞回文本**：`rescue` / `retry` 捞回来的句子必须与前后文核对语义合理性——若出现与剧情毫不相干的离谱同音幻觉（例如把普通动作听成“窃贼”`盗みのくせに`），绝不可直接采纳硬翻，应复听或记入 `handoff`。
 4. **物理人耳边界兜底（最后一道防线）**：
-   - 经过「听音频 + 看画面 + 换引擎/分声道重听」（最多 2 轮）后仍物理不可收敛（极轻气声、耳语、强噪彻底覆盖）→ 立刻登记人工交接清单并跳过，继续下一处：
+   - 经过「听音频 + 看画面 + 换引擎/分声道重听（双声道必须先跑 `rescue`）」（最多 2 轮）后仍物理不可收敛（极轻气声、耳语、强噪彻底覆盖）→ 立刻登记人工交接清单并跳过，继续下一处（双声道务必在 `--tried` 中记录 `rescue`）：
      ```bash
      kikusub handoff add --from T1 --to T2 \
        --reason "复听与看图后仍无法听清，需人耳确认" \
-       --tried "probe(audio+frames)" --tried "retry(whisper+silero+whole-clip)" --json
+       --tried "probe(audio+frames)" --tried "rescue(whisper L/R)" --json
      ```
 
-### 1.4 章节与词表整理
+### 1.4 章节与词表整理（润色前先锁全片角色名与专名）
+
+通读 `cues --with-b` 时，先盘点全片所有出场角色名与高频专名（多人/双耳音声特别注意核对是否漏掉第二位角色名）；拿不准的称呼先用 `kikusub rescue` 拆声道听实，再登记进 `glossary`：
 
 ```bash
 kikusub chapters list --json
@@ -205,8 +212,9 @@ kikusub lexicon export --out /tmp/lexicon.json --json
 **核心铁律（润色与翻译前必做）**：
 1. **绝不凭空脑补风格**：开始润色或翻译前，必须通过 `kikusub prompts render` 拉取用户在软件中**当前选中的提示词模板**（如 `翻译 V1 / 翻译 V2`），该命令会自动拼入本片术语表（`glossary`）与当前启用的翻译风格记忆库（`style`）示例；
 2. **绝不对长片一把梭**：字幕超过 **150 条**（常见 500–2,000 条影片）时，严禁把全片塞进单轮上下文一次性输出（极易截断、漏条或后半段遗忘提示词），必须按章节或每 **100–150 条**滑窗分批，**每批重新渲染提示词、带上前 5–10 条衔接上下文、译完立刻分段落盘**；
-3. **猎杀同音离谱错字 + 译中回修原文**：润色阶段专门排查字面不通的同音误识（如把 `頭真っ白` 听成 `お腹も白`、把 `無能` 听成 `胸の`、短句截断）；**翻译阶段若靠上下文识破了原文听写错字，必须顺手用 `kikusub edit <index> --text "..."` 回修日语原文后再落译文**，绝不允许双语字幕里出现“译文猜对了、原文还留着错字”；
-4. **`clean-fillers` 必须在「润色后、翻译前」执行**：句首气声清理只改原文，放到翻译前既避免把废话气声带进翻译，也能保证翻译与导出后 `stale == 0`。
+3. **猎杀同音离谱错字 + 严禁硬翻 ASR 乱码 + 译中回修原文**：润色阶段专门排查字面不通的同音误识（如把 `頭真っ白` 听成 `お腹も白`、把 `無能` 听成 `胸の`、短句截断）；**严禁把明显不通的 ASR 乱码硬译成中文**，遇到可疑怪句必须先跑 `rescue` / `retry` 核实或记入 `handoff`。**翻译阶段若靠上下文识破了原文听写错字，必须顺手用 `kikusub edit <index> --text "..."` 回修日语原文后再落译文**，绝不允许双语字幕里出现“译文猜对了、原文还留着错字”；
+4. **`clean-fillers` 必须在「润色后、翻译前」执行**：句首气声清理只改原文，放到翻译前既避免把废话气声带进翻译，也能保证翻译与导出后 `stale == 0`；
+5. **译前重锚提示词 + 提交前标点/禁词自检**：分批翻译时每批均重新执行 `kikusub prompts render --kind translate` 锚定当前选中提示词，每批提交前对照提示词规则自检标点（省略号、问号/感叹号）、人称称呼与禁词，防止后半段风格漂移。
 
 **分段提案最小 JSON 契约（一次通过，零 422/409）**：
 - `source.range` 写 `{"from": N, "to": M}`（1-based 闭区间），`source.count` 为该段条数（`M - N + 1`），`source.digest` 为该切片 `items[].before` 的 `sha256`（即 `"\n".join(texts)` 的 hex，或整片时直接用 `kikusub project --json` 的 `digest`）；`items[].i` 使用**全局 1-based 条号** `N..M`：
