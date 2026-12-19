@@ -764,7 +764,7 @@ def get_manual_prompt(
             prompt = prompt.rstrip() + "\n\n" + context
         if glossary_block:
             prompt = prompt.rstrip() + "\n\n" + glossary_block
-        prompt, style_count = style_memory_routes.append_style_to_prompt(
+        prompt, style_count, resolved_style = style_memory_routes.append_style_to_prompt_ex(
             prompt, style_texts, style_profile
         )
         return {
@@ -775,7 +775,7 @@ def get_manual_prompt(
             "chars": len(prompt),
             "glossary_count": len(glossary_entries),
             "style_count": style_count,
-            "style_profile": str(style_profile or ""),
+            "style_profile": resolved_style,
             "mode": "single",
             "from": sparse[0],
             "to": sparse[-1],
@@ -861,7 +861,7 @@ def get_manual_prompt(
     if glossary_block:
         prompt = prompt.rstrip() + "\n\n" + glossary_block
     # 拼装 + 记账一处实现：手动复制也是「真的用了这些示范」。
-    prompt, style_count = style_memory_routes.append_style_to_prompt(prompt, style_texts, style_profile)
+    prompt, style_count, resolved_style = style_memory_routes.append_style_to_prompt_ex(prompt, style_texts, style_profile)
     return {
         "prompt": prompt,
         "count": len(content_cues),
@@ -870,7 +870,7 @@ def get_manual_prompt(
         "chars": len(prompt),
         "glossary_count": len(glossary_entries),
         "style_count": style_count,
-        "style_profile": str(style_profile or ""),
+        "style_profile": resolved_style,
         "mode": "single",
         "from": start,
         "to": end,

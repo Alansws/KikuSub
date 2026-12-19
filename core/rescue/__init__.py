@@ -110,6 +110,7 @@ class RescueResult:
     baseline_audio_url: str = ""
     baseline_text: str = ""
     channels: int = 2
+    channel_stats: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -117,6 +118,7 @@ class RescueResult:
             "range": {"start": round(self.start, 3), "end": round(self.end, 3)},
             "elapsed": round(self.elapsed, 2),
             "channels": int(self.channels),
+            "channel_stats": dict(self.channel_stats),
             "candidates": [item.to_dict() for item in self.candidates],
             "baseline": {
                 "text": self.baseline_text,
@@ -179,6 +181,45 @@ def _slice(audio: np.ndarray, sr: int, start_s: float, end_s: float, base_s: flo
     if hi <= lo:
         return np.zeros(0, dtype=np.float32)
     return np.ascontiguousarray(audio[lo:hi], dtype=np.float32)
+
+
+def _rms_dbfs(samples: np.ndarray) -> float:
+    if samples.size == 0:
+        return -96.0
+    rms = float(np.sqrt(np.mean(np.square(np.asarray(samples, dtype=np.float64)))))
+    if rms <= 0.0:
+        return -96.0
+    return max(-96.0, 20.0 * float(np.log10(rms)))
+
+
+def _compute_channel_stats(data: np.ndarray) -> dict:
+    """在归一化前计算原始音频的左右声道 RMS dBFS 电平与主导耳判定。"""
+    arr = np.asarray(data)
+    if arr.ndim == 1 or arr.shape[1] < 2:
+        mono = arr[:, 0] if arr.ndim == 2 else arr
+        return {
+            "channels": 1,
+            "dominant": "mono",
+            "L_dbfs": round(_rms_dbfs(mono), 1),
+            "R_dbfs": None,
+            "pan_db": 0.0,
+        }
+    l_dbfs = round(_rms_dbfs(arr[:, 0]), 1)
+    r_dbfs = round(_rms_dbfs(arr[:, 1]), 1)
+    pan_db = round(l_dbfs - r_dbfs, 1)
+    if pan_db >= 6.0:
+        dominant = "L"
+    elif pan_db <= -6.0:
+        dominant = "R"
+    else:
+        dominant = "balanced"
+    return {
+        "channels": int(arr.shape[1]),
+        "dominant": dominant,
+        "L_dbfs": l_dbfs,
+        "R_dbfs": r_dbfs,
+        "pan_db": pan_db,
+    }
 
 
 def build_recipes(stereo_data: np.ndarray, sr: int) -> dict[str, np.ndarray]:
@@ -270,6 +311,7 @@ def run_rescue(
         raise RescueError("选区内没有可用的音频样本")
 
     emit(0.10, "正在生成候选音轨…")
+    channel_stats = _compute_channel_stats(data)
     recipes = build_recipes(data, rate)
 
     windows = plan_windows(cues, lo, hi)
@@ -345,6 +387,7 @@ def run_rescue(
         candidates=candidates,
         baseline_audio_url=baseline_url,
         channels=int(channels or (2 if not variants.is_effectively_mono(data) else 1)),
+        channel_stats=channel_stats,
     )
 
 
