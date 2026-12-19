@@ -209,3 +209,72 @@ def test_cli_project_reset_and_delete_require_yes(tmp_path: Path) -> None:
     assert posted == [
         ("/api/projects/purge", {"media_path": "", "mode": "delete", "delete_exports": True})
     ]
+
+
+def test_purge_blocked_when_local_batch_running(tmp_path: Path) -> None:
+    """本机 AI 批处理运行中：purge 返回 JOB_BUSY 且 active-summary 报告 active=True。"""
+    app = create_app(ServerConfig(token="tok-busy", output_dir=tmp_path, settings_path=tmp_path / "settings.json"))
+    media = tmp_path / "busy.mp4"
+    media.write_bytes(b"busy-media")
+    seeded = _seed_project_files(tmp_path, media)
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer tok-busy"}
+
+    # 空闲态
+    idle = client.get("/api/jobs/active-summary", headers=headers)
+    assert idle.status_code == 200
+    assert idle.json() == {"active": False, "kinds": [], "labels": []}
+
+    # 模拟本机批处理正在运行
+    app.state._local_batch_state = {"active": {"id": "lb-1", "status": "running", "kind": "translate"}}
+    busy = client.get("/api/jobs/active-summary", headers=headers)
+    assert busy.status_code == 200
+    assert busy.json()["active"] is True
+    assert "local_batch" in busy.json()["kinds"]
+
+    r_purge = client.post(
+        "/api/projects/purge",
+        headers=headers,
+        json={"media_path": str(media), "mode": "delete"},
+    )
+    assert r_purge.status_code == 409
+    assert r_purge.json()["code"] == "JOB_BUSY"
+    assert seeded["ws"].is_file()
+
+
+def test_purge_then_reimport_clean_slate(tmp_path: Path) -> None:
+    """彻底删除工程后再重新导入同一文件，所有快照/播放头/AI草稿从零干净开始。"""
+    app = create_app(ServerConfig(token="tok-clean", output_dir=tmp_path, settings_path=tmp_path / "settings.json"))
+    media = tmp_path / "reimport.mp4"
+    media.write_bytes(b"reimport-media-bytes")
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer tok-clean", "X-Kikusub-Session": "s-clean"}
+
+    mid = client.post("/api/media", headers=headers, json={"path": str(media)}).json()["id"]
+    client.post("/api/session/bind", headers=headers, json={"media_id": mid})
+    client.post(
+        "/api/cues",
+        headers=headers,
+        json={"cues": [{"start": 0.0, "end": 1.0, "text": "旧字幕"}], "label": "edit"},
+    )
+    client.post(
+        "/api/session/track-pref",
+        headers=headers,
+        json={"track_pref": {"track": "both", "lang": "zh-Hans"}, "playhead": 19.0},
+    )
+
+    r_del = client.post(
+        "/api/projects/purge",
+        headers=headers,
+        json={"media_path": str(media), "mode": "delete", "delete_exports": True},
+    )
+    assert r_del.status_code == 200
+
+    # 重新导入同一媒体：原媒体文件完好，工作区从零开始
+    assert media.is_file()
+    mid2 = client.post("/api/media", headers=headers, json={"path": str(media)}).json()["id"]
+    rebound = client.post("/api/session/bind", headers=headers, json={"media_id": mid2}).json()
+    assert rebound["playhead"] == 0.0
+    assert rebound["workspace"]["restored"] is False
+    assert client.get("/api/cues", headers=headers).json()["count"] == 0
+
