@@ -1,7 +1,7 @@
 /**
  * 底栏与工作区同步相关的纯逻辑工具（零 runes / 零 Svelte 依赖，`node --test` 可直接加载）。
  */
-import type { TranslationTrack } from './api';
+import type { AgentTimelineEntry, TranslationTrack } from './api';
 
 export interface DraftSnapshotLike {
   saving: boolean;
@@ -126,4 +126,49 @@ export function formatDraftStatus(
     title,
     pending: drifted,
   };
+}
+
+function timelineEntryEqual(a: AgentTimelineEntry, b: AgentTimelineEntry): boolean {
+  return (
+    a.id === b.id &&
+    a.at === b.at &&
+    a.label === b.label &&
+    a.delta === b.delta &&
+    a.stage === b.stage &&
+    a.category === b.category &&
+    a.focus_index === b.focus_index &&
+    a.focus_time === b.focus_time
+  );
+}
+
+/**
+ * 按 id 合并 Agent 操作时间线并截断至最近 `cap` 条。
+ * 内容与现有数组完全一致时直接返回原数组引用，避免滑动监视抽屉期间触发无意义响应式重绘。
+ */
+export function mergeAgentTimeline(
+  current: AgentTimelineEntry[],
+  incoming: readonly AgentTimelineEntry[] | undefined,
+  cap = 80,
+): AgentTimelineEntry[] {
+  if (!Array.isArray(incoming) || incoming.length === 0) return current;
+  const byId = new Map<number, AgentTimelineEntry>();
+  for (const row of current) {
+    byId.set(row.id, row);
+  }
+  for (const row of incoming) {
+    byId.set(row.id, row);
+  }
+  const merged = Array.from(byId.values()).sort((a, b) => a.id - b.id);
+  const next = merged.length > cap ? merged.slice(merged.length - cap) : merged;
+  if (next.length === current.length) {
+    let same = true;
+    for (let i = 0; i < next.length; i += 1) {
+      if (!timelineEntryEqual(next[i], current[i])) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return current;
+  }
+  return next;
 }

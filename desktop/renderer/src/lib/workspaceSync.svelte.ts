@@ -43,7 +43,7 @@ import {
   setView,
   toast,
 } from './store.svelte';
-import { translationsEqual } from './workspaceSyncHelpers';
+import { mergeAgentTimeline, translationsEqual } from './workspaceSyncHelpers';
 import {
   acquireWorkspaceSocket,
   ensureWorkspaceSocket,
@@ -160,18 +160,10 @@ function cuesEqual(a: Cue[], b: Cue[]): boolean {
 }
 
 function mergeTimeline(incoming: AgentTimelineEntry[] | undefined): void {
-  if (!Array.isArray(incoming)) return;
-  if (incoming.length === 0) return;
-  const byId = new Map<number, AgentTimelineEntry>();
-  for (const row of workspaceSync.timeline) {
-    byId.set(row.id, row);
+  const next = mergeAgentTimeline(workspaceSync.timeline, incoming, TIMELINE_CAP);
+  if (next !== workspaceSync.timeline) {
+    workspaceSync.timeline = next;
   }
-  for (const row of incoming) {
-    byId.set(row.id, row);
-  }
-  const merged = Array.from(byId.values()).sort((a, b) => a.id - b.id);
-  workspaceSync.timeline =
-    merged.length > TIMELINE_CAP ? merged.slice(merged.length - TIMELINE_CAP) : merged;
 }
 
 function recordActivity(activity: AgentActivity | null): void {

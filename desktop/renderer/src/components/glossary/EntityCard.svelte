@@ -2,18 +2,15 @@
   /**
    * 一张专名实体卡（角色 / 术语 / 地名）。
    *
-   * 这一行是「一眼看清」的全部信息密度，从 2026-12-13（Q1）v1 的裸 `<input>` 三连
-   * 升级而来：旧版没有列头、没有别名 Tag、没有片内命中数、`#each` 还拿 `src` 当
-   * key（改名字会重建 DOM 丢焦点、同 `src` 静默覆盖）。
-   *
    * 交互契约（**不许改回裸 input 那一套**）：
    * - 所有可编辑点在 `blur` / `⏎` 提交，**不做按键即时保存**（日文 IME 组合期会
    *   把半截假名当成一次保存）；
-   * - 别名用 Tag Chips，`×` 删除，`+` 追加；追加走 `⏎` 或聚焦离开；
+   * - 别名用 TagChip 胶囊，`×` 删除，`+ 添错词` 追加；追加走 `⏎` 或聚焦离开；
    * - 命中计数由父组件传入（`exact` / `suspect`），点它直接跳巡检分区。
    */
+  import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { IconButton, MacButton, SelectControl } from '../ui';
+  import { IconButton, MacButton, SelectControl, TagChip } from '../ui';
   import type { GlossaryEntity } from '../../lib/glossaryApi';
 
   let {
@@ -32,6 +29,7 @@
 
   let adding = $state(false);
   let aliasDraft = $state('');
+  let aliasInputEl = $state<HTMLInputElement | null>(null);
 
   const KIND_LABELS: Record<string, string> = {
     person: '人名',
@@ -39,6 +37,12 @@
     place: '地名',
     other: '其他',
   };
+
+  async function startAddAlias() {
+    adding = true;
+    await tick();
+    aliasInputEl?.focus();
+  }
 
   function commitAlias() {
     const next = aliasDraft.trim().slice(0, 60);
@@ -55,16 +59,46 @@
 </script>
 
 <div class="ec">
-  <div class="ec-line">
-    <SelectControl
-      class="ec-kind"
-      size="sm"
-      value={entity.kind}
-      ariaLabel="类型"
-      options={Object.entries(KIND_LABELS).map(([value, label]) => ({ value, label }))}
-      onchange={(e) => onpatch({ kind: e.currentTarget.value as GlossaryEntity['kind'] })}
-    />
+  <div class="ec-head">
+    <div class="ec-head-left">
+      <SelectControl
+        class="ec-kind"
+        size="sm"
+        value={entity.kind}
+        ariaLabel="类型"
+        options={Object.entries(KIND_LABELS).map(([value, label]) => ({ value, label }))}
+        onchange={(e) => onpatch({ kind: e.currentTarget.value as GlossaryEntity['kind'] })}
+      />
+      {#if entity.reading}
+        <span class="ec-reading" title="读音（0-token 音近扫描的锚点）">{entity.reading}</span>
+      {/if}
+    </div>
 
+    <div class="ec-head-right">
+      <MacButton
+        variant="ghost"
+        size="sm"
+        class="ec-asr"
+        active={entity.asr_hint}
+        ariaPressed={entity.asr_hint}
+        ariaLabel="ASR 热词"
+        title={entity.asr_hint ? '已作为热词注入 ASR（只送规范写法）' : '不作为 ASR 热词'}
+        onclick={() => onpatch({ asr_hint: !entity.asr_hint })}
+      >
+        ASR
+      </MacButton>
+      <IconButton
+        class="ec-del"
+        label={`删除 ${entity.canonical || '这条'} 词条`}
+        onclick={onremove}
+        size="sm"
+      >
+        <Icon name="trash" size={11} />
+      </IconButton>
+    </div>
+  </div>
+
+  <div class="ec-pair">
     <input
       class="ec-canon"
       type="text"
@@ -80,10 +114,6 @@
         if (e.key === 'Enter') e.currentTarget.blur();
       }}
     />
-
-    {#if entity.reading}
-      <span class="ec-reading" title="读音（0-token 音近扫描的锚点）">{entity.reading}</span>
-    {/if}
 
     <span class="ec-arrow" aria-hidden="true">→</span>
 
@@ -101,42 +131,22 @@
         if (e.key === 'Enter') e.currentTarget.blur();
       }}
     />
-
-    <MacButton
-      variant="ghost"
-      size="sm"
-      icon
-      class="ec-asr"
-      active={entity.asr_hint}
-      ariaPressed={entity.asr_hint}
-      ariaLabel="ASR 热词"
-      title={entity.asr_hint ? '已作为热词注入 ASR（只送规范写法）' : '不作为 ASR 热词'}
-      onclick={() => onpatch({ asr_hint: !entity.asr_hint })}
-    >
-      ASR
-    </MacButton>
-
-    <IconButton label={`删除 ${entity.canonical || '这条'} 词条`} onclick={onremove} size="sm">
-      <Icon name="trash" size={11} />
-    </IconButton>
   </div>
 
-  <div class="ec-line aliases">
+  <div class="ec-aliases">
     {#each entity.aliases as alias (alias)}
-      <span class="ec-tag">
-        <span class="ec-tag-text">{alias}</span>
-        <IconButton
-          class="ec-tag-x"
-          label={`删除别名 ${alias}`}
-          size="sm"
-          onclick={() => removeAlias(alias)}
-        >
-          <Icon name="close" size={8} />
-        </IconButton>
-      </span>
+      <TagChip
+        variant="surface"
+        size="xs"
+        label={alias}
+        removable
+        removeLabel={`删除别名 ${alias}`}
+        onremove={() => removeAlias(alias)}
+      />
     {/each}
     {#if adding}
       <input
+        bind:this={aliasInputEl}
         class="ec-alias-input"
         type="text"
         bind:value={aliasDraft}
@@ -154,13 +164,18 @@
         }}
       />
     {:else}
-      <MacButton variant="ghost" size="sm" class="ec-tag add" onclick={() => (adding = true)}>
+      <MacButton
+        variant="ghost"
+        size="sm"
+        class="ec-add-alias"
+        onclick={() => void startAddAlias()}
+      >
         + 添错词
       </MacButton>
     {/if}
   </div>
 
-  <div class="ec-line foot">
+  <div class="ec-foot">
     <input
       class="ec-note"
       type="text"
@@ -183,7 +198,7 @@
         title="点开巡检队列"
         onclick={() => onscanhits?.()}
       >
-        片内命中：精确 <b>{hits.exact}</b> 处 · 疑似 <b>{hits.suspect}</b> 处
+        精确 <b>{hits.exact}</b> · 疑似 <b>{hits.suspect}</b>
       </MacButton>
     {/if}
   </div>
@@ -193,93 +208,49 @@
   .ec {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-1);
+    gap: var(--sp-2);
     padding: var(--sp-2) var(--sp-3);
     border: 1px solid var(--line);
     border-radius: var(--rad-card);
     background: var(--surface);
   }
-  .ec-line {
+  .ec-head {
     display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  .ec-head-left,
+  .ec-head-right {
+    display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
     min-width: 0;
   }
-  .ec-line.aliases {
-    flex-wrap: wrap;
-    gap: var(--sp-1);
-  }
-  .ec-line.foot {
-    gap: var(--sp-2);
-  }
-  .ec-kind {
+  .ec-head-right {
     flex: none;
-    height: 22px;
-    padding: 0 var(--sp-1);
-    border: 1px solid var(--line);
-    border-radius: var(--rad-control);
-    background: var(--surface);
-    color: var(--ink-2);
-    font-size: var(--fs-label);
   }
-  .ec-canon,
-  .ec-target,
-  .ec-note,
-  .ec-alias-input {
-    min-width: 0;
-    height: 24px;
-    padding: 0 6px;
-    border: 1px solid transparent;
-    border-radius: var(--rad-control);
-    background: transparent;
-    color: var(--ink);
-    font-size: var(--fs-ui);
-  }
-  .ec-canon {
-    flex: 1 1 96px;
-    font-weight: 600;
-  }
-  .ec-target {
-    flex: 1 1 76px;
-    color: var(--ink-2);
-  }
-  .ec-note {
-    flex: 1 1 auto;
-    color: var(--ink-3);
-    font-size: var(--fs-label);
-  }
-  .ec-canon:hover,
-  .ec-target:hover,
-  .ec-note:hover,
-  .ec-alias-input:hover {
-    border-color: var(--line-2);
-  }
-  .ec-canon:focus,
-  .ec-target:focus,
-  .ec-note:focus,
-  .ec-alias-input:focus {
-    outline: none;
-    border-color: var(--accent-line);
-    background: var(--accent-soft);
-  }
-  .ec-arrow {
+  .ec-head-left :global(.ec-kind) {
     flex: none;
-    color: var(--ink-3);
-    font-size: var(--fs-mono);
   }
   .ec-reading {
-    flex: none;
-    padding: 0 5px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 1px 6px;
     border-radius: var(--rad-pill);
-    background: var(--line-2);
+    background: var(--canvas);
+    border: 0.5px solid var(--line-2);
     color: var(--ink-2);
-    font-size: var(--fs-mono);
+    font-size: var(--fs-label);
     font-family: var(--font-mono);
   }
-  .ec-asr {
+  .ec-head-right :global(.ec-asr) {
     flex: none;
     height: 20px;
-    padding: 0 6px;
+    padding: 0 7px;
     border: 1px solid var(--line);
     border-radius: var(--rad-pill);
     background: transparent;
@@ -287,73 +258,146 @@
     font-size: var(--fs-label);
     font-family: var(--font-mono);
     letter-spacing: 0.02em;
-    cursor: pointer;
   }
-  .ec-asr.on {
+  .ec-head-right :global(.ec-asr:hover:not(:disabled)) {
+    border-color: var(--btn-line-hover);
+    color: var(--ink);
+  }
+  .ec-head-right :global(.ec-asr.ui-btn-active) {
     border-color: var(--accent-line);
     background: var(--accent-soft);
     color: var(--accent-text);
   }
-  .ec-tag {
-    display: inline-flex;
+  .ec-head-right :global(.ec-del) {
+    width: 22px;
+    height: 22px;
+    color: var(--ink-3);
+  }
+  .ec-head-right :global(.ec-del:hover:not(:disabled)) {
+    color: var(--danger);
+    background: var(--danger-soft);
+  }
+
+  .ec-pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
-    gap: 2px;
-    max-width: 100%;
-    padding: 1px var(--sp-1) 1px 6px;
-    border-radius: var(--rad-pill);
-    background: var(--line-2);
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+  .ec-canon,
+  .ec-target,
+  .ec-note,
+  .ec-alias-input {
+    min-width: 0;
+    width: 100%;
+    border-radius: var(--rad-control);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    outline: none;
+    transition:
+      background var(--dur-fast) var(--ease),
+      border-color var(--dur-fast) var(--ease),
+      box-shadow var(--dur-fast) var(--ease);
+  }
+  .ec-canon,
+  .ec-target {
+    height: 26px;
+    padding: 0 var(--sp-2);
+    border: 1px solid var(--line-2);
+    background: var(--canvas);
+    font-size: var(--fs-ui);
+  }
+  .ec-canon {
+    font-family: var(--font-cue);
+    font-weight: 600;
+  }
+  .ec-target {
     color: var(--ink-2);
+  }
+  .ec-canon:hover,
+  .ec-target:hover {
+    border-color: var(--line);
+  }
+  .ec-canon:focus,
+  .ec-target:focus,
+  .ec-note:focus,
+  .ec-alias-input:focus {
+    border-color: var(--accent-ui);
+    background: var(--input-bg-focus);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+  .ec-arrow {
+    flex: none;
+    color: var(--ink-3);
     font-size: var(--fs-label);
   }
-  .ec-tag-text {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+
+  .ec-aliases {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
   }
-  .ec-tag-x {
-    border: 0;
-    padding: 0 2px;
-    background: transparent;
-    color: var(--ink-3);
-    font-size: 11px;
-    line-height: 1;
-    cursor: pointer;
-  }
-  .ec-tag-x:hover {
-    color: var(--danger);
-  }
-  .ec-tag.add {
+  .ec-aliases :global(.ec-add-alias) {
+    height: 20px;
+    padding: 0 7px;
+    border-radius: var(--rad-pill);
     border: 1px dashed var(--line);
     background: transparent;
     color: var(--ink-3);
-    cursor: pointer;
+    font-size: var(--fs-label);
   }
-  .ec-tag.add:hover {
+  .ec-aliases :global(.ec-add-alias:hover:not(:disabled)) {
     border-color: var(--accent-line);
+    background: var(--accent-soft);
     color: var(--accent-text);
   }
   .ec-alias-input {
-    width: 92px;
-    height: 20px;
-    padding: 0 var(--sp-1);
+    width: 108px;
+    height: 22px;
+    padding: 0 6px;
     border: 1px solid var(--accent-line);
+    background: var(--input-bg-focus);
     font-size: var(--fs-label);
   }
-  .ec-hits {
-    flex: none;
-    border: 0;
-    padding: 0;
+
+  .ec-foot {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding-top: var(--sp-1);
+    border-top: 0.5px solid var(--line-2);
+    min-width: 0;
+  }
+  .ec-note {
+    flex: 1 1 auto;
+    height: 22px;
+    padding: 0 6px;
+    border: 1px solid transparent;
     background: transparent;
     color: var(--ink-3);
     font-size: var(--fs-label);
-    cursor: pointer;
+  }
+  .ec-note:hover {
+    border-color: var(--line-2);
+    background: var(--canvas);
+  }
+  .ec-foot :global(.ec-hits) {
+    flex: none;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: var(--rad-pill);
+    color: var(--ink-3);
+    font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
   }
-  .ec-hits b {
+  .ec-foot :global(.ec-hits b) {
     color: var(--ink-2);
     font-weight: 600;
   }
-  .ec-hits:hover b {
+  .ec-foot :global(.ec-hits:hover b) {
     color: var(--accent-text);
   }
 </style>

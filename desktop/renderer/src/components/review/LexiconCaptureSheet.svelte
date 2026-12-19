@@ -335,59 +335,6 @@
         </div>
       {/if}
 
-      {#if isEdit && lexicon.draft.examples.length >= 1}
-        <div class="lx-examples" data-lex-edit-examples>
-          <span class="lx-label">已有例句（{lexicon.draft.examples.length}）· 点击条目可在下方编辑</span>
-          {#each lexicon.draft.examples as example, index (index)}
-            <div
-              class="lx-example-row"
-              class:active={index === lexicon.draft.activeExampleIdx}
-              role="button"
-              tabindex="0"
-              onclick={() => selectDraftExample(index)}
-              onkeydown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  selectDraftExample(index);
-                }
-              }}
-            >
-              <div class="lx-example-main">
-                <div class="lx-example-text">
-                  <span class="lx-ex-idx">#{index + 1}</span>
-                  {#if index === 0}<span class="lx-primary">主例句</span>{/if}
-                  <span>{example.jp || '（空例句）'}</span>
-                </div>
-                {#if example.zh || example.source}
-                  <div class="lx-example-sub">
-                    {#if example.zh}<span>{example.zh}</span>{/if}
-                    {#if example.source}<span class="lx-example-src">{example.source}</span>{/if}
-                  </div>
-                {/if}
-              </div>
-              <span class="lx-example-acts" onclick={(e) => e.stopPropagation()}>
-                {#if example.audio_clip}
-                  {@const clipId = `lex-cap-edit-${lexicon.editing?.id ?? 'draft'}-${index}`}
-                  <IconButton
-                    label="播放原片原声"
-                    size="sm"
-                    active={clipActive(clipId)}
-                    onclick={() => void playExampleClip(clipId, example)}
-                  >
-                    <Icon name={clipActive(clipId) ? 'stop' : 'speaker'} size={11} />
-                  </IconButton>
-                {/if}
-                {#if index > 0}
-                  <MacButton size="sm" variant="ghost" title="设为首条主例句" onclick={() => promoteDraftExample(index)}>设为主</MacButton>
-                {/if}
-                <MacButton size="sm" variant="ghost" title="删除这条例句" onclick={() => removeDraftExample(index)}>删除</MacButton>
-              </span>
-            </div>
-          {/each}
-          <MacButton size="sm" variant="ghost" onclick={addDraftExample}>+ 再加一条例句</MacButton>
-        </div>
-      {/if}
-
       {#if lexicon.mode !== 'edit' && lexicon.duplicate?.kind === 'exact' && dupCard}
         <details class="lx-existing" open data-lex-existing-preview>
           <summary>
@@ -500,6 +447,100 @@
 
     </div>
 
+    {#if isEdit}
+      <div class="lx-examples" data-lex-edit-examples>
+        <div class="lx-examples-head">
+          <span class="lx-label">
+            例句（{lexicon.draft.examples.length}）{#if lexicon.draft.examples.length > 1}<span class="lx-examples-tip"> · 点选切换编辑</span>{/if}
+          </span>
+          <MacButton size="sm" variant="ghost" class="lx-add-ex" onclick={addDraftExample}>
+            + 添加例句
+          </MacButton>
+        </div>
+
+        {#if lexicon.draft.examples.length >= 1}
+          <div class="lx-example-list">
+            {#each lexicon.draft.examples as example, index (index)}
+              <div
+                class="lx-example-row"
+                class:active={index === lexicon.draft.activeExampleIdx}
+                role="button"
+                tabindex="0"
+                onclick={() => selectDraftExample(index)}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    selectDraftExample(index);
+                  }
+                }}
+              >
+                <div class="lx-example-main">
+                  <div class="lx-example-text">
+                    <span class="lx-ex-idx">#{index + 1}</span>
+                    {#if index === 0}<span class="lx-primary">主例句</span>{/if}
+                    <span class="lx-example-jp">{example.jp || '（空例句）'}</span>
+                  </div>
+                  {#if example.zh || example.source}
+                    <div class="lx-example-sub">
+                      {#if example.zh}<span>{example.zh}</span>{/if}
+                      {#if example.source}<span class="lx-example-src">{example.source}</span>{/if}
+                    </div>
+                  {/if}
+                </div>
+                <span class="lx-example-acts" onclick={(e) => e.stopPropagation()}>
+                  {#if example.audio_clip}
+                    {@const clipId = `lex-cap-edit-${lexicon.editing?.id ?? 'draft'}-${index}`}
+                    <IconButton
+                      label="播放原片原声"
+                      size="sm"
+                      active={clipActive(clipId)}
+                      onclick={() => void playExampleClip(clipId, example)}
+                    >
+                      <Icon name={clipActive(clipId) ? 'stop' : 'speaker'} size={11} />
+                    </IconButton>
+                  {/if}
+                  {#if index > 0}
+                    <MacButton size="sm" variant="ghost" title="设为首条主例句" onclick={() => promoteDraftExample(index)}>设为主</MacButton>
+                  {/if}
+                  <MacButton size="sm" variant="ghost" class="lx-ex-del" title="删除这条例句" onclick={() => removeDraftExample(index)}>删除</MacButton>
+                </span>
+              </div>
+            {/each}
+          </div>
+
+          <div class="lx-example-editor">
+            <label class="lx-field">
+              <span class="lx-label">例句原文{activeExMeta}</span>
+              <textarea
+                class="lx-input lx-area"
+                rows="2"
+                value={lexicon.draft.exampleJp}
+                readonly={lexicon.exampleLocked}
+                oninput={(e) => {
+                  lexicon.draft.exampleJp = e.currentTarget.value;
+                  if (lexicon.draft.examples.length > 0) syncActiveExample();
+                }}
+              ></textarea>
+            </label>
+            <label class="lx-field">
+              <span class="lx-label">例句译文{activeExMeta || '（选填）'}</span>
+              <textarea
+                class="lx-input lx-area"
+                rows="2"
+                value={lexicon.draft.exampleZh}
+                oninput={(e) => {
+                  lexicon.draft.exampleZh = e.currentTarget.value;
+                  if (lexicon.draft.examples.length > 0) syncActiveExample();
+                }}
+              ></textarea>
+            </label>
+          </div>
+        {:else}
+          <p class="lx-examples-empty">暂无例句，点右上角「+ 添加例句」补充</p>
+        {/if}
+      </div>
+    {/if}
+
     <div class="lx-fold">
       <button
         type="button"
@@ -508,64 +549,76 @@
         onclick={() => (lexicon.examplesOpen = !lexicon.examplesOpen)}
       >
         <Icon name={lexicon.examplesOpen ? 'chevron-down' : 'chevron-right'} size={10} />
-        附带例句与备注（可选）
-        {#if useCueExample && !lexicon.examplesOpen}
-          <span class="lx-fold-hint">已带当前句</span>
+        {isEdit ? '备注与关联词（可选）' : '附带例句与备注（可选）'}
+        {#if !lexicon.examplesOpen}
+          {#if isEdit && (lexicon.draft.note.trim() || currentParent)}
+            <span class="lx-fold-hint">
+              {lexicon.draft.note.trim() && currentParent
+                ? '已填备注 · 已关联'
+                : lexicon.draft.note.trim()
+                  ? '已填备注'
+                  : '已关联'}
+            </span>
+          {:else if !isEdit && useCueExample}
+            <span class="lx-fold-hint">已带当前句</span>
+          {/if}
         {/if}
       </button>
 
       {#if lexicon.examplesOpen}
         <div class="lx-fold-body">
-          {#if isCue}
-            <label class="lx-check">
-              <!-- `useCueExample` 是**派生值**（例句原文非空即为真），不是可翻的状态：
-                   取消勾选 = 清空这三栏。勾回来没有可恢复的内容，所以不提供反向动作。 -->
-              <CheckBox
-                checked={useCueExample}
-                ariaLabel="当前句已作为参考例句，点一下清空"
-                onclick={() => {
-                  if (!useCueExample) return;
-                  toggleCueExample(false);
+          {#if !isEdit}
+            {#if isCue}
+              <label class="lx-check">
+                <!-- `useCueExample` 是**派生值**（例句原文非空即为真），不是可翻的状态：
+                     取消勾选 = 清空这三栏。勾回来没有可恢复的内容，所以不提供反向动作。 -->
+                <CheckBox
+                  checked={useCueExample}
+                  ariaLabel="当前句已作为参考例句，点一下清空"
+                  onclick={() => {
+                    if (!useCueExample) return;
+                    toggleCueExample(false);
+                  }}
+                />
+                记下当前句作为参考例句
+              </label>
+            {/if}
+            {#if isCue && app.media}
+              <label class="lx-check" data-lex-capture-audio>
+                <CheckBox
+                  checked={audioPref.capture}
+                  ariaLabel="保存本句原声切片"
+                  onclick={() => setCaptureAudio(!audioPref.capture)}
+                />
+                保存本句原声切片（2–8 秒 Opus，仅本地）
+              </label>
+            {/if}
+            <label class="lx-field">
+              <span class="lx-label">例句原文{activeExMeta}</span>
+              <textarea
+                class="lx-input lx-area"
+                rows="2"
+                value={lexicon.draft.exampleJp}
+                readonly={lexicon.exampleLocked}
+                oninput={(e) => {
+                  lexicon.draft.exampleJp = e.currentTarget.value;
+                  if (lexicon.draft.examples.length > 0) syncActiveExample();
                 }}
-              />
-              记下当前句作为参考例句
+              ></textarea>
+            </label>
+            <label class="lx-field">
+              <span class="lx-label">例句译文{activeExMeta || '（选填）'}</span>
+              <textarea
+                class="lx-input lx-area"
+                rows="2"
+                value={lexicon.draft.exampleZh}
+                oninput={(e) => {
+                  lexicon.draft.exampleZh = e.currentTarget.value;
+                  if (lexicon.draft.examples.length > 0) syncActiveExample();
+                }}
+              ></textarea>
             </label>
           {/if}
-          {#if isCue && app.media}
-            <label class="lx-check" data-lex-capture-audio>
-              <CheckBox
-                checked={audioPref.capture}
-                ariaLabel="保存本句原声切片"
-                onclick={() => setCaptureAudio(!audioPref.capture)}
-              />
-              保存本句原声切片（2–8 秒 Opus，仅本地）
-            </label>
-          {/if}
-          <label class="lx-field">
-            <span class="lx-label">例句原文{activeExMeta}</span>
-            <textarea
-              class="lx-input lx-area"
-              rows="2"
-              value={lexicon.draft.exampleJp}
-              readonly={lexicon.exampleLocked}
-              oninput={(e) => {
-                lexicon.draft.exampleJp = e.currentTarget.value;
-                if (lexicon.draft.examples.length > 0) syncActiveExample();
-              }}
-            ></textarea>
-          </label>
-          <label class="lx-field">
-            <span class="lx-label">例句译文{activeExMeta || '（选填）'}</span>
-            <textarea
-              class="lx-input lx-area"
-              rows="2"
-              value={lexicon.draft.exampleZh}
-              oninput={(e) => {
-                lexicon.draft.exampleZh = e.currentTarget.value;
-                if (lexicon.draft.examples.length > 0) syncActiveExample();
-              }}
-            ></textarea>
-          </label>
           <label class="lx-field">
             <span class="lx-label">备注（选填）</span>
             <input
@@ -665,6 +718,7 @@
       <div class="lx-foot-acts">
         <MacButton size="sm" variant="ghost" onclick={close}>取消</MacButton>
         <MacButton
+          variant={isCue ? 'ghost' : 'primary'}
           size="sm"
           data-lex-save
           disabled={!lexicon.draft.term.trim() || lexicon.saving || isEditTermConflict}
@@ -748,23 +802,64 @@
   .lx-examples {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-1);
+    gap: var(--sp-2);
     padding: var(--sp-2) var(--sp-3);
     border-radius: var(--rad-control);
     background: var(--canvas);
     border: 0.5px solid var(--line-2);
+  }
+  .lx-examples-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+  .lx-examples-tip {
+    color: var(--ink-3);
+    opacity: 0.85;
+  }
+  .lx-examples-head :global(.lx-add-ex) {
+    flex: none;
+    height: 22px;
+    padding: 0 var(--sp-2);
+    font-size: var(--fs-label);
+  }
+  .lx-example-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    max-height: 156px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .lx-examples-empty {
+    margin: 0;
+    padding: var(--sp-1) 0;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .lx-example-editor {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding-top: var(--sp-2);
+    border-top: 0.5px solid var(--line-2);
   }
   .lx-example-row {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
     gap: var(--sp-2);
-    padding: var(--sp-1) var(--sp-2);
+    padding: 6px var(--sp-2);
     border-radius: var(--rad-control);
     border: 0.5px solid transparent;
-    cursor: default;
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease),
+      border-color var(--dur-fast) var(--ease);
   }
   .lx-example-row:hover {
+    background: var(--raise);
     border-color: var(--line-2);
   }
   .lx-example-row.active {
@@ -777,17 +872,23 @@
   }
   .lx-example-text {
     display: flex;
-    align-items: baseline;
-    gap: var(--sp-1);
+    align-items: flex-start;
+    gap: 6px;
     font-size: var(--fs-sm);
+    line-height: 1.45;
     color: var(--ink);
+  }
+  .lx-example-jp {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-family: var(--font-cue);
     overflow-wrap: anywhere;
   }
   .lx-example-sub {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--sp-2);
-    margin-top: 2px;
+    gap: var(--sp-1) var(--sp-2);
+    margin-top: 3px;
     font-size: var(--fs-label);
     color: var(--ink-2);
   }
@@ -800,18 +901,29 @@
     line-height: 1.4;
   }
   .lx-primary {
-    display: inline-block;
-    margin-right: var(--sp-1);
-    padding: 0 var(--sp-1);
+    flex: none;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    height: 16px;
+    padding: 0 6px;
     border-radius: var(--rad-pill);
     background: var(--accent-soft);
+    border: 0.5px solid var(--accent-line);
     color: var(--accent-text);
     font-size: var(--fs-label);
+    font-weight: 500;
+    line-height: 1;
   }
   .lx-example-acts {
     display: inline-flex;
-    gap: var(--sp-1);
+    align-items: center;
+    gap: 2px;
     flex: 0 0 auto;
+  }
+  .lx-example-acts :global(.lx-ex-del:hover:not(:disabled)) {
+    color: var(--danger);
+    background: var(--danger-soft);
   }
 
   .lx-sheet {

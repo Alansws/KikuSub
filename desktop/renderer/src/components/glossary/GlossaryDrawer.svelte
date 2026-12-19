@@ -172,12 +172,9 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--sp-2);
-    padding-top: var(--sp-2);
+    background: var(--bg-inspector);
     border-left: 0.5px solid var(--line);
-    background: var(--bg-sidebar);
-    backdrop-filter: saturate(180%) blur(24px);
-    -webkit-backdrop-filter: saturate(180%) blur(24px);
+    contain: layout paint;
     color: var(--ink);
     font-size: var(--fs-sm);
   }
@@ -199,7 +196,8 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-2);
-    padding: var(--sp-2) var(--sp-3) 0;
+    padding: var(--sp-2) var(--sp-3);
+    border-bottom: 0.5px solid var(--line-2);
   }
   .gl-head-main {
     display: flex;
@@ -229,7 +227,8 @@
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
-    padding: 0 var(--sp-3);
+    overscroll-behavior: contain;
+    padding: var(--sp-2) var(--sp-3);
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
@@ -237,17 +236,18 @@
   .gl-actions {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: var(--sp-1);
     position: sticky;
     top: 0;
     z-index: 1;
-    padding-bottom: var(--sp-1);
-    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    padding: 0 0 var(--sp-1);
+    background: var(--bg-inspector);
   }
   .gl-cards {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-1);
+    gap: var(--sp-2);
   }
   .gl-hint {
     margin: 0;
