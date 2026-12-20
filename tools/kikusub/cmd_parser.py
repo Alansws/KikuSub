@@ -190,8 +190,6 @@ def build_parser(
     qa.add_argument("--reset-dismiss", action="store_true", help="garble 时清空本会话全部 dismiss 放行")
     qa.add_argument("--auto-adopt", action="store_true", help="triage 时一步采纳干净补漏（clean ensemble）并返回最新分诊")
     qa.add_argument("--top-gaps", type=int, default=15, help="triage 时返回的高能声学空档 Top-K（默认 15）")
-    qa.add_argument("--max-diffs", type=int, default=40, help="triage 时返回的低相似度分歧上限（默认 40）")
-    qa.add_argument("--low-sim", type=float, default=0.55, help="triage 时的低相似度阈值（默认 0.55）")
     qa.add_argument("--lang", default="zh-Hans", help="final 时检查的目标译文轨语种（默认 zh-Hans）")
     qa.add_argument("--source-only", action="store_true", help="final 时跳过译文与风格验收")
     qa.add_argument("--chapter", default="", help="按章节名或 ID 限定质检范围")

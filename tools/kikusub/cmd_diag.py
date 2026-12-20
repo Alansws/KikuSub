@@ -150,20 +150,16 @@ def cmd_qa(client: Client, args) -> dict:
         if rows:
             print(table(["#", "时间", "级别", "规则", "文本"], rows, max_widths=[6, 8, 8, 26, 38]))
         else:
-            print("未检出乱码或极端双轨分歧")
+            print("未检出乱码")
         return payload
 
     if action == "triage":
         auto_adopt = bool(getattr(args, "auto_adopt", False))
         top_gaps = int(getattr(args, "top_gaps", 15))
-        max_diffs = int(getattr(args, "max_diffs", 40))
-        low_sim = float(getattr(args, "low_sim", 0.55))
         if auto_adopt:
             body: dict = {
                 "all_scopes": all_scopes,
                 "top_gaps": top_gaps,
-                "max_diffs": max_diffs,
-                "low_sim": low_sim,
                 "label": str(getattr(args, "label", None) or "").strip(),
             }
             if chapter_arg:
@@ -176,8 +172,6 @@ def cmd_qa(client: Client, args) -> dict:
         else:
             tparams: dict[str, str] = {
                 "top_gaps": str(top_gaps),
-                "max_diffs": str(max_diffs),
-                "low_sim": f"{low_sim:.3f}",
             }
             if chapter_arg:
                 tparams["chapter"] = chapter_arg
@@ -205,7 +199,6 @@ def cmd_qa(client: Client, args) -> dict:
             ["术语缺译名 (blocker)", str(b_cnt.get("glossary_missing_target", 0))],
             ["干净补漏 (advisory)", str(a_cnt.get("ensemble_clean", 0))],
             ["乱码 warn (advisory)", str(a_cnt.get("garble_warnings", 0))],
-            ["A/B 低似分歧 (advisory)", str(a_cnt.get("low_sim_diffs", 0))],
             [
                 "声学空档 Top-K (advisory)",
                 f"{a_cnt.get('acoustic_gaps', 0)} / {advs.get('acoustic_gaps_total', 0)}",

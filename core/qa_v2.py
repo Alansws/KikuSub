@@ -1,14 +1,12 @@
 """QA v2 统一分诊引擎（纯内核模块，零 FastAPI / Pydantic / Gradio / UI 依赖）。
 
 设计目标：
-1. 单次复用 `dual_review.build_review` 与已落盘的 `.qa.json` 转写证据，
-   把原先 5 条重叠命令（`scan-gaps` / `qa` / `qa garble` / `diff` / `qa adopt`）
-   收口为一次 `build_triage_report()`；
+1. 复用已落盘的 `.qa.json` 转写证据与客观乱码检测，把分诊收口为一次 `build_triage_report()`；
 2. 明确两级严重度：
    - ``blocker``（高确定性硬门禁）：``garble``（error）、``glossary``（missing_target）、
      ``timeline``（error）、``translation``（missing/stale）、``style_memory``（warning）；
    - ``advisory``（建议项，不阻塞翻译与导出）：``ensemble_clean``、``garble``（warn）、
-     ``low_sim_diffs``、``acoustic_gaps``、``timeline``（warn）、``handoff``；
+     ``acoustic_gaps``、``timeline``（warn）、``handoff``；
 3. 敏感模式（``sensitive=True``）下严格零正文脱敏。
 """
 
@@ -16,7 +14,7 @@ from __future__ import annotations
 
 from typing import Iterable, Sequence
 
-from . import dual_review, garble_qa, retry_quality
+from . import garble_qa, retry_quality
 
 
 _SENSITIVE_STRIP_KEYS = ("text", "alt_text", "a_text", "b_text", "snippet", "detail", "nearest_a")
@@ -115,27 +113,19 @@ def build_triage_report(
     index_map: list[int] | None = None,
     glossary_missing_target_count: int = 0,
     glossary_missing_target_canonicals: Sequence[str] | None = None,
-    low_sim_threshold: float = 0.55,
     top_gaps: int = 15,
-    max_diffs: int = 40,
     sensitive: bool = False,
     detached: bool = False,
     auto_adopt_stats: dict | None = None,
     scope: dict | None = None,
 ) -> dict:
     """单次构建 QA v2 统一分诊报告。"""
+    _ = alt_cues
     cue_list = list(cues or [])
-    alt_list = list(alt_cues or []) if alt_cues else []
     rescued = list(rescued_ranges or [])
     handoff = list(handoff_ranges or [])
 
-    # 1. 双轨比对最多只调用 1 次（保持局部 0 基 a_indices，不传 a_map）
-    review = (
-        dual_review.build_review(cue_list, alt_list, ignore_punct=True)
-        if alt_list
-        else None
-    )
-
+    # 1. 客观乱码检测（kana_repeat_4+ / corrupt_or_foreign_script）
     garble_res = garble_qa.scan_garble_cues(
         cue_list,
         None,
@@ -144,59 +134,9 @@ def build_triage_report(
         handoff_ranges=handoff,
         dismissed_ids=dismissed_ids,
         index_map=index_map,
-        precomputed_review=review,
     )
     garble_errors = list(garble_res.get("errors") or [])
     garble_warnings = list(garble_res.get("warnings") or [])
-
-    # 2. 从同一份 review["rows"] 提取 low_sim_diffs，并排除已被 garble 覆盖的 cue_index
-    covered_cue_indices = {
-        int(it["cue_index"])
-        for it in (garble_errors + garble_warnings)
-        if it.get("cue_index") is not None
-    }
-    low_sim_diffs: list[dict] = []
-    if review is not None:
-        for row in review.get("rows") or []:
-            if row.get("kind") != "diff":
-                continue
-            if row.get("kana_only"):
-                continue
-            ratio = float(row.get("ratio", 1.0) or 0.0)
-            if ratio >= float(low_sim_threshold):
-                continue
-            a_indices = row.get("a_indices") or []
-            if not a_indices:
-                continue
-            local_idx = int(a_indices[0])
-            cue_index = (
-                int(index_map[local_idx])
-                if (index_map is not None and local_idx < len(index_map))
-                else (local_idx + 1)
-            )
-            if cue_index in covered_cue_indices:
-                continue
-            cue = cue_list[local_idx] if 0 <= local_idx < len(cue_list) else None
-            c_start = float(getattr(cue, "start", row.get("start", 0.0)) or 0.0)
-            c_end = float(getattr(cue, "end", row.get("end", c_start)) or c_start)
-            c_id = str(getattr(cue, "id", "") or f"idx:{cue_index}")
-            low_sim_diffs.append(
-                {
-                    "id": f"diff:{cue_index}",
-                    "cue_id": c_id,
-                    "cue_index": cue_index,
-                    "start": round(c_start, 3),
-                    "end": round(c_end, 3),
-                    "severity": "advisory",
-                    "kind": "low_sim_diff",
-                    "similarity": round(ratio, 3),
-                    "a_text": str(getattr(cue, "text", "") or row.get("a_text") or ""),
-                    "b_text": str(row.get("b_text") or ""),
-                }
-            )
-        low_sim_diffs.sort(key=lambda d: (float(d["similarity"]), float(d["start"])))
-        if max_diffs >= 0:
-            low_sim_diffs = low_sim_diffs[: int(max_diffs)]
 
     # 3. 从 .qa.json 提取 pending ensemble / acoustic_gaps（detached 或空时优雅降级）
     ensemble_clean: list[dict] = []
@@ -284,13 +224,11 @@ def build_triage_report(
     if sensitive:
         garble_errors_out = [_redact_item(it) for it in garble_errors]
         garble_warnings_out = [_redact_item(it) for it in garble_warnings]
-        low_sim_diffs_out = [_redact_item(it) for it in low_sim_diffs]
         ensemble_clean_out = [_redact_item(it) for it in ensemble_clean]
         missing_canonicals_out: list[str] | None = None
     else:
         garble_errors_out = garble_errors
         garble_warnings_out = garble_warnings
-        low_sim_diffs_out = low_sim_diffs
         ensemble_clean_out = ensemble_clean
         missing_canonicals_out = missing_canonicals
 
@@ -326,13 +264,11 @@ def build_triage_report(
             "ensemble_clean": ensemble_clean_out,
             "ensemble_noisy_count": ensemble_noisy_count,
             "garble_warnings": garble_warnings_out,
-            "low_sim_diffs": low_sim_diffs_out,
             "acoustic_gaps": acoustic_gaps,
             "acoustic_gaps_total": acoustic_gaps_total,
             "counts": {
                 "ensemble_clean": len(ensemble_clean_out),
                 "garble_warnings": len(garble_warnings_out),
-                "low_sim_diffs": len(low_sim_diffs_out),
                 "acoustic_gaps": len(acoustic_gaps),
             },
         },

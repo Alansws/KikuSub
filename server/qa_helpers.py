@@ -316,8 +316,6 @@ def compute_triage_for_session(
     *,
     scope: dict | None = None,
     top_gaps: int = 15,
-    max_diffs: int = 40,
-    low_sim: float = 0.55,
     auto_adopt_stats: dict | None = None,
     qa_payload_text: str | None = None,
 ) -> dict:
@@ -353,9 +351,7 @@ def compute_triage_for_session(
         index_map=index_map,
         glossary_missing_target_count=int(gl_summary.get("missing_target_count") or 0),
         glossary_missing_target_canonicals=gl_summary.get("missing_target_canonicals"),
-        low_sim_threshold=float(low_sim),
         top_gaps=int(top_gaps),
-        max_diffs=int(max_diffs),
         sensitive=is_sensitive,
         detached=detached,
         auto_adopt_stats=auto_adopt_stats,

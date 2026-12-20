@@ -30,8 +30,6 @@ class QaTriageAdoptRequest(BaseModel):
     to_index: int | None = None
     all_scopes: bool = False
     top_gaps: int = 15
-    max_diffs: int = 40
-    low_sim: float = 0.55
     label: str = ""
 
 
@@ -45,8 +43,6 @@ def get_qa_triage(
     to_index: int | None = Query(default=None, ge=1),
     all_scopes: bool = Query(default=False),
     top_gaps: int = Query(default=15, ge=0, le=200),
-    max_diffs: int = Query(default=40, ge=0, le=500),
-    low_sim: float = Query(default=0.55, ge=0.0, le=1.0),
     session: Session = Depends(get_session),
 ) -> dict:
     """QA v2 统一分诊（严格只读，不修改 review_cues、qa_payload 或撤销栈）。"""
@@ -66,8 +62,6 @@ def get_qa_triage(
         session,
         scope=scope,
         top_gaps=top_gaps,
-        max_diffs=max_diffs,
-        low_sim=low_sim,
     )
 
 
@@ -167,8 +161,6 @@ def post_qa_triage_adopt(
         session,
         scope=scope,
         top_gaps=payload.top_gaps,
-        max_diffs=payload.max_diffs,
-        low_sim=payload.low_sim,
         auto_adopt_stats=auto_stats,
         qa_payload_text=latest_qa_text,
     )
