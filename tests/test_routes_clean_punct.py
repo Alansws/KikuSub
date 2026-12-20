@@ -16,6 +16,11 @@ TOKEN = "clean-punct-token"
 AUTH = {"Authorization": f"Bearer {TOKEN}", "X-Kikusub-Actor": "cli"}
 
 
+@pytest.fixture(autouse=True)
+def _isolate_style_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("KIKUSUB_STYLE_MEMORY_PATH", str(tmp_path / "style.json"))
+
+
 def _seed_app(tmp_path: Path) -> TestClient:
     app = create_app(ServerConfig(token=TOKEN, output_dir=tmp_path))
     client = TestClient(app)
@@ -63,6 +68,50 @@ def _seed_app(tmp_path: Path) -> TestClient:
     )
     assert r_ch.status_code == 200, r_ch.text
     return client
+
+
+def test_clean_punct_auto_follows_forbid_mid_ellipsis_and_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import json
+
+    style_path = tmp_path / "style_forbid.json"
+    style_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "active_profile": "default",
+                "profiles": [{"id": "default", "name": "默认", "forbid_mid_ellipsis": True}],
+                "term_prefs": [],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("KIKUSUB_STYLE_MEMORY_PATH", str(style_path))
+    client = _seed_app(tmp_path)
+
+    r_auto = client.post("/api/cues/clean-punct", headers=AUTH, json={"tracks": "target"})
+    assert r_auto.status_code == 200, r_auto.text
+    assert r_auto.json()["options"]["target_ellipsis"] == "pause"
+    assert _tr_texts(client)[2] == "呼 刚刚好舒服"
+
+    # 显式传 trailing 覆盖 auto
+    client.post(
+        "/api/translations",
+        headers=AUTH,
+        json={"lang": "zh-Hans", "texts": ["第一章", "要烧起来了", "呼…刚刚好舒服。", "来", "真的吗"]},
+    )
+    r_ov = client.post(
+        "/api/cues/clean-punct", headers=AUTH, json={"tracks": "target", "target_ellipsis": "trailing"}
+    )
+    assert r_ov.status_code == 200, r_ov.text
+    assert r_ov.json()["options"]["target_ellipsis"] == "trailing"
+    assert _tr_texts(client)[2] == "呼……刚刚好舒服"
+
+    # 非法 target_ellipsis 返回 422
+    r_bad = client.post(
+        "/api/cues/clean-punct", headers=AUTH, json={"tracks": "target", "target_ellipsis": "bogus"}
+    )
+    assert r_bad.status_code == 422
 
 
 def _tr_texts(client: TestClient, lang: str = "zh-Hans") -> list[str]:

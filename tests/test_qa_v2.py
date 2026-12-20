@@ -139,3 +139,61 @@ def test_audit_persists_across_session_id_change_and_isolates_same_stem(tmp_path
     # 同名异片（dir_b/TRACK1.wav）必须隔离返回空队列
     loaded_b = json.loads(audit.load_audit_payload(media_b))
     assert loaded_b["items"] == []
+
+
+def test_short_kana_mismatch_clusters_detection_and_redaction():
+    a_cues = [
+        SubtitleCue(start=10.0, end=11.0, text="んちゅ"),
+        SubtitleCue(start=13.0, end=14.0, text="あむ"),
+        SubtitleCue(start=16.0, end=17.0, text="ぺろ"),
+    ]
+    b_cues = [
+        SubtitleCue(start=10.0, end=11.0, text="すごい"),
+        SubtitleCue(start=13.0, end=14.0, text="だめ"),
+        SubtitleCue(start=16.0, end=17.0, text="ここ"),
+    ]
+    rep = qa_v2.build_triage_report(a_cues, alt_cues=b_cues)
+    assert rep["ready_for_translate"] is True  # 仅作 advisory，不阻塞
+    clusters = rep["advisories"]["short_kana_clusters"]
+    assert len(clusters) == 1
+    assert rep["advisories"]["counts"]["short_kana_clusters"] == 1
+    assert clusters[0]["kind"] == "short_kana_mismatch_cluster"
+    assert clusters[0]["cue_indices"] == [1, 2, 3]
+    assert "んちゅ" in clusters[0]["a_sample"]
+    assert "すごい" in clusters[0]["b_sample"]
+
+    # 敏感模式彻底剥离 a_sample / b_sample
+    rep_sens = qa_v2.build_triage_report(a_cues, alt_cues=b_cues, sensitive=True)
+    c_sens = rep_sens["advisories"]["short_kana_clusters"][0]
+    assert "a_sample" not in c_sens
+    assert "b_sample" not in c_sens
+
+    # 修复/救回/交接后立即消项
+    rep_resolved = qa_v2.build_triage_report(a_cues, alt_cues=b_cues, rescued_ranges=[(12.5, 14.5)])
+    assert rep_resolved["advisories"]["short_kana_clusters"] == []
+
+
+def test_short_kana_mismatch_clusters_negatives():
+    # 单轨无 B 轨 -> 空
+    a_cues = [
+        SubtitleCue(start=1.0, end=2.0, text="んちゅ"),
+        SubtitleCue(start=3.0, end=4.0, text="あむ"),
+        SubtitleCue(start=5.0, end=6.0, text="ぺろ"),
+    ]
+    assert qa_v2.detect_short_kana_mismatch_clusters(a_cues, None) == []
+
+    # B 轨重叠文本为空 -> 豁免（非失配）
+    assert qa_v2.detect_short_kana_mismatch_clusters(a_cues, [SubtitleCue(start=20.0, end=21.0, text="ちがう")]) == []
+
+    # 子串包含（A 拆出「うん」，B 合并成「うんわかったよ」）-> 豁免
+    sub_a = [
+        SubtitleCue(start=1.0, end=2.0, text="うん"),
+        SubtitleCue(start=3.0, end=4.0, text="そう"),
+        SubtitleCue(start=5.0, end=6.0, text="ねえ"),
+    ]
+    sub_b = [
+        SubtitleCue(start=1.0, end=2.0, text="うんわかったよ"),
+        SubtitleCue(start=3.0, end=4.0, text="そうかもね"),
+        SubtitleCue(start=5.0, end=6.0, text="ねえ聞いて"),
+    ]
+    assert qa_v2.detect_short_kana_mismatch_clusters(sub_a, sub_b) == []

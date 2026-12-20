@@ -387,6 +387,7 @@ class _SherpaEngine:
         time_offset: float = 0.0,
         vad_audio: np.ndarray | None = None,
         vad_level_audio: np.ndarray | None = None,
+        media_path: str | Path | None = None,
     ) -> list[SubtitleCue]:
         cfg = config or self.config
         self.load(progress_cb=progress_cb, config=cfg)
@@ -630,7 +631,7 @@ class _SherpaEngine:
         if not self.last_interrupted and final_cues:
             try:
                 self.last_coverage_spans = find_coverage_spans(
-                    audio, final_cues, self._vad, time_offset=time_offset
+                    audio, final_cues, self._vad, time_offset=time_offset, media_path=media_path
                 )
             except Exception:
                 log.debug("覆盖审计失败（不影响转写）", exc_info=True)
@@ -707,6 +708,7 @@ class _SherpaEngine:
             time_offset=time_offset,
             vad_audio=vad_audio,
             vad_level_audio=vad_level_audio,
+            media_path=media_path,
         )
 
     def transcribe_window(self, audio: np.ndarray, *, config: SherpaAsrConfig | None = None) -> str:

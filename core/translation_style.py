@@ -1436,6 +1436,20 @@ def format_style_block(selection: dict, *, title: str = STYLE_BLOCK_TITLE) -> st
     return "\n".join(lines)
 
 
+def active_profile_forbids_mid_ellipsis(path: str | Path | None = None) -> bool:
+    """判定当前活跃风格档（含作用域继承）是否开启了 ``forbid_mid_ellipsis``。"""
+    store = load_store(path)
+    pid = str(store.get("active_profile") or "default").strip() or "default"
+    if pid not in {row["id"] for row in store["profiles"]}:
+        pid = "default"
+    scopes = profiles_in_scope(store, pid)
+    return any(
+        bool(prof.get("forbid_mid_ellipsis"))
+        for prof in store["profiles"]
+        if prof["id"] in scopes
+    )
+
+
 def lint_translation_items(
     items: Iterable[dict],
     *,

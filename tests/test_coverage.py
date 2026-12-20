@@ -126,8 +126,10 @@ def test_per_gap_limit_zero_returns_multiple_spans_in_single_gap():
         audio[lo:hi] += (0.12 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
 
     cues = [_cue(0.0, 2.0), _cue(13.0, 20.0)]
-    # 默认 per_gap_limit=1 只留得分最高 1 条
-    assert len(find_coverage_spans(audio, cues, _FakeVad(0.9))) == 1
+    # 显式 per_gap_limit=1 严格保留单候选旧行为
+    assert len(find_coverage_spans(audio, cues, _FakeVad(0.9), per_gap_limit=1)) == 1
+    # 默认 per_gap_limit=None 弹性多候选（<15s 最多 2 条）
+    assert len(find_coverage_spans(audio, cues, _FakeVad(0.9))) == 2
     # per_gap_limit=0 同一大空白可检出多句
     multi = find_coverage_spans(audio, cues, _FakeVad(0.9), per_gap_limit=0)
     assert len(multi) == 2
@@ -175,3 +177,77 @@ def test_read_mono_16k_window_resamples_stereo_44k(tmp_path):
     assert offset == 1.0
     assert audio.dtype == np.float32
     assert abs(audio.size - 32000) <= 2
+
+
+def test_elastic_per_gap_limit_allows_three_in_long_gap():
+    sr = 16000
+    rng = np.random.default_rng(31)
+    audio = rng.normal(0.0, 0.0008, int(30.0 * sr)).astype(np.float32)
+    for start, end in ((3.0, 4.8), (8.0, 9.8), (13.0, 14.8), (18.0, 19.8)):
+        lo, hi = int(round(start * sr)), int(round(end * sr))
+        t = np.arange(hi - lo) / sr
+        audio[lo:hi] += (0.12 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    cues = [_cue(0.0, 2.0), _cue(22.0, 30.0)]  # 20s 空白 (>=15s -> 上限 3)
+    spans = find_coverage_spans(audio, cues, _FakeVad(0.9))
+    assert len(spans) == 3
+    assert all(s["reason"] == "uncovered-energy" for s in spans)
+
+
+def test_stereo_three_way_vad_picks_quiet_speech_ear_over_loud_noise_ear():
+    sr = 16000
+    duration = 20.0
+    rng = np.random.default_rng(41)
+    left = rng.normal(0.0, 0.001, int(duration * sr)).astype(np.float32)
+    right = rng.normal(0.0, 0.001, int(duration * sr)).astype(np.float32)
+    lo, hi = int(5.0 * sr), int(7.5 * sr)
+    t = np.arange(hi - lo) / sr
+    # 左耳是响亮噪声（高频 900Hz），右耳是轻声语音（220Hz）
+    left[lo:hi] += (0.25 * np.sin(2 * np.pi * 900 * t)).astype(np.float32)
+    right[lo:hi] += (0.04 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    stereo = np.stack([left, right], axis=1)
+    mono = (left + right) * 0.5
+
+    class _FreqAwareVad:
+        def reset_states(self) -> None:
+            pass
+
+        def __call__(self, chunk, sample_rate):
+            arr = chunk.numpy() if hasattr(chunk, "numpy") else np.asarray(chunk)
+            if arr.size == 0:
+                return 0.0
+            spec = np.abs(np.fft.rfft(arr))
+            freqs = np.fft.rfftfreq(arr.size, d=1.0 / sample_rate)
+            peak_hz = float(freqs[int(np.argmax(spec))])
+            return 0.92 if 150.0 <= peak_hz <= 350.0 else 0.05
+
+    cues = [_cue(0.0, 2.0), _cue(12.0, 20.0)]
+    assert find_coverage_spans(mono, cues, _FreqAwareVad()) == []
+    spans = find_coverage_spans(mono, cues, _FreqAwareVad(), stereo_audio=stereo)
+    assert len(spans) == 1
+    assert spans[0]["vad_mean"] >= 0.85
+
+
+def test_burst_cluster_detects_three_short_voiced_segments_and_ignores_two():
+    sr = 16000
+    rng = np.random.default_rng(53)
+    cues = [_cue(0.0, 2.0), _cue(16.0, 22.0)]
+
+    # 3 段 0.6s 短发声（累计 1.8s >= 1.2s，间隔 1.5s <= 3.0s）-> 应合并成 1 条 burst-cluster
+    audio3 = rng.normal(0.0, 0.0005, int(22.0 * sr)).astype(np.float32)
+    for start, end in ((4.0, 4.6), (6.1, 6.7), (8.2, 8.8)):
+        lo, hi = int(round(start * sr)), int(round(end * sr))
+        t = np.arange(hi - lo) / sr
+        audio3[lo:hi] += (0.15 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    spans3 = find_coverage_spans(audio3, cues, _FakeVad(0.9))
+    assert len(spans3) == 1
+    assert spans3[0]["reason"] == "burst-cluster"
+    assert 3.8 <= spans3[0]["start"] <= 4.2
+    assert 8.6 <= spans3[0]["end"] <= 9.0
+
+    # 仅 2 段 0.6s 短喘息 -> 绝不误报
+    audio2 = rng.normal(0.0, 0.0005, int(22.0 * sr)).astype(np.float32)
+    for start, end in ((4.0, 4.6), (6.1, 6.7)):
+        lo, hi = int(round(start * sr)), int(round(end * sr))
+        t = np.arange(hi - lo) / sr
+        audio2[lo:hi] += (0.15 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    assert find_coverage_spans(audio2, cues, _FakeVad(0.9)) == []

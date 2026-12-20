@@ -136,7 +136,7 @@ def evidence_gaps(
         raise HTTPException(status_code=422, detail=f"读取音频失败：{exc}") from exc
 
     vad_model = _load_coverage_vad()
-    max_candidates = 16 if per_gap_limit != 1 else coverage.DEFAULT_MAX_CANDIDATES_PER_GAP
+    max_candidates = 16 if (per_gap_limit is None or per_gap_limit != 1) else coverage.DEFAULT_MAX_CANDIDATES_PER_GAP
     spans = coverage.find_coverage_spans(
         audio_16k,
         session.review_cues,
