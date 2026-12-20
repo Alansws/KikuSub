@@ -246,3 +246,74 @@ def test_propose_translate_emits_nonblocking_empty_glossary_advisory(tmp_path: P
             argparse.Namespace(kind="translate", lang="zh-Hans", file=str(f_prop), apply=False, json=True),
         )
     assert c_blocked.discover_calls == 0
+
+
+def test_glossary_apply_aggregates_counts_redacts_and_skips_checkpoint(capsys):
+    class _ApplyClient:
+        def __init__(self, *, sensitive: bool, response: dict):
+            self.sensitive = sensitive
+            self.response = response
+            self.posts: list[tuple[str, dict]] = []
+
+        def is_sensitive(self) -> bool:
+            return self.sensitive
+
+        def post(self, path: str, body: dict):
+            self.posts.append((path, body))
+            return dict(self.response)
+
+    c_std = _ApplyClient(
+        sensitive=False,
+        response={"ok": True, "replaced_source": 3, "replaced_target": 2, "cues": [{"text": "秘密"}]},
+    )
+    res_std = cmd_ai.cmd_glossary(
+        c_std,
+        argparse.Namespace(glossary_action="apply", entity_ids=[], indices=[], no_targets=False, label="", json=False),
+    )
+    out_std = capsys.readouterr().out
+    assert [p[0] for p in c_std.posts] == ["/api/glossary/apply"]
+    assert res_std["changed"] == 5
+    assert "变更 5 处" in out_std
+
+    c_zero = _ApplyClient(
+        sensitive=False,
+        response={"ok": True, "replaced_source": 0, "replaced_target": 0},
+    )
+    cmd_ai.cmd_glossary(
+        c_zero,
+        argparse.Namespace(glossary_action="apply", entity_ids=[], indices=[], no_targets=False, label="", json=False),
+    )
+    assert "专名词表无命中可替换的别名（未修改）" in capsys.readouterr().out
+
+    c_err = _ApplyClient(
+        sensitive=True,
+        response={"ok": False, "detail": "当前没有字幕", "replaced_source": 0, "replaced_target": 0},
+    )
+    res_err = cmd_ai.cmd_glossary(
+        c_err,
+        argparse.Namespace(glossary_action="apply", entity_ids=[], indices=[], no_targets=False, label="", json=True),
+    )
+    raw_err = capsys.readouterr().out
+    assert res_err["ok"] is False
+    assert res_err["detail"] == "当前没有字幕"
+    assert res_err["redacted"] is True
+    assert "当前没有字幕" in raw_err
+
+    c_sens = _ApplyClient(
+        sensitive=True,
+        response={"ok": True, "replaced_source": 2, "replaced_target": 1, "cues": [{"text": "机密正文"}]},
+    )
+    res_sens = cmd_ai.cmd_glossary(
+        c_sens,
+        argparse.Namespace(glossary_action="apply", entity_ids=[], indices=[], no_targets=False, label="", json=True),
+    )
+    raw_sens = capsys.readouterr().out
+    assert "机密正文" not in raw_sens
+    assert res_sens == {
+        "ok": True,
+        "changed": 3,
+        "replaced_source": 2,
+        "replaced_target": 1,
+        "mode": "sensitive",
+        "redacted": True,
+    }

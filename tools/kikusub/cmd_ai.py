@@ -1598,7 +1598,6 @@ def cmd_glossary(client: Client, args) -> dict:
         return payload
 
     if action == "apply":
-        auto_checkpoint(client, str(getattr(args, "label", "") or "应用专名词表前"))
         data = client.post(
             "/api/glossary/apply",
             {
@@ -1608,11 +1607,36 @@ def cmd_glossary(client: Client, args) -> dict:
                 "label": str(getattr(args, "label", "") or ""),
             },
         )
-        payload = {"ok": True, "changed": data.get("changed", 0), "mode": "sensitive", "redacted": True} if sensitive else data
+        ok = bool(data.get("ok", True))
+        rep_src = int(data.get("replaced_source") or 0)
+        rep_tgt = int(data.get("replaced_target") or 0)
+        changed = (
+            (rep_src + rep_tgt)
+            if ("replaced_source" in data or "replaced_target" in data)
+            else int(data.get("changed") or 0)
+        )
+        if sensitive:
+            payload: dict = {
+                "ok": ok,
+                "changed": changed,
+                "replaced_source": rep_src,
+                "replaced_target": rep_tgt,
+                "mode": "sensitive",
+                "redacted": True,
+            }
+            if not ok and data.get("detail"):
+                payload["detail"] = str(data["detail"])
+        else:
+            payload = {**data, "changed": changed}
         if args.json:
             _json_out(payload)
         else:
-            print(f"专名词表批量替换完成（变更 {data.get('changed', 0)} 处）")
+            if not ok and data.get("detail"):
+                print(str(data["detail"]))
+            elif changed == 0:
+                print("专名词表无命中可替换的别名（未修改）")
+            else:
+                print(f"专名词表批量替换完成（变更 {changed} 处）")
         return payload
 
     if action == "extract":

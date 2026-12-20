@@ -6,7 +6,11 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any, Callable
+
+_RESCUE_TOKEN_RE = re.compile(r"^[0-9a-f]{16}$")
 
 
 def run_listen(
@@ -129,6 +133,52 @@ def _match_candidate(candidates: list[dict], target_id: str) -> dict | None:
     return None
 
 
+def _extract_audio_token(audio_url: str) -> str:
+    """从 `/media/rescue/<16hex>.wav?token=...` 提取 16 位 hex 令牌。"""
+    clean = str(audio_url or "").split("?", 1)[0].strip()
+    if not clean:
+        return ""
+    name = clean.rsplit("/", 1)[-1].lower()
+    if name.endswith(".wav"):
+        name = name[:-4]
+    return name if _RESCUE_TOKEN_RE.match(name) else ""
+
+
+def _resolve_export_path(out_arg: str) -> str:
+    raw = str(out_arg or "").strip()
+    if not raw:
+        return ""
+    return str(Path(raw).expanduser().resolve())
+
+
+def _export_rescue_token(
+    client: Any,
+    token: str,
+    out_arg: str,
+    *,
+    cli_error: type[Exception],
+) -> dict[str, Any]:
+    if client.is_sensitive():
+        raise cli_error("敏感隔离模式（sensitive）禁止导出候选音频片段")
+    tok = str(token or "").strip().lower()
+    if tok.endswith(".wav"):
+        tok = tok[:-4]
+    if not _RESCUE_TOKEN_RE.match(tok):
+        raise cli_error(f"无效的候选音频 token（需 16 位十六进制）：{token!r}")
+    body: dict[str, Any] = {"token": tok}
+    resolved = _resolve_export_path(out_arg)
+    if resolved:
+        body["path"] = resolved
+    res = client.post("/api/rescue/export", body, actor_label="导出急救候选音频")
+    return {
+        "ok": True,
+        "exported_path": str(res.get("path") or ""),
+        "filename": str(res.get("filename") or ""),
+        "exported_size": int(res.get("size") or 0),
+        "token": str(res.get("token") or tok),
+    }
+
+
 def _clean_adopt_cues(cand: dict) -> list[dict]:
     out: list[dict] = []
     for raw in cand.get("cues") or []:
@@ -161,57 +211,121 @@ def run_rescue(
     """分声道 4 候选急救（L / R / M_lvl / M），可选 `--adopt <ID>` 原子写回。
 
     - 只读模式走 `POST /api/jobs`（`apply="dry_run", audio_rescue=True`），绝不改写会话；
+    - 传 `--from-job <job_id>` 时直接读取既有任务结果，零重跑即可 `--adopt` 或 `--export-track`；
+    - 传 `--token <16hex>` 时在 Standard 模式下直接导出已落盘的候选 WAV；
     - 传 `--adopt <ID>` 时校验对应候选轨非空，随后复用 `/api/cues/apply-range`
       一步写入 50 步统一历史（`⌘Z` / `kikusub undo` 可撤）；
     - `sensitive` 模式下强制 `redacted: true`，stdout 剥离所有 `text` / `cues[].text` /
-      `baseline.text` / `audio_url`，仅输出 `id / label / cue_count / char_count / quality`；
+      `baseline.text` / `audio_url` / `audio_token`，仅输出 `id / label / cue_count / char_count / quality`；
       `--adopt` 仍可直接在本地回环内把服务端选定轨原子写回会话。
     """
-    s0 = float(args.start)
-    s1 = float(args.end)
-    if s0 < 0:
-        raise cli_error(f"起始时间不能为负：{s0}")
-    if s1 <= s0:
-        raise cli_error(f"时间窗不合法：--to ({s1}) 必须大于 --from ({s0})")
+    token_req = str(getattr(args, "token", "") or "").strip()
+    from_job = str(getattr(args, "from_job", "") or "").strip()
+    export_track = str(getattr(args, "export_track", "") or "").strip()
+    out_arg = str(getattr(args, "out", "") or "").strip()
+    adopt_req = str(getattr(args, "adopt", "") or "").strip()
+    engine_arg = str(getattr(args, "engine", "") or "").strip()
+    start_arg = getattr(args, "start", None)
+    end_arg = getattr(args, "end", None)
 
-    session = client.get("/api/session")
-    media_id = (session.get("media") or {}).get("id") or session.get("media_id") or ""
-    if not media_id:
-        raise cli_error("当前会话没有绑定媒体")
+    if token_req:
+        if from_job or start_arg is not None or end_arg is not None or adopt_req or export_track:
+            raise cli_error(
+                "--token 不能与 --from-job / --from / --to / --adopt / --export-track 同时使用"
+            )
+    elif from_job:
+        if start_arg is not None or end_arg is not None or engine_arg:
+            raise cli_error("--from-job 不能与 --from / --to / --engine 同时使用")
+    else:
+        if start_arg is None or end_arg is None:
+            raise cli_error("必须同时提供 --from 和 --to（或使用 --from-job / --token）")
+        s0 = float(start_arg)
+        s1 = float(end_arg)
+        if s0 < 0:
+            raise cli_error(f"起始时间不能为负：{s0}")
+        if s1 <= s0:
+            raise cli_error(f"时间窗不合法：--to ({s1}) 必须大于 --from ({s0})")
 
-    engine = (args.engine or "").strip() or current_engine_key(session)
-    body = {
-        "media_id": media_id,
-        "kind": "transcribe",
-        "engine": engine,
-        "start": s0,
-        "end": s1,
-        "keep_absolute_timeline": True,
-        "apply": "dry_run",
-        "audio_rescue": True,
-        "write_audit": False,
-        "persist_files": False,
-        "params": {},
-    }
-    job = client.post("/api/jobs", body, actor_label=f"声道急救 {tc(s0)}–{tc(s1)}")
-    job_id = str(job.get("id") or "")
-    if not job_id:
-        raise cli_error("服务端没有返回任务 id")
-    state = poll_job(
-        client,
-        job_id,
-        timeout=float(args.timeout),
-        quiet=bool(args.json),
-        action_name="声道急救",
-    )
+    if out_arg and not (token_req or export_track):
+        raise cli_error("--out 必须配合 --token 或 --export-track 使用")
 
-    result = state.get("result") or {}
-    rescue = result.get("rescue")
-    if not isinstance(rescue, dict):
-        raise cli_error("任务完成但服务端未返回 rescue 候选结果")
+    if token_req:
+        export_payload = _export_rescue_token(client, token_req, out_arg, cli_error=cli_error)
+        if args.json:
+            json_out(export_payload)
+        else:
+            print(
+                f"已导出候选音频  {export_payload['exported_path']}"
+                f" ({export_payload['exported_size']} B)"
+            )
+        return export_payload
+
+    if from_job:
+        state = client.get(f"/api/jobs/{from_job}")
+        job_status = str(state.get("status") or "")
+        if job_status != "done":
+            err = str(state.get("error") or "").strip()
+            detail = f"（{err}）" if err else ""
+            raise cli_error(f"急救任务 {from_job} 状态为 {job_status or 'unknown'}，无法复用{detail}")
+        result = state.get("result") or {}
+        trimmed = result.get("trimmed") or []
+        if "rescue" in trimmed:
+            raise cli_error(
+                "该急救任务结果已因超过最近 4 条保留上限被裁剪，请重新执行 kikusub rescue，"
+                "或使用 --token <16hex> 直接导出音频"
+            )
+        rescue = result.get("rescue")
+        if not isinstance(rescue, dict):
+            raise cli_error("任务完成但服务端未返回 rescue 候选结果")
+        rng_raw = rescue.get("range") or result.get("range") or {}
+        raw_s0 = rng_raw.get("start") if isinstance(rng_raw, dict) else None
+        raw_s1 = rng_raw.get("end") if isinstance(rng_raw, dict) else None
+        if raw_s0 is None or raw_s1 is None:
+            raise cli_error("急救任务结果缺少有效时间范围（range.start / range.end）")
+        s0 = float(raw_s0)
+        s1 = float(raw_s1)
+        if s0 < 0 or s1 <= s0:
+            raise cli_error(f"急救任务时间范围不合法：{s0} → {s1}")
+        engine = str(result.get("engine") or "whisper")
+        job_id = from_job
+    else:
+        session = client.get("/api/session")
+        media_id = (session.get("media") or {}).get("id") or session.get("media_id") or ""
+        if not media_id:
+            raise cli_error("当前会话没有绑定媒体")
+
+        engine = engine_arg or current_engine_key(session)
+        body = {
+            "media_id": media_id,
+            "kind": "transcribe",
+            "engine": engine,
+            "start": s0,
+            "end": s1,
+            "keep_absolute_timeline": True,
+            "apply": "dry_run",
+            "audio_rescue": True,
+            "write_audit": False,
+            "persist_files": False,
+            "params": {},
+        }
+        job = client.post("/api/jobs", body, actor_label=f"声道急救 {tc(s0)}–{tc(s1)}")
+        job_id = str(job.get("id") or "")
+        if not job_id:
+            raise cli_error("服务端没有返回任务 id")
+        state = poll_job(
+            client,
+            job_id,
+            timeout=float(args.timeout),
+            quiet=bool(args.json),
+            action_name="声道急救",
+        )
+
+        result = state.get("result") or {}
+        rescue = result.get("rescue")
+        if not isinstance(rescue, dict):
+            raise cli_error("任务完成但服务端未返回 rescue 候选结果")
 
     raw_candidates = [c for c in (rescue.get("candidates") or []) if isinstance(c, dict)]
-    adopt_req = str(getattr(args, "adopt", "") or "").strip()
     adopt_info: dict[str, Any] = {}
     if adopt_req:
         chosen = _match_candidate(raw_candidates, adopt_req)
@@ -251,6 +365,19 @@ def run_rescue(
             "checkpoint_label": str(res.get("label") or label),
             "qa_synced": bool(res.get("qa_synced")),
         }
+
+    export_info: dict[str, Any] = {}
+    if export_track:
+        if client.is_sensitive():
+            raise cli_error("敏感隔离模式（sensitive）禁止导出候选音频片段")
+        chosen_export = _match_candidate(raw_candidates, export_track)
+        if chosen_export is None:
+            avail = ", ".join(str(c.get("id") or "") for c in raw_candidates) or "无"
+            raise cli_error(f"候选轨 {export_track!r} 不存在，可用候选：{avail}")
+        tok = _extract_audio_token(str(chosen_export.get("audio_url") or ""))
+        if not tok:
+            raise cli_error(f"候选轨 {export_track!r} 缺少可导出的 audio_token")
+        export_info = _export_rescue_token(client, tok, out_arg, cli_error=cli_error)
 
     sensitive = client.is_sensitive()
     out_candidates: list[dict[str, Any]] = []
@@ -295,6 +422,7 @@ def run_rescue(
                         for c in raw_cues
                     ],
                     "audio_url": str(cand.get("audio_url") or ""),
+                    "audio_token": _extract_audio_token(str(cand.get("audio_url") or "")),
                 }
             )
 
@@ -332,6 +460,8 @@ def run_rescue(
 
     rng_info = range_with_tc(s0, s1)
     payload: dict[str, Any] = {
+        "job_id": job_id,
+        "reused_job": bool(from_job),
         "applied": bool(adopt_info),
         "engine": result.get("engine") or engine,
         "range": rng_info,
@@ -348,6 +478,8 @@ def run_rescue(
     }
     if adopt_info:
         payload.update(adopt_info)
+    if export_info:
+        payload["export"] = export_info
     if sensitive:
         payload["mode"] = "sensitive"
         payload["redacted"] = True
@@ -397,6 +529,10 @@ def run_rescue(
             f"（+{adopt_info.get('inserted', 0)} / -{adopt_info.get('removed', 0)}）"
             f"  ·  检查点：{adopt_info.get('checkpoint_label') or '—'}（可用 kikusub undo 撤回）"
         )
+    if export_info:
+        print(
+            f"导出音频  {export_info['exported_path']} ({export_info['exported_size']} B)"
+        )
     return payload
 
 
@@ -417,15 +553,23 @@ def register_rescue_parser(
         "--from",
         dest="start",
         type=parse_timecode,
-        required=True,
+        required=False,
+        default=None,
         help="区间起始时间（秒或 MM:SS / HH:MM:SS）",
     )
     rescue_p.add_argument(
         "--to",
         dest="end",
         type=parse_timecode,
-        required=True,
+        required=False,
+        default=None,
         help="区间结束时间（秒或 MM:SS / HH:MM:SS）",
+    )
+    rescue_p.add_argument(
+        "--from-job",
+        dest="from_job",
+        default="",
+        help="复用既有急救任务 ID（零重跑），配合 --adopt 或 --export-track 使用",
     )
     rescue_p.add_argument(
         "--engine",
@@ -436,6 +580,22 @@ def register_rescue_parser(
         "--adopt",
         default="",
         help="确认采纳的候选轨 ID（如 L / R / M_lvl / M）；不传时只读返回候选，不改写会话",
+    )
+    rescue_p.add_argument(
+        "--export-track",
+        dest="export_track",
+        default="",
+        help="在 Standard 模式下导出指定候选轨 WAV（如 L / R / M_lvl / M）",
+    )
+    rescue_p.add_argument(
+        "--token",
+        default="",
+        help="在 Standard 模式下直接按 16 位 hex audio_token 导出已落盘的候选音频",
+    )
+    rescue_p.add_argument(
+        "--out",
+        default="",
+        help="配合 --export-track 或 --token 指定导出目标路径（默认落盘到 output_dir/clips/）",
     )
     rescue_p.add_argument(
         "--label",

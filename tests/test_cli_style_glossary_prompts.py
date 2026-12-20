@@ -167,7 +167,7 @@ def test_glossary_v2_discover_scan_apply_and_global(server, tmp_path, capsys):
 
     assert kikusub.main(["glossary", "apply", "--indices", "1", "2", "--json", "--runtime", str(rt)]) == 0
     assert json.loads(capsys.readouterr().out)["changed"] == 2
-    assert any(c[0] == "checkpoint" for c in calls)
+    assert not any(c[0] == "checkpoint" for c in calls)
 
     assert kikusub.main(["glossary", "global", "list", "--json", "--runtime", str(rt)]) == 0
     assert json.loads(capsys.readouterr().out)["entities"][0]["dst"] == "碇真嗣"
