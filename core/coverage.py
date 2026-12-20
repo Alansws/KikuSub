@@ -232,6 +232,48 @@ DEFAULT_BURST_MIN_TOTAL_S = 1.2
 DEFAULT_BURST_MIN_VAD_MEAN = 0.10
 DEFAULT_BURST_MIN_VAD_MAX = 0.65
 DEFAULT_BURST_MAX_EVAL_RUNS = 24
+DEFAULT_LONG_GAP_SPLIT_S = 20.0
+DEFAULT_LONG_GAP_WIN_S = 12.0
+DEFAULT_LONG_GAP_HOP_S = 6.0
+
+
+def _channel_energy_mask(
+    rms_ch: np.ndarray,
+    energy_percentile: float,
+    *,
+    frame_hop_s: float = 0.02,
+    win_s: float = DEFAULT_LONG_GAP_WIN_S,
+    step_s: float = DEFAULT_LONG_GAP_HOP_S,
+    long_gap_s: float = DEFAULT_LONG_GAP_SPLIT_S,
+) -> np.ndarray:
+    """单声道能量包络二值掩码；长空白窗按局部滑窗算阈值，避免后半段高能拉爆前半段。"""
+    n = int(rms_ch.size)
+    if n == 0:
+        return np.zeros(0, dtype=bool)
+    if n * frame_hop_s < long_gap_s:
+        thresh = max(
+            float(np.percentile(rms_ch, energy_percentile)),
+            float(np.percentile(rms_ch, 20)) * 2.5,
+            1e-4,
+        )
+        return rms_ch >= thresh
+    win_frames = max(1, int(round(win_s / frame_hop_s)))
+    step_frames = max(1, int(round(step_s / frame_hop_s)))
+    out = np.zeros(n, dtype=bool)
+    start = 0
+    while start < n:
+        end = min(n, start + win_frames)
+        seg = rms_ch[start:end]
+        thresh = max(
+            float(np.percentile(seg, energy_percentile)),
+            float(np.percentile(seg, 20)) * 2.5,
+            1e-4,
+        )
+        out[start:end] |= seg >= thresh
+        if end >= n:
+            break
+        start += step_frames
+    return out
 
 
 def _elastic_per_gap_limit(gap_dur: float, per_gap_limit: int | None) -> int:
@@ -523,21 +565,15 @@ def find_coverage_spans(
                         rms_r, _, _ = _rms_envelope(raw_st_win[:, 1], sample_rate)
                         n_st = min(rms_l.size, rms_r.size)
                         if n_st > 0:
-                            thresh_l = max(
-                                float(np.percentile(rms_l[:n_st], energy_percentile)),
-                                float(np.percentile(rms_l[:n_st], 20)) * 2.5,
-                                1e-4,
-                            )
-                            thresh_r = max(
-                                float(np.percentile(rms_r[:n_st], energy_percentile)),
-                                float(np.percentile(rms_r[:n_st], 20)) * 2.5,
-                                1e-4,
-                            )
                             gap_idx = np.flatnonzero((times >= gap_start) & (times < gap_end))
                             n_copy = min(gap_idx.size, n_st)
                             if n_copy > 0:
-                                l_hits = rms_l[:n_copy] >= thresh_l
-                                r_hits = rms_r[:n_copy] >= thresh_r
+                                l_hits = _channel_energy_mask(
+                                    rms_l[:n_st], energy_percentile, frame_hop_s=frame_s
+                                )[:n_copy]
+                                r_hits = _channel_energy_mask(
+                                    rms_r[:n_st], energy_percentile, frame_hop_s=frame_s
+                                )[:n_copy]
                                 gap_mask[gap_idx[:n_copy]] |= l_hits | r_hits
                                 mask_l = np.zeros_like(gap_mask)
                                 mask_r = np.zeros_like(gap_mask)

@@ -220,6 +220,46 @@ class Anchor:
         return entity.to_dict()
 
 
+def _extract_honorific_stems(text: str) -> list[tuple[str, str]]:
+    """从文本中提取敬称呼告候选 ``(stem, honorific)``，并滤除结构性正则误报。"""
+    source = str(text or "")
+    out: list[tuple[str, str]] = []
+    for match in _HONORIFIC_RE.finditer(source):
+        raw_stem = match.group(1)
+        honorific = match.group(2)
+        after = source[match.end() : match.end() + 2]
+
+        if honorific == "様" and after.startswith(("子", "々", "態", "相", "式")):
+            continue
+
+        stem = re.split(r"[、。…！？!?「」『』\s]+", raw_stem)[-1].strip()
+        stem = re.split(
+            r"[のものはがをにでへとや](?=[\u3400-\u4dbf\u4e00-\u9fffァ-ヴー])",
+            stem,
+        )[-1].strip()
+
+        if len(stem) < 2 or re.search(
+            r"[\u3400-\u4dbf\u4e00-\u9fff][のものはがをにでへ]$", stem
+        ):
+            continue
+
+        if honorific in ("様", "さま") and stem.endswith(("様", "さま")):
+            continue
+
+        if honorific == "くん" and (stem.endswith("っ") or stem in ("いい", "いく")):
+            continue
+
+        if (
+            honorific == "ちゃん"
+            and after.startswith("と")
+            and not re.fullmatch(r"[ァ-ヴー]{2,5}", stem)
+        ):
+            continue
+
+        out.append((stem, honorific))
+    return out
+
+
 def _candidate_aliases(line: str) -> list[str]:
     """从同一行的另一份稿子里挑出「像人名」的候选作为别名。
 
@@ -229,8 +269,7 @@ def _candidate_aliases(line: str) -> list[str]:
     """
     text = str(line or "")
     out: list[str] = _intro_names(text)
-    for match in _HONORIFIC_RE.finditer(text):
-        stem = match.group(1).strip()
+    for stem, _honorific in _extract_honorific_stems(text):
         if stem and stem not in NON_PERSON_STEMS:
             out.append(stem)
     return out
@@ -287,8 +326,7 @@ def discover_anchors(
         text = str(cue.get("text") or "")
         alt_text = str((alt or {}).get("text") or "")
         for source in (text, alt_text):
-            for match in _HONORIFIC_RE.finditer(source):
-                stem = match.group(1).strip()
+            for stem, honorific in _extract_honorific_stems(source):
                 if not stem:
                     continue
                 low = stem in NON_PERSON_STEMS or stem.endswith(NON_PERSON_STEMS)
@@ -301,7 +339,7 @@ def discover_anchors(
                         start=float(cue.get("start") or 0.0),
                         line=text,
                         alt_line=alt_text,
-                        honorific=match.group(2),
+                        honorific=honorific,
                         reading=ja_romaji.auto_romaji(stem),
                     )
                 )

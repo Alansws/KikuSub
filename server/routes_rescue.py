@@ -40,15 +40,18 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
 from core import rescue as rescue_mod
 from core.audio_clip import AudioClipError, rescue_filename, unique_target
 from core.rescue import store
+from core.sensitive import MODE_SENSITIVE
 
+from .deps import get_session, request_actor
 from .payloads import _media_response
 from .security import token_ok
+from .sessions import Session
 
 log = logging.getLogger(__name__)
 
@@ -137,7 +140,11 @@ class RescueExportRequest(BaseModel):
 
 
 @router.post("/api/rescue/export")
-def export_rescue(payload: RescueExportRequest, request: Request):
+def export_rescue(
+    payload: RescueExportRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+):
     """导出一条候选音频（复制，不重编码）。
 
     为什么是「复制」而不是「重新抽一遍」：候选文件已经按源采样率写成 PCM_16，
@@ -151,6 +158,12 @@ def export_rescue(payload: RescueExportRequest, request: Request):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="invalid or missing token",
+        )
+    actor = request_actor(request)
+    if getattr(session, "mode", "standard") == MODE_SENSITIVE and actor not in ("", "user"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="敏感隔离模式（sensitive）禁止 CLI / Agent 导出候选音频片段",
         )
     source = store.path_for_token(payload.token)
     if source is None:
