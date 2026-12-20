@@ -146,6 +146,7 @@ def test_handoff_api_and_cli_roundtrip(tmp_path: Path, capsys, monkeypatch) -> N
                 '{"engine":"qwen","whole_clip":true}',
                 "--raw-dbfs",
                 "-48.5",
+                "--skip-ear",
                 "--json",
                 "--runtime",
                 str(rt),

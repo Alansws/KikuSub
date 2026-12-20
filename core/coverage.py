@@ -504,6 +504,7 @@ def find_coverage_spans(
         if rms.size == 0:
             return []
         frame_s = win_samples / float(sample_rate)
+        hop_s = float(times[1] - times[0]) if times.size >= 2 else frame_s * 0.5
         global_threshold = max(
             float(np.percentile(rms, energy_percentile)),
             float(np.percentile(rms, 20)) * 2.5,
@@ -569,10 +570,10 @@ def find_coverage_spans(
                             n_copy = min(gap_idx.size, n_st)
                             if n_copy > 0:
                                 l_hits = _channel_energy_mask(
-                                    rms_l[:n_st], energy_percentile, frame_hop_s=frame_s
+                                    rms_l[:n_st], energy_percentile, frame_hop_s=hop_s
                                 )[:n_copy]
                                 r_hits = _channel_energy_mask(
-                                    rms_r[:n_st], energy_percentile, frame_hop_s=frame_s
+                                    rms_r[:n_st], energy_percentile, frame_hop_s=hop_s
                                 )[:n_copy]
                                 gap_mask[gap_idx[:n_copy]] |= l_hits | r_hits
                                 mask_l = np.zeros_like(gap_mask)

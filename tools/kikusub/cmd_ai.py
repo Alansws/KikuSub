@@ -430,6 +430,28 @@ def cmd_translate_gap(client: Client, args) -> dict:
     return payload
 
 
+_EAR_ATTEMPT_MARKERS = (
+    "multimodal-ear",
+    "multimodal_ear",
+    "audio-ear",
+    "audio_ear",
+    "tier3",
+    "client:view_file",
+    "listen-wav",
+)
+
+
+def _has_ear_attempt(attempts: list) -> bool:
+    for item in attempts:
+        if isinstance(item, dict):
+            blob = json.dumps(item, ensure_ascii=False).lower()
+        else:
+            blob = str(item or "").lower()
+        if any(marker in blob for marker in _EAR_ATTEMPT_MARKERS):
+            return True
+    return False
+
+
 def _has_rescue_attempt(attempts: list) -> bool:
     for item in attempts:
         if isinstance(item, dict):
@@ -483,6 +505,20 @@ def cmd_handoff(client: Client, args) -> dict:
                         "vocals_dbfs": entry.get("vocals_dbfs"),
                     }
                 )
+            if not client.is_sensitive() and not bool(getattr(args, "skip_ear", False)):
+                missing_rows = [
+                    str(idx)
+                    for idx, e in enumerate(entries, start=1)
+                    if not _has_ear_attempt(e.get("tried_attempts") or [])
+                ]
+                if missing_rows:
+                    raise CliError(
+                        f"Standard 模式下登记 handoff 前须先完成多模态原声试听（第 {', '.join(missing_rows)} 项缺少多模态原声试听记录，"
+                        "--tried 需含 multimodal-ear(...)）；请先执行 kikusub rescue --from-job <id> --export-track <ID>"
+                        " --out <GEMINI_WORKSPACE_DIR>/clip.wav 并用 client:view_file 试听返回的 export.exported_path。"
+                        "若当前为纯文本 Agent 无法读音频，请显式加 --skip-ear 跳过。",
+                        error_code="HANDOFF_EAR_REQUIRED",
+                    )
             payload = client.post("/api/handoff/batch", {"items": entries})
             audio_channels = try_session_audio_channels(client)
             if audio_channels and audio_channels >= 2 and any(
@@ -534,6 +570,14 @@ def cmd_handoff(client: Client, args) -> dict:
             "raw_dbfs": args.raw_dbfs,
             "vocals_dbfs": args.vocals_dbfs,
         }
+        if not client.is_sensitive() and not bool(getattr(args, "skip_ear", False)):
+            if not _has_ear_attempt(attempts):
+                raise CliError(
+                    "Standard 模式下登记 handoff 前须先完成多模态原声试听（--tried 需含 multimodal-ear(...)）；"
+                    "请先执行 kikusub rescue --from-job <id> --export-track <ID> --out <GEMINI_WORKSPACE_DIR>/clip.wav"
+                    " 并用 client:view_file 试听返回的 export.exported_path。若当前为纯文本 Agent 无法读音频，请显式加 --skip-ear 跳过。",
+                    error_code="HANDOFF_EAR_REQUIRED",
+                )
         payload = client.post("/api/handoff", body)
         audio_channels = try_session_audio_channels(client)
         if audio_channels and audio_channels >= 2 and not _has_rescue_attempt(attempts):

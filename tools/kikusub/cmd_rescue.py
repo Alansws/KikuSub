@@ -6,11 +6,153 @@
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 from typing import Any, Callable
 
 _RESCUE_TOKEN_RE = re.compile(r"^[0-9a-f]{16}$")
+_BAD_FLAGS = {"empty", "weak", "noisy_sfx", "repetitive"}
+
+
+def _max_channel_dbfs(channel_stats: dict[str, Any]) -> float | None:
+    vals: list[float] = []
+    for key in ("L_dbfs", "R_dbfs"):
+        raw = channel_stats.get(key)
+        if raw is None or isinstance(raw, bool):
+            continue
+        try:
+            num = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(num):
+            vals.append(num)
+    return max(vals) if vals else None
+
+
+def _cand_flag(cand: dict[str, Any]) -> str:
+    quality = cand.get("quality") if isinstance(cand.get("quality"), dict) else {}
+    return str(quality.get("flag") or "")
+
+
+def _pick_best_ear_track(
+    out_candidates: list[dict[str, Any]],
+    channel_stats: dict[str, Any],
+) -> str:
+    by_id = {str(c.get("id") or ""): c for c in out_candidates if c.get("id")}
+    eff = str(channel_stats.get("effective_dominant") or "")
+    if eff in ("L", "R") and eff in by_id:
+        return eff
+    dom = str(channel_stats.get("dominant") or "")
+    if dom in ("L", "R") and dom in by_id:
+        return dom
+    non_empty_lr = [
+        track
+        for track in ("L", "R")
+        if track in by_id
+        and _cand_flag(by_id[track]) != "empty"
+        and int(by_id[track].get("char_count") or 0) > 0
+    ]
+    if len(non_empty_lr) == 1:
+        return non_empty_lr[0]
+    for fallback in ("M_lvl", "M"):
+        if fallback in by_id:
+            return fallback
+    return str(out_candidates[0].get("id") or "") if out_candidates else ""
+
+
+def _recommend_rescue_action(
+    out_candidates: list[dict[str, Any]],
+    channel_stats: dict[str, Any],
+    *,
+    sensitive: bool,
+    job_id: str,
+    adopted_id: str = "",
+    exported_track: str = "",
+) -> dict[str, str]:
+    if adopted_id:
+        return {
+            "next_action": "adopted",
+            "recommended_track": adopted_id,
+            "decision_reason": f"已采纳候选轨 {adopted_id}",
+        }
+    if exported_track:
+        return {
+            "next_action": "listen_exported",
+            "recommended_track": exported_track,
+            "decision_reason": "已导出候选音频，请使用支持音频的工具试听 export.exported_path 后再决定 edit/insert 或 handoff",
+        }
+    if not out_candidates:
+        return {
+            "next_action": "review",
+            "recommended_track": "",
+            "decision_reason": "无可用候选轨，请复核时间窗",
+        }
+
+    by_id = {str(c.get("id") or ""): c for c in out_candidates if c.get("id")}
+    if "L" in by_id and "R" in by_id:
+        l_flag = _cand_flag(by_id["L"])
+        r_flag = _cand_flag(by_id["R"])
+        if l_flag == "clean" and r_flag in _BAD_FLAGS:
+            return {
+                "next_action": "adopt",
+                "recommended_track": "L",
+                "decision_reason": "唯一干净单声道，优先于混音轨采纳",
+            }
+        if r_flag == "clean" and l_flag in _BAD_FLAGS:
+            return {
+                "next_action": "adopt",
+                "recommended_track": "R",
+                "decision_reason": "唯一干净单声道，优先于混音轨采纳",
+            }
+        if l_flag == "clean" and r_flag == "clean":
+            eff = str(channel_stats.get("effective_dominant") or "")
+            dom = str(channel_stats.get("dominant") or "")
+            rec = eff if eff in ("L", "R") else (dom if dom in ("L", "R") else "")
+            return {
+                "next_action": "review",
+                "recommended_track": rec,
+                "decision_reason": "双耳均清晰，请结合上下文或 B 轨择优采纳",
+            }
+
+    for mix_track in ("M_lvl", "M"):
+        if mix_track in by_id and _cand_flag(by_id[mix_track]) == "clean":
+            return {
+                "next_action": "adopt",
+                "recommended_track": mix_track,
+                "decision_reason": f"混音轨 {mix_track} 清晰可采纳",
+            }
+
+    all_empty = all(
+        _cand_flag(c) == "empty" and int(c.get("char_count") or 0) == 0
+        for c in out_candidates
+    )
+    max_db = _max_channel_dbfs(channel_stats)
+    if all_empty and max_db is not None and max_db < -45.0:
+        return {
+            "next_action": "skip_empty",
+            "recommended_track": "",
+            "decision_reason": "全轨为空且电平极低（<-45 dBFS），大概率无台词",
+        }
+
+    best_track = _pick_best_ear_track(out_candidates, channel_stats)
+    if not sensitive:
+        result: dict[str, str] = {
+            "next_action": "tier3_ear",
+            "recommended_track": best_track,
+            "decision_reason": "本地急救各轨未达 clean，建议导出最佳单轨进行多模态原生试听",
+        }
+        if best_track and job_id:
+            result["export_hint"] = (
+                f"kikusub rescue --from-job {job_id} --export-track {best_track}"
+                " --out <GEMINI_WORKSPACE_DIR>/clip.wav --json"
+            )
+        return result
+    return {
+        "next_action": "review",
+        "recommended_track": best_track,
+        "decision_reason": "敏感模式禁止导出音频，请复核或登记 handoff",
+    }
 
 
 def run_listen(
@@ -484,6 +626,16 @@ def run_rescue(
         payload["mode"] = "sensitive"
         payload["redacted"] = True
 
+    rec = _recommend_rescue_action(
+        out_candidates,
+        channel_stats,
+        sensitive=sensitive,
+        job_id=job_id,
+        adopted_id=str((adopt_info or {}).get("adopted") or ""),
+        exported_track=export_track if export_info else "",
+    )
+    payload.update(rec)
+
     if args.json:
         json_out(payload)
         return payload
@@ -533,6 +685,10 @@ def run_rescue(
         print(
             f"导出音频  {export_info['exported_path']} ({export_info['exported_size']} B)"
         )
+    print(
+        f"建议动作  {payload['next_action']}（{payload['recommended_track'] or '—'}）"
+        f" · {payload['decision_reason']}"
+    )
     return payload
 
 

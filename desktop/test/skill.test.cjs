@@ -40,7 +40,9 @@ test('随包技能目录是完整的', () => {
   assert.ok(skillDoc.includes('Sensitive Zero-Leak Mode SOP'), '缺少 Sensitive Zero-Leak Mode SOP');
   assert.ok(skillDoc.includes('kikusub mode sensitive'), '缺少强制敏感隔离命令');
   assert.ok(skillDoc.includes('绝不读取敏感帧原图'), '缺少零泄露红线声明');
-  assert.ok(skillDoc.includes('channel_stats.effective_dominant'), '缺少双声道选轨 channel_stats.effective_dominant 约束');
+  assert.ok(skillDoc.includes('next_action'), '缺少 rescue next_action 决策表约束');
+  assert.ok(skillDoc.includes('export.exported_path'), '缺少 Tier 3 export.exported_path 精确路径约束');
+  assert.ok(skillDoc.includes('client:view_file'), '缺少 Tier 3 client:view_file 音频读取通道约束');
   assert.ok(skillDoc.includes('style_warnings'), '缺少 style_warnings 核查约束');
   assert.ok(skillDoc.includes('missing_target_count'), '缺少专名未译人工确认约束');
   assert.ok(skillDoc.includes('active_profile'), '缺少 style status active_profile 核对约束');
@@ -177,8 +179,8 @@ test('Standard 模式硬约束：严禁走 local-llm 润色翻译、索引防漂
     'SOP 缺少终检红绿灯 qa final 命令',
   );
   assert.ok(
-    skillDoc.includes('拟声词顺承语境意译'),
-    'SOP 缺少拟声词顺承语境意译规范',
+    skillDoc.includes('模糊音节须结合前后句语义核验'),
+    'SOP 缺少通用语义核验规范',
   );
   const cliRef = fs.readFileSync(path.join(SOURCE, 'references', 'cli-reference.md'), 'utf8');
   assert.ok(cliRef.includes('--allow-missing-glossary'), 'cli-reference 缺少 --allow-missing-glossary 说明');

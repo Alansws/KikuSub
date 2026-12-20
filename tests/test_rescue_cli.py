@@ -192,3 +192,137 @@ def test_rescue_parameter_mutual_exclusion():
     ):
         with pytest.raises(_FakeError):
             _run(c, bad)
+
+
+def _cand(cid: str, flag: str, char_count: int = 0) -> dict:
+    return {
+        "id": cid,
+        "label": cid,
+        "recipe": cid,
+        "cue_count": 1 if char_count > 0 else 0,
+        "char_count": char_count,
+        "quality": {"flag": flag},
+    }
+
+
+def test_recommend_rescue_action_all_branches():
+    rec = cmd_rescue._recommend_rescue_action
+
+    # 1. 立体声唯一干净单声道（即使 dominant == balanced 仍推 adopt 该单声道）
+    r1 = rec(
+        [_cand("L", "clean", 5), _cand("R", "noisy_sfx", 4), _cand("M_lvl", "clean", 6), _cand("M", "clean", 6)],
+        {"dominant": "balanced", "effective_dominant": "balanced"},
+        sensitive=False,
+        job_id="j1",
+    )
+    assert r1["next_action"] == "adopt"
+    assert r1["recommended_track"] == "L"
+    assert "export_hint" not in r1
+
+    # 2. 立体声双耳均 clean → review
+    r2 = rec(
+        [_cand("L", "clean", 5), _cand("R", "clean", 5), _cand("M_lvl", "clean", 5)],
+        {"dominant": "L", "effective_dominant": "R"},
+        sensitive=False,
+        job_id="j2",
+    )
+    assert r2["next_action"] == "review"
+    assert r2["recommended_track"] == "R"
+    assert "export_hint" not in r2
+
+    # 3. 立体声 L/R 均 weak/empty 但 M_lvl 为 clean → adopt M_lvl
+    r3 = rec(
+        [_cand("L", "weak", 2), _cand("R", "empty", 0), _cand("M_lvl", "clean", 6), _cand("M", "weak", 2)],
+        {"dominant": "L", "L_dbfs": -30.0, "R_dbfs": -42.0},
+        sensitive=False,
+        job_id="j3",
+    )
+    assert r3["next_action"] == "adopt"
+    assert r3["recommended_track"] == "M_lvl"
+    assert "export_hint" not in r3
+
+    # 4. 单声道源 M_lvl / M 为 clean → adopt
+    r4 = rec(
+        [_cand("M", "clean", 8)],
+        {"dominant": "M"},
+        sensitive=False,
+        job_id="j4",
+    )
+    assert r4["next_action"] == "adopt"
+    assert r4["recommended_track"] == "M"
+    assert "export_hint" not in r4
+
+    # 5. 全轨 empty 且 max(L_dbfs, R_dbfs) < -45.0 → skip_empty
+    r5 = rec(
+        [_cand("L", "empty", 0), _cand("R", "empty", 0), _cand("M_lvl", "empty", 0), _cand("M", "empty", 0)],
+        {"L_dbfs": -52.0, "R_dbfs": -48.5},
+        sensitive=False,
+        job_id="j5",
+    )
+    assert r5["next_action"] == "skip_empty"
+    assert r5["recommended_track"] == ""
+    assert "export_hint" not in r5
+
+    # 6. 全轨 empty 但缺失 L_dbfs/R_dbfs（或为 None）→ 安全回退不抛异常
+    r6_std = rec(
+        [_cand("L", "empty", 0), _cand("R", "empty", 0)],
+        {"L_dbfs": None, "R_dbfs": None, "effective_dominant": "L"},
+        sensitive=False,
+        job_id="j6",
+    )
+    assert r6_std["next_action"] == "tier3_ear"
+    assert r6_std["recommended_track"] == "L"
+    assert "export_hint" in r6_std
+
+    r6_sens = rec(
+        [_cand("L", "empty", 0), _cand("R", "empty", 0)],
+        {},
+        sensitive=True,
+        job_id="j6s",
+    )
+    assert r6_sens["next_action"] == "review"
+    assert "export_hint" not in r6_sens
+
+    # 7. 全轨 weak/noisy_sfx：Standard 推 tier3_ear + export_hint；Sensitive 推 review 且无 export_hint
+    r7_std = rec(
+        [_cand("L", "weak", 2), _cand("R", "noisy_sfx", 3), _cand("M_lvl", "weak", 2)],
+        {"dominant": "balanced", "effective_dominant": "L", "L_dbfs": -28.0, "R_dbfs": -30.0},
+        sensitive=False,
+        job_id="j7",
+    )
+    assert r7_std["next_action"] == "tier3_ear"
+    assert r7_std["recommended_track"] == "L"
+    assert "--from-job j7 --export-track L" in r7_std["export_hint"]
+
+    r7_sens = rec(
+        [_cand("L", "weak", 2), _cand("R", "noisy_sfx", 3)],
+        {"dominant": "L", "L_dbfs": -28.0, "R_dbfs": -30.0},
+        sensitive=True,
+        job_id="j7s",
+    )
+    assert r7_sens["next_action"] == "review"
+    assert r7_sens["recommended_track"] == "L"
+    assert "export_hint" not in r7_sens
+
+    # 8. 已 --adopt → adopted 无 export_hint；已 --export-track → listen_exported 无 export_hint
+    r8_adopt = rec(
+        [_cand("L", "weak", 2)],
+        {"dominant": "L"},
+        sensitive=False,
+        job_id="j8",
+        adopted_id="L",
+    )
+    assert r8_adopt["next_action"] == "adopted"
+    assert r8_adopt["recommended_track"] == "L"
+    assert "export_hint" not in r8_adopt
+
+    r8_exp = rec(
+        [_cand("L", "weak", 2)],
+        {"dominant": "L"},
+        sensitive=False,
+        job_id="j8",
+        exported_track="L",
+    )
+    assert r8_exp["next_action"] == "listen_exported"
+    assert r8_exp["recommended_track"] == "L"
+    assert "export_hint" not in r8_exp
