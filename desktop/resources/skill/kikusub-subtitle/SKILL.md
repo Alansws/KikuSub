@@ -65,7 +65,7 @@ kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片�
   | `rescue --json` 返回 | 动作 |
   | :--- | :--- |
   | `next_action == "adopt"` | 直接 `kikusub rescue --from-job <id> --adopt <recommended_track> --json` 零重跑落盘 |
-  | `next_action == "skip_empty"` | `kikusub qa mark --ids <id> --status skipped --resolution not-speech --json` |
+  | `next_action == "skip_empty"` | 仅限 `rescue` 纯静音/空结果时 `kikusub qa mark --ids <id> --status skipped --resolution not-speech --json`；若 `ensemble` 合议项 `rescue` 仍有非空文字输出，Standard 模式严禁主观判 `not-speech` 跳过，须先走 Tier 3 听原声确认后再决定补录或跳过 |
   | `next_action == "tier3_ear"` 或拟入 `handoff` | **必须先走 Tier 3 原声试听（Standard 模式）**，听清直接 `edit`/`insert` 落盘，仍听不清才 `handoff add --tried "multimodal-ear(<ID>)"` |
   | `next_action == "review"` | 结合上下文与 B 轨择优采纳或 `edit`；若返回 `export_hint` 且上下文仍存疑，按 Tier 3 试听确认 |
 - **Tier 3 多模态原生听觉（固定三步，零弹窗，防读旧文件）**：
@@ -85,6 +85,7 @@ kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片�
   kikusub glossary add "规范原文" "固定译名" --alias "错写1" --note "角色名" --json
   kikusub glossary scan --json && kikusub glossary apply --json
   ```
+- **非台本参考资料（简介 / README / 角色表等）**：用户随对话提供此类文件时，**严禁**当作官方台本执行 `script parse` / `script align`；须在首轮 `glossary` 建库前通读提取明确的角色名与专有设定词写入词表（同目录多轨/多集默认自动按 `series` 共享，跨目录同系列复用可走 `glossary global promote`），并在润色与翻译阶段作为上下文消歧依据，不脑补原声中未说出的台词。
 - **`lexicon`（跨片个人词库，是提示不是法条）**：`search`（给人翻找，多字段子串）与 `match`（喂提示词，只认 `term` 与 `wrong_forms`）是两个口径，从不做自动全局替换：
   ```bash
   kikusub lexicon add --term ギンギン --romaji gingin --meaning "硬邦邦的" --wrong "kingking" --json
@@ -106,6 +107,7 @@ kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片�
    kikusub clean-fillers --dry-run --json
    kikusub clean-fillers --apply --json
    ```
+   - **零间隙碎句合并（翻译前按需）**：跑 `kikusub structure-check --json` 检出零间隙碎片（并顺手核对润色中发现的跨词切断零间隙相邻条）；仅对跨词/跨语法硬切或合完后仍精炼（≤ 28 字、≤ 6s）的条目，**按条号从大到小倒序**执行 `kikusub merge`，完成后重新 `kikusub cues --json` 刷新条号再进翻译。
 4. **翻译（二选一，严禁降级 `local-llm`）**：
    - **路径 A（默认 · Agent 本体分批）**：建议 `40–60` 条/批（上限 120），每批重新 `prompts render` 并核对 `style_count > 0`；逐条核对时间轴顺序，禁互换前后行；`propose translate` 若返回 `style_warning_count > 0` 须先清零 `style_warnings` 再进 `clean-punct`；译中发现原文错字先 `edit` 回修再落译文。模糊音节须结合前后句语义核验，禁脑补相反含义；孤立短句结合上下文纠正明显同音听偏。
      ```bash

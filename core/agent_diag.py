@@ -20,7 +20,6 @@ import datetime
 import json
 import logging
 import os
-import re
 import shutil
 import threading
 import time
@@ -28,17 +27,28 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .agent_diag_paths import (
+    RUNS_DIR_NAME,
+    _RUN_DAY_CACHE,
+    _RUN_FOLDER_DAY_RE,
+    _RUN_FOLDER_SEG_RE,
+    _SAFE_NAME_RE,
+    _parse_run_folder_name,
+    _safe_run_id,
+    _safe_stem,
+    _today_str,
+    run_dir,
+    runs_root,
+)
 from .agent_diag_rules import detect_standard_anomalies
 from .ai_trace import traces_root
 from .textio import write_text_atomic
 log = logging.getLogger(__name__)
 
-RUNS_DIR_NAME = "agent_runs"
 DEFAULT_RETENTION_DAYS = 14
 DEFAULT_MAX_BYTES = 64 * 1024 * 1024  # 64 MB
 ENV_DISABLED = "KIKUSUB_DIAG_DISABLED"
 
-_SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9\u4e00-\u9fff._-]+")
 _LOCK = threading.Lock()
 
 # 只允许进入 params_summary / metrics 的标量与安全键（物理阻止正文键混入）
@@ -68,34 +78,6 @@ def is_disabled() -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
-_RUN_FOLDER_SEG_RE = re.compile(
-    r"^(\d{4}-\d{2}-\d{2})_(\d{6}-[0-9a-fA-F]{4}|\d{4,6})_(.+)$"
-)
-_RUN_FOLDER_DAY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_(.+)$")
-
-
-def _safe_stem(media_stem: str) -> str:
-    cleaned = _SAFE_NAME_RE.sub("_", str(media_stem or "").strip()).strip("._-")
-    return (cleaned or "session")[:64]
-
-
-def _safe_run_id(run_id: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9-]+", "", str(run_id or "").strip())
-    return cleaned[:24]
-
-
-def _parse_run_folder_name(name: str) -> tuple[str, str, str]:
-    """解析运行目录名，返回 ``(day, run_id, media_stem)``。"""
-    text = str(name or "").strip()
-    m = _RUN_FOLDER_SEG_RE.match(text)
-    if m:
-        return m.group(1), m.group(2), m.group(3)
-    m2 = _RUN_FOLDER_DAY_RE.match(text)
-    if m2:
-        return m2.group(1), "", m2.group(2)
-    return "", "", text
-
-
 def _chmod_private(path: Path) -> None:
     try:
         os.chmod(path, 0o600)
@@ -110,24 +92,6 @@ def _chmod_dir_private(path: Path) -> None:
         os.chmod(path, 0o700)
     except OSError as exc:
         log.debug("设置事件流目录权限失败 | %s | %s", path.name, exc)
-
-
-def runs_root(output_dir: str | Path) -> Path:
-    return Path(output_dir) / RUNS_DIR_NAME
-
-
-def run_dir(
-    output_dir: str | Path,
-    media_stem: str,
-    *,
-    day: str | None = None,
-    run_id: str | None = None,
-) -> Path:
-    date_tag = day or datetime.datetime.now().strftime("%Y-%m-%d")
-    safe_rid = _safe_run_id(run_id or "")
-    if safe_rid:
-        return runs_root(output_dir) / f"{date_tag}_{safe_rid}_{_safe_stem(media_stem)}"
-    return runs_root(output_dir) / f"{date_tag}_{_safe_stem(media_stem)}"
 
 
 def _is_forbidden_key(key: str) -> bool:

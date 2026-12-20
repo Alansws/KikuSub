@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from core import agent_diag, ai_client, ai_local_batch, ai_local_model, retry_quality
+from core import agent_diag, agent_diag_paths, ai_client, ai_local_batch, ai_local_model, retry_quality
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -485,6 +485,40 @@ def test_diag_isolates_traces_by_event_time_window(tmp_path: Path):
     digest = agent_diag.build_digest(run_dir, events, output_dir=tmp_path, media_stem="DEMO")
     assert digest["local_llm"]["total_calls"] == 1
     assert set(digest["local_llm"]["by_kind"].keys()) == {"translate"}
+
+
+def test_agent_diag_run_dir_locks_day_across_midnight(tmp_path: Path, monkeypatch):
+    agent_diag._RUN_DAY_CACHE.clear()
+    monkeypatch.setattr(agent_diag_paths, "_today_str", lambda: "2026-12-20")
+    agent_diag.AgentRunRecorder(tmp_path, media_stem="ep1", run_id="235958-ab12").record(op="cues")
+
+    monkeypatch.setattr(agent_diag_paths, "_today_str", lambda: "2026-12-21")
+    agent_diag.AgentRunRecorder(tmp_path, media_stem="ep1", run_id="235958-ab12").record(op="propose")
+
+    runs = [p for p in (tmp_path / "agent_runs").iterdir() if p.is_dir()]
+    assert [p.name for p in runs] == ["2026-12-20_235958-ab12_ep1"]
+    events_lines = [
+        ln
+        for ln in (runs[0] / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    ]
+    assert len(events_lines) == 2
+    latest = json.loads((tmp_path / "agent_runs" / "latest.json").read_text(encoding="utf-8"))
+    assert latest["run_name"] == "2026-12-20_235958-ab12_ep1"
+    assert latest["event_count"] == 2
+
+
+def test_agent_diag_run_dir_reuses_disk_day_after_cache_clear(tmp_path: Path, monkeypatch):
+    (tmp_path / "agent_runs" / "2026-12-20_235958-ab12_ep1").mkdir(parents=True)
+    agent_diag._RUN_DAY_CACHE.clear()
+    monkeypatch.setattr(agent_diag_paths, "_today_str", lambda: "2026-12-21")
+
+    assert agent_diag.run_dir(tmp_path, "ep1", run_id="235958-ab12").name == "2026-12-20_235958-ab12_ep1"
+    assert (
+        agent_diag.run_dir(tmp_path, "ep1", day="2026-12-22", run_id="235958-ab12").name
+        == "2026-12-22_235958-ab12_ep1"
+    )
+    assert agent_diag.run_dir(tmp_path, "ep1", run_id="235958-ab12").name == "2026-12-20_235958-ab12_ep1"
 
 
 def test_cli_timecode_accepts_minutes_ge_60_and_rejects_bad_seconds():
