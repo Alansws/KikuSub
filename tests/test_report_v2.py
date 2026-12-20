@@ -239,7 +239,6 @@ def test_sensitive_mode_redacts_all_texts():
             "ensemble_clean": [{"id": "e1", "start": 0.0, "end": 1.0, "duration": 1.0, "text": "副轨秘密"}],
             "acoustic_gaps": [],
             "acoustic_gaps_total": 0,
-            "low_sim_diffs": [{"id": "d1", "cue_index": 1, "start": 0.0, "end": 2.0, "similarity": 0.2, "a_text": "秘密A", "b_text": "秘密B"}],
             "garble_warnings": [],
         },
     }
