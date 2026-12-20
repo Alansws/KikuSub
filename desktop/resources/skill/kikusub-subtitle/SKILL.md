@@ -58,15 +58,15 @@ kikusub transcribe --engine qwen --dual whisper --json
 kikusub qa triage --auto-adopt --json                # 一步采纳干净补漏，并确认无真乱码 garble_errors
 kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片，同屏附带本窗未处理 gaps
 ```
-- **分片聚焦与当场三选一闭环**：按 **50 条一段**循环推进（`next_from` 翻页），在当前窗口内直读 A/B 双轨与 `gaps`。对发现的声学空档、听糊或上下文冲突句，按 `<=12s` 切窗逐条跑四声道 `rescue` 复听核验，并当场三选一落盘消项：
+- **分片聚焦与当场三选一闭环**：按 **50 条一段**循环推进（`next_from` 翻页），在当前窗口内直读 A/B 双轨、`gaps` 与 `advisories`（含 `short_kana_clusters`：连续含糊拟声/短音，须复听确认或入 `handoff`，禁强行意译为实词）。对发现的声学空档、听糊或上下文冲突句，按 `<=12s` 切窗逐条跑四声道 `rescue` 复听核验，并当场三选一落盘消项：
   1. **听清且合乎上下文** → `kikusub rescue --from T1 --to T2 --engine whisper --adopt <ID> --json` 或 `kikusub insert` 填回（自动消项 `qa_synced`；改条数后刷新本段条号）；
   2. **确认非台词 / 纯噪音** → `kikusub qa mark --ids <id> --status skipped --resolution not-speech --json`（立即消项）；
   3. **2 轮复听仍不收敛或专名多候选冲突** → `kikusub handoff add --from T1 --to T2 --reason "复听仍不可收敛" --tried "rescue(whisper L/R)" --json`（自动消项，严禁脑补硬写）。
 - **本段疑点清零后**顺手提交本段（或每 1–2 段）`propose polish`，再进下一批 50 条；严禁攒到全片末尾一次性写回。
-- **双声道选轨铁律（`audio_channels >= 2`）**：先看各候选 `quality.flag` 与 `channel_stats.effective_dominant`（再看 `dominant` 与 `b_track`）：只要单声道 `[L]`/`[R]` 之一为 `clean` 而另一耳为 `noisy_sfx`/`weak`/`empty`，**即使 `dominant == balanced` 也以该唯一干净单声道为准**；**严禁把同源混音 `B + M + M_lvl` 当成“多数投票”否决唯一干净单声道 `[L]`/`[R]`**。长 JSON 输出落 `/tmp` 复用，禁止同区间重复推理；`listen` 仅对 `reviewable: true` 引擎调用；`delete` 留下 `>1.5s` 断档须 `retime` 补齐，修正角色名同步 `glossary add --alias`。单声道常规漏句用 `kikusub retry --from T1 --to T2 --engine whisper --vad silero --whole-clip --dry-run --json`，核验干净再 `--apply --reject-noisy`。
+- **双声道选轨铁律（`audio_channels >= 2`）**：先看各候选 `quality.flag` 与 `channel_stats.effective_dominant`（再看 `dominant` 与 `b_track`）：只要单声道 `[L]`/`[R]` 之一为 `clean` 而另一耳为 `noisy_sfx`/`weak`/`empty`，**即使 `dominant == balanced` 也以该唯一干净单声道为准**；**严禁把同源混音 `B + M + M_lvl` 当成“多数投票”否决唯一干净单声道 `[L]`/`[R]`**；双引擎在同一干净单声道一致命中的词，禁无证据退回混音轨。长 JSON 输出落 `/tmp` 复用，禁止同区间重复推理；`listen` 仅对 `reviewable: true` 引擎调用；`delete` 留下 `>1.5s` 断档须 `retime` 补齐，修正角色名同步 `glossary add --alias`。单声道常规漏句用 `kikusub retry --from T1 --to T2 --engine whisper --vad silero --whole-clip --dry-run --json`，核验干净再 `--apply --reject-noisy`。
 
 ### 1.3 专名词表（`glossary`）与个人词库（`lexicon`）
-- **`glossary`（本片法条，润色前必落盘）**：存在角色名/高频专名且词表为空时，`prompts render` 前落盘并全片应用（纯汉字用 `--alias` 挂错写）。翻译前 CLI 自动硬拦截空 `target`（`missing_target_count > 0`），需补齐或暂停确认，严禁照抄未译专名。
+- **`glossary`（本片法条，润色前必落盘）**：**仅收录真实人名/地名/机构/独创设定及译法有分歧的专名**（无专名允许保持为空，**禁止为凑流程塞入普通无歧义短语**；同音听错词严禁单独建正词，只挂正词 `--alias`）。存在上述专名且词表为空时，`prompts render` 前落盘并全片应用。翻译前 CLI 自动硬拦截空 `target`（`missing_target_count > 0`），需补齐或暂停确认，严禁照抄未译专名。
   ```bash
   kikusub glossary list --json
   kikusub glossary add "规范原文" "固定译名" --alias "错写1" --note "角色名" --json
@@ -82,7 +82,7 @@ kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片�
 
 ### 1.4 润色、句首清理与翻译（严禁走 `local-llm`）
 1. **拉取模板与状态**：先 `kikusub project --json`、`kikusub prompts list --json`、`kikusub style status --json`，**核对 `active_profile` 与当前作品系列匹配**（不匹配先切换/新建），绝不脑补风格。
-2. **原文润色（Agent 本体，≤150 条/批）**：猎杀同音离谱错字与乱码，严禁放过字面不通的词；有改动须填简短 `note`。
+2. **原文润色（Agent 本体，≤150 条/批）**：猎杀同音离谱错字与乱码，严禁放过字面不通的词；有改动须填简短 `note`。**语义荒谬熔断**：润色/翻译若出现与人设或场景明显冲突的词（如主被动反转、全片仅现 1 次且各声道拼写不一的疑似人名），禁止硬翻，先按读音反推，不收敛则入 `handoff` 且正文保守处理、不强塞荒谬实词。
    ```bash
    kikusub prompts render --kind polish --mode dual --from 1 --to 150 --json
    kikusub propose polish --file /tmp/polish_001_150.json --apply --json
