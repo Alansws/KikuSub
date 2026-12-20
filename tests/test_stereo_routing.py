@@ -124,3 +124,60 @@ def test_slice_clamping_and_disabled_reader():
     assert not noop.active
     disabled = open_stereo_reader("/nonexistent.mp4", enabled=False)
     assert not disabled.active
+
+
+def test_loud_pan_does_not_backfire_when_vad_favors_other_ear(monkeypatch):
+    import core.coverage as coverage_mod
+
+    sr = 16000
+    t = np.arange(sr) / sr
+    # L 响度远高于 R (+13dB)
+    left = (0.45 * np.sin(2 * np.pi * 900 * t)).astype(np.float32)
+    right = (0.10 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    stereo = np.stack([left, right], axis=1)
+    mono = (left + right) * 0.5
+    reader = StereoTrackReader(handle=_MemStereoHandle(stereo))
+    vad = _FreqVad()
+
+    # Case 1: vadL=(0.09, 0.74) vs vadR=(0.19, 1.00) -> 满足相对比值+峰值确认，路由到 R
+    def _score_case1(arr, _vad, _sr):
+        return (0.09, 0.74) if np.allclose(arr, left) else (0.19, 1.00)
+
+    monkeypatch.setattr(coverage_mod, "_score_with_vad", _score_case1)
+    stats1: dict = {}
+    out1 = route_segment_audio(mono, reader, 0, sr, vad, stats1, enable_loudnorm=True)
+    assert np.allclose(out1, right)
+    assert stats1["stereo_routed_segments"] == {"L": 0, "R": 1, "total": 1}
+
+    # Case 2: vadL=(0.09, 0.55) vs vadR=(0.17, 0.96) -> 不满足 0.17 >= 0.09 * 2.0，保留 mono（绝不选 L）
+    def _score_case2(arr, _vad, _sr):
+        return (0.09, 0.55) if np.allclose(arr, left) else (0.17, 0.96)
+
+    monkeypatch.setattr(coverage_mod, "_score_with_vad", _score_case2)
+    stats2: dict = {}
+    out2 = route_segment_audio(mono, reader, 0, sr, vad, stats2, enable_loudnorm=True)
+    assert out2 is mono
+    assert "stereo_routed_segments" not in stats2
+
+
+def test_relative_vad_ratio_picks_quiet_whisper_ear(monkeypatch):
+    import core.coverage as coverage_mod
+
+    sr = 16000
+    t = np.arange(sr) / sr
+    # pan ≈ +1.9dB, corr ≈ 0.02 (不同频率正交)
+    left = (0.25 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    right = (0.20 * np.sin(2 * np.pi * 733 * t)).astype(np.float32)
+    stereo = np.stack([left, right], axis=1)
+    mono = (left + right) * 0.5
+    reader = StereoTrackReader(handle=_MemStereoHandle(stereo))
+    vad = _FreqVad()
+
+    def _score(arr, _vad, _sr):
+        return (0.11, 0.98) if np.allclose(arr, left) else (0.02, 0.18)
+
+    monkeypatch.setattr(coverage_mod, "_score_with_vad", _score)
+    stats: dict = {}
+    out = route_segment_audio(mono, reader, 0, sr, vad, stats, enable_loudnorm=True)
+    assert np.allclose(out, left)
+    assert stats["stereo_routed_segments"] == {"L": 1, "R": 0, "total": 1}

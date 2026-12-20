@@ -291,3 +291,36 @@ def test_build_review_marks_kana_only_and_keeps_ratio_high():
     strict = build_review(a[:1], b[:1], ignore_punct=False)
     assert "kana_only" not in strict["rows"][0]
     assert strict["stats"]["kana_only"] == 0
+
+
+def test_build_review_marks_asymmetric_divergence_without_noise():
+    a = [
+        C(0.0, 2.0, "ちんぽ"),
+        C(3.0, 5.0, "ごめん"),
+        C(6.0, 8.0, "……"),
+        C(9.0, 11.0, "うん"),
+        C(12.0, 14.0, "あっ"),
+        C(15.0, 17.0, "今日は本当にいい天気だね"),
+    ]
+    b = [
+        C(0.0, 2.0, "そのお嬢様さまがすぐ抜けちゃう、"),
+        C(3.0, 5.0, "ごにょろにょろきなよ…"),
+        C(6.0, 8.0, "ちゃんと聞こえてるよ"),
+        C(9.0, 11.0, "うんわかったよ"),
+        C(12.0, 14.0, "ぐぅっ、ぐぷっ、ぐぽっ、ぐっぽぐぽっ!"),
+        C(15.0, 17.0, "今日はとてもいい天気だね"),
+    ]
+    review = build_review(a, b)
+    rows = review["rows"]
+    # #1 ちんぽ vs そのお嬢様さまがすぐ抜けちゃう、 -> 命中
+    assert rows[0]["b_flag"] == "asymmetric_diff"
+    # #2 ごめん vs ごにょろにょろきなよ… -> 命中
+    assert rows[1]["b_flag"] == "asymmetric_diff"
+    # #3 …… vs ちゃんと聞こえてるよ -> 命中（纯标点 A 不被 "" in b_f 误豁免）
+    assert rows[2]["b_flag"] == "asymmetric_diff"
+    # #4 子串包含 -> 不命中
+    assert "b_flag" not in rows[3]
+    # #5 B 为纯拟声 -> 不命中
+    assert "b_flag" not in rows[4]
+    # #6 高相似度 -> 不命中
+    assert "b_flag" not in rows[5]

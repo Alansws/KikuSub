@@ -295,3 +295,32 @@ def test_server_single_pass_reject_noisy_and_cli_no_double_inference(
     finally:
         srv.should_exit = True
         thread.join(timeout=5)
+
+
+def test_water_sfx_tokens_and_auto_adopt_two_char_kana_gate():
+    """验证新增水声词根与 is_auto_adoptable_ensemble() 门禁（不破坏 assess_retry_cues 原契约）。"""
+    for water_sfx in (
+        "ぐぅっ、ぐぷっ、ぐぽっ、ぐっぽぐぽっ!",
+        "くぽっ…",
+        "ちゅぽっ、じゅるるるるっ、",
+        "くちゅくちゅっ、ぴちゅぴっ、",
+    ):
+        assert retry_quality.is_sfx_text(water_sfx) is True, water_sfx
+        res = retry_quality.assess_retry_cues([{"start": 10.0, "end": 11.2, "text": water_sfx}])
+        assert res["quality_flag"] == "noisy_sfx", (water_sfx, res)
+        assert retry_quality.is_auto_adoptable_ensemble([{"text": water_sfx}]) is False
+
+    # 实词不被误伤
+    for real_word in ("責めて…", "きちゃう…", "もっと見せて…"):
+        assert retry_quality.is_sfx_text(real_word) is False, real_word
+        assert retry_quality.is_auto_adoptable_ensemble([{"text": real_word}]) is True, real_word
+    assert retry_quality.is_sfx_text("くそ…") is False
+    assert retry_quality.assess_retry_cues([{"text": "くそ…"}])["quality_flag"] == "clean"
+
+    # 单条 <=2 字纯假名碎片（如 どう）在 auto-adopt 门禁被拦下，但 assess_retry_cues 原契约不变
+    assert retry_quality.assess_retry_cues([{"text": "ダメ…"}])["quality_flag"] == "clean"
+    assert retry_quality.is_auto_adoptable_ensemble([{"text": "どう"}]) is False
+    assert retry_quality.is_auto_adoptable_ensemble([{"text": "ダメ…"}]) is False
+    # 含汉字/数字的单条 <=2 字正常放行
+    assert retry_quality.is_auto_adoptable_ensemble([{"text": "5"}]) is True
+    assert retry_quality.is_auto_adoptable_ensemble([{"text": "変態…"}]) is True

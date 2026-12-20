@@ -49,6 +49,7 @@ TINY_ROW_CHARS = 3
 REVIEW_BLOCK_GAP = 2.0
 
 _WS_RE = re.compile(r"\s+")
+_KANJI_DIGIT_RE = re.compile(r"[\u4e00-\u9fff0-9０-９]")
 
 #: ``ignore_punct=True``（默认）时**不计入文本差异**的字符：常见中日标点 + 空白。
 #: 2026-11-21 起默认忽略：两个引擎对同一句话的标点取舍常常不同（句读、引号、省略号），
@@ -118,6 +119,25 @@ def text_similarity(
     if left == right:
         return 1.0
     return difflib.SequenceMatcher(None, left, right, autojunk=False).ratio()
+
+
+def is_asymmetric_divergence(a_text: str, b_text: str, ratio: float | None) -> bool:
+    """判断 A/B 双轨是否存在高价值非对称分歧（A 极短/疑听偏，B 给出完整实义句）。"""
+    from . import nonverbal
+
+    a_c = nonverbal.clean_nonverbal_text(a_text)
+    b_c = nonverbal.clean_nonverbal_text(b_text)
+    if len(b_c) < 6 or nonverbal.is_sfx_text(b_text) or (ratio is not None and ratio >= 0.35):
+        return False
+    a_f = fold_kana(a_c)
+    b_f = fold_kana(b_c)
+    if (bool(a_f) and a_f in b_f) or (len(b_f) >= 2 and b_f in a_f):
+        return False
+    if len(a_c) <= 4 and len(b_c) >= 6:
+        return True
+    if len(a_c) > 0 and len(b_c) >= max(8, int(len(a_c) * 1.8)) and bool(_KANJI_DIGIT_RE.search(b_c)):
+        return True
+    return False
 
 
 def char_ops(a: str, b: str) -> list[dict]:
@@ -337,6 +357,8 @@ def build_review(
                 row["punct_only"] = True
             if kana_only:
                 row["kana_only"] = True
+            if not same and not kana_only and is_asymmetric_divergence(cur_a.text, cur_b.text, ratio):
+                row["b_flag"] = "asymmetric_diff"
             rows.append(row)
             i += 1
             j += 1

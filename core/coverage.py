@@ -223,10 +223,11 @@ def read_mono_16k_window(
 # 短促人声簇（burst-cluster）检测阈值：挡住单发气口/两口喘息，捕获连续短数字/呼唤
 DEFAULT_BURST_MIN_RUN_S = 0.30
 DEFAULT_BURST_MIN_COUNT = 3
-DEFAULT_BURST_MAX_GAP_S = 3.0
+DEFAULT_BURST_MAX_GAP_S = 9.0
 DEFAULT_BURST_MIN_TOTAL_S = 1.2
-DEFAULT_BURST_MIN_VAD_MEAN = 0.25
+DEFAULT_BURST_MIN_VAD_MEAN = 0.10
 DEFAULT_BURST_MIN_VAD_MAX = 0.65
+DEFAULT_BURST_MAX_EVAL_RUNS = 24
 
 
 def _elastic_per_gap_limit(gap_dur: float, per_gap_limit: int | None) -> int:
@@ -297,70 +298,66 @@ def _detect_burst_cluster(
     ]
     if len(short_runs) < DEFAULT_BURST_MIN_COUNT:
         return None
+    if len(short_runs) > DEFAULT_BURST_MAX_EVAL_RUNS:
+        short_runs = sorted(short_runs, key=lambda r: r[1] - r[0], reverse=True)[
+            :DEFAULT_BURST_MAX_EVAL_RUNS
+        ]
+        short_runs.sort(key=lambda r: r[0])
 
-    # 先按相邻间隔 <= 3.0s 分组，仅在每段局部 VAD 均过闸门且累计时长达标时成簇。
-    groups: list[list[tuple[float, float]]] = []
-    for run in short_runs:
-        if groups and run[0] - groups[-1][-1][1] <= DEFAULT_BURST_MAX_GAP_S:
-            groups[-1].append(run)
+    # 先逐段跑 VAD 筛出人声块，避免中间夹杂的水声/喘息块打断连续计数。
+    voiced: list[tuple[float, float, float, float, float, float]] = []
+    for s, e in short_runs:
+        a0 = int(max(0.0, s) * sample_rate)
+        a1 = int(min(duration, e) * sample_rate)
+        if a1 <= a0:
+            continue
+        mono_seg = audio[a0:a1]
+        st_seg = None
+        if st_win is not None:
+            s0 = max(0, int(round((s - gap_start) * sample_rate)))
+            s1 = min(st_win.shape[0], int(round((e - gap_start) * sample_rate)))
+            if s1 > s0:
+                st_seg = st_win[s0:s1]
+        v_mean, v_max, peak, rms_val = _score_candidate(mono_seg, st_seg, vad_model, sample_rate)
+        if v_max >= DEFAULT_BURST_MIN_VAD_MAX and v_mean >= DEFAULT_BURST_MIN_VAD_MEAN:
+            voiced.append((s, e, v_mean, v_max, peak, rms_val))
+    if len(voiced) < DEFAULT_BURST_MIN_COUNT:
+        return None
+
+    # 再按相邻人声块间隔 <= DEFAULT_BURST_MAX_GAP_S 聚簇。
+    clusters: list[list[tuple[float, float, float, float, float, float]]] = []
+    for item in voiced:
+        if clusters and item[0] - clusters[-1][-1][1] <= DEFAULT_BURST_MAX_GAP_S:
+            clusters[-1].append(item)
         else:
-            groups.append([run])
+            clusters.append([item])
 
     best_cluster: CoverageSpan | None = None
     gap_dur = max(0.1, gap_end - gap_start)
-    for group in groups:
-        if len(group) < DEFAULT_BURST_MIN_COUNT:
+    for cl in clusters:
+        if len(cl) < DEFAULT_BURST_MIN_COUNT:
             continue
-        passing_streak: list[tuple[float, float, float, float, float, float]] = []
-        streaks: list[list[tuple[float, float, float, float, float, float]]] = []
-        for s, e in group:
-            a0 = int(max(0.0, s) * sample_rate)
-            a1 = int(min(duration, e) * sample_rate)
-            if a1 <= a0:
-                if passing_streak:
-                    streaks.append(passing_streak)
-                    passing_streak = []
-                continue
-            mono_seg = audio[a0:a1]
-            st_seg = None
-            if st_win is not None:
-                s0 = max(0, int(round((s - gap_start) * sample_rate)))
-                s1 = min(st_win.shape[0], int(round((e - gap_start) * sample_rate)))
-                if s1 > s0:
-                    st_seg = st_win[s0:s1]
-            v_mean, v_max, peak, rms_val = _score_candidate(mono_seg, st_seg, vad_model, sample_rate)
-            if v_max >= DEFAULT_BURST_MIN_VAD_MAX and v_mean >= DEFAULT_BURST_MIN_VAD_MEAN:
-                passing_streak.append((s, e, v_mean, v_max, peak, rms_val))
-            elif passing_streak:
-                streaks.append(passing_streak)
-                passing_streak = []
-        if passing_streak:
-            streaks.append(passing_streak)
-
-        for st in streaks:
-            if len(st) < DEFAULT_BURST_MIN_COUNT:
-                continue
-            total_voiced = sum(item[1] - item[0] for item in st)
-            if total_voiced < DEFAULT_BURST_MIN_TOTAL_S:
-                continue
-            avg_mean = sum(item[2] for item in st) / len(st)
-            max_vad = max(item[3] for item in st)
-            max_peak = max(item[4] for item in st)
-            avg_rms = sum(item[5] for item in st) / len(st)
-            span = CoverageSpan(
-                start=st[0][0] + time_offset,
-                end=st[-1][1] + time_offset,
-                gap_start=gap_start + time_offset,
-                gap_end=gap_end + time_offset,
-                peak=max_peak,
-                rms=avg_rms,
-                vad_mean=avg_mean,
-                vad_max=max_vad,
-                score=avg_mean * math.sqrt(gap_dur),
-                reason="burst-cluster",
-            )
-            if best_cluster is None or span.score > best_cluster.score:
-                best_cluster = span
+        total_voiced = sum(item[1] - item[0] for item in cl)
+        if total_voiced < DEFAULT_BURST_MIN_TOTAL_S:
+            continue
+        avg_mean = sum(item[2] for item in cl) / len(cl)
+        max_vad = max(item[3] for item in cl)
+        max_peak = max(item[4] for item in cl)
+        avg_rms = sum(item[5] for item in cl) / len(cl)
+        span = CoverageSpan(
+            start=cl[0][0] + time_offset,
+            end=cl[-1][1] + time_offset,
+            gap_start=gap_start + time_offset,
+            gap_end=gap_end + time_offset,
+            peak=max_peak,
+            rms=avg_rms,
+            vad_mean=avg_mean,
+            vad_max=max_vad,
+            score=avg_mean * math.sqrt(gap_dur),
+            reason="burst-cluster",
+        )
+        if best_cluster is None or span.score > best_cluster.score:
+            best_cluster = span
     return best_cluster
 
 

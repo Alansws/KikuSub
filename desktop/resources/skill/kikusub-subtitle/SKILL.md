@@ -58,7 +58,7 @@ kikusub transcribe --engine qwen --dual whisper --json
 kikusub qa triage --auto-adopt --json                # 一步采纳干净补漏，并确认无真乱码 garble_errors
 kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片，同屏附带本窗未处理 gaps
 ```
-- **分片聚焦与当场三选一闭环**：按 **50 条一段**循环推进（`next_from` 翻页），在当前窗口内直读 A/B 双轨、`gaps` 与 `advisories`（含 `short_kana_clusters`：连续含糊拟声/短音，须复听确认或入 `handoff`，禁强行意译为实词）。对发现的声学空档、听糊或上下文冲突句，按 `<=12s` 切窗逐条跑四声道 `rescue` 复听核验，并当场三选一落盘消项：
+- **分片聚焦与当场三选一闭环**：按 **50 条一段**循环推进（`next_from` 翻页），在当前窗口内直读 A/B 双轨与 `gaps`（遇带 `[!]` / `b_flag:"asymmetric_diff"` 的 A/B 严重非对称分歧句优先复听核验；若前句含倒数/引导预告且紧随 `>=15s` 无字幕空白，即使 `gaps` 为空也须定向 `rescue` 核查）。对发现的声学空档、听糊或上下文冲突句，按 `<=12s` 切窗逐条跑四声道 `rescue` 复听核验，并当场三选一落盘消项：
   1. **听清且合乎上下文** → `kikusub rescue --from T1 --to T2 --engine whisper --adopt <ID> --json` 或 `kikusub insert` 填回（自动消项 `qa_synced`；改条数后刷新本段条号）；
   2. **确认非台词 / 纯噪音** → `kikusub qa mark --ids <id> --status skipped --resolution not-speech --json`（立即消项）；
   3. **2 轮复听仍不收敛或专名多候选冲突** → `kikusub handoff add --from T1 --to T2 --reason "复听仍不可收敛" --tried "rescue(whisper L/R)" --json`（自动消项，严禁脑补硬写）。
@@ -82,7 +82,7 @@ kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片�
 
 ### 1.4 润色、句首清理与翻译（严禁走 `local-llm`）
 1. **拉取模板与状态**：先 `kikusub project --json`、`kikusub prompts list --json`、`kikusub style status --json`，**核对 `active_profile` 与当前作品系列匹配**（不匹配先切换/新建），绝不脑补风格。
-2. **原文润色（Agent 本体，≤150 条/批）**：猎杀同音离谱错字与乱码，严禁放过字面不通的词；有改动须填简短 `note`。**语义荒谬熔断**：润色/翻译若出现与人设或场景明显冲突的词（如主被动反转、全片仅现 1 次且各声道拼写不一的疑似人名），禁止硬翻，先按读音反推，不收敛则入 `handoff` 且正文保守处理、不强塞荒谬实词。
+2. **原文润色（Agent 本体，≤150 条/批）**：猎杀同音离谱错字与乱码，严禁放过字面不通的词；有改动须填简短 `note`。**语义荒谬熔断**：润色/翻译若出现与人设或场景明显冲突的词（如主被动反转、全片仅现 1 次且各声道拼写不一的疑似人名），禁止硬翻，先按读音反推，不收敛则入 `handoff` 且正文保守处理、不强塞荒谬实词。已转入 `handoff` 的未收敛词句严禁在译文中强行意译为离谱实词。
    ```bash
    kikusub prompts render --kind polish --mode dual --from 1 --to 150 --json
    kikusub propose polish --file /tmp/polish_001_150.json --apply --json
