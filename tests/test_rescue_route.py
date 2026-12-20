@@ -203,3 +203,35 @@ def test_export_builds_readable_default_name(client, sample_token, tmp_path):
     name = res.json()["filename"]
     assert name.startswith("测试片.mkv - 候选L ")
     assert name.endswith(".wav")
+
+
+def test_export_blocks_cli_actor_in_sensitive_mode_but_allows_desktop_user(
+    client, sample_token, tmp_path
+):
+    token = client.token  # type: ignore[attr-defined]
+    auth = {"Authorization": f"Bearer {token}"}
+    mode_res = client.post("/api/session/mode", json={"mode": "sensitive"}, headers=auth)
+    assert mode_res.status_code == 200, mode_res.text
+
+    # CLI / Agent actor 被 403 硬拦截
+    cli_res = client.post(
+        "/api/rescue/export",
+        json={"token": sample_token, "path": str(tmp_path / "cli_blocked.wav")},
+        headers={**auth, "X-Kikusub-Actor": "cli"},
+    )
+    assert cli_res.status_code == 403
+
+    # 桌面端人工导出（不带 actor 或 actor=user）100% 放行
+    gui_res = client.post(
+        "/api/rescue/export",
+        json={"token": sample_token, "path": str(tmp_path / "gui_ok.wav")},
+        headers=auth,
+    )
+    assert gui_res.status_code == 200, gui_res.text
+
+    user_res = client.post(
+        "/api/rescue/export",
+        json={"token": sample_token, "path": str(tmp_path / "user_ok.wav")},
+        headers={**auth, "X-Kikusub-Actor": "user"},
+    )
+    assert user_res.status_code == 200, user_res.text

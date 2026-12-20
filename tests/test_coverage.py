@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from core.coverage import find_coverage_spans
+from core.coverage import _channel_energy_mask, find_coverage_spans
 
 
 class _FakeVad:
@@ -393,3 +393,33 @@ def test_audit_build_items_preserves_burst_cluster_reason_and_sub_spans():
     assert cov[0]["rule"] == "audio-gap"
     assert cov[0]["reason"] == "burst-cluster"
     assert cov[0]["sub_spans"] == sub_spans
+
+
+def test_channel_energy_mask_sliding_window_catches_early_quiet_islands():
+    hop = 0.02
+    # 32s 长空白（1600 帧）：前半段 3 个轻声短岛（0.05），后半段持续高能噪声（0.80）
+    n = int(32.0 / hop)
+    rms = np.full(n, 0.002, dtype=np.float32)
+    for sec in (2.0, 5.0, 8.0):
+        lo = int(sec / hop)
+        rms[lo : lo + 15] = 0.05
+    rms[int(18.0 / hop) :] = 0.80
+
+    mask = _channel_energy_mask(rms, 65.0, frame_hop_s=hop)
+    assert mask.shape == (n,)
+    for sec in (2.0, 5.0, 8.0):
+        lo = int(sec / hop)
+        assert bool(mask[lo : lo + 15].all()), f"前半段 {sec}s 轻声岛未被滑窗检出"
+
+    # < 20s 短空白保持单窗阈值零回归
+    short_rms = np.full(int(12.0 / hop), 0.002, dtype=np.float32)
+    short_rms[100:120] = 0.05
+    short_mask = _channel_energy_mask(short_rms, 65.0, frame_hop_s=hop)
+    assert bool(short_mask[100:120].all())
+    assert not bool(short_mask[:90].any())
+
+    # 非整步长尾部（24.04s）不因极短尾窗拉低阈值引发静默误检
+    tail_n = int(round(24.04 / hop))
+    tail_rms = np.full(tail_n, 0.0005, dtype=np.float32)
+    tail_mask = _channel_energy_mask(tail_rms, 65.0, frame_hop_s=hop)
+    assert not bool(tail_mask.any())

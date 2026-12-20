@@ -388,3 +388,19 @@ def test_similarity_is_symmetric_and_bounded():
         glossary_scan.similarity("kankaku", "kanna")
     )
     assert glossary_scan.similarity("", "kanna") == 0.0
+
+
+def test_discover_anchors_filters_honorific_false_positives_and_preserves_kana_names():
+    cues = [
+        {"index": 1, "start": 0.0, "text": "ちの乳首もちゃんとお前の様子を見て"},
+        {"index": 2, "start": 2.0, "text": "いいくんよ、いっくんよ"},
+        {"index": 3, "start": 4.0, "text": "そのお嬢様さまは別よ"},
+        {"index": 4, "start": 6.0, "text": "エリィちゃんもエリィちゃんとお話して"},
+        {"index": 5, "start": 8.0, "text": "私の栞菜ちゃん、ももちゃん、はなちゃん"},
+        {"index": 6, "start": 10.0, "text": "ほのかちゃん、あやちゃん"},
+    ]
+    persons = [a["text"] for a in glossary_scan.discover_anchors(cues) if a["kind"] == "person"]
+    for bad in ("ちの乳首も", "乳首も", "お前の", "いい", "いっ", "そのお嬢様", "お嬢様"):
+        assert bad not in persons, f"残留结构性误报: {bad}"
+    for good in ("エリィ", "栞菜", "もも", "はな", "ほのか", "あや"):
+        assert good in persons, f"真实人名被误杀: {good}"
