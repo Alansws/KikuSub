@@ -1201,6 +1201,7 @@ class QwenCtcEngine:
         vad_audio: np.ndarray | None = None,
         vad_level_audio: np.ndarray | None = None,
         vad_audio_path: str | Path | None = None,
+        media_path: str | Path | None = None,
     ) -> list[SubtitleCue]:
         self.load(progress_cb=progress_cb)
         self.last_interrupted = False
@@ -1512,7 +1513,7 @@ class QwenCtcEngine:
         if not self.last_interrupted and final_cues:
             try:
                 self.last_coverage_spans = find_coverage_spans(
-                    audio, final_cues, self._vad, time_offset=time_offset
+                    audio, final_cues, self._vad, time_offset=time_offset, media_path=media_path
                 )
             except Exception:
                 log.debug("覆盖审计失败（不影响转写）", exc_info=True)
@@ -1597,6 +1598,7 @@ class QwenCtcEngine:
             cancel_event=cancel_event,
             time_offset=time_offset,
             vad_audio_path=vad_audio_path,
+            media_path=media_path,
         )
 
 

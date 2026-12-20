@@ -1833,6 +1833,7 @@ class AnimeWhisperEngine:
             cancel_event=cancel_event,
             time_offset=time_offset,
             vad_audio_path=vad_audio_path,
+            media_path=media_path,
         )
 
     def _transcribe_array(
@@ -1848,6 +1849,7 @@ class AnimeWhisperEngine:
         vad_audio: np.ndarray | None = None,
         vad_level_audio: np.ndarray | None = None,
         vad_audio_path: str | Path | None = None,
+        media_path: str | Path | None = None,
     ) -> list[SubtitleCue]:
         if vad_audio_path is not None and vad_audio is None:
             # 在**这一帧**里解码：本函数就是跑解码循环的那一帧，所以 VAD 用完
@@ -2242,7 +2244,7 @@ class AnimeWhisperEngine:
         if not self.last_interrupted and cues:
             try:
                 self.last_coverage_spans = find_coverage_spans(
-                    audio, cues, self._vad, time_offset=time_offset
+                    audio, cues, self._vad, time_offset=time_offset, media_path=media_path
                 )
             except Exception:
                 log.debug("覆盖审计失败（不影响转写）", exc_info=True)
