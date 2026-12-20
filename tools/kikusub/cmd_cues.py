@@ -560,6 +560,7 @@ def cmd_insert(client: Client, args) -> dict:
         body["label"] = str(args.label).strip()[:120]
     snap = client.post(f"/api/cues/{target}/insert", body)
     inserted_1 = int(snap.get("index", target)) + 1
+    qa_synced = bool(snap.get("qa_synced"))
     payload = _edit_summary(
         snap,
         sensitive=sensitive,
@@ -567,11 +568,13 @@ def cmd_insert(client: Client, args) -> dict:
         start=s0,
         end=s1,
         char_count=_redact_text_meta(text),
+        qa_synced=qa_synced,
     )
     if args.json:
         _json_out(payload)
         return payload
-    print(f"已插入  第 {inserted_1} 条  {_tc(s0)} → {_tc(s1)}（共 {payload['count']} 条）")
+    qa_tag = " · 已同步消项 QA" if qa_synced else ""
+    print(f"已插入  第 {inserted_1} 条  {_tc(s0)} → {_tc(s1)}（共 {payload['count']} 条{qa_tag}）")
     return payload
 
 

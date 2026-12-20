@@ -249,6 +249,7 @@ def run_rescue(
             "target_index": res.get("target_index"),
             "session_cue_count": session_cue_count,
             "checkpoint_label": str(res.get("label") or label),
+            "qa_synced": bool(res.get("qa_synced")),
         }
 
     sensitive = client.is_sensitive()
@@ -355,7 +356,8 @@ def run_rescue(
         json_out(payload)
         return payload
 
-    status_tag = f"已采纳 {adopt_info['adopted']}" if adopt_info else "只读候选（未写入）"
+    qa_tag = " · 已同步消项 QA" if (adopt_info and adopt_info.get("qa_synced")) else ""
+    status_tag = f"已采纳 {adopt_info['adopted']}{qa_tag}" if adopt_info else "只读候选（未写入）"
     stats_tag = ""
     if channel_stats:
         dom = channel_stats.get("dominant") or ""
