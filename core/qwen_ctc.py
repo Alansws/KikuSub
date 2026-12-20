@@ -48,6 +48,7 @@ os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 log = logging.getLogger(__name__)
 
 from .coverage import find_coverage_spans
+from .stereo_routing import open_stereo_reader, route_segment_audio
 from .vad import get_silero
 from .vad_audio import decode_vad_reference
 from .report import align_progress_note
@@ -742,6 +743,7 @@ class QwenCtcConfig:
     # 只影响队列可见性，不影响字幕文本。Qwen 对呼吸声尤其敏感，默认关闭，
     # 由参数面板按需打开。
     nonverbal_qa: bool = False
+    stereo_dominant_routing: bool = True
     cue_pad_start_s: float = 0.20
     cue_pad_end_s: float = 0.45
     max_new_tokens: int = 440
@@ -1202,6 +1204,7 @@ class QwenCtcEngine:
         vad_level_audio: np.ndarray | None = None,
         vad_audio_path: str | Path | None = None,
         media_path: str | Path | None = None,
+        stereo_range: tuple[float | None, float | None] = (None, None),
     ) -> list[SubtitleCue]:
         self.load(progress_cb=progress_cb)
         self.last_interrupted = False
@@ -1336,150 +1339,151 @@ class QwenCtcEngine:
         total = len(segments)
         prev_text = ""
         stage = "转写并对齐" if use_alignment else "转写"
-        for i, (start, end) in enumerate(segments, start=1):
-            if cancel_event and cancel_event.is_set():
-                self.last_interrupted = True
-                if progress_cb:
-                    progress_cb(0.99, f"🛑 用户已中途取消，正在保存前 {len(cues)} 条字幕…")
-                break
-
-            if progress_cb:
-                progress_cb(0.1 + 0.8 * (i - 1) / max(total, 1), f"正在{stage}第 {i}/{total} 段… (可随时点击取消)")
-            chunk = audio[start:end]
-            if chunk.size == 0:
-                empty += 1      # 退化段（时长为 0），无文本可对齐
-                continue
-            offset = (start / SAMPLE_RATE) + time_offset
-            seg_dur_s = (end - start) / SAMPLE_RATE
-
-            text, audio_features = self._transcribe(
-                chunk, cfg, capture_audio=use_alignment
-            )
-            # 保留剔除前的原文：纯发声待核需要展示「んふふ」这类真实文本，
-            # 而不是 strip 后的空串。
-            raw_text = text
-            # 句首尾的非台词发声（笑声/喘气）一律先剔掉再对齐：对齐是在 text 上做的，
-            # 剔在解码后等于让第一个真字的 CTC 时间当成字幕起点，边界自然收口，
-            # 不需要 Whisper 那套「按段内停顿挪边界」的后处理。
-            stripped_to_empty = False
-            if cfg.strip_nonverbal_edges and not _is_blank(text):
-                cleaned = strip_edge_nonverbal_ex(text)[0]
-                stripped_to_empty = _is_blank(cleaned)
-                text = cleaned
-            if self._last_capped:
-                if self._last_truncated:
-                    # 密度正常却撞上限 = 真被砍：按完整上限重跑一次，宁可慢也不吃字。
-                    # 只保留更长的结果，重跑更差不至于把已有文本弄丢。
-                    retried, retried_features = self._transcribe(
-                        chunk,
-                        cfg,
-                        cap_override=int(cfg.max_new_tokens),
-                        capture_audio=use_alignment,
-                    )
-                    if len(retried) > len(text):
-                        text, audio_features = retried, retried_features
-                    if self._last_truncated:
-                        truncated += 1
-                else:
-                    capped_repeat += 1   # 复读/空转吃满上限：加长上限也救不回字，不重跑
-            reason = ""
-            if _is_blank(text):
+        with open_stereo_reader(media_path, enabled=cfg.stereo_dominant_routing, enable_loudnorm=cfg.enable_loudnorm, start_time_s=stereo_range[0], end_time_s=stereo_range[1], cancel_event=cancel_event) as _st:
+            for i, (start, end) in enumerate(segments, start=1):
                 if cancel_event and cancel_event.is_set():
                     self.last_interrupted = True
                     if progress_cb:
                         progress_cb(0.99, f"🛑 用户已中途取消，正在保存前 {len(cues)} 条字幕…")
                     break
+
+                if progress_cb:
+                    progress_cb(0.1 + 0.8 * (i - 1) / max(total, 1), f"正在{stage}第 {i}/{total} 段… (可随时点击取消)")
+                chunk = route_segment_audio(audio[start:end], _st, start, end, self._vad, self.last_segment_stats, enable_loudnorm=cfg.enable_loudnorm)
+                if chunk.size == 0:
+                    empty += 1      # 退化段（时长为 0），无文本可对齐
+                    continue
+                offset = (start / SAMPLE_RATE) + time_offset
+                seg_dur_s = (end - start) / SAMPLE_RATE
+
                 text, audio_features = self._transcribe(
-                    _retry_gain(chunk), cfg, capture_audio=use_alignment
+                    chunk, cfg, capture_audio=use_alignment
                 )
-                if not _is_blank(text):
-                    raw_text = text
+                # 保留剔除前的原文：纯发声待核需要展示「んふふ」这类真实文本，
+                # 而不是 strip 后的空串。
+                raw_text = text
+                # 句首尾的非台词发声（笑声/喘气）一律先剔掉再对齐：对齐是在 text 上做的，
+                # 剔在解码后等于让第一个真字的 CTC 时间当成字幕起点，边界自然收口，
+                # 不需要 Whisper 那套「按段内停顿挪边界」的后处理。
+                stripped_to_empty = False
                 if cfg.strip_nonverbal_edges and not _is_blank(text):
                     cleaned = strip_edge_nonverbal_ex(text)[0]
                     stripped_to_empty = _is_blank(cleaned)
                     text = cleaned
-                if not _is_blank(text) and _retry_suspicious(text, seg_dur_s, prev_text):
-                    text, reason = "", "retry-suspicious"
-                    stripped_to_empty = False
-                elif _is_blank(text) and not stripped_to_empty:
-                    reason = "empty-after-retry"
+                if self._last_capped:
+                    if self._last_truncated:
+                        # 密度正常却撞上限 = 真被砍：按完整上限重跑一次，宁可慢也不吃字。
+                        # 只保留更长的结果，重跑更差不至于把已有文本弄丢。
+                        retried, retried_features = self._transcribe(
+                            chunk,
+                            cfg,
+                            cap_override=int(cfg.max_new_tokens),
+                            capture_audio=use_alignment,
+                        )
+                        if len(retried) > len(text):
+                            text, audio_features = retried, retried_features
+                        if self._last_truncated:
+                            truncated += 1
+                    else:
+                        capped_repeat += 1   # 复读/空转吃满上限：加长上限也救不回字，不重跑
+                reason = ""
+                if _is_blank(text):
+                    if cancel_event and cancel_event.is_set():
+                        self.last_interrupted = True
+                        if progress_cb:
+                            progress_cb(0.99, f"🛑 用户已中途取消，正在保存前 {len(cues)} 条字幕…")
+                        break
+                    text, audio_features = self._transcribe(
+                        _retry_gain(chunk), cfg, capture_audio=use_alignment
+                    )
+                    if not _is_blank(text):
+                        raw_text = text
+                    if cfg.strip_nonverbal_edges and not _is_blank(text):
+                        cleaned = strip_edge_nonverbal_ex(text)[0]
+                        stripped_to_empty = _is_blank(cleaned)
+                        text = cleaned
+                    if not _is_blank(text) and _retry_suspicious(text, seg_dur_s, prev_text):
+                        text, reason = "", "retry-suspicious"
+                        stripped_to_empty = False
+                    elif _is_blank(text) and not stripped_to_empty:
+                        reason = "empty-after-retry"
 
-            if _is_blank(text):
-                if stripped_to_empty or (
-                    cfg.strip_nonverbal_edges
-                    and text
-                    and is_nonverbal_only(text, seg_dur_s)
-                ):
-                    # 纯笑声/喘气段：删掉端点发声后什么都不剩，本来就不是台词，
-                    # 不该占一条字幕，也不该进「可能漏句」清单。现在改成进质检待核：
-                    # 字幕行为完全不变，只是用户能在队列里一键保留/确认删除。
-                    nonverbal_skips += 1
-                    candidate = (raw_text if stripped_to_empty else text).strip()
-                    if (
-                        cfg.nonverbal_qa
-                        and len(candidate) >= 2
-                        and seg_dur_s >= 0.6
-                        and len(nonverbal_spans) < 50
+                if _is_blank(text):
+                    if stripped_to_empty or (
+                        cfg.strip_nonverbal_edges
+                        and text
+                        and is_nonverbal_only(text, seg_dur_s)
                     ):
-                        nonverbal_spans.append({
-                            "start": round(offset, 3),
-                            "end": round(offset + seg_dur_s, 3),
-                            "dur": round(seg_dur_s, 2),
-                            "text": candidate[:120],
-                            "rule": "sound-only",
-                            **chunk_level_stats(chunk),
-                        })
-                    continue
+                        # 纯笑声/喘气段：删掉端点发声后什么都不剩，本来就不是台词，
+                        # 不该占一条字幕，也不该进「可能漏句」清单。现在改成进质检待核：
+                        # 字幕行为完全不变，只是用户能在队列里一键保留/确认删除。
+                        nonverbal_skips += 1
+                        candidate = (raw_text if stripped_to_empty else text).strip()
+                        if (
+                            cfg.nonverbal_qa
+                            and len(candidate) >= 2
+                            and seg_dur_s >= 0.6
+                            and len(nonverbal_spans) < 50
+                        ):
+                            nonverbal_spans.append({
+                                "start": round(offset, 3),
+                                "end": round(offset + seg_dur_s, 3),
+                                "dur": round(seg_dur_s, 2),
+                                "text": candidate[:120],
+                                "rule": "sound-only",
+                                **chunk_level_stats(chunk),
+                            })
+                        continue
 
-                self.last_missed_spans.append({
-                    "start": round(offset, 3),
-                    "end": round(offset + seg_dur_s, 3),
-                    "dur": round(seg_dur_s, 2),
-                    "reason": reason or "empty-after-retry",
-                    **chunk_level_stats(chunk),
-                })
-                empty += 1      # 空结果段：没有文本，谈不上对齐，单独成桶
-                continue
-            prev_text = text
-
-            if not use_alignment:
-                added = split_text_into_cues(
-                    text,
-                    seg_start=offset,
-                    seg_end=(end / SAMPLE_RATE) + time_offset,
-                    max_cue_dur=cfg.max_cue_dur,
-                    max_cue_chars=cfg.max_cue_chars,
-                    audio=chunk,
-                    sample_rate=SAMPLE_RATE,
-                )
-                cues.extend(added)
-                continue
-            if audio_features is not None:
-                result = self._align_projected(
-                    audio_features[0], audio_features[1], text
-                )
-            else:
-                result = self.align(chunk, text)
-            if result.ok and result.chars:
-                aligned += 1
-                align_chars += len(result.chars)
-                interp_chars += result.interpolated
-                new_cues, _new_conf = self._cues_from_alignment(
-                    result, offset, FoldedText(text), cfg
-                )
-                cues.extend(new_cues)
-            else:
-                if result.reason == "no-acoustic-chars":
-                    noop += 1          # 纯符号文本，无需对齐，不计入降级率
-                else:
-                    degraded.append({
+                    self.last_missed_spans.append({
                         "start": round(offset, 3),
                         "end": round(offset + seg_dur_s, 3),
                         "dur": round(seg_dur_s, 2),
-                        "reason": result.reason or "unknown",
-                        "chars": len(text),
+                        "reason": reason or "empty-after-retry",
+                        **chunk_level_stats(chunk),
                     })
-                cues.extend(self._cues_fallback(text, offset, seg_dur_s, cfg, audio=chunk))
+                    empty += 1      # 空结果段：没有文本，谈不上对齐，单独成桶
+                    continue
+                prev_text = text
+
+                if not use_alignment:
+                    added = split_text_into_cues(
+                        text,
+                        seg_start=offset,
+                        seg_end=(end / SAMPLE_RATE) + time_offset,
+                        max_cue_dur=cfg.max_cue_dur,
+                        max_cue_chars=cfg.max_cue_chars,
+                        audio=chunk,
+                        sample_rate=SAMPLE_RATE,
+                    )
+                    cues.extend(added)
+                    continue
+                if audio_features is not None:
+                    result = self._align_projected(
+                        audio_features[0], audio_features[1], text
+                    )
+                else:
+                    result = self.align(chunk, text)
+                if result.ok and result.chars:
+                    aligned += 1
+                    align_chars += len(result.chars)
+                    interp_chars += result.interpolated
+                    new_cues, _new_conf = self._cues_from_alignment(
+                        result, offset, FoldedText(text), cfg
+                    )
+                    cues.extend(new_cues)
+                else:
+                    if result.reason == "no-acoustic-chars":
+                        noop += 1          # 纯符号文本，无需对齐，不计入降级率
+                    else:
+                        degraded.append({
+                            "start": round(offset, 3),
+                            "end": round(offset + seg_dur_s, 3),
+                            "dur": round(seg_dur_s, 2),
+                            "reason": result.reason or "unknown",
+                            "chars": len(text),
+                        })
+                    cues.extend(self._cues_fallback(text, offset, seg_dur_s, cfg, audio=chunk))
 
         # 四桶互斥且穷尽（仅 use_alignment 时成立）：aligned + noop + degraded + empty == total
         # empty = 空结果段（已进 last_missed_spans），没有文本就谈不上对齐，必须单独成桶，
@@ -1599,6 +1603,7 @@ class QwenCtcEngine:
             time_offset=time_offset,
             vad_audio_path=vad_audio_path,
             media_path=media_path,
+            stereo_range=(start_time_s, end_time_s),
         )
 
 

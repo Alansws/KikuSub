@@ -87,6 +87,12 @@ SPECS: tuple[ParamSpec, ...] = (
         "空段；实测开着能同时降低错字与漏句。",
     ),
     ParamSpec(
+        "whisper.stereo_dominant_routing", "立体声人声耳路由", WHISPER, "bool", True,
+        group="基础", config_field="stereo_dominant_routing", tier="advanced",
+        help="立体声明显偏耳或低相关时，经 Silero VAD 确认人声耳后送模，避免另一耳环境音污染主耳人声；"
+        "单声道与居中对白零额外开销。",
+    ),
+    ParamSpec(
         "whisper.vad_backend", "VAD 切分器", WHISPER, "enum", "whisperseg",
         group="VAD", config_field="vad_backend", tier="basic",
         choices=("whisperseg", "silero"),
@@ -213,6 +219,12 @@ SPECS: tuple[ParamSpec, ...] = (
         "qwen.enable_loudnorm", "动态响度归一化", QWEN, "bool", True,
         group="基础", config_field="enable_loudnorm", tier="basic",
         help="弱人声强化。",
+    ),
+    ParamSpec(
+        "qwen.stereo_dominant_routing", "立体声人声耳路由", QWEN, "bool", True,
+        group="基础", config_field="stereo_dominant_routing", tier="advanced",
+        help="立体声明显偏耳或低相关时，经 Silero VAD 确认人声耳后送模，避免另一耳环境音污染主耳人声；"
+        "单声道与居中对白零额外开销。",
     ),
     ParamSpec(
         "qwen.use_alignment", "逐字 CTC 对齐", QWEN, "bool", True,

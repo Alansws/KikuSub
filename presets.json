@@ -6,6 +6,7 @@
       "参数": {
         "whisper.enable_sentence_split": true,
         "whisper.enable_loudnorm": true,
+        "whisper.stereo_dominant_routing": true,
         "whisper.vad_backend": "whisperseg",
         "whisper.vad_threshold": 0.45,
         "whisper.vad_speech_pad_ms": 250,
@@ -29,6 +30,7 @@
       "引擎": "qwen",
       "参数": {
         "qwen.enable_loudnorm": true,
+        "qwen.stereo_dominant_routing": true,
         "qwen.use_alignment": true,
         "qwen.vad_backend": "whisperseg",
         "qwen.vad_threshold": 0.45,
@@ -91,6 +93,7 @@
       "参数": {
         "whisper.enable_sentence_split": true,
         "whisper.enable_loudnorm": true,
+        "whisper.stereo_dominant_routing": true,
         "whisper.vad_backend": "whisperseg",
         "whisper.vad_threshold": 0.45,
         "whisper.vad_speech_pad_ms": 250,
@@ -115,6 +118,7 @@
       "参数": {
         "whisper.enable_sentence_split": true,
         "whisper.enable_loudnorm": true,
+        "whisper.stereo_dominant_routing": true,
         "whisper.vad_backend": "silero",
         "whisper.vad_threshold": 0.25,
         "whisper.vad_speech_pad_ms": 250,

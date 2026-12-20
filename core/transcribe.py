@@ -86,6 +86,7 @@ from .vad import (  # noqa: F401 - re-export for sherpa_asr
     vad_neg_threshold,
 )
 from .coverage import find_coverage_spans
+from .stereo_routing import open_stereo_reader, route_segment_audio
 from .paths import APP_ROOT, MODELS_DIR as PATHS_MODELS_DIR
 from .paths import ffmpeg_bin
 from .procutil import CommandCancelled, CommandTimeout, run_command, tail
@@ -398,6 +399,7 @@ class WhisperVadConfig:
     enable_start_repair: bool = True
     # P0：纯喘息/笑声/拟声进质检队列（`nonverbal` kind）。默认关闭，与 Qwen 统一。
     nonverbal_qa: bool = False
+    stereo_dominant_routing: bool = True
     # 反幻觉：把上一条已定稿字幕的文本作为 `prompt_ids` 送给下一条。
     # 只补语义上下文，不改音频边界（对比「多截一段音频再裁回」那条路：没有对齐头
     # 就裁不回来，会串句）。默认关：它改变解码结果，需要按素材 A/B 后再开。
@@ -1834,6 +1836,7 @@ class AnimeWhisperEngine:
             time_offset=time_offset,
             vad_audio_path=vad_audio_path,
             media_path=media_path,
+            stereo_range=(start_time_s, end_time_s),
         )
 
     def _transcribe_array(
@@ -1850,6 +1853,7 @@ class AnimeWhisperEngine:
         vad_level_audio: np.ndarray | None = None,
         vad_audio_path: str | Path | None = None,
         media_path: str | Path | None = None,
+        stereo_range: tuple[float | None, float | None] = (None, None),
     ) -> list[SubtitleCue]:
         if vad_audio_path is not None and vad_audio is None:
             # 在**这一帧**里解码：本函数就是跑解码循环的那一帧，所以 VAD 用完
@@ -2028,203 +2032,204 @@ class AnimeWhisperEngine:
         # 逐段留档：报告里的【幻觉门控】/【幻觉复核】直接列这些记录，
         # 不再只把明细打到终端。字段与漏句记录保持同一形状，便于对照。
         hallucination_spans: list[dict] = []
-        for i, (start, end) in enumerate(segments, start=1):
-            if cancel_event and cancel_event.is_set():
-                self.last_interrupted = True
-                if progress_cb:
-                    progress_cb(0.99, f"🛑 用户已中途取消，正在保存前 {len(cues)} 条字幕…")
-                break
-
-            if progress_cb:
-                ratio = 0.1 + 0.85 * (i - 1) / max(total, 1)
-                progress_cb(ratio, f"正在识别第 {i}/{total} 段… (可随时点击取消)")
-
-            chunk = audio[start:end]
-            if chunk.size == 0:
-                continue
-
-            seg_start_s = (start / SAMPLE_RATE) + time_offset
-            seg_end_s = (end / SAMPLE_RATE) + time_offset
-            seg_dur_s = (end - start) / SAMPLE_RATE
-
-            # 上一句能不能当上下文：长停顿 / 可疑幻觉 / 纯装饰一律不传
-            # （`prompt_text_for` 是唯一判断处，单测在 tests/test_params.py）。
-            prompt_now[0] = (
-                prompt_text_for(
-                    prev_text,
-                    gap_s=(
-                        None if prev_seg_end_s is None else seg_start_s - prev_seg_end_s
-                    ),
-                    suspicious=prev_suspicious,
-                )
-                if prompt_on
-                else ""
-            )
-
-            text = _decode(chunk)
-            raw_text = text
-            head_removed = tail_removed = False
-            stripped_to_empty = False
-            if cfg.strip_nonverbal_edges and not _is_blank(text):
-                cleaned, head_removed, tail_removed = strip_edge_nonverbal_ex(text)
-                stripped_to_empty = _is_blank(cleaned)
-                text = cleaned
-            reason = ""
-            if _is_blank(text):
+        with open_stereo_reader(media_path, enabled=cfg.stereo_dominant_routing, enable_loudnorm=cfg.enable_loudnorm, start_time_s=stereo_range[0], end_time_s=stereo_range[1], cancel_event=cancel_event) as _st:
+            for i, (start, end) in enumerate(segments, start=1):
                 if cancel_event and cancel_event.is_set():
                     self.last_interrupted = True
                     if progress_cb:
                         progress_cb(0.99, f"🛑 用户已中途取消，正在保存前 {len(cues)} 条字幕…")
                     break
-                retry_text = _decode(_retry_gain(chunk))
-                if not _is_blank(retry_text):
-                    raw_text = retry_text
-                text = retry_text
+
+                if progress_cb:
+                    ratio = 0.1 + 0.85 * (i - 1) / max(total, 1)
+                    progress_cb(ratio, f"正在识别第 {i}/{total} 段… (可随时点击取消)")
+
+                chunk = route_segment_audio(audio[start:end], _st, start, end, self._vad, self.last_segment_stats, enable_loudnorm=cfg.enable_loudnorm)
+                if chunk.size == 0:
+                    continue
+
+                seg_start_s = (start / SAMPLE_RATE) + time_offset
+                seg_end_s = (end / SAMPLE_RATE) + time_offset
+                seg_dur_s = (end - start) / SAMPLE_RATE
+
+                # 上一句能不能当上下文：长停顿 / 可疑幻觉 / 纯装饰一律不传
+                # （`prompt_text_for` 是唯一判断处，单测在 tests/test_params.py）。
+                prompt_now[0] = (
+                    prompt_text_for(
+                        prev_text,
+                        gap_s=(
+                            None if prev_seg_end_s is None else seg_start_s - prev_seg_end_s
+                        ),
+                        suspicious=prev_suspicious,
+                    )
+                    if prompt_on
+                    else ""
+                )
+
+                text = _decode(chunk)
+                raw_text = text
                 head_removed = tail_removed = False
+                stripped_to_empty = False
                 if cfg.strip_nonverbal_edges and not _is_blank(text):
                     cleaned, head_removed, tail_removed = strip_edge_nonverbal_ex(text)
                     stripped_to_empty = _is_blank(cleaned)
                     text = cleaned
-                if not _is_blank(text) and _retry_suspicious(text, seg_dur_s, prev_text):
-                    text, reason = "", "retry-suspicious"
-                    stripped_to_empty = False
-                elif _is_blank(text) and not stripped_to_empty:
-                    reason = "empty-after-retry"
+                reason = ""
+                if _is_blank(text):
+                    if cancel_event and cancel_event.is_set():
+                        self.last_interrupted = True
+                        if progress_cb:
+                            progress_cb(0.99, f"🛑 用户已中途取消，正在保存前 {len(cues)} 条字幕…")
+                        break
+                    retry_text = _decode(_retry_gain(chunk))
+                    if not _is_blank(retry_text):
+                        raw_text = retry_text
+                    text = retry_text
+                    head_removed = tail_removed = False
+                    if cfg.strip_nonverbal_edges and not _is_blank(text):
+                        cleaned, head_removed, tail_removed = strip_edge_nonverbal_ex(text)
+                        stripped_to_empty = _is_blank(cleaned)
+                        text = cleaned
+                    if not _is_blank(text) and _retry_suspicious(text, seg_dur_s, prev_text):
+                        text, reason = "", "retry-suspicious"
+                        stripped_to_empty = False
+                    elif _is_blank(text) and not stripped_to_empty:
+                        reason = "empty-after-retry"
 
-            # 删掉了句首/句尾的发声，仅在 Silero 下尝试按停顿收边界：
-            # WhisperSeg 自身已是帧级边界，再用 Silero 逐帧推边界只会把句中停顿误推数秒。
-            if refine_bounds_enabled(used_backend) and (head_removed or tail_removed) and not _is_blank(text):
-                head_off, tail_off = _refine_bounds_by_pauses(
-                    chunk,
-                    self._vad,
-                    head_removed=head_removed,
-                    tail_removed=tail_removed,
+                # 删掉了句首/句尾的发声，仅在 Silero 下尝试按停顿收边界：
+                # WhisperSeg 自身已是帧级边界，再用 Silero 逐帧推边界只会把句中停顿误推数秒。
+                if refine_bounds_enabled(used_backend) and (head_removed or tail_removed) and not _is_blank(text):
+                    head_off, tail_off = _refine_bounds_by_pauses(
+                        chunk,
+                        self._vad,
+                        head_removed=head_removed,
+                        tail_removed=tail_removed,
+                    )
+                    seg_start_s = (start / SAMPLE_RATE) + head_off + time_offset
+                    seg_end_s = (start / SAMPLE_RATE) + tail_off + time_offset
+                    seg_dur_s = max(0.05, tail_off - head_off)
+
+                # 纯喘气/笑声/口腔拟声：不论「剔除句首尾发声」开关是否打开，都先判定一次。
+                # 开关关闭时它仍作为字幕保留（用户要笑声），但下面的句首拉回会跳过它，
+                # 避免把笑声的起音当成静音拉掉。
+                nonverbal_only = stripped_to_empty or (
+                    (not _is_blank(text)) and is_nonverbal_only(text, seg_dur_s)
                 )
-                seg_start_s = (start / SAMPLE_RATE) + head_off + time_offset
-                seg_end_s = (start / SAMPLE_RATE) + tail_off + time_offset
-                seg_dur_s = max(0.05, tail_off - head_off)
+                if cfg.strip_nonverbal_edges and nonverbal_only:
+                    # 纯喘气/笑声/口腔拟声：删掉端点的发声后什么都不剩，不该占一条字幕，
+                    # 也不该进漏句清单（它本来就不是台词）。开启 nonverbal_qa 时记入质检队列。
+                    nonverbal_skips += 1
+                    candidate = (raw_text if stripped_to_empty else text).strip()
+                    if (
+                        cfg.nonverbal_qa
+                        and len(candidate) >= 2
+                        and seg_dur_s >= 0.6
+                        and len(nonverbal_spans) < 50
+                    ):
+                        nonverbal_spans.append({
+                            "start": round(seg_start_s, 3),
+                            "end": round(seg_end_s, 3),
+                            "dur": round(seg_dur_s, 2),
+                            "text": candidate[:120],
+                            "rule": "sound-only",
+                            **chunk_level_stats(chunk),
+                        })
+                    log.debug("跳过非台词发声段 | %.2fs | %r", seg_dur_s, candidate[:40])
+                    continue
 
-            # 纯喘气/笑声/口腔拟声：不论「剔除句首尾发声」开关是否打开，都先判定一次。
-            # 开关关闭时它仍作为字幕保留（用户要笑声），但下面的句首拉回会跳过它，
-            # 避免把笑声的起音当成静音拉掉。
-            nonverbal_only = stripped_to_empty or (
-                (not _is_blank(text)) and is_nonverbal_only(text, seg_dur_s)
-            )
-            if cfg.strip_nonverbal_edges and nonverbal_only:
-                # 纯喘气/笑声/口腔拟声：删掉端点的发声后什么都不剩，不该占一条字幕，
-                # 也不该进漏句清单（它本来就不是台词）。开启 nonverbal_qa 时记入质检队列。
-                nonverbal_skips += 1
-                candidate = (raw_text if stripped_to_empty else text).strip()
-                if (
-                    cfg.nonverbal_qa
-                    and len(candidate) >= 2
-                    and seg_dur_s >= 0.6
-                    and len(nonverbal_spans) < 50
-                ):
-                    nonverbal_spans.append({
+                rule = hallucination_risk_reason(text, seg_dur_s) if not _is_blank(text) else ""
+                if rule:
+                    try:
+                        verified = _decode(chunk, timestamps=True)
+                    except Exception:
+                        log.debug("时间戳复核失败，保留原结果", exc_info=True)
+                        verified = text
+                    record = {
                         "start": round(seg_start_s, 3),
                         "end": round(seg_end_s, 3),
                         "dur": round(seg_dur_s, 2),
-                        "text": candidate[:120],
-                        "rule": "sound-only",
+                        "text": text.strip()[:80],
+                        "rule": rule,
                         **chunk_level_stats(chunk),
-                    })
-                log.debug("跳过非台词发声段 | %.2fs | %r", seg_dur_s, candidate[:40])
-                continue
-
-            rule = hallucination_risk_reason(text, seg_dur_s) if not _is_blank(text) else ""
-            if rule:
-                try:
-                    verified = _decode(chunk, timestamps=True)
-                except Exception:
-                    log.debug("时间戳复核失败，保留原结果", exc_info=True)
-                    verified = text
-                record = {
-                    "start": round(seg_start_s, 3),
-                    "end": round(seg_end_s, 3),
-                    "dur": round(seg_dur_s, 2),
-                    "text": text.strip()[:80],
-                    "rule": rule,
-                    **chunk_level_stats(chunk),
-                }
-                if _is_blank(verified):
-                    hallucination_drops += 1
-                    hallucination_spans.append({**record, "verdict": "dropped"})
-                    # 明细进报告（【幻觉门控】），终端只在 debug 留底
+                    }
+                    if _is_blank(verified):
+                        hallucination_drops += 1
+                        hallucination_spans.append({**record, "verdict": "dropped"})
+                        # 明细进报告（【幻觉门控】），终端只在 debug 留底
+                        log.debug(
+                            "丢弃疑似幻觉段 | %.2fs | rule=%s | %r",
+                            seg_dur_s,
+                            rule,
+                            text[:60],
+                        )
+                        continue
+                    suspect_cues += 1
+                    hallucination_spans.append({**record, "verdict": "suspect"})
                     log.debug(
-                        "丢弃疑似幻觉段 | %.2fs | rule=%s | %r",
+                        "疑似幻觉（保留待复核） | %.2fs | rule=%s | %r",
                         seg_dur_s,
                         rule,
                         text[:60],
                     )
+
+                if _is_blank(text):
+                    self.last_missed_spans.append({
+                        "start": round(seg_start_s, 3),
+                        "end": round(seg_end_s, 3),
+                        "dur": round(seg_end_s - seg_start_s, 2),
+                        "reason": reason or "empty-after-retry",
+                        **chunk_level_stats(chunk),
+                    })
                     continue
-                suspect_cues += 1
-                hallucination_spans.append({**record, "verdict": "suspect"})
-                log.debug(
-                    "疑似幻觉（保留待复核） | %.2fs | rule=%s | %r",
-                    seg_dur_s,
-                    rule,
-                    text[:60],
-                )
+                prev_text = text
+                prev_seg_end_s = seg_end_s
+                # 可疑但保留待复核的句子不当下一句的上下文：那等于把幻觉坐实成提示。
+                prev_suspicious = bool(rule)
 
-            if _is_blank(text):
-                self.last_missed_spans.append({
-                    "start": round(seg_start_s, 3),
-                    "end": round(seg_end_s, 3),
-                    "dur": round(seg_end_s - seg_start_s, 2),
-                    "reason": reason or "empty-after-retry",
-                    **chunk_level_stats(chunk),
-                })
-                continue
-            prev_text = text
-            prev_seg_end_s = seg_end_s
-            # 可疑但保留待复核的句子不当下一句的上下文：那等于把幻觉坐实成提示。
-            prev_suspicious = bool(rule)
-
-            # P0：保留 end，只把段首静音拉掉（仅 Silero 生效）。CTC 对齐路径不做——
-            # 对齐层会自己给出逐字时间，改 offset 反而会破坏对齐。
-            if start_repair_on and not cfg.use_ctc_alignment:
-                lead_s = timing_repair.leading_silence_seconds(
-                    chunk, SAMPLE_RATE, noise_floor=noise_floor
-                )
-                pull = timing_repair.plan_start_pull(
-                    start=seg_start_s,
-                    end=seg_end_s,
-                    lead_s=lead_s,
-                    text=text,
-                    prev_end=(cues[-1].end if cues else None),
-                    head_removed=bool(head_removed),
-                    nonverbal=bool(nonverbal_only),
-                )
-                timing_repair.record(start_repair_stats, pull)
-                if pull.pulled:
-                    seg_start_s = pull.start
-                    seg_dur_s = max(0.05, seg_end_s - seg_start_s)
-
-            if cfg.use_ctc_alignment:
-                # 只排队，不对齐：对齐器要多占 5GB，必须等 Whisper 卸掉再加载，
-                # 否则两份大模型会同时常驻（见 release()）。
-                pending.append((start, end, text, seg_start_s, seg_end_s))
-                continue
-            if cfg.enable_sentence_split:
-                sub_cues = split_text_into_cues(
-                    text,
-                    seg_start_s,
-                    seg_end_s,
-                    max_cue_dur=cfg.max_cue_dur,
-                    max_cue_chars=cfg.max_cue_chars,
-                    audio=chunk,
-                    sample_rate=SAMPLE_RATE,
-                )
-                cues.extend(sub_cues)
-            else:
-                cues.append(
-                    SubtitleCue(
+                # P0：保留 end，只把段首静音拉掉（仅 Silero 生效）。CTC 对齐路径不做——
+                # 对齐层会自己给出逐字时间，改 offset 反而会破坏对齐。
+                if start_repair_on and not cfg.use_ctc_alignment:
+                    lead_s = timing_repair.leading_silence_seconds(
+                        chunk, SAMPLE_RATE, noise_floor=noise_floor
+                    )
+                    pull = timing_repair.plan_start_pull(
                         start=seg_start_s,
                         end=seg_end_s,
+                        lead_s=lead_s,
                         text=text,
+                        prev_end=(cues[-1].end if cues else None),
+                        head_removed=bool(head_removed),
+                        nonverbal=bool(nonverbal_only),
                     )
-                )
+                    timing_repair.record(start_repair_stats, pull)
+                    if pull.pulled:
+                        seg_start_s = pull.start
+                        seg_dur_s = max(0.05, seg_end_s - seg_start_s)
+
+                if cfg.use_ctc_alignment:
+                    # 只排队，不对齐：对齐器要多占 5GB，必须等 Whisper 卸掉再加载，
+                    # 否则两份大模型会同时常驻（见 release()）。
+                    pending.append((start, end, text, seg_start_s, seg_end_s))
+                    continue
+                if cfg.enable_sentence_split:
+                    sub_cues = split_text_into_cues(
+                        text,
+                        seg_start_s,
+                        seg_end_s,
+                        max_cue_dur=cfg.max_cue_dur,
+                        max_cue_chars=cfg.max_cue_chars,
+                        audio=chunk,
+                        sample_rate=SAMPLE_RATE,
+                    )
+                    cues.extend(sub_cues)
+                else:
+                    cues.append(
+                        SubtitleCue(
+                            start=seg_start_s,
+                            end=seg_end_s,
+                            text=text,
+                        )
+                    )
 
         if pending:
             if progress_cb and not self.last_interrupted:
