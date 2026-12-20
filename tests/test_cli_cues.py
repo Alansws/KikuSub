@@ -1649,3 +1649,97 @@ def test_cues_with_b_passes_through_burst_cluster_reason_and_sub_spans(server, t
     assert g_sens["sub_spans"] == g_std["sub_spans"]
 
 
+def test_cues_with_b_detects_divergence_clusters_and_filters_resegmented(server, tmp_path, capsys):
+    """覆盖：① 末尾需 flush 的连续 3+ 条真实听崩簇命中；② 纯断句错位过滤；③ 纯 only_a 不误报；④ sensitive 零正文且缺正文回退。"""
+    mode_state = {"mode": "standard", "sensitive": False}
+    cues = [
+        # 1..3: 纯断句错位（单条 ratio 低，但拼接相似度 >= 0.40）→ 不应误报
+        {"start": 0.0, "end": 2.0, "text": "今日はとても"},
+        {"start": 2.0, "end": 4.0, "text": "いい天気なので"},
+        {"start": 4.0, "end": 6.0, "text": "散歩に行こう"},
+        # 4: 正常分隔
+        {"start": 6.0, "end": 8.0, "text": "わかったよ"},
+        # 5..7: 纯 only_a（无 diff）→ 不应误报
+        {"start": 8.0, "end": 10.0, "text": "えっ本当かな"},
+        {"start": 10.0, "end": 12.0, "text": "そうかもしれない"},
+        {"start": 12.0, "end": 14.0, "text": "ちょっと待って"},
+        # 8: 正常分隔
+        {"start": 14.0, "end": 16.0, "text": "はい"},
+        # 9..11: 窗口末尾真实听崩（必须依赖尾部 flush）→ 应命中
+        {"start": 832.6, "end": 836.0, "text": "我慢できれいな妹が"},
+        {"start": 836.0, "end": 841.0, "text": "ジャパンが鳴っている"},
+        {"start": 841.0, "end": 846.6, "text": "ぜんぜん関係ない誤認識"},
+    ]
+    alt_rows = [
+        {"a_indices": [0], "kind": "diff", "ratio": 0.25, "a_text": "今日はとても", "b_text": "いい天気なので"},
+        {"a_indices": [1], "kind": "diff", "ratio": 0.25, "a_text": "いい天気なので", "b_text": "散歩に行こう"},
+        {"a_indices": [2], "kind": "diff", "ratio": 0.25, "a_text": "散歩に行こう", "b_text": "今日はとても"},
+        {"a_indices": [3], "kind": "same", "ratio": 1.0, "a_text": "わかったよ", "b_text": "わかったよ"},
+        {"a_indices": [4], "kind": "only_a", "ratio": 0.0, "a_text": "えっ本当かな", "b_text": ""},
+        {"a_indices": [5], "kind": "only_a", "ratio": 0.0, "a_text": "そうかもしれない", "b_text": ""},
+        {"a_indices": [6], "kind": "only_a", "ratio": 0.0, "a_text": "ちょっと待って", "b_text": ""},
+        {"a_indices": [7], "kind": "same", "ratio": 1.0, "a_text": "はい", "b_text": "はい"},
+        {"a_indices": [8], "kind": "diff", "ratio": 0.12, "a_text": "我慢できれいな妹が", "b_text": "早く出してよお願い"},
+        {"a_indices": [9], "kind": "diff", "ratio": 0.10, "a_text": "ジャパンが鳴っている", "b_text": "もう限界になっちゃう"},
+        {"a_indices": [10], "kind": "diff", "ratio": 0.08, "a_text": "ぜんぜん関係ない誤認識", "b_text": "そのまま全部受け止めて"},
+    ]
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, dict(mode_state)),
+        ("GET", "/api/cues"): lambda h, b: (200, {"cues": cues}),
+        ("GET", "/api/alt-review"): lambda h, b: (200, {"rows": alt_rows}),
+        ("GET", "/api/qa"): lambda h, b: (200, {"items": [], "statuses": {}}),
+    }
+    path = _runtime(tmp_path, server)
+
+    # Standard JSON
+    assert kikusub.main(["cues", "--with-b", "--no-metrics", "--json", "--runtime", str(path)]) == 0
+    out_std = json.loads(capsys.readouterr().out)
+    clusters = out_std["divergence_clusters"]
+    assert len(clusters) == 1
+    cl = clusters[0]
+    assert cl["from_i"] == 9 and cl["to_i"] == 11 and cl["count"] == 3
+    assert cl["start_tc"] == "13:52" and cl["end_tc"] == "14:06"
+    assert cl["window_similarity"] < 0.40
+
+    # Standard text table prints summary line
+    assert kikusub.main(["cues", "--with-b", "--no-metrics", "--runtime", str(path)]) == 0
+    tbl_std = capsys.readouterr().out
+    assert "本窗双引擎分歧簇（1）：#9–#11 (13:52–14:06, 3条, sim=" in tbl_std
+
+    # Sensitive mode: zero text leakage in JSON and text output
+    mode_state["mode"] = "sensitive"
+    mode_state["sensitive"] = True
+    assert kikusub.main(["cues", "--with-b", "--no-metrics", "--json", "--runtime", str(path)]) == 0
+    raw_sens = capsys.readouterr().out
+    assert "我慢できれい" not in raw_sens
+    assert "ジャパン" not in raw_sens
+    assert "早く出してよ" not in raw_sens
+    out_sens = json.loads(raw_sens)
+    assert out_sens["divergence_clusters"] == clusters
+
+    assert kikusub.main(["cues", "--with-b", "--no-metrics", "--runtime", str(path)]) == 0
+    tbl_sens = capsys.readouterr().out
+    assert "我慢できれい" not in tbl_sens
+    assert "本窗双引擎分歧簇（1）：#9–#11" in tbl_sens
+
+    # Fallback avg_ratio < 0.35 when texts are absent (stub data)
+    stub_rows = [
+        {"a_index": 8, "kind": "diff", "ratio": 0.20},
+        {"a_index": 9, "kind": "diff", "ratio": 0.25},
+        {"a_index": 10, "kind": "diff", "ratio": 0.30},
+    ]
+    stub_cues = [
+        {"start": 100.0, "end": 102.0, "text": ""},
+        {"start": 102.0, "end": 104.0, "text": ""},
+        {"start": 104.0, "end": 106.0, "text": ""},
+    ]
+    for offset, c in enumerate(stub_cues, start=9):
+        c["i"] = offset
+    alt_map = {r["a_index"] + 1: r for r in stub_rows}
+    from tools.kikusub import cmd_cues as cmd_cues_mod
+
+    fb = cmd_cues_mod._detect_divergence_clusters(stub_cues, alt_map, sensitive=True)
+    assert len(fb) == 1 and fb[0]["window_similarity"] == 0.25
+
+

@@ -71,6 +71,65 @@ def _pick_best_ear_track(
     return str(out_candidates[0].get("id") or "") if out_candidates else ""
 
 
+def _parse_export_tracks(raw: str) -> list[str]:
+    """解析 `--export-track` 参数为大小写不敏感保序去重后的轨道列表。"""
+    seen: set[str] = set()
+    tracks: list[str] = []
+    for part in str(raw or "").split(","):
+        item = part.strip()
+        if not item:
+            continue
+        key = item.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        tracks.append(item)
+    return tracks
+
+
+def _derive_track_out_path(out_arg: str, track_id: str, multi: bool) -> str:
+    if not multi or not out_arg:
+        return out_arg
+    p = Path(out_arg)
+    return str(p.with_name(f"{p.stem}_{track_id}{p.suffix or '.wav'}"))
+
+
+def _ear_export_spec(
+    out_candidates: list[dict[str, Any]],
+    channel_stats: dict[str, Any],
+) -> str:
+    by_id = {str(c.get("id") or ""): c for c in out_candidates if c.get("id")}
+    if "L" in by_id and "R" in by_id:
+        return "L,R"
+    return _pick_best_ear_track(out_candidates, channel_stats)
+
+
+def _is_sparse_adopt(
+    cand: dict[str, Any],
+    window_dur: float | None,
+    *,
+    sensitive: bool,
+) -> bool:
+    if window_dur is None or window_dur < 2.5:
+        return False
+    quality = cand.get("quality") if isinstance(cand.get("quality"), dict) else {}
+    raw_eff = quality.get("effective_char_count")
+    if isinstance(raw_eff, int) and not isinstance(raw_eff, bool):
+        effective_chars = raw_eff
+    elif not sensitive and "text" in cand:
+        effective_chars = len(_NORM_PUNCT_RE.sub("", str(cand.get("text") or "")))
+    else:
+        effective_chars = int(cand.get("char_count") or 0)
+    return effective_chars <= 4
+
+
+def _build_export_hint(job_id: str, ear_spec: str) -> str:
+    return (
+        f"kikusub rescue --from-job {job_id} --export-track {ear_spec}"
+        " --out <GEMINI_WORKSPACE_DIR>/clip.wav --json"
+    )
+
+
 def _recommend_rescue_action(
     out_candidates: list[dict[str, Any]],
     channel_stats: dict[str, Any],
@@ -79,6 +138,7 @@ def _recommend_rescue_action(
     job_id: str,
     adopted_id: str = "",
     exported_track: str = "",
+    window_dur: float | None = None,
 ) -> dict[str, str]:
     if adopted_id:
         return {
@@ -87,10 +147,20 @@ def _recommend_rescue_action(
             "decision_reason": f"已采纳候选轨 {adopted_id}",
         }
     if exported_track:
+        if "," in exported_track:
+            reason = (
+                "已导出双耳独立候选音频，请并行使用支持音频的工具试听"
+                " exports[].exported_path 后再决定 edit/insert 或 handoff"
+            )
+        else:
+            reason = (
+                "已导出候选音频，请使用支持音频的工具试听 export.exported_path"
+                " 后再决定 edit/insert 或 handoff"
+            )
         return {
             "next_action": "listen_exported",
             "recommended_track": exported_track,
-            "decision_reason": "已导出候选音频，请使用支持音频的工具试听 export.exported_path 后再决定 edit/insert 或 handoff",
+            "decision_reason": reason,
         }
     if not out_candidates:
         return {
@@ -100,16 +170,35 @@ def _recommend_rescue_action(
         }
 
     by_id = {str(c.get("id") or ""): c for c in out_candidates if c.get("id")}
+    ear_spec = _ear_export_spec(out_candidates, channel_stats)
+
+    def _sparse_review(track_id: str) -> dict[str, str]:
+        res_sparse: dict[str, str] = {
+            "next_action": "review",
+            "recommended_track": track_id,
+            "decision_reason": (
+                "急救窗口较长但候选有效字数极少，疑似截断残片，"
+                "请结合上下文复核或按 export_hint 试听原声"
+            ),
+        }
+        if not sensitive and job_id and ear_spec:
+            res_sparse["export_hint"] = _build_export_hint(job_id, ear_spec)
+        return res_sparse
+
     if "L" in by_id and "R" in by_id:
         l_flag = _cand_flag(by_id["L"])
         r_flag = _cand_flag(by_id["R"])
         if l_flag == "clean" and r_flag in _BAD_FLAGS:
+            if _is_sparse_adopt(by_id["L"], window_dur, sensitive=sensitive):
+                return _sparse_review("L")
             return {
                 "next_action": "adopt",
                 "recommended_track": "L",
                 "decision_reason": "唯一干净单声道，优先于混音轨采纳",
             }
         if r_flag == "clean" and l_flag in _BAD_FLAGS:
+            if _is_sparse_adopt(by_id["R"], window_dur, sensitive=sensitive):
+                return _sparse_review("R")
             return {
                 "next_action": "adopt",
                 "recommended_track": "R",
@@ -122,18 +211,14 @@ def _recommend_rescue_action(
             l_text = str(by_id["L"].get("text") or "")
             r_text = str(by_id["R"].get("text") or "")
             if not sensitive and _text_similarity(l_text, r_text) < 0.45:
+                ear_label = "导出双耳独立原声" if ear_spec == "L,R" else "导出主导轨原声"
                 result_div: dict[str, str] = {
                     "next_action": "review",
                     "recommended_track": rec,
-                    "decision_reason": "双耳均清晰但文本分歧较大，建议结合上下文择优或按 export_hint 导出主导轨原声试听确认",
+                    "decision_reason": f"双耳均清晰但文本分歧较大，建议结合上下文择优或按 export_hint {ear_label}试听确认",
                 }
-                if job_id:
-                    ear_track = rec or _pick_best_ear_track(out_candidates, channel_stats)
-                    if ear_track:
-                        result_div["export_hint"] = (
-                            f"kikusub rescue --from-job {job_id} --export-track {ear_track}"
-                            " --out <GEMINI_WORKSPACE_DIR>/clip.wav --json"
-                        )
+                if job_id and ear_spec:
+                    result_div["export_hint"] = _build_export_hint(job_id, ear_spec)
                 return result_div
             return {
                 "next_action": "review",
@@ -143,6 +228,8 @@ def _recommend_rescue_action(
 
     for mix_track in ("M_lvl", "M"):
         if mix_track in by_id and _cand_flag(by_id[mix_track]) == "clean":
+            if _is_sparse_adopt(by_id[mix_track], window_dur, sensitive=sensitive):
+                return _sparse_review(mix_track)
             return {
                 "next_action": "adopt",
                 "recommended_track": mix_track,
@@ -163,16 +250,14 @@ def _recommend_rescue_action(
 
     best_track = _pick_best_ear_track(out_candidates, channel_stats)
     if not sensitive:
+        ear_label = "导出双耳独立原声" if ear_spec == "L,R" else "导出最佳单轨"
         result: dict[str, str] = {
             "next_action": "tier3_ear",
             "recommended_track": best_track,
-            "decision_reason": "本地急救各轨未达 clean，建议导出最佳单轨进行多模态原生试听",
+            "decision_reason": f"本地急救各轨未达 clean，建议{ear_label}进行多模态原生试听",
         }
-        if best_track and job_id:
-            result["export_hint"] = (
-                f"kikusub rescue --from-job {job_id} --export-track {best_track}"
-                " --out <GEMINI_WORKSPACE_DIR>/clip.wav --json"
-            )
+        if ear_spec and job_id:
+            result["export_hint"] = _build_export_hint(job_id, ear_spec)
         return result
     return {
         "next_action": "review",
@@ -534,18 +619,29 @@ def run_rescue(
             "qa_synced": bool(res.get("qa_synced")),
         }
 
-    export_info: dict[str, Any] = {}
+    exports_list: list[dict[str, Any]] = []
     if export_track:
         if client.is_sensitive():
             raise cli_error("敏感隔离模式（sensitive）禁止导出候选音频片段")
-        chosen_export = _match_candidate(raw_candidates, export_track)
-        if chosen_export is None:
-            avail = ", ".join(str(c.get("id") or "") for c in raw_candidates) or "无"
-            raise cli_error(f"候选轨 {export_track!r} 不存在，可用候选：{avail}")
-        tok = _extract_audio_token(str(chosen_export.get("audio_url") or ""))
-        if not tok:
-            raise cli_error(f"候选轨 {export_track!r} 缺少可导出的 audio_token")
-        export_info = _export_rescue_token(client, tok, out_arg, cli_error=cli_error)
+        tracks = _parse_export_tracks(export_track)
+        if not tracks:
+            raise cli_error("无效的 --export-track 参数")
+        avail = ", ".join(str(c.get("id") or "") for c in raw_candidates) or "无"
+        resolved_tracks: list[tuple[str, str]] = []
+        for req_track in tracks:
+            chosen_export = _match_candidate(raw_candidates, req_track)
+            if chosen_export is None:
+                raise cli_error(f"候选轨 {req_track!r} 不存在，可用候选：{avail}")
+            matched_id = str(chosen_export.get("id") or req_track)
+            tok = _extract_audio_token(str(chosen_export.get("audio_url") or ""))
+            if not tok:
+                raise cli_error(f"候选轨 {matched_id!r} 缺少可导出的 audio_token")
+            resolved_tracks.append((matched_id, tok))
+        multi = len(resolved_tracks) > 1
+        for matched_id, tok in resolved_tracks:
+            target_out = _derive_track_out_path(out_arg, matched_id, multi)
+            info = _export_rescue_token(client, tok, target_out, cli_error=cli_error)
+            exports_list.append({**info, "track": matched_id})
 
     sensitive = client.is_sensitive()
     out_candidates: list[dict[str, Any]] = []
@@ -558,6 +654,8 @@ def run_rescue(
             else sum(redact_text_meta(c.get("text")) for c in raw_cues)
         )
         quality = dict(cand["quality"]) if isinstance(cand.get("quality"), dict) else {}
+        raw_basis = raw_text if raw_text else "\n".join(str(c.get("text") or "") for c in raw_cues)
+        quality.setdefault("effective_char_count", len(_NORM_PUNCT_RE.sub("", raw_basis)))
         if sensitive:
             out_candidates.append(
                 {
@@ -646,8 +744,9 @@ def run_rescue(
     }
     if adopt_info:
         payload.update(adopt_info)
-    if export_info:
-        payload["export"] = export_info
+    if exports_list:
+        payload["exports"] = exports_list
+        payload["export"] = exports_list[0]
     if sensitive:
         payload["mode"] = "sensitive"
         payload["redacted"] = True
@@ -658,7 +757,8 @@ def run_rescue(
         sensitive=sensitive,
         job_id=job_id,
         adopted_id=str((adopt_info or {}).get("adopted") or ""),
-        exported_track=export_track if export_info else "",
+        exported_track=",".join(e["track"] for e in exports_list) if exports_list else "",
+        window_dur=max(0.0, float(s1) - float(s0)),
     )
     payload.update(rec)
 
@@ -707,9 +807,9 @@ def run_rescue(
             f"（+{adopt_info.get('inserted', 0)} / -{adopt_info.get('removed', 0)}）"
             f"  ·  检查点：{adopt_info.get('checkpoint_label') or '—'}（可用 kikusub undo 撤回）"
         )
-    if export_info:
+    for exp in exports_list:
         print(
-            f"导出音频  {export_info['exported_path']} ({export_info['exported_size']} B)"
+            f"导出音频  [{exp['track']}] {exp['exported_path']} ({exp['exported_size']} B)"
         )
     print(
         f"建议动作  {payload['next_action']}（{payload['recommended_track'] or '—'}）"
@@ -767,7 +867,7 @@ def register_rescue_parser(
         "--export-track",
         dest="export_track",
         default="",
-        help="在 Standard 模式下导出指定候选轨 WAV（如 L / R / M_lvl / M）",
+        help="在 Standard 模式下导出指定候选轨 WAV（支持逗号多轨如 L,R；单轨如 L / R / M_lvl / M）",
     )
     rescue_p.add_argument(
         "--token",

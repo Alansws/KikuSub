@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import urllib.parse
@@ -295,6 +296,103 @@ def _window_pending_gaps(
     return out
 
 
+_DIVERGENCE_STRIP_RE = re.compile(
+    r"[\s\u3000、。，．,.!！?？…‥・:：;；「」『』（）()【】〔〕\"'`\-—―ー〜～♪♫]+"
+)
+
+
+def _fold_kana_and_strip(text: str) -> str:
+    """去除标点空白并将片假名折回平假名（纯标准库，用于双引擎窗口相似度校验）。"""
+    stripped = _DIVERGENCE_STRIP_RE.sub("", str(text or ""))
+    out_chars: list[str] = []
+    for ch in stripped:
+        code = ord(ch)
+        if 0x30A1 <= code <= 0x30F6:
+            out_chars.append(chr(code - 0x60))
+        else:
+            out_chars.append(ch)
+    return "".join(out_chars)
+
+
+def _detect_divergence_clusters(
+    window_cues: list[dict],
+    alt_map: dict[int, dict],
+    *,
+    sensitive: bool,
+) -> list[dict]:
+    """检测连续 >= 3 条低相似度/非对称双引擎分歧簇，并以窗口拼接相似度过滤断句错位。"""
+    del sensitive  # 常规与敏感模式均仅输出索引、时间码与数值相似度，绝不泄露正文
+    if not alt_map or not window_cues:
+        return []
+
+    clusters: list[dict] = []
+    run: list[dict] = []
+
+    def _flush() -> None:
+        if len(run) >= 3 and any(r["kind"] == "diff" for r in run):
+            cat_a = _fold_kana_and_strip("".join(r["a_text"] for r in run))
+            cat_b = _fold_kana_and_strip("".join(r["b_text"] for r in run))
+            if cat_a and cat_b:
+                win_sim = difflib.SequenceMatcher(None, cat_a, cat_b, autojunk=False).ratio()
+                if win_sim >= 0.40:
+                    run.clear()
+                    return
+            else:
+                avg_ratio = sum(r["ratio"] for r in run) / len(run)
+                if avg_ratio >= 0.35:
+                    run.clear()
+                    return
+                win_sim = avg_ratio
+            t0 = float(run[0]["start"])
+            t1 = float(run[-1]["end"])
+            clusters.append(
+                {
+                    "from_i": run[0]["i"],
+                    "to_i": run[-1]["i"],
+                    "count": len(run),
+                    "start": t0,
+                    "end": t1,
+                    "start_tc": _tc(t0),
+                    "end_tc": _tc(t1),
+                    "window_similarity": round(win_sim, 3),
+                }
+            )
+        run.clear()
+
+    for cue in window_cues:
+        idx = cue["i"]
+        row = alt_map.get(idx)
+        if not row:
+            _flush()
+            continue
+        kind = str(row.get("kind") or "")
+        if kind not in ("diff", "only_a") or row.get("kana_only"):
+            _flush()
+            continue
+        raw_ratio = row.get("ratio")
+        ratio = float(raw_ratio) if raw_ratio is not None else 1.0
+        if ratio < 0.40 or row.get("b_flag") == "asymmetric_diff":
+            a_text = str(
+                row.get("a_text") if row.get("a_text") is not None else (cue.get("text") or "")
+            )
+            b_text = str(row.get("b_text") or "")
+            run.append(
+                {
+                    "i": idx,
+                    "kind": kind,
+                    "ratio": ratio,
+                    "start": float(cue.get("start") or 0.0),
+                    "end": float(cue.get("end") or 0.0),
+                    "a_text": a_text,
+                    "b_text": b_text,
+                }
+            )
+        else:
+            _flush()
+    _flush()
+    return clusters
+
+
 def cmd_cues(client: Client, args) -> dict:
     sensitive = client.is_sensitive()
     snapshot = client.get("/api/cues")
@@ -367,6 +465,7 @@ def cmd_cues(client: Client, args) -> dict:
         "items": items,
     }
     gaps: list[dict] = []
+    divergence_clusters: list[dict] = []
     if args.with_b:
         if window:
             if (
@@ -393,6 +492,9 @@ def cmd_cues(client: Client, args) -> dict:
             gaps = _window_pending_gaps(
                 client, win_start=win_start, win_end=win_end, sensitive=sensitive
             )
+            divergence_clusters = _detect_divergence_clusters(
+                window, alt, sensitive=sensitive
+            )
         payload.update(
             {
                 "with_b_limit": WITH_B_MAX_WINDOW,
@@ -401,6 +503,7 @@ def cmd_cues(client: Client, args) -> dict:
                 "next_from": next_from,
                 "remaining": remaining,
                 "gaps": gaps,
+                "divergence_clusters": divergence_clusters,
             }
         )
     if sensitive:
@@ -446,6 +549,12 @@ def cmd_cues(client: Client, args) -> dict:
     if args.with_b and gaps:
         summary = "；".join(f"{g['start_tc']}–{g['end_tc']} [{g['kind']}] {g['id']}" for g in gaps)
         print(f"本窗待核空档（{len(gaps)}）：{summary}")
+    if args.with_b and divergence_clusters:
+        cl_summary = "；".join(
+            f"#{c['from_i']}–#{c['to_i']} ({c['start_tc']}–{c['end_tc']}, {c['count']}条, sim={c['window_similarity']:.2f})"
+            for c in divergence_clusters
+        )
+        print(f"本窗双引擎分歧簇（{len(divergence_clusters)}）：{cl_summary}")
     return payload
 
 
