@@ -263,6 +263,29 @@ def _window_pending_gaps(
             "end_tc": _tc(it_end),
             "duration": round(max(0.0, dur), 2),
         }
+        if str(raw.get("reason") or "").strip():
+            entry["reason"] = str(raw["reason"]).strip()
+        if isinstance(raw.get("sub_spans"), list) and raw["sub_spans"]:
+            sub_out = []
+            for sub in raw["sub_spans"]:
+                if not isinstance(sub, dict):
+                    continue
+                ss = float(sub.get("start") or 0.0)
+                se = float(sub.get("end") if sub.get("end") is not None else ss)
+                if se <= ss:
+                    continue
+                sub_item: dict = {
+                    "start": round(ss, 3),
+                    "end": round(se, 3),
+                    "start_tc": _tc(ss),
+                    "end_tc": _tc(se),
+                    "dur": round(se - ss, 2),
+                }
+                if sub.get("channel"):
+                    sub_item["channel"] = str(sub["channel"])
+                sub_out.append(sub_item)
+            if sub_out:
+                entry["sub_spans"] = sub_out
         if sensitive:
             entry["char_count"] = _redact_text_meta(raw.get("text"))
         else:

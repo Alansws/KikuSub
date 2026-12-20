@@ -18,6 +18,8 @@ from .nonverbal import (
 )
 
 _KANJI_OR_DIGIT_RE = re.compile(r"[\u4e00-\u9fff0-9０-９]")
+# 日语正字法中绝不会合法位于句首/词首的假名（平/片假名小假名、促音、を/ヲ、长音符，截断残片特征）
+_ILLEGAL_ONSET_RE = re.compile(r"^[をっゃゅょぁぃぅぇぉヲッャュョァィゥェォー]")
 
 
 def _cue_text(cue: Any) -> str:
@@ -184,6 +186,8 @@ def is_auto_adoptable_ensemble(cues: Iterable[Any]) -> bool:
         return False
     if len(cue_list) == 1:
         cleaned = _clean_text(_cue_text(cue_list[0]))
-        if len(cleaned) <= 2 and not _KANJI_OR_DIGIT_RE.search(cleaned):
+        if _ILLEGAL_ONSET_RE.match(cleaned):
+            return False
+        if len(cleaned) <= 3 and not _KANJI_OR_DIGIT_RE.search(cleaned):
             return False
     return True

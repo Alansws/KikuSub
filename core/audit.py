@@ -502,6 +502,18 @@ def build_audit_items(
             f"空白 {gap_dur:.1f}s 中检测到 "
             f"{float(span.get('dur', 0.0) or 0.0):.1f}s 语音"
         )
+        span_reason = str(span.get("reason") or "uncovered-energy")
+        extra = {
+            "gap_start": round(gap_start, 3),
+            "gap_end": round(gap_end, 3),
+            "gap_dur": round(gap_dur, 2),
+            "rms": span.get("rms"),
+            "vad_mean": span.get("vad_mean"),
+            "vad_max": span.get("vad_max"),
+            "reason": span_reason,
+        }
+        if isinstance(span.get("sub_spans"), list) and span["sub_spans"]:
+            extra["sub_spans"] = list(span["sub_spans"])
         item = add(
             "coverage",
             span.get("start", 0.0),
@@ -509,15 +521,8 @@ def build_audit_items(
             peak=span.get("peak"),
             rule="audio-gap",
             text=text,
-            reason="uncovered-energy",
-            extra={
-                "gap_start": round(gap_start, 3),
-                "gap_end": round(gap_end, 3),
-                "gap_dur": round(gap_dur, 2),
-                "rms": span.get("rms"),
-                "vad_mean": span.get("vad_mean"),
-                "vad_max": span.get("vad_max"),
-            },
+            reason=span_reason,
+            extra=extra,
         )
         if item is not None:
             coverage_items.append(item)
