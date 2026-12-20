@@ -178,6 +178,14 @@ def test_plan_clean_respects_tiers_and_muted() -> None:
     assert plan_clean(["あー、ダメ"], muted=["あー"]).hits == []
 
 
+def test_repeated_sfx_string_preserved_while_real_speech_cleaned() -> None:
+    """规则 7b：整条仅由同一拟声/气声词重复构成时不砍半；后面有实义台词时正常清理。"""
+    assert plan_clean(["すー…すー…", "はぁ…はぁ…", "すぅ…すぅ…"]).hits == []
+    res = plan_clean(["すー、気持ちいい", "はぁ、ダメ"])
+    assert res.texts == ["気持ちいい", "ダメ"]
+    assert res.changed == [0, 1]
+
+
 # --------------------------------------------------------------------------- 真实字幕基线（§7.2）
 
 

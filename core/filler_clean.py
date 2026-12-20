@@ -255,6 +255,27 @@ def strip_leading_fillers(
         return FillerResult(raw, [])
     if all(h in ORAL_TERMS for h in hits) and any(cur.startswith(o) for o in ORAL_TERMS):
         return FillerResult(raw, [])  # 规则 7：连续拟声串整条不剥
+    # 规则 7b：整条仅由同一批已剥拟声/气声词重复构成（如「すー…すー…」），保留原貌不砍半。
+    probe = cur
+    hit_terms = sorted(set(hits), key=len, reverse=True)
+    while probe:
+        matched = next(
+            (
+                h
+                for h in hit_terms
+                if probe.startswith(h)
+                and (
+                    len(probe) == len(h)
+                    or probe[len(h) : len(h) + 1] in BOUNDARY
+                )
+            ),
+            "",
+        )
+        if not matched:
+            break
+        probe = probe[len(matched) :].lstrip(CONSUME)
+    if not probe.strip():
+        return FillerResult(raw, [])
     return FillerResult((open_q + cur) if open_q else cur, list(hits))
 
 

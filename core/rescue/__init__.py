@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -222,6 +223,31 @@ def _compute_channel_stats(data: np.ndarray) -> dict:
     }
 
 
+def _enrich_effective_dominant(channel_stats: dict, candidates: Sequence[Candidate]) -> dict:
+    """结合各声道识别质量 ``quality.flag`` 计算有效主导耳 ``effective_dominant``。
+
+    纯电平 ``dominant`` 在「一耳人声 + 另一耳同响度舔耳/喘气」时会判成 ``balanced``；
+    此时若单声道恰好一耳 ``clean``、另一耳 ``noisy_sfx``/``weak``/``empty``，
+    则以唯一干净单声道作为 ``effective_dominant``，防止下游误信同源混音多数投票。
+    """
+    stats = dict(channel_stats or {})
+    base = str(stats.get("dominant") or "balanced")
+    if int(stats.get("channels") or 0) < 2:
+        stats["effective_dominant"] = base
+        return stats
+    by_id = {c.id: str((c.quality or {}).get("flag") or "") for c in candidates}
+    l_flag = by_id.get("L", "")
+    r_flag = by_id.get("R", "")
+    noisy = {"noisy_sfx", "weak", "empty"}
+    if l_flag == "clean" and r_flag in noisy:
+        stats["effective_dominant"] = "L"
+    elif r_flag == "clean" and l_flag in noisy:
+        stats["effective_dominant"] = "R"
+    else:
+        stats["effective_dominant"] = base
+    return stats
+
+
 def build_recipes(stereo_data: np.ndarray, sr: int) -> dict[str, np.ndarray]:
     """按 §2.3 的配方生成候选单声道数组（源采样率，已做各自的归一化）。
 
@@ -380,6 +406,7 @@ def run_rescue(
         len(windows),
         elapsed,
     )
+    channel_stats = _enrich_effective_dominant(channel_stats, candidates)
     return RescueResult(
         start=round(lo, 3),
         end=round(hi, 3),

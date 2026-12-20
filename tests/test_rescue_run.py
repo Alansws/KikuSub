@@ -390,3 +390,28 @@ def test_rescue_alt_text_extracts_overlapping_b_track():
     )
     res = rescue_alt_text(_DummySession(alt), 1.0, 5.0)
     assert res == {"exists": True, "engine": "anime-whisper", "text": "一句目\n二句目"}
+
+
+def test_enrich_effective_dominant_overrides_balanced_when_single_clean_ear():
+    stats = {"channels": 2, "dominant": "balanced", "L_dbfs": -34.8, "R_dbfs": -34.9, "pan_db": 0.1}
+    cands = [
+        rescue.Candidate(id="L", label="L", recipe="", quality={"flag": "clean"}),
+        rescue.Candidate(id="R", label="R", recipe="", quality={"flag": "noisy_sfx"}),
+        rescue.Candidate(id="M", label="M", recipe="", quality={"flag": "clean"}),
+    ]
+    enriched = rescue._enrich_effective_dominant(stats, cands)
+    assert enriched["dominant"] == "balanced"
+    assert enriched["effective_dominant"] == "L"
+
+    cands_r = [
+        rescue.Candidate(id="L", label="L", recipe="", quality={"flag": "weak"}),
+        rescue.Candidate(id="R", label="R", recipe="", quality={"flag": "clean"}),
+    ]
+    assert rescue._enrich_effective_dominant(stats, cands_r)["effective_dominant"] == "R"
+
+    # Both clean → fall back to raw dominant
+    cands_both = [
+        rescue.Candidate(id="L", label="L", recipe="", quality={"flag": "clean"}),
+        rescue.Candidate(id="R", label="R", recipe="", quality={"flag": "clean"}),
+    ]
+    assert rescue._enrich_effective_dominant(stats, cands_both)["effective_dominant"] == "balanced"
