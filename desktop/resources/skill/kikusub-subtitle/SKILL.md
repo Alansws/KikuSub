@@ -60,7 +60,7 @@ kikusub qa triage --auto-adopt --json                # 一步采纳干净补漏�
 kikusub glossary list --json && kikusub glossary discover --json  # 0-token 冷启动专名核查（若发现真实角色/设定专名，先落盘 glossary add + glossary apply 再进首轮 50 条润色）
 kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片，同屏附带本窗未处理 gaps
 ```
-- **50 条分片聚焦**：按 **50 条一段**循环读 `kikusub cues --with-b --from N --to M --json`（`next_from` 翻页），仅对存在 `gaps`、`b_flag:"asymmetric_diff"` 或明显语义/专名冲突的片段，按 `<=15s` 单条执行 `kikusub rescue --engine whisper --json`（禁在单条 shell 中串联多个 `rescue`；改条数后刷新本段条号）。
+- **50 条分片聚焦**：按 **50 条一段**循环读 `kikusub cues --with-b --from N --to M --json`（`next_from` 翻页），仅对存在 `gaps`、`divergence_clusters`、`b_flag:"asymmetric_diff"` 或明显语义/专名冲突的片段，按 `<=15s` 单条执行 `kikusub rescue --engine whisper --json`（禁在单条 shell 中串联多个 `rescue`；改条数后刷新本段条号）。
 - **按 CLI `next_action` 决策表落地**：
   | `rescue --json` 返回 | 动作 |
   | :--- | :--- |
@@ -72,10 +72,10 @@ kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片�
   - 仅限 Standard 模式且具备音频读取能力（如 Gemini `client:view_file`）；按需触发（无硬性次数配额，每段 **≤ 15s**）：凡 Tier 2 未收敛（`next_action == "tier3_ear"`）、双耳文本分歧、或发现乱码/语境明显冲突时直接听原声，严禁跳过 Tier 2 直接听原混音（长空白同样先跑 `rescue` 分出最佳单声道）。
   - **固定三步**：
     1. `client:list_dir("$GEMINI_WORKSPACE_DIR")` 取会话私有工作区绝对路径 `<ws>`；
-    2. 执行 `kikusub rescue --from-job <id> --export-track <recommended_track> --out <ws>/clip.wav --json`，取返回 JSON 中的精确路径 **`export.exported_path`**；
-    3. 调用 **`client:view_file("<export.exported_path>")`**（**严禁使用 `local-code-mcp:view_file`，它不支持 `.wav`；务必用 `export.exported_path` 而非硬编码 `clip.wav`，防止同名自动编号时误听旧文件**）听清台词与秒级偏移，按 `clip_start + 偏移` 直接 `edit`/`insert` 落盘，随后立即删除该 `export.exported_path` 文件。
+    2. 按 `export_hint` 执行 `kikusub rescue --from-job <id> --export-track L,R --out <ws>/clip.wav --json`（双声道一步导出左右独立单声道，取 **`exports[].exported_path`**；单声道/单轨取 **`export.exported_path`**）；
+    3. 并行调用 **`client:view_file("<exports[].exported_path>")`**（单轨用 `export.exported_path`；**严禁使用 `local-code-mcp:view_file`，它不支持 `.wav`；勿硬编码 `clip.wav` 防误听旧文件**）听清台词与秒级偏移，按 `clip_start + 偏移` 直接 `edit`/`insert` 落盘后立即删除切片。**读切片超时先重试 1 次，仍失败必须 `handoff add` 闭环，严禁静默放过或仅口头备注。**
   - 纯文本 Agent 无音频读取能力时，`handoff add` 显式传 `--skip-ear`。
-- **本段疑点清零后**顺手提交本段（或每 1–2 段）`propose polish`，再进下一批 50 条。
+- **每读完 50 条先清零本段疑点并顺手提交本段（或每 1–2 段）`propose polish`，严禁一口气拉完全片再集中润色。**
 
 ### 1.3 专名词表（`glossary`）与个人词库（`lexicon`）
 - **`glossary`（本片法条，润色前必落盘）**：**仅收录真实人名/地名/机构/独创设定及译法有分歧的专名**（无专名允许保持为空，**禁止为凑流程塞入普通无歧义短语**；同音听错词严禁单独建正词，只挂正词 `--alias`）。存在上述专名且词表为空时，`prompts render` 前落盘并全片应用。翻译前 CLI 自动硬拦截空 `target`（`missing_target_count > 0`），需补齐或暂停确认，严禁照抄未译专名。
@@ -95,7 +95,7 @@ kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片�
 
 ### 1.4 润色、句首清理与翻译（严禁走 `local-llm`）
 1. **拉取模板与状态**：先 `kikusub project --json`、`kikusub prompts list --json`、`kikusub style status --json`，**核对 `active_profile` 与当前作品系列匹配**（不匹配先切换/新建），绝不脑补风格。
-2. **原文润色（Agent 本体，≤150 条/批）**：猎杀同音离谱错字与乱码，严禁放过字面不通的词；有改动须填简短 `note`。**语义核验**：润色/翻译若出现与上下文明显冲突的词，禁止硬翻，先按读音反推并必要时复听，不收敛则入 `handoff` 且正文保守处理、不强塞荒谬实词。已转入 `handoff` 的未收敛词句严禁在译文中强行意译为离谱实词。
+2. **原文润色（Agent 本体，≤150 条/批）**：猎杀同音离谱错字与乱码，严禁放过字面不通的词；有改动须填简短 `note`。**语义核验**：**严禁原文不修而在译文里脑补圆场**；遇语法残缺或与上下文明显冲突的实词，先对照 B 轨 / `rescue` / 听原声，不收敛则入 `handoff` 且正文保守处理、不强塞荒谬实词。已转入 `handoff` 的未收敛词句严禁在译文中强行意译为离谱实词。
    ```bash
    kikusub prompts render --kind polish --mode dual --from 1 --to 150 --json
    kikusub propose polish --file /tmp/polish_001_150.json --apply --json

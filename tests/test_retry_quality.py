@@ -338,22 +338,27 @@ def test_water_sfx_tokens_and_auto_adopt_two_char_kana_gate():
         assert res["quality_flag"] == "noisy_sfx", (water_sfx, res)
         assert retry_quality.is_auto_adoptable_ensemble([{"text": water_sfx}]) is False
 
-    # 实词不被误伤
-    for real_word in ("責めて…", "きちゃう…", "もっと見せて…"):
+    # 实词不被误伤（assess_retry_cues 契约不变）
+    for real_word in ("責めて…", "もっと見せて…", "こっちまでおいでよ"):
         assert retry_quality.is_sfx_text(real_word) is False, real_word
         assert retry_quality.is_auto_adoptable_ensemble([{"text": real_word}]) is True, real_word
+    assert retry_quality.is_sfx_text("きちゃう…") is False
+    assert retry_quality.assess_retry_cues([{"text": "きちゃう…"}])["quality_flag"] == "clean"
     assert retry_quality.is_sfx_text("くそ…") is False
     assert retry_quality.assess_retry_cues([{"text": "くそ…"}])["quality_flag"] == "clean"
 
-    # 单条 <=3 字纯假名碎片（如 どう、これか…）与非法词首截断碎片在 auto-adopt 门禁被拦下，但 assess_retry_cues 原契约不变
+    # 单条 <=6 字纯假名碎片（如 どう、きちゃう…、すーのくせに、）与非法词首截断碎片在 auto-adopt 门禁被拦下，
+    # 但 assess_retry_cues 原契约不变
     assert retry_quality.assess_retry_cues([{"text": "ダメ…"}])["quality_flag"] == "clean"
     assert retry_quality.assess_retry_cues([{"text": "いいよ…"}])["quality_flag"] == "clean"
     assert retry_quality.is_auto_adoptable_ensemble([{"text": "どう"}]) is False
     assert retry_quality.is_auto_adoptable_ensemble([{"text": "ダメ…"}]) is False
     assert retry_quality.is_auto_adoptable_ensemble([{"text": "これか…"}]) is False
+    assert retry_quality.is_auto_adoptable_ensemble([{"text": "きちゃう…"}]) is False
+    assert retry_quality.is_auto_adoptable_ensemble([{"text": "すーのくせに、"}]) is False
     assert retry_quality.is_auto_adoptable_ensemble([{"text": "っわかる…"}]) is False
     assert retry_quality.is_auto_adoptable_ensemble([{"text": "ッわかる…"}]) is False
     assert retry_quality.is_auto_adoptable_ensemble([{"text": "を教えて"}]) is False
-    # 含汉字/数字的单条 <=3 字（且非非法词首）正常放行
+    # 含汉字/数字的单条短句（且非非法词首）正常放行
     assert retry_quality.is_auto_adoptable_ensemble([{"text": "5"}]) is True
     assert retry_quality.is_auto_adoptable_ensemble([{"text": "変態…"}]) is True

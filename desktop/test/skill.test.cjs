@@ -42,6 +42,9 @@ test('随包技能目录是完整的', () => {
   assert.ok(skillDoc.includes('绝不读取敏感帧原图'), '缺少零泄露红线声明');
   assert.ok(skillDoc.includes('next_action'), '缺少 rescue next_action 决策表约束');
   assert.ok(skillDoc.includes('export.exported_path'), '缺少 Tier 3 export.exported_path 精确路径约束');
+  assert.ok(skillDoc.includes('exports[].exported_path'), '缺少 Tier 3 双耳 exports[].exported_path 约束');
+  assert.ok(skillDoc.includes('--export-track L,R'), '缺少 Tier 3 --export-track L,R 双耳独立导出约束');
+  assert.ok(skillDoc.includes('divergence_clusters'), '缺少 cues --with-b divergence_clusters 触发条件');
   assert.ok(skillDoc.includes('client:view_file'), '缺少 Tier 3 client:view_file 音频读取通道约束');
   assert.ok(skillDoc.includes('style_warnings'), '缺少 style_warnings 核查约束');
   assert.ok(skillDoc.includes('missing_target_count'), '缺少专名未译人工确认约束');
@@ -51,6 +54,8 @@ test('随包技能目录是完整的', () => {
   assert.ok(cliRef.includes('--session'), 'cli-reference.md 缺少 --session 说明');
   assert.ok(cliRef.includes('items'), 'cli-reference.md 缺少 cues --json items 字段说明');
   assert.ok(cliRef.includes('--no-metrics'), 'cli-reference.md 缺少 cues --no-metrics 说明');
+  assert.ok(cliRef.includes('divergence_clusters'), 'cli-reference.md 缺少 divergence_clusters 说明');
+  assert.ok(cliRef.includes('--export-track L,R'), 'cli-reference.md 缺少 --export-track L,R 说明');
 });
 
 /**

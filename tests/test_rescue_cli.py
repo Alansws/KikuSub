@@ -260,7 +260,7 @@ def test_recommend_rescue_action_divergent_clean_and_garble_weak():
     r_cand = {**_cand("R", "clean", 10), "text": "まったく違う内容です"}
     m_cand = {**_cand("M_lvl", "clean", 10), "text": "まったく違う内容です"}
 
-    # Standard 模式且 balanced 无 rec → 回退到 M_lvl 并附 export_hint
+    # Standard 模式且立体声双耳均 clean 但分歧较大 → export_hint 推 L,R 双耳独立导出
     r_std = rec(
         [l_cand, r_cand, m_cand],
         {"dominant": "balanced", "effective_dominant": "balanced"},
@@ -268,7 +268,7 @@ def test_recommend_rescue_action_divergent_clean_and_garble_weak():
         job_id="j-div",
     )
     assert r_std["next_action"] == "review"
-    assert "--export-track M_lvl" in r_std["export_hint"]
+    assert "--export-track L,R" in r_std["export_hint"]
 
     # Sensitive 模式绝不附带 export_hint
     r_sens = rec(
@@ -280,7 +280,7 @@ def test_recommend_rescue_action_divergent_clean_and_garble_weak():
     assert r_sens["next_action"] == "review"
     assert "export_hint" not in r_sens
 
-    # 全候选因乱码降级 weak → tier3_ear + export_hint
+    # 全候选因乱码降级 weak（立体声）→ tier3_ear + export_hint 推 L,R
     r_weak = rec(
         [_cand("L", "weak", 6), _cand("R", "weak", 6), _cand("M_lvl", "weak", 6)],
         {"dominant": "L", "effective_dominant": "L"},
@@ -289,7 +289,18 @@ def test_recommend_rescue_action_divergent_clean_and_garble_weak():
     )
     assert r_weak["next_action"] == "tier3_ear"
     assert r_weak["recommended_track"] == "L"
-    assert "--export-track L" in r_weak["export_hint"]
+    assert "--export-track L,R" in r_weak["export_hint"]
+
+    # 单声道（仅 M_lvl / M）未达 clean → export_hint 仍回退单轨
+    r_mono = rec(
+        [_cand("M_lvl", "weak", 6), _cand("M", "empty", 0)],
+        {"dominant": "M"},
+        sensitive=False,
+        job_id="j-mono",
+    )
+    assert r_mono["next_action"] == "tier3_ear"
+    assert r_mono["recommended_track"] == "M_lvl"
+    assert "--from-job j-mono --export-track M_lvl" in r_mono["export_hint"]
 
     # 5. 全轨 empty 且 max(L_dbfs, R_dbfs) < -45.0 → skip_empty
     r5 = rec(
@@ -322,7 +333,7 @@ def test_recommend_rescue_action_divergent_clean_and_garble_weak():
     assert r6_sens["next_action"] == "review"
     assert "export_hint" not in r6_sens
 
-    # 7. 全轨 weak/noisy_sfx：Standard 推 tier3_ear + export_hint；Sensitive 推 review 且无 export_hint
+    # 7. 全轨 weak/noisy_sfx：Standard 推 tier3_ear + L,R export_hint；Sensitive 推 review 且无 export_hint
     r7_std = rec(
         [_cand("L", "weak", 2), _cand("R", "noisy_sfx", 3), _cand("M_lvl", "weak", 2)],
         {"dominant": "balanced", "effective_dominant": "L", "L_dbfs": -28.0, "R_dbfs": -30.0},
@@ -331,7 +342,7 @@ def test_recommend_rescue_action_divergent_clean_and_garble_weak():
     )
     assert r7_std["next_action"] == "tier3_ear"
     assert r7_std["recommended_track"] == "L"
-    assert "--from-job j7 --export-track L" in r7_std["export_hint"]
+    assert "--from-job j7 --export-track L,R" in r7_std["export_hint"]
 
     r7_sens = rec(
         [_cand("L", "weak", 2), _cand("R", "noisy_sfx", 3)],
@@ -365,3 +376,105 @@ def test_recommend_rescue_action_divergent_clean_and_garble_weak():
     assert r8_exp["next_action"] == "listen_exported"
     assert r8_exp["recommended_track"] == "L"
     assert "export_hint" not in r8_exp
+
+
+def test_rescue_export_dual_tracks_lr_derives_distinct_paths(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    def _dual_job() -> dict:
+        job = _done_job(start=10.0, end=13.5)
+        job["result"]["rescue"]["candidates"].append(
+            {
+                "id": "R",
+                "label": "右声道",
+                "recipe": "right",
+                "text": "右耳台词",
+                "cues": [{"start": 10.0, "end": 13.5, "text": "右耳台词"}],
+                "quality": {"flag": "empty"},
+                "audio_url": "/media/rescue/fedcba9876543210.wav?token=secret",
+            }
+        )
+        return job
+
+    c_dual = _StubClient(sensitive=False, job_state=_dual_job())
+    out = _run(c_dual, _ns(from_job="job-123", export_track="L,R", out="rel/clip.wav"))
+    assert len(c_dual.posts) == 2
+    assert c_dual.posts[0][1]["path"] == str((tmp_path / "rel/clip_L.wav").resolve())
+    assert c_dual.posts[1][1]["path"] == str((tmp_path / "rel/clip_R.wav").resolve())
+    assert len(out["exports"]) == 2
+    assert [e["track"] for e in out["exports"]] == ["L", "R"]
+    assert out["export"] == out["exports"][0]
+    assert out["next_action"] == "listen_exported"
+    assert out["recommended_track"] == "L,R"
+    assert "exports[].exported_path" in out["decision_reason"]
+
+    # 大小写去重 L,l 只导出一次
+    c_dedup = _StubClient(sensitive=False, job_state=_dual_job())
+    out_dedup = _run(c_dedup, _ns(from_job="job-123", export_track="L,l", out="rel/one.wav"))
+    assert len(c_dedup.posts) == 1
+    assert out_dedup["recommended_track"] == "L"
+    assert c_dedup.posts[0][1]["path"] == str((tmp_path / "rel/one.wav").resolve())
+
+    # Fail-Fast：L,BAD 原子报错零落盘
+    c_bad = _StubClient(sensitive=False, job_state=_dual_job())
+    with pytest.raises(_FakeError, match="BAD"):
+        _run(c_bad, _ns(from_job="job-123", export_track="L,BAD", out="rel/fail.wav"))
+    assert c_bad.posts == []
+
+    # 无效逗号参数与 sensitive 硬拒
+    c_empty = _StubClient(sensitive=False, job_state=_dual_job())
+    with pytest.raises(_FakeError, match="无效"):
+        _run(c_empty, _ns(from_job="job-123", export_track=","))
+    c_sens = _StubClient(sensitive=True, job_state=_dual_job())
+    with pytest.raises(_FakeError, match="sensitive"):
+        _run(c_sens, _ns(from_job="job-123", export_track="L,R"))
+
+
+def test_recommend_rescue_action_sparse_text_downgrades_adopt_to_review():
+    rec = cmd_rescue._recommend_rescue_action
+
+    # 3.32s 窗口但有效字数仅 3（…ちんぽ…）→ 降级 review + export_hint L,R
+    l_sparse = {**_cand("L", "clean", 5), "text": "…ちんぽ…"}
+    r_empty = _cand("R", "empty", 0)
+    res_std = rec(
+        [l_sparse, r_empty],
+        {"dominant": "L"},
+        sensitive=False,
+        job_id="j-sparse",
+        window_dur=3.32,
+    )
+    assert res_std["next_action"] == "review"
+    assert res_std["recommended_track"] == "L"
+    assert "--export-track L,R" in res_std["export_hint"]
+
+    # Sensitive 模式依赖 effective_char_count 同样降级且不附 export_hint
+    l_sparse_sens = {
+        "id": "L",
+        "label": "L",
+        "recipe": "L",
+        "cue_count": 1,
+        "char_count": 5,
+        "quality": {"flag": "clean", "effective_char_count": 3},
+    }
+    res_sens = rec(
+        [l_sparse_sens, r_empty],
+        {"dominant": "L"},
+        sensitive=True,
+        job_id="j-sparse-s",
+        window_dur=3.32,
+    )
+    assert res_sens["next_action"] == "review"
+    assert res_sens["recommended_track"] == "L"
+    assert "export_hint" not in res_sens
+
+    # 3.32s 窗口但有效字数 11 → 保持 adopt
+    l_full = {**_cand("L", "clean", 13), "text": "熱い精液…どぷどぷ出てる…"}
+    res_full = rec(
+        [l_full, r_empty],
+        {"dominant": "L"},
+        sensitive=False,
+        job_id="j-full",
+        window_dur=3.32,
+    )
+    assert res_full["next_action"] == "adopt"
+    assert res_full["recommended_track"] == "L"
