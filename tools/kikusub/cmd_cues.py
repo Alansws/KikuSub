@@ -572,10 +572,24 @@ def cmd_edit(client: Client, args) -> dict:
             }
         )
     payload = _edit_summary(snap, sensitive=sensitive, index=index, cue=cue_out)
+    stale_langs = [str(x) for x in (snap.get("stale_translations") or []) if x]
+    if stale_langs:
+        payload["stale_translations"] = stale_langs
+        if sensitive:
+            payload["hint"] = (
+                f"第 {index} 条原文已改，译文轨 {', '.join(stale_langs)} 已标为过期，请同步补译"
+            )
+        else:
+            payload["hint"] = (
+                f"第 {index} 条原文已改，译文轨 {', '.join(stale_langs)} 已标为过期，"
+                f"请同步执行 kikusub translate edit {index} --lang {stale_langs[0]} --text <新译文>"
+            )
     if args.json:
         _json_out(payload)
         return payload
     print(f"已更新  第 {index} 条（共 {payload['count']} 条 · 可用 kikusub undo 撤回）")
+    if payload.get("hint"):
+        print(f"提醒    {payload['hint']}")
     return payload
 
 

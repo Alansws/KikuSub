@@ -68,6 +68,14 @@ def _to_dicts(cues: list[SubtitleCue]) -> list[dict]:
     return [{"start": c.start, "end": c.end, "text": c.text, "id": c.id} for c in cues]
 
 
+def stale_langs_for_cue(session: Session, index: int) -> list[str]:
+    """返回因第 ``index``（0-based）条原文变更而变为 stale 的译文轨语言代码列表。"""
+    return sorted(
+        lang for lang in session.translations
+        if index in session.stale_translation(lang)
+    )
+
+
 def _snapshot(
     session: Session,
     *,

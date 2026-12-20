@@ -128,20 +128,38 @@ def test_glossary_missing_target_and_final_endpoint(tmp_path: Path, monkeypatch)
     sess = app.state.sessions.get("default")
     _set_zh(sess, ["你好", "谢谢"])
 
-    # 写入一个 pending missed（不应阻塞 final）
+    # 写入一个 pending 3.0s missed（高置信待核，未销项时阻塞 final）与一个纯 noisy_sfx ensemble（不阻塞）
     audit.write_audit_payload(
         media_file,
         audit.make_audit_payload(
             media_file.name,
-            [{"id": "missed:20000:23000", "kind": "missed", "group": "miss", "start": 20.0, "end": 23.0, "dur": 3.0, "rms": 0.09, "status": "pending"}],
+            [
+                {"id": "missed:20000:23000", "kind": "missed", "group": "miss", "start": 20.0, "end": 23.0, "dur": 3.0, "rms": 0.09, "status": "pending"},
+                {"id": "ens:sfx", "kind": "ensemble", "group": "miss", "start": 25.0, "end": 26.5, "dur": 1.5, "text": "はぁ…んっ…", "status": "pending"},
+            ],
             {},
             2,
         ),
     )
+    rf_pending = client.get("/api/qa/final", headers=headers)
+    assert rf_pending.status_code == 200
+    assert rf_pending.json()["passed"] is False
+    assert "pending_qa" in rf_pending.json()["blocking_reasons"]
+    assert rf_pending.json()["checks"]["pending_qa"]["high_priority_gaps"] == 1
+    assert rf_pending.json()["checks"]["pending_qa"]["ensemble_pending"] == 0
+    assert rf_pending.json()["advisories"]["acoustic_gaps_total"] == 1
+
+    # 销项后再次查询 /api/qa/final → passed is True
+    rm = client.post(
+        "/api/qa/batch",
+        json={"action": "mark", "ids": ["missed:20000:23000"], "status": "skipped", "resolution": "not-speech"},
+        headers=headers,
+    )
+    assert rm.status_code == 200
     rf_ok = client.get("/api/qa/final", headers=headers)
     assert rf_ok.status_code == 200
     assert rf_ok.json()["passed"] is True
-    assert rf_ok.json()["advisories"]["acoustic_gaps_total"] == 1
+    assert rf_ok.json()["advisories"]["acoustic_gaps_total"] == 0
 
     # 写入缺 target 词条 → /api/glossary 真实返回 missing_target_count & /api/qa/final 真实拦截
     rg_save = client.post(

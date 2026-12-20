@@ -252,6 +252,45 @@ def test_recommend_rescue_action_all_branches():
     assert r4["recommended_track"] == "M"
     assert "export_hint" not in r4
 
+
+def test_recommend_rescue_action_divergent_clean_and_garble_weak():
+    rec = cmd_rescue._recommend_rescue_action
+
+    l_cand = {**_cand("L", "clean", 10), "text": "おはようございます"}
+    r_cand = {**_cand("R", "clean", 10), "text": "まったく違う内容です"}
+    m_cand = {**_cand("M_lvl", "clean", 10), "text": "まったく違う内容です"}
+
+    # Standard 模式且 balanced 无 rec → 回退到 M_lvl 并附 export_hint
+    r_std = rec(
+        [l_cand, r_cand, m_cand],
+        {"dominant": "balanced", "effective_dominant": "balanced"},
+        sensitive=False,
+        job_id="j-div",
+    )
+    assert r_std["next_action"] == "review"
+    assert "--export-track M_lvl" in r_std["export_hint"]
+
+    # Sensitive 模式绝不附带 export_hint
+    r_sens = rec(
+        [l_cand, r_cand, m_cand],
+        {"dominant": "balanced", "effective_dominant": "balanced"},
+        sensitive=True,
+        job_id="j-div",
+    )
+    assert r_sens["next_action"] == "review"
+    assert "export_hint" not in r_sens
+
+    # 全候选因乱码降级 weak → tier3_ear + export_hint
+    r_weak = rec(
+        [_cand("L", "weak", 6), _cand("R", "weak", 6), _cand("M_lvl", "weak", 6)],
+        {"dominant": "L", "effective_dominant": "L"},
+        sensitive=False,
+        job_id="j-weak",
+    )
+    assert r_weak["next_action"] == "tier3_ear"
+    assert r_weak["recommended_track"] == "L"
+    assert "--export-track L" in r_weak["export_hint"]
+
     # 5. 全轨 empty 且 max(L_dbfs, R_dbfs) < -45.0 → skip_empty
     r5 = rec(
         [_cand("L", "empty", 0), _cand("R", "empty", 0), _cand("M_lvl", "empty", 0), _cand("M", "empty", 0)],

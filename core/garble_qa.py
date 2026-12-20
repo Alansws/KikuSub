@@ -14,6 +14,12 @@ import re
 import unicodedata
 from typing import Iterable, Sequence
 
+from .nonverbal import is_sfx_text
+
+# 跨行促音拆字警告辅助正则
+_TRAILING_PUNCT_RE = re.compile(r"[。、．，,\.…・!！?？\s]+$")
+_LEADING_JP_RE = re.compile(r"^[\s「『（(【\[]*[\u3040-\u30ff\u4e00-\u9fff]")
+
 # 规则 1：异常同假名 4 连及以上重复时排除日语正常长音 / 拖音 / 笑声 / 拟声假名。
 _KANA_REPEAT_EXEMPT = set(
     "ー〜～っッ"
@@ -73,6 +79,17 @@ def _has_foreign_script_hallucination(text: str) -> bool:
         return True
     stripped = _STRIP_FOR_ORPHAN_RE.sub("", text)
     return len(stripped) <= 12
+
+
+def has_objective_garble(text: str) -> bool:
+    """判定单段文本是否命中客观乱码规则（复用 ``scan_garble_cues`` 同一口径）。"""
+    raw = str(text or "")
+    if not raw:
+        return False
+    for m in _KANA_REPEAT_RE.finditer(raw):
+        if m.group(1) not in _KANA_REPEAT_EXEMPT:
+            return True
+    return _has_corrupt_char(raw) or _has_foreign_script_hallucination(raw)
 
 
 def _range_overlaps(start: float, end: float, ranges: Sequence[tuple[float, float]]) -> bool:
@@ -200,6 +217,35 @@ def scan_garble_cues(
                         text=text,
                     )
                 )
+
+        # 规则 4（warn）：疑似跨行促音拆字（不入 errors，不阻塞任何门禁）
+        if not full_exempt and local_i + 1 < len(cue_list):
+            stripped = _TRAILING_PUNCT_RE.sub("", text)
+            next_cue = cue_list[local_i + 1]
+            if (
+                len(stripped) >= 2
+                and not is_sfx_text(text)
+                and stripped.endswith(("っ", "ッ"))
+                and float(getattr(next_cue, "start", 0.0) or 0.0) - end <= 0.05
+                and bool(_LEADING_JP_RE.match(str(getattr(next_cue, "text", "") or "")))
+            ):
+                next_cue_index = (
+                    int(index_map[local_i + 1])
+                    if (index_map is not None and local_i + 1 < len(index_map))
+                    else (local_i + 2)
+                )
+                warn_item = _make_item(
+                    cue_id=cue_id,
+                    cue_index=cue_index,
+                    start=start,
+                    end=end,
+                    severity="warn",
+                    kind="split_sokuon_boundary",
+                    detail="疑似促音处跨行拆字，请检查是否需与下句合并",
+                    text=text,
+                )
+                warn_item["next_cue_index"] = next_cue_index
+                warnings.append(warn_item)
 
     return {
         "errors": errors,

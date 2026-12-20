@@ -83,6 +83,34 @@ def test_filter_noisy_cues_drops_sfx_and_stretched_keeps_dialogue():
     assert [c.text for c in kept] == ["本当に聞こえてるよ"]
 
 
+def test_assess_retry_cues_garble_and_illegal_onset():
+    empty_res = retry_quality.assess_retry_cues([])
+    assert empty_res["quality_flag"] == "empty"
+    assert empty_res["garble_count"] == 0
+    assert empty_res["illegal_onset_count"] == 0
+
+    repeat_res = retry_quality.assess_retry_cues([{"start": 1.0, "end": 2.5, "text": "さみみみみ"}])
+    assert repeat_res["quality_flag"] == "weak"
+    assert repeat_res["garble_count"] == 1
+
+    corrupt_res = retry_quality.assess_retry_cues([{"start": 1.0, "end": 2.5, "text": "壊れ\ufffd文字"}])
+    assert corrupt_res["quality_flag"] == "weak"
+    assert corrupt_res["garble_count"] == 1
+
+    onset_single = retry_quality.assess_retry_cues([{"start": 1.0, "end": 2.5, "text": "っという間に"}])
+    assert onset_single["quality_flag"] == "weak"
+    assert onset_single["illegal_onset_count"] == 1
+
+    onset_partial = retry_quality.assess_retry_cues(
+        [
+            {"start": 1.0, "end": 2.0, "text": "今日は晴れです"},
+            {"start": 2.1, "end": 3.0, "text": "を歩いて帰った"},
+        ]
+    )
+    assert onset_partial["quality_flag"] == "clean"
+    assert onset_partial["illegal_onset_count"] == 1
+
+
 def test_q4_oral_pu_repeat_and_nasal_whimper_intercepted_without_false_positives():
     """Q4-S1：ちゅぷぷっ / チュププッ 与 くぅん… / くーん / ふぅん 被拦，实词不受伤。"""
     for noisy in (
