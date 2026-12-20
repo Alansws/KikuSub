@@ -560,7 +560,7 @@ def garble_state(request, session) -> dict:
 
 
 def mark_garble_edited(request, session, cue_ids) -> None:
-    """记录实质文本改写过的 ``cue.id``（仅豁免 ``extreme_ab_diff``）。"""
+    """记录实质文本改写过的 ``cue.id``（保留会话级编辑追踪）。"""
     ids = [str(cid) for cid in (cue_ids or []) if cid]
     if not ids:
         return
@@ -568,7 +568,7 @@ def mark_garble_edited(request, session, cue_ids) -> None:
 
 
 def mark_garble_rescued_range(request, session, start: float, end: float) -> None:
-    """记录真实写回的急救/补录区间（豁免该区间内全部 4 类乱码 ``error``）。"""
+    """记录真实写回的急救/补录区间（豁免该区间内乱码 ``error``）。"""
     lo = float(start)
     hi = float(end)
     if hi < lo:

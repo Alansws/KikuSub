@@ -211,6 +211,67 @@ def cmd_open(client: Client, args) -> dict:
     return payload
 
 
+WITH_B_MAX_WINDOW = 50
+_GAP_KINDS = frozenset({"missed", "coverage", "ensemble"})
+
+
+def _qa_item_status(item: dict, statuses: dict) -> str:
+    item_id = str(item.get("id") or "")
+    rec = statuses.get(item_id) if item_id else None
+    if isinstance(rec, dict):
+        return str(rec.get("status") or item.get("status") or "pending").strip().lower()
+    if isinstance(rec, str) and rec.strip():
+        return rec.strip().lower()
+    return str(item.get("status") or "pending").strip().lower()
+
+
+def _window_pending_gaps(
+    client: Client,
+    *,
+    win_start: float,
+    win_end: float,
+    sensitive: bool,
+) -> list[dict]:
+    try:
+        qa_resp = client.get("/api/qa?all_scopes=1")
+    except CliError:
+        return []
+    if not isinstance(qa_resp, dict) or qa_resp.get("detached"):
+        return []
+    statuses = qa_resp.get("statuses") if isinstance(qa_resp.get("statuses"), dict) else {}
+    out: list[dict] = []
+    for raw in qa_resp.get("items") or []:
+        if not isinstance(raw, dict):
+            continue
+        kind = str(raw.get("kind") or "").strip().lower()
+        if kind not in _GAP_KINDS:
+            continue
+        if _qa_item_status(raw, statuses) != "pending":
+            continue
+        it_start = float(raw.get("start") or 0.0)
+        it_end = float(raw.get("end") if raw.get("end") is not None else it_start)
+        if not (it_end > win_start and it_start < win_end):
+            continue
+        raw_dur = raw.get("dur")
+        dur = float(raw_dur) if raw_dur is not None else max(0.0, it_end - it_start)
+        entry: dict = {
+            "id": str(raw.get("id") or ""),
+            "kind": kind,
+            "start": round(it_start, 3),
+            "end": round(it_end, 3),
+            "start_tc": _tc(it_start),
+            "end_tc": _tc(it_end),
+            "duration": round(max(0.0, dur), 2),
+        }
+        if sensitive:
+            entry["char_count"] = _redact_text_meta(raw.get("text"))
+        else:
+            entry["text"] = str(raw.get("text") or "")
+        out.append(entry)
+    out.sort(key=lambda g: (g["start"], g["end"]))
+    return out
+
+
 def cmd_cues(client: Client, args) -> dict:
     sensitive = client.is_sensitive()
     snapshot = client.get("/api/cues")
@@ -226,6 +287,18 @@ def cmd_cues(client: Client, args) -> dict:
         to_index=getattr(args, "end", None),
         all_scopes=bool(getattr(args, "all_scopes", False)),
     )
+    orig_start, orig_end = start, end
+    truncated = False
+    has_more = False
+    next_from: int | None = None
+    remaining = 0
+    if args.with_b and total > 0 and start <= end:
+        end = min(end, start + WITH_B_MAX_WINDOW - 1)
+        truncated = end < orig_end
+        has_more = truncated
+        next_from = (end + 1) if has_more else None
+        remaining = max(0, orig_end - end)
+
     window = cues[start - 1 : end] if total > 0 and start <= end else []
     for offset, cue in enumerate(window, start=start):
         cue["i"] = offset
@@ -268,6 +341,43 @@ def cmd_cues(client: Client, args) -> dict:
         "vocals_cached": metric_payload["vocals_cached"],
         "items": items,
     }
+    gaps: list[dict] = []
+    if args.with_b:
+        if window:
+            if (
+                scope_meta is not None
+                and start == orig_start
+                and scope_meta.get("start") is not None
+            ):
+                win_start = float(scope_meta["start"])
+            elif scope_meta is None and start == 1:
+                win_start = 0.0
+            else:
+                win_start = float(window[0].get("start") or 0.0)
+
+            if scope_meta is not None and not has_more:
+                win_end = (
+                    float(scope_meta["end"])
+                    if scope_meta.get("end") is not None
+                    else float("inf")
+                )
+            elif scope_meta is None and end == total:
+                win_end = float("inf")
+            else:
+                win_end = float(window[-1].get("end") or 0.0)
+            gaps = _window_pending_gaps(
+                client, win_start=win_start, win_end=win_end, sensitive=sensitive
+            )
+        payload.update(
+            {
+                "with_b_limit": WITH_B_MAX_WINDOW,
+                "truncated": truncated,
+                "has_more": has_more,
+                "next_from": next_from,
+                "remaining": remaining,
+                "gaps": gaps,
+            }
+        )
     if sensitive:
         payload["mode"] = "sensitive"
         payload["redacted"] = True
@@ -300,6 +410,14 @@ def cmd_cues(client: Client, args) -> dict:
     print(table(headers, rows, max_widths=[6, 8, 8, 9, 11] + ([40] if args.with_b else []) + [60]))
     tag = " · [敏感脱敏]" if sensitive else ""
     print(f"\n{total} 条 · 显示第 {start}–{end} 条 · 人声缓存 {'有' if payload['vocals_cached'] else '无'}{tag}")
+    if args.with_b and truncated and next_from is not None:
+        print(
+            f"已按 {WITH_B_MAX_WINDOW} 条分片截断，下一批请加 "
+            f"--from {next_from} --to {min(orig_end, next_from + WITH_B_MAX_WINDOW - 1)}"
+        )
+    if args.with_b and gaps:
+        summary = "；".join(f"{g['start_tc']}–{g['end_tc']} [{g['kind']}] {g['id']}" for g in gaps)
+        print(f"本窗待核空档（{len(gaps)}）：{summary}")
     return payload
 
 
@@ -560,6 +678,7 @@ def cmd_insert(client: Client, args) -> dict:
         body["label"] = str(args.label).strip()[:120]
     snap = client.post(f"/api/cues/{target}/insert", body)
     inserted_1 = int(snap.get("index", target)) + 1
+    qa_synced = bool(snap.get("qa_synced"))
     payload = _edit_summary(
         snap,
         sensitive=sensitive,
@@ -567,11 +686,13 @@ def cmd_insert(client: Client, args) -> dict:
         start=s0,
         end=s1,
         char_count=_redact_text_meta(text),
+        qa_synced=qa_synced,
     )
     if args.json:
         _json_out(payload)
         return payload
-    print(f"已插入  第 {inserted_1} 条  {_tc(s0)} → {_tc(s1)}（共 {payload['count']} 条）")
+    qa_tag = " · 已同步消项 QA" if qa_synced else ""
+    print(f"已插入  第 {inserted_1} 条  {_tc(s0)} → {_tc(s1)}（共 {payload['count']} 条{qa_tag}）")
     return payload
 
 

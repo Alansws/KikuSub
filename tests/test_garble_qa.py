@@ -1,4 +1,4 @@
-"""双层乱码哨兵 core/garble_qa.py 与 /api/qa/garble 路由测试。"""
+"""客观乱码哨兵 core/garble_qa.py 与 /api/qa/garble 路由测试。"""
 
 from __future__ import annotations
 
@@ -20,20 +20,7 @@ def test_kana_repeat_and_exemptions():
     res = garble_qa.scan_garble_cues(cues)
     assert [e["cue_id"] for e in res["errors"]] == ["c1"]
     assert res["errors"][0]["kind"] == "kana_repeat_4+"
-
-
-def test_orphan_1char_and_whitelist():
-    cues = [
-        SubtitleCue(0.0, 1.0, "と…", id="c1"),
-        SubtitleCue(1.0, 2.0, "コ", id="c2"),
-        SubtitleCue(2.0, 3.0, "あ", id="c3"),
-        SubtitleCue(3.0, 4.0, "ん", id="c4"),
-        SubtitleCue(4.0, 5.0, "待", id="c5"),
-        SubtitleCue(5.0, 6.0, "A", id="c6"),
-    ]
-    res = garble_qa.scan_garble_cues(cues)
-    assert [e["cue_id"] for e in res["errors"]] == ["c1", "c2"]
-    assert all(e["kind"] == "orphan_1char" for e in res["errors"])
+    assert res["warnings"] == []
 
 
 def test_corrupt_and_foreign_script():
@@ -45,24 +32,26 @@ def test_corrupt_and_foreign_script():
     res = garble_qa.scan_garble_cues(cues)
     assert [e["cue_id"] for e in res["errors"]] == ["c1", "c2"]
     assert all(e["kind"] == "corrupt_or_foreign_script" for e in res["errors"])
+    assert res["warnings"] == []
 
 
-def test_extreme_and_moderate_ab_diff_with_alignment():
-    # A 轨与 B 轨条数不同，验证通过时间轴 1:1 对齐不发生下标错位雪崩。
+def test_ab_diff_and_short_cues_produce_no_garble_alerts():
+    # A/B 断句错位、单字感叹句、纯假名短句均不再触发任何 garble 告警，warnings 恒为空。
     a_cues = [
-        SubtitleCue(0.0, 2.0, "ぜんぜんちがうなぞのもじ", id="a1"),
-        SubtitleCue(5.0, 7.0, "きょうはとてもいい天気", id="a2"),
-        SubtitleCue(10.0, 12.0, "こんにちは世界のみんな", id="a3"),
+        SubtitleCue(0.0, 1.0, "と…", id="a1"),
+        SubtitleCue(1.0, 2.0, "コ", id="a2"),
+        SubtitleCue(2.0, 4.0, "ぜんぜんちがうなぞのもじ", id="a3"),
+        SubtitleCue(5.0, 7.0, "きょうはとてもいい天気", id="a4"),
     ]
     b_cues = [
         SubtitleCue(0.0, 2.0, "まったくべつのにほんごだ", id="b1"),
-        SubtitleCue(3.0, 4.0, "挿入された別のセリフ", id="b_extra"),
-        SubtitleCue(5.0, 7.0, "今日はとても良い天気", id="b2"),
-        SubtitleCue(10.0, 12.0, "コンニチハセカイノミンナ", id="b3"),
+        SubtitleCue(3.0, 4.0, "挿入された別のセリフ", id="b2"),
+        SubtitleCue(5.0, 7.0, "今日はとても良い天気", id="b3"),
     ]
     res = garble_qa.scan_garble_cues(a_cues, b_cues)
-    assert [e["cue_id"] for e in res["errors"]] == ["a1"]
-    assert res["errors"][0]["kind"] == "extreme_ab_diff"
+    assert res["errors"] == []
+    assert res["warnings"] == []
+    assert res["counts"]["total"] == 0
 
 
 def test_lint_translation_hallucination_only_on_flagged():
@@ -92,22 +81,15 @@ def test_garble_routes_exemptions_and_sensitive_redaction(tmp_path):
     session.replace_review(
         [
             SubtitleCue(0.0, 2.0, "さみみみみみ", id="g1"),
-            SubtitleCue(5.0, 7.0, "こみしゅるなぞのぶん", id="g2"),
+            SubtitleCue(5.0, 7.0, "壊れ\ufffd文字", id="g2"),
         ],
         label="initial",
     )
-    session.set_alt_review(
-        engine="whisper",
-        cues=[
-            SubtitleCue(0.0, 2.0, "さみみみみみ", id="b1"),
-            SubtitleCue(5.0, 7.0, "まったくちがうせりふ", id="b2"),
-        ],
-        output_dir=tmp_path,
-    )
 
-    # 1) 新会话 history[0].cues == [] 时仍正常报出 2 个 error
+    # 1) 两种客观乱码均正常报出 error，且 warnings 恒为空
     r0 = client.get("/api/qa/garble", headers=headers).json()
     assert r0["counts"]["error"] == 2
+    assert r0["warnings"] == []
 
     # 2) clean-punct 不误豁免乱码
     r_cp = client.post("/api/cues/clean-punct", headers=headers, json={"tracks": "source"})
@@ -121,8 +103,8 @@ def test_garble_routes_exemptions_and_sensitive_redaction(tmp_path):
     r2 = client.get("/api/qa/garble", headers=headers).json()
     assert r2["counts"]["error"] == 2
 
-    # 4) patch_cue 实质改字后豁免 extreme_ab_diff (g2)
-    client.patch("/api/cues/1", headers=headers, json={"text": "こみしゅるなぞのぶん修正"})
+    # 4) patch_cue 修正受损字符后 g2 清零，仅剩 g1
+    client.patch("/api/cues/1", headers=headers, json={"text": "普通の日本語"})
     r3 = client.get("/api/qa/garble", headers=headers).json()
     assert [e["cue_id"] for e in r3["errors"]] == ["g1"]
 

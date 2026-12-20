@@ -1174,7 +1174,8 @@ def insert_cue(
         focus_index=target,
         focus_time=payload.start,
     )
-    return {**_snapshot(session), "index": target}
+    qa_synced = sync_qa_after_range(request, session, float(payload.start), float(payload.end))
+    return {**_snapshot(session), "index": target, "qa_synced": qa_synced}
 
 
 # ---------------------------------------------------------------------------

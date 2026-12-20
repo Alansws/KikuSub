@@ -22,7 +22,7 @@ def test_triage_single_build_review_and_scoped_index_map(monkeypatch):
 
     cues = [
         SubtitleCue(start=10.0, end=12.0, text="今日はいい天気ですね"),
-        SubtitleCue(start=13.0, end=15.0, text="明日は雨が降るかもしれないよ"),
+        SubtitleCue(start=13.0, end=15.0, text="さみみみみみ"),
     ]
     alt = [
         SubtitleCue(start=10.0, end=12.0, text="今日はいい天気ですね"),
@@ -33,16 +33,14 @@ def test_triage_single_build_review_and_scoped_index_map(monkeypatch):
         alt,
         None,
         index_map=[11, 12],
-        low_sim_threshold=0.70,
     )
-    assert calls == 1
+    assert calls == 0
     assert report["version"] == 2
-    assert report["ready_for_translate"] is True
-    warn_indices = {it["cue_index"] for it in report["advisories"]["garble_warnings"]}
-    diff_indices = {it["cue_index"] for it in report["advisories"]["low_sim_diffs"]}
-    assert warn_indices.isdisjoint(diff_indices)
-    for it in report["advisories"]["low_sim_diffs"]:
-        assert it["cue_index"] in {11, 12}
+    assert report["ready_for_translate"] is False
+    assert "low_sim_diffs" not in report["advisories"]
+    assert "low_sim_diffs" not in report["advisories"]["counts"]
+    assert report["advisories"]["garble_warnings"] == []
+    assert [it["cue_index"] for it in report["blockers"]["garble_errors"]] == [12]
 
 
 def test_triage_single_engine_detached_and_legacy_statuses():
@@ -51,7 +49,7 @@ def test_triage_single_engine_detached_and_legacy_statuses():
     rep = qa_v2.build_triage_report(cues, None, None, detached=True)
     assert rep["detached"] is True
     assert rep["ready_for_translate"] is True
-    assert rep["advisories"]["low_sim_diffs"] == []
+    assert "low_sim_diffs" not in rep["advisories"]
     assert rep["advisories"]["acoustic_gaps"] == []
 
     # 兼容 str 与 dict 两种 statuses 形态

@@ -1479,3 +1479,81 @@ def test_lexicon_against_real_server(tmp_path, capsys, monkeypatch):
         srv.shutdown()
         srv.server_close()
 
+
+def test_cues_with_b_chunks_50_and_attaches_window_gaps(server, tmp_path, capsys):
+    """`cues --with-b` 硬卡 50 条分片、精确分页，并同屏附带本窗未处理 gaps（含敏感脱敏与边界保护）。"""
+    many_cues = [
+        {"start": float(i * 2), "end": float(i * 2 + 1.5), "text": f"台詞{i + 1}"}
+        for i in range(65)
+    ]
+    qa_state = {
+        "detached": False,
+        "items": [
+            {"id": "missed:1000:2000", "kind": "missed", "start": 1.0, "end": 2.0, "dur": 1.0, "status": "pending", "text": "片头空档"},
+            {"id": "ensemble:10000:12000", "kind": "ensemble", "start": 10.0, "end": 12.0, "dur": 2.0, "status": "pending", "text": "副轨秘密补漏"},
+            {"id": "coverage:20000:22000", "kind": "coverage", "start": 20.0, "end": 22.0, "dur": 2.0, "status": "done", "text": "已消项"},
+            {"id": "dropped:15000:16000", "kind": "dropped", "start": 15.0, "end": 16.0, "dur": 1.0, "status": "pending", "text": "非空档"},
+            {"id": "missed:110000:112000", "kind": "missed", "start": 110.0, "end": 112.0, "dur": 2.0, "status": "pending", "text": "窗外空档"},
+        ],
+        "statuses": {
+            "coverage:20000:22000": {"status": "done"},
+        },
+    }
+    mode_state = {"mode": "standard", "sensitive": False}
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, dict(mode_state)),
+        ("GET", "/api/cues"): lambda h, b: (200, {"count": len(many_cues), "cues": list(many_cues)}),
+        ("GET", "/api/alt-review"): lambda h, b: (200, {"rows": []}),
+        ("GET", "/api/qa"): lambda h, b: (200, dict(qa_state)),
+    }
+    path = _runtime(tmp_path, server)
+
+    # 1) 全片 --with-b：强制截断为 50 条，且仅挂本窗 pending 的 missed/ensemble
+    assert kikusub.main(["cues", "--with-b", "--no-metrics", "--json", "--runtime", str(path)]) == 0
+    out1 = json.loads(capsys.readouterr().out)
+    assert len(out1["items"]) == 50
+    assert out1["with_b_limit"] == 50
+    assert out1["truncated"] is True
+    assert out1["has_more"] is True
+    assert out1["next_from"] == 51
+    assert out1["remaining"] == 15
+    assert [g["id"] for g in out1["gaps"]] == ["missed:1000:2000", "ensemble:10000:12000"]
+
+    # 2) 指定 --to 60 时 remaining 按 orig_end=60 计算（=10，非 15）
+    assert kikusub.main(["cues", "--with-b", "--from", "1", "--to", "60", "--no-metrics", "--json", "--runtime", str(path)]) == 0
+    out2 = json.loads(capsys.readouterr().out)
+    assert out2["remaining"] == 10
+    assert out2["next_from"] == 51
+
+    # 3) 只传 --from-time 不传 --to-time 时 scope_meta["end"] 为 None，不崩且包含尾部窗内空档
+    assert kikusub.main(["cues", "--with-b", "--from-time", "105", "--no-metrics", "--json", "--runtime", str(path)]) == 0
+    out3 = json.loads(capsys.readouterr().out)
+    assert out3["truncated"] is False
+    assert [g["id"] for g in out3["gaps"]] == ["missed:110000:112000"]
+
+    # 4) 不带 --with-b：不截断，返回全部 65 条
+    assert kikusub.main(["cues", "--no-metrics", "--json", "--runtime", str(path)]) == 0
+    out4 = json.loads(capsys.readouterr().out)
+    assert len(out4["items"]) == 65
+    assert "gaps" not in out4
+
+    # 5) detached=True 时 gaps 返回空列表
+    qa_state["detached"] = True
+    assert kikusub.main(["cues", "--with-b", "--no-metrics", "--json", "--runtime", str(path)]) == 0
+    out5 = json.loads(capsys.readouterr().out)
+    assert out5["gaps"] == []
+    qa_state["detached"] = False
+
+    # 6) sensitive 模式下 gaps 隐藏 text 并返回 char_count
+    mode_state["mode"] = "sensitive"
+    mode_state["sensitive"] = True
+    assert kikusub.main(["cues", "--with-b", "--no-metrics", "--json", "--runtime", str(path)]) == 0
+    raw6 = capsys.readouterr().out
+    assert "副轨秘密补漏" not in raw6
+    out6 = json.loads(raw6)
+    assert len(out6["gaps"]) == 2
+    assert all("text" not in g and isinstance(g.get("char_count"), int) for g in out6["gaps"])
+
+

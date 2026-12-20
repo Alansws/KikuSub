@@ -753,50 +753,7 @@ def build_project_report(
         if g:
             advisory_groups.append(g)
 
-    # 4. low_sim_diffs (来源已 1 基)
-    raw_diffs = list(triage_adv.get("low_sim_diffs") or [])
-    if raw_diffs:
-        diff_items: list[dict[str, Any]] = []
-        for idx, it in enumerate(raw_diffs[:limit]):
-            c_idx = int(it.get("cue_index") or 0) or None
-            s = float(it.get("start", 0.0) or 0.0)
-            e = float(it.get("end", s) or s)
-            if s == 0.0 and e == 0.0 and c_idx is not None:
-                s, e, tc = _cue_span(cue_list, c_idx)
-            else:
-                tc = _fmt_range(s, e)
-            sim = float(it.get("similarity", 0.0) or 0.0)
-            if sensitive:
-                summary = f"双引擎分歧（相似度 {sim:.0%}）"
-            else:
-                a_txt = _clip_text(str(it.get("a_text") or ""), 24)
-                b_txt = _clip_text(str(it.get("b_text") or ""), 24)
-                summary = (
-                    f"双引擎分歧（{sim:.0%}）：「{a_txt}」 vs 「{b_txt}」"
-                    if (a_txt or b_txt)
-                    else f"双引擎分歧（相似度 {sim:.0%}）"
-                )
-            diff_items.append({
-                "id": str(it.get("id") or f"diff:{c_idx or idx + 1}"),
-                "cue_index": c_idx,
-                "start": round(s, 3),
-                "end": round(e, 3),
-                "time_text": tc,
-                "tag": "low_sim_diff",
-                "summary": summary,
-            })
-        g = _make_group(
-            group_id="low_sim_diffs",
-            title="双引擎高分歧",
-            items=diff_items,
-            action="dual",
-            total_count=len(raw_diffs),
-            limit=limit,
-        )
-        if g:
-            advisory_groups.append(g)
-
-    # 5. garble_warnings (来源已 1 基)
+    # 4. garble_warnings (来源已 1 基)
     raw_garble_warns = list(triage_adv.get("garble_warnings") or [])
     if raw_garble_warns:
         gw_items: list[dict[str, Any]] = []

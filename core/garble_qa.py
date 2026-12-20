@@ -1,12 +1,11 @@
-"""双层乱码哨兵与反脑补提醒（纯函数、零框架依赖、全平台确定性一致）。
+"""乱码哨兵与反脑补提醒（纯函数、零框架依赖、全平台确定性一致）。
 
 设计红线：
 - **严禁**依赖 macOS ``CFStringTokenizer`` 或任何平台特定分词器，确保 macOS/Linux CI 完全一致；
 - **严禁**硬编码单部作品名、角色名、单句台词或特例词表；
-- 双轨分歧检测**直接复用** :func:`core.dual_review.build_review` 的时间轴 1:1 对齐结果，
-  绝不按 0-based 下标硬比 ``cues[i]`` 与 ``alt_cues[i]``；
-- 严格区分 ``error``（高置信、近零误报，触发 ``propose translate`` 硬拦截）与
-  ``warn``（软提醒，不阻断）。
+- 仅保留两条客观硬伤 ``error`` 规则（触发 ``propose translate`` 硬拦截）：
+  1. ``kana_repeat_4+``：异常同假名 4 连及以上重复（已豁免长音/拖音/笑声/拟声假名）；
+  2. ``corrupt_or_foreign_script``：编码损坏/替换符/控制字符或跨语种乱码幻觉。
 """
 
 from __future__ import annotations
@@ -14,8 +13,6 @@ from __future__ import annotations
 import re
 import unicodedata
 from typing import Iterable, Sequence
-
-from .dual_review import build_review, compare_key
 
 # 规则 1：异常同假名 4 连及以上重复时排除日语正常长音 / 拖音 / 笑声 / 拟声假名。
 _KANA_REPEAT_EXEMPT = set(
@@ -30,10 +27,7 @@ _KANA_REPEAT_EXEMPT = set(
 )
 _KANA_REPEAT_RE = re.compile(r"([\u3041-\u3096\u30a1-\u30f6])\1{3,}")
 
-# 规则 2：孤立 1 字非汉字碎片白名单（日语单字语气/应答/拟声）。
-_ORPHAN_EXEMPT_HIRA = set("あいうえおんねよわさなかはふへちっぁぃぅぇぉ")
-_ORPHAN_EXEMPT_KATA = {chr(ord(ch) + 0x60) for ch in _ORPHAN_EXEMPT_HIRA if "\u3041" <= ch <= "\u3096"}
-_ORPHAN_EXEMPT = _ORPHAN_EXEMPT_HIRA | _ORPHAN_EXEMPT_KATA
+# 标点与空白剥离正则（供规则 3 判断异常外语短串使用）。
 _STRIP_FOR_ORPHAN_RE = re.compile(
     r"[\s\u3000、。，．,.!！?？…‥・:：;；「」『』（）()【】〔〕“”‘’\"'`\-—―ー〜～♪♫]+"
 )
@@ -56,19 +50,7 @@ _TARGET_CLEAN_RE = re.compile(
     r"[\s\u3000、。，．,.!！?？…‥・:：;；「」『』（）()【】〔〕“”‘’\"'`\-—―ー〜～♪♫]+"
 )
 
-EXTREME_AB_RATIO = 0.22
-MODERATE_AB_RATIO = 0.42
-MIN_AB_COMPARE_LEN = 6
 MIN_FLUENT_TARGET_LEN = 6
-
-
-def _is_han_or_alnum(ch: str) -> bool:
-    code = ord(ch)
-    if 0x3400 <= code <= 0x4DBF or 0x4E00 <= code <= 0x9FFF:
-        return True
-    if "0" <= ch <= "9" or "a" <= ch.lower() <= "z":
-        return True
-    return ch.isdigit()
 
 
 def _has_corrupt_char(text: str) -> bool:
@@ -138,42 +120,23 @@ def scan_garble_cues(
     index_map: list[int] | None = None,
     precomputed_review: dict | None = None,
 ) -> dict:
-    """扫描字幕集合中的高置信乱码（error）与中度双轨分歧（warn）。
+    """扫描字幕集合中的高置信客观乱码（error）。
 
     Args:
         cues: 待扫描字幕列表（切片时传入 ``index_map`` 保持 1-based 全局条号）。
-        alt_cues: 可选副引擎字幕，通过 :func:`core.dual_review.build_review` 时间轴 1:1 对齐。
-        edited_ids: 实质改写过的 ``cue.id`` 集合，仅豁免 ``extreme_ab_diff``。
-        rescued_ranges: 真实写回的急救/重识区间列表，豁免全部 4 类 ``error``。
-        handoff_ranges: 人耳交接区间列表，豁免全部 4 类 ``error``。
-        dismissed_ids: 显式放行的 ``cue.id`` 集合，豁免全部 4 类 ``error``。
+        alt_cues: 兼容保留参数（已忽略）。
+        edited_ids: 兼容保留参数（已忽略）。
+        rescued_ranges: 真实写回的急救/重识区间列表，豁免乱码 ``error``。
+        handoff_ranges: 人耳交接区间列表，豁免乱码 ``error``。
+        dismissed_ids: 显式放行的 ``cue.id`` 集合，豁免乱码 ``error``。
         index_map: 可选 1-based 全局条号映射（长度与 ``cues`` 一致）。
-        precomputed_review: 可选已计算好的 ``dual_review.build_review`` 结果
-            （要求局部 0 基 ``a_indices``，不可提前传 ``a_map``），传入时直接复用避免重复比对。
+        precomputed_review: 兼容保留参数（已忽略）。
     """
+    _ = (alt_cues, edited_ids, precomputed_review)
     cue_list = list(cues or [])
-    edited = {str(cid) for cid in (edited_ids or []) if cid}
     dismissed = {str(cid) for cid in (dismissed_ids or []) if cid}
     rescued = list(rescued_ranges or [])
     handoff = list(handoff_ranges or [])
-
-    ab_diff_by_local_idx: dict[int, dict] = {}
-    if precomputed_review is not None:
-        review = precomputed_review
-    elif alt_cues:
-        review = build_review(cue_list, list(alt_cues), ignore_punct=True)
-    else:
-        review = None
-    if review is not None:
-        for row in review.get("rows") or []:
-            if row.get("kind") != "diff":
-                continue
-            if row.get("kana_only"):
-                continue
-            a_indices = row.get("a_indices") or []
-            if not a_indices:
-                continue
-            ab_diff_by_local_idx[int(a_indices[0])] = row
 
     errors: list[dict] = []
     warnings: list[dict] = []
@@ -219,27 +182,6 @@ def scan_garble_cues(
                     )
                 )
 
-        # 规则 2：孤立 1 字非汉字碎片
-        stripped = _STRIP_FOR_ORPHAN_RE.sub("", text)
-        if len(stripped) == 1:
-            ch = stripped[0]
-            if not _is_han_or_alnum(ch) and ch not in _ORPHAN_EXEMPT:
-                if full_exempt:
-                    exempted += 1
-                else:
-                    errors.append(
-                        _make_item(
-                            cue_id=cue_id,
-                            cue_index=cue_index,
-                            start=start,
-                            end=end,
-                            severity="error",
-                            kind="orphan_1char",
-                            detail=f"孤立单字碎片：{ch}",
-                            text=text,
-                        )
-                    )
-
         # 规则 3：损坏控制符 / 跨语种乱码幻觉
         if _has_corrupt_char(text) or _has_foreign_script_hallucination(text):
             if full_exempt:
@@ -258,42 +200,6 @@ def scan_garble_cues(
                         text=text,
                     )
                 )
-
-        # 规则 4 / warn：双轨分歧（复用 build_review 时间轴 1:1 对齐结果）
-        diff_row = ab_diff_by_local_idx.get(local_i)
-        if diff_row is not None:
-            key_len = len(compare_key(text, ignore_punct=True))
-            ratio = float(diff_row.get("ratio") or 0.0)
-            if key_len >= MIN_AB_COMPARE_LEN:
-                if ratio < EXTREME_AB_RATIO:
-                    if full_exempt or cue_id in edited:
-                        exempted += 1
-                    else:
-                        errors.append(
-                            _make_item(
-                                cue_id=cue_id,
-                                cue_index=cue_index,
-                                start=start,
-                                end=end,
-                                severity="error",
-                                kind="extreme_ab_diff",
-                                detail=f"双轨极端分歧（ratio={ratio:.2f}）",
-                                text=text,
-                            )
-                        )
-                elif ratio < MODERATE_AB_RATIO:
-                    warnings.append(
-                        _make_item(
-                            cue_id=cue_id,
-                            cue_index=cue_index,
-                            start=start,
-                            end=end,
-                            severity="warn",
-                            kind="moderate_ab_diff",
-                            detail=f"双轨中度分歧（ratio={ratio:.2f}）",
-                            text=text,
-                        )
-                    )
 
     return {
         "errors": errors,

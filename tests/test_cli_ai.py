@@ -672,6 +672,7 @@ def test_rescue_cli_standard_adopt_and_sensitive_redaction(tmp_path: Path, capsy
         assert out2["applied"] is True
         assert out2["adopted"] == "R"
         assert out2["checkpoint_label"] == "声道急救 R"
+        assert isinstance(out2.get("qa_synced"), bool)
         assert [c.text for c in session.review_cues] == ["前一句", "右声道清楚台词", "后一句"]
         assert len(session.history) == hist_before + 1
 

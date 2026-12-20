@@ -159,10 +159,6 @@
       setView('glossary');
       return;
     }
-    if (group.id === 'low_sim_diffs') {
-      setView('dual');
-      return;
-    }
     const start = Number(item.start ?? 0);
     const end = Number(item.end ?? start + 0.5);
     setView('review');

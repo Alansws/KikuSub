@@ -290,3 +290,81 @@ def test_apply_range_reconciles_missed_and_keeps_dropped(tmp_path, monkeypatch):
     by_id = {it["id"]: it for it in qa_parsed["items"]}
     assert by_id["missed:5000:7000"]["status"] == "done"
     assert by_id["dropped:5200:6800"]["status"] == "pending"
+
+
+def test_insert_cue_reconciles_overlapping_missed_qa(tmp_path, monkeypatch):
+    """POST /api/cues/{index}/insert 手工补条后应返回 qa_synced=True 并消项重叠 missed。"""
+    import core.audit as audit_mod
+
+    monkeypatch.setattr(audit_mod, "OUTPUT_DIR", tmp_path)
+    media_path = tmp_path / "ep02.wav"
+    media_path.write_bytes(b"RIFF" + b"\x00" * 32)
+
+    cfg = ServerConfig(
+        output_dir=tmp_path,
+        token="tok",
+        settings_path=tmp_path / "settings.json",
+    )
+    app = server_app.create_app(cfg)
+    client = TestClient(app)
+    session = app.state.sessions.get(None)
+    headers = {"Authorization": "Bearer tok", "X-KikuSub-Session": session.id}
+    info = app.state.media.register(media_path)
+    session.media_id = info.id
+    session.media_path = str(media_path)
+    session.media_key = "k_ep02"
+    session.review_source = {"kind": "transcription"}
+    session.replace_review(
+        [
+            SubtitleCue(0.0, 2.0, "最初", id="c1"),
+            SubtitleCue(10.0, 12.0, "最後", id="c2"),
+        ],
+        label="seed",
+    )
+    qa_text = make_audit_payload(
+        media_path.name,
+        [
+            {
+                "id": "missed:5000:7000",
+                "kind": "missed",
+                "group": "miss",
+                "start": 5.0,
+                "end": 7.0,
+                "dur": 2.0,
+                "status": "pending",
+                "resolution": "",
+                "text": "高音量空档",
+            },
+            {
+                "id": "dropped:5200:6800",
+                "kind": "dropped",
+                "group": "low",
+                "start": 5.2,
+                "end": 6.8,
+                "dur": 1.6,
+                "status": "pending",
+                "resolution": "",
+                "text": "幻觉句",
+            },
+        ],
+        {},
+        latest_cue_count=2,
+        engine="qwen",
+        phase="done",
+    )
+    write_audit_payload(media_path, qa_text)
+    session.set_qa_payload(qa_text)
+
+    resp = client.post(
+        "/api/cues/1/insert",
+        headers=headers,
+        json={"index": 1, "start": 5.0, "end": 7.0, "text": "手工补回", "label": "manual insert"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["qa_synced"] is True
+
+    qa_parsed = json.loads(session.qa_payload)
+    by_id = {it["id"]: it for it in qa_parsed["items"]}
+    assert by_id["missed:5000:7000"]["status"] == "done"
+    assert by_id["dropped:5200:6800"]["status"] == "pending"
