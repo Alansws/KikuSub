@@ -381,6 +381,12 @@ def build_parser(
     ho_add.add_argument("--tried", action="append", default=[], help="已尝试的引擎/参数记录（可重复传入）")
     ho_add.add_argument("--raw-dbfs", type=float, default=None, help="原声轨平均电平 dBFS")
     ho_add.add_argument("--vocals-dbfs", type=float, default=None, help="人声轨平均电平 dBFS")
+    ho_add.add_argument(
+        "--skip-ear",
+        dest="skip_ear",
+        action="store_true",
+        help="Standard 模式下显式跳过多模态原声试听前置门禁（仅限无音频读取能力的纯文本 Agent）",
+    )
     ho_add.set_defaults(func=cmds["cmd_handoff"])
 
     ho_list = handoff_sub.add_parser("list", parents=[child], help="查看当前影片的人耳交接清单")

@@ -423,3 +423,37 @@ def test_channel_energy_mask_sliding_window_catches_early_quiet_islands():
     tail_rms = np.full(tail_n, 0.0005, dtype=np.float32)
     tail_mask = _channel_energy_mask(tail_rms, 65.0, frame_hop_s=hop)
     assert not bool(tail_mask.any())
+
+
+def test_find_coverage_spans_passes_true_hop_s_to_channel_energy_mask(monkeypatch):
+    import pytest
+    import core.coverage as cov_mod
+
+    sr = 16000
+    dur = 10.0
+    t = np.linspace(0.0, dur, int(sr * dur), endpoint=False, dtype=np.float32)
+    left = (0.25 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+    right = (0.01 * np.sin(2.0 * np.pi * 330.0 * t)).astype(np.float32)
+    stereo = np.stack([left, right], axis=1)
+    mono = stereo.mean(axis=1).astype(np.float32)
+
+    recorded_hops: list[float] = []
+    orig_mask = cov_mod._channel_energy_mask
+
+    def spy_mask(rms, energy_percentile, *, frame_hop_s=0.02):
+        recorded_hops.append(float(frame_hop_s))
+        return orig_mask(rms, energy_percentile, frame_hop_s=frame_hop_s)
+
+    monkeypatch.setattr(cov_mod, "_channel_energy_mask", spy_mask)
+    cov_mod.find_coverage_spans(
+        mono,
+        [],
+        vad_model=object(),
+        sample_rate=sr,
+        stereo_audio=stereo,
+        min_gap_s=2.0,
+        min_run_s=0.5,
+    )
+    assert recorded_hops, "期望立体声分声道路径调用 _channel_energy_mask"
+    for h in recorded_hops:
+        assert h == pytest.approx(0.02, abs=1e-6)

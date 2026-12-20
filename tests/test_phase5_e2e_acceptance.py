@@ -452,6 +452,7 @@ def test_phase5_end_to_end_fourth_round_acceptance(
                 "章节二极轻耳语",
                 "--tried",
                 "whisper+silero",
+                "--skip-ear",
                 "--json",
             ],
             capsys,
