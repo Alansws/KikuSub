@@ -38,6 +38,7 @@ description: >
    - **长任务禁 `timeout` / 多路 `sleep`**：macOS 无 GNU `timeout`，长任务用 CLI 自带 `--timeout` 或 `--async` + 单路 `kikusub job wait <job_id> --json`。
    - **诚实记录 + 规范时间码**：`handoff` 与汇报只写实际跑过的步骤；面向用户的时间一律用 `MM:SS`（超 1 小时用完整 `HH:MM:SS`，严禁输出总秒数或把 `02:21:48` 简写成 `2:21`）。
    - **开片防覆盖**：已有同片原片与草稿时，禁止 `open` 切去 `web_proxies/*_preview.mp4`。
+   - **从零重置直连**：仅当用户明确要求清空重置或从零重测时，跳过旧草稿探测，直接执行 `kikusub project reset --yes --json`。
 
 ---
 
@@ -59,18 +60,19 @@ kikusub qa triage --auto-adopt --json                # 一步采纳干净补漏�
 kikusub glossary list --json && kikusub glossary discover --json  # 0-token 冷启动专名核查（若发现真实角色/设定专名，先落盘 glossary add + glossary apply 再进首轮 50 条润色）
 kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片，同屏附带本窗未处理 gaps
 ```
-- **分片聚焦与当场三选一闭环**：按 **50 条一段**循环推进（`next_from` 翻页），在当前窗口内直读 A/B 双轨与 `gaps`（遇带 `[!]` / `b_flag:"asymmetric_diff"` 的 A/B 严重非对称分歧句优先复听核验；若前句含倒数/引导预告且紧随 `>=15s` 无字幕空白，即使 `gaps` 为空也须定向 `rescue` 核查）。对发现的声学空档、听糊或上下文冲突句，按 `<=12s` 切窗逐条跑四声道 `rescue` 复听核验，并当场三选一落盘消项：
-  1. **听清且合乎上下文** → `kikusub rescue --from T1 --to T2 --engine whisper --adopt <ID> --json` 或 `kikusub insert` 填回（自动消项 `qa_synced`；改条数后刷新本段条号）；
+- **分片聚焦与当场三选一闭环**：按 **50 条一段**循环推进（`next_from` 翻页），在当前窗口内直读 A/B 双轨与 `gaps`（遇带 `[!]` / `b_flag:"asymmetric_diff"` 的 A/B 严重非对称分歧句优先复听核验；上下文明显未完结且紧随长空白可定向 `rescue` 核查）。对发现的声学空档、听糊或上下文冲突句，按 `<=12s` 切窗逐条跑四声道 `rescue` 复听核验（**严禁在单条 shell 命令中串联多个 `rescue`**），并当场三选一落盘消项：
+  1. **听清且合乎上下文** → `kikusub rescue --from-job <job_id> --adopt <ID> --json`（零重跑复用已有候选）或 `kikusub insert` 填回（自动消项 `qa_synced`；改条数后刷新本段条号）；
   2. **确认非台词 / 纯噪音** → `kikusub qa mark --ids <id> --status skipped --resolution not-speech --json`（立即消项）；
   3. **2 轮复听仍不收敛或专名多候选冲突** → `kikusub handoff add --from T1 --to T2 --reason "复听仍不可收敛" --tried "rescue(whisper L/R)" --json`（自动消项，严禁脑补硬写）。
-  - 若 `coverage` 空档携带 `sub_spans`（短促人声岛子区间），须按各子区间逐岛独立 `rescue`（±0.35s 留边）并分别落条，严禁把含多次停顿的 `>5s` 空白糊成单条字幕；若连续多个子岛复听均为 `weak`，直接把这组精确子区间坐标登记入 `handoff` 交人工填字，禁止脑补。
+  - 若 `coverage` 空档携带 `sub_spans`：总跨度 `<=12s` 的 `burst-cluster` 先整簇跑 1 次 `rescue` 探路——全 `empty`/`noisy_sfx` 直接 `skipped/not-speech` 止损；仅确认有台词需拆分时再按子岛 `insert` 或升级 Tier 3；跨度 `>12s` 时连续 2 个 `<0.6s` 子岛复听全 `empty` 即收口止损，其余同级 `weak` 精确坐标入 `handoff`，严禁把含多次停顿的 `>5s` 空白糊成单条。
+- **Tier 3 多模态原生听觉升级（仅 Standard Mode + 具备音频读取能力的 Agent）**：仅当满足以下 4 类信号之一时升级：1) Tier 2 仍不收敛拟入 `handoff`；2) 全片仅 1–2 次的疑似专名/角色名冲突（剥离入 `handoff` 前先听一耳并落盘词表）；3) `<=4` 字高风险短句语义违和；4) `burst-cluster` 需逐词切分。**严禁跳过 Tier 2 直接听原混音**：先按 `effective_dominant`（或 `M_lvl`）选唯一最佳单轨（`<=15s`），执行 `kikusub rescue --from-job <job_id> --export-track <ID> --out .kikusub_tmp/clip.wav --json`（或末尾用 `--token <16hex> --out ...`）导出试听，落盘后立刻删除临时文件；单片软上限 `<=10` 次，仍无法辨认如实入 `handoff`（`--tried "multimodal-ear(L)"`）；纯文本 Agent 与 `sensitive` 模式严禁触发。
 - **本段疑点清零后**顺手提交本段（或每 1–2 段）`propose polish`，再进下一批 50 条；严禁攒到全片末尾一次性写回。
 - **双声道选轨铁律（`audio_channels >= 2`）**：先看各候选 `quality.flag` 与 `channel_stats.effective_dominant`（再看 `dominant` 与 `b_track`）：只要单声道 `[L]`/`[R]` 之一为 `clean` 而另一耳为 `noisy_sfx`/`weak`/`empty`，**即使 `dominant == balanced` 也以该唯一干净单声道为准**；**严禁把同源混音 `B + M + M_lvl` 当成“多数投票”否决唯一干净单声道 `[L]`/`[R]`**；双引擎在同一干净单声道一致命中的词，禁无证据退回混音轨。长 JSON 输出落 `/tmp` 复用，禁止同区间重复推理；`listen` 仅对 `reviewable: true` 引擎调用；`delete` 留下 `>1.5s` 断档须 `retime` 补齐，修正角色名同步 `glossary add --alias`。单声道常规漏句用 `kikusub retry --from T1 --to T2 --engine whisper --vad silero --whole-clip --dry-run --json`，核验干净再 `--apply --reject-noisy`。
 
 ### 1.3 专名词表（`glossary`）与个人词库（`lexicon`）
 - **`glossary`（本片法条，润色前必落盘）**：**仅收录真实人名/地名/机构/独创设定及译法有分歧的专名**（无专名允许保持为空，**禁止为凑流程塞入普通无歧义短语**；同音听错词严禁单独建正词，只挂正词 `--alias`）。存在上述专名且词表为空时，`prompts render` 前落盘并全片应用。翻译前 CLI 自动硬拦截空 `target`（`missing_target_count > 0`），需补齐或暂停确认，严禁照抄未译专名。
   ```bash
-  kikusub glossary list --json
+  kikusub glossary list --json && kikusub glossary global list --json  # 同系列续作先复用已有专名词表
   kikusub glossary discover --json   # 0-token 冷启动专名筛查，首轮 50 条润色前执行
   kikusub glossary add "规范原文" "固定译名" --alias "错写1" --note "角色名" --json
   kikusub glossary scan --json && kikusub glossary apply --json
@@ -91,7 +93,7 @@ kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片�
    kikusub propose polish --file /tmp/polish_001_150.json --apply --json
    ```
 3. **句首气声清理（润色后、翻译前，仅执行一次，保证译后 `stale == 0`）**：
-   - 默认仅走安全档（`あっ / あー / んっ`），**删完起点不动**（绝不挪时间码）；`--tier all` 会连带删实义应答词，无人工确认禁用；整条纯呼吸受非空保护，勿反复重跑。
+   - 默认仅走安全档（`あっ / あー / んっ`），**删完起点不动**（绝不挪时间码）；`--tier all` 会连带删实义应答词，无人工确认禁用；整条纯呼吸受非空保护，若 `--dry-run` 返回 `removed_count == 0` 直接跳过 `--apply`。
    ```bash
    kikusub clean-fillers --dry-run --json
    kikusub clean-fillers --apply --json
