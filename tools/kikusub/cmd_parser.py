@@ -524,6 +524,7 @@ def build_parser(
     llm_polish.add_argument("--no-save", action="store_true", help="不落盘提案文件")
     llm_polish.add_argument("--out", default="", help="可选：把完整 JSON 落盘到文件避免终端截断")
     llm_polish.add_argument("--label", default="", help="前置检查点说明")
+    llm_polish.add_argument("--async", dest="run_async", action="store_true", help="异步提交并立即返回 batch_id，配合 kikusub local-llm wait 单路等待")
     llm_polish.add_argument("--base-url", default="", help="覆盖本机 LM Studio 地址")
     llm_polish.add_argument("--model", default="", help="覆盖模型标识")
     llm_polish.set_defaults(func=cmds["cmd_local_llm"])
@@ -548,6 +549,7 @@ def build_parser(
     llm_trans.add_argument("--no-save", action="store_true", help="不落盘提案文件")
     llm_trans.add_argument("--out", default="", help="可选：把完整 JSON 落盘到文件避免终端截断")
     llm_trans.add_argument("--label", default="", help="前置检查点说明")
+    llm_trans.add_argument("--async", dest="run_async", action="store_true", help="异步提交并立即返回 batch_id，配合 kikusub local-llm wait 单路等待")
     llm_trans.add_argument("--base-url", default="", help="覆盖本机 LM Studio 地址")
     llm_trans.add_argument("--model", default="", help="覆盖模型标识")
     llm_trans.set_defaults(func=cmds["cmd_local_llm"])
@@ -594,6 +596,14 @@ def build_parser(
 
     llm_cancel = llm_sub.add_parser("cancel", parents=[child], help="协作取消当前正在运行的本地短批任务（默认保留已完成批次）")
     llm_cancel.set_defaults(func=cmds["cmd_local_llm"])
+
+    llm_wait = llm_sub.add_parser("wait", parents=[child], help="单路轮询等待异步本地短批完成并输出结果")
+    llm_wait.add_argument("batch_id", nargs="?", default="", help="可选：指定 batch_id（默认等待当前或最近一次本地短批）")
+    llm_wait.add_argument("--timeout", type=float, default=1800.0, help="最长等待秒数（默认 1800）")
+    llm_wait.add_argument("--interval", type=float, default=2.0, help="轮询间隔秒数（默认 2.0）")
+    llm_wait.add_argument("--out", default="", help="可选：把完整 JSON 落盘到文件避免终端截断")
+    llm_wait.add_argument("--quiet", action="store_true", help="静默等待，不向 stderr 打印进度")
+    llm_wait.set_defaults(func=cmds["cmd_local_llm"])
 
     llm_traces = llm_sub.add_parser("traces", parents=[child], help="查看本地 LM Studio 完整交互留痕回放页路径（零正文）")
     llm_traces.add_argument("--limit", type=int, default=30, help="最多列出最近 N 个场次")

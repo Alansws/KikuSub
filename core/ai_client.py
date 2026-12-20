@@ -392,6 +392,7 @@ def _strip_code_fences(text: str) -> str:
 
 
 _TRAILING_COMMA_RE = re.compile(r",\s*([\]}])")
+_STRAY_INDEX_BRACKET_RE = re.compile(r'\[(\d+)\],\s*"')
 
 
 def _parse_prefilled_json(assistant_prefill: str, content: str) -> dict:
@@ -409,9 +410,12 @@ def _parse_prefilled_json(assistant_prefill: str, content: str) -> dict:
     stripped = content.lstrip()
     prefill_l = assistant_prefill.lstrip()
     if prefill_l and stripped.startswith(prefill_l):
-        return json_from_text(content)
-
-    joined = assistant_prefill + content
+        try:
+            return json_from_text(content)
+        except AiError:
+            joined = content
+    else:
+        joined = assistant_prefill + content
     candidates: list[str] = [joined]
     no_comma = _TRAILING_COMMA_RE.sub(r"\1", joined)
     if no_comma != joined:
@@ -440,6 +444,18 @@ def _parse_prefilled_json(assistant_prefill: str, content: str) -> dict:
             return json_from_text(cand)
         except AiError:
             continue
+    if prefill_l.startswith("{"):
+        for cand in candidates:
+            if not _STRAY_INDEX_BRACKET_RE.search(cand):
+                continue
+            fixed = _STRAY_INDEX_BRACKET_RE.sub(r'[\1,"', cand)
+            if fixed in seen:
+                continue
+            seen.add(fixed)
+            try:
+                return json_from_text(fixed)
+            except AiError:
+                continue
     return json_from_text(content)
 
 

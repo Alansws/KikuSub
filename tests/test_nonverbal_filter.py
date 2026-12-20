@@ -305,3 +305,25 @@ def test_reshape_prompts_distinguish_interjections_from_oral_sfx():
         assert "纯口腔/舔舐/吮吸拟声独立条" in content
         assert "れろっ" in content
         assert "保留角色的口语语气词" in content
+
+
+def test_tier_b_chained_oral_sfx_intercepted_without_false_positives():
+    """Tier B 黏连口腔拟声串拦截，且绝不误伤正常短词/实词（如 クリア / ごくう / おまえの耳）。"""
+    for sfx in (
+        "んじゅるっじゅるるるるるっぐぷっぐぽっぐっぽぐっぽぐぽぐぽっ!",
+        "ぺろっじゅるっ",
+        "れろれろぐっぽぐぽっ",
+    ):
+        assert nonverbal.is_sfx_text(sfx) is True, sfx
+
+    for real_word in (
+        "ああいう",
+        "なにこれ",
+        "ほらみて",
+        "いいよ",
+        "おまえの耳",
+        "クリア",
+        "くりあ",
+        "ごくう",
+    ):
+        assert nonverbal.is_sfx_text(real_word) is False, real_word

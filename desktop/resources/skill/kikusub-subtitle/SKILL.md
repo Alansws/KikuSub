@@ -147,7 +147,7 @@ kikusub handoff list --json
 
 ### 2.2 盲操收敛红线
 - **单向冻结**：先一次性跑 `qa triage --auto-adopt --json` 完成补漏采纳与分诊并冻结条数，再进精修；后续零星增补只走 `--indices` 或 `--only-missing --only-stale`，严禁重跑全量。
-- **单槽与 `--apply`**：重型 `local-llm` 加 `--out /tmp/result.json` 防截断重跑；必须直接带 `--apply`（自带 Checkpoint）；用户喊停立刻 `kikusub local-llm cancel --json`；禁止 `nohup`/并发启动（单槽锁会报 409）。
+- **单槽与 `--apply`**：重型 `local-llm` 加 `--out /tmp/result.json` 防截断重跑；必须直接带 `--apply`（自带 Checkpoint）；长批推荐 `--async` + 单路 `kikusub local-llm wait <batch_id> --json`，**严禁轮询 `history` 探活**；用户喊停立刻 `kikusub local-llm cancel --json`；禁止 `nohup`/并发启动（单槽锁会报 409）。
 - **消融瘦身**：❌ **默认不再执行 `local-llm arbitrate`**；❌ **默认不再执行 `local-llm structure`**（仅当 `structure-check` 检出大量碎片或用户明确要求时按需调用）；🟡 `local-llm polish --dual` 降为清晰段按需精修（统一 `4096` 档位，禁止在 `2048`/`4096` 间反复重载）。
 
 ### 2.3 盲操执行链路
@@ -167,16 +167,20 @@ kikusub rescue --from T1 --to T2 --engine whisper --json
 kikusub handoff add --file /tmp/handoffs.json --json
 kikusub qa sync --chapter "<章名>" --json
 
-# 4) 精修/翻译（通道 A：本机 LM Studio 统一 4096 档位；或通道 B：relay export 暂停交用户外带）
+# 4) 精修 + 句首清理 + 翻译（通道 A：本机 LM Studio 统一 4096 档位；或通道 B：relay export 暂停交用户外带）
 kikusub local-llm load --context 4096 --json
-kikusub local-llm polish --chapter "<章名>" --batch-size 12 --context 4096 --dual --apply --out /tmp/kikusub-polish.json --json
-kikusub local-llm translate --chapter "<章名>" --lang zh-Hans --only-missing --only-stale --batch-size 12 --context 4096 --apply --out /tmp/kikusub-translate.json --json
-
-# 5) 标点与句首清理（词库只走文件：kikusub lexicon add --file /tmp/cards.json --json）
-kikusub clean-punct --chapter "<章名>" --tracks both --apply --json
+kikusub local-llm polish --chapter "<章名>" --batch-size 12 --context 4096 --dual --apply --async --json
+kikusub local-llm wait <batch_id> --out /tmp/kikusub-polish.json --json
 kikusub clean-fillers --chapter "<章名>" --dry-run --json
 kikusub clean-fillers --chapter "<章名>" --apply --json
-kikusub qa timeline --json
+kikusub local-llm translate --chapter "<章名>" --lang zh-Hans --only-missing --only-stale --batch-size 12 --context 4096 --apply --async --json
+kikusub local-llm wait <batch_id> --out /tmp/kikusub-translate.json --json
+
+# 5) 标点清理与收尾质检（词库只走文件：kikusub lexicon add --file /tmp/cards.json --json）
+# 注：敏感模式下 pending_qa 无法读正文/试听，无法收敛的项批量 handoff add --file 后 qa mark --status skipped 销项
+kikusub clean-punct --chapter "<章名>" --tracks both --apply --json
+kikusub qa timeline --align --json
+kikusub qa final --json
 
 # 6) 按需导出与汇总
 kikusub export srt --chapter "<章名>" --track both --lang zh-Hans --json

@@ -726,6 +726,7 @@ export interface LocalBatchRequest {
   model?: string;
   allow_remote?: boolean;
   style_profile?: string;
+  async_mode?: boolean;
 }
 
 export interface LocalModelLoadRequest {
