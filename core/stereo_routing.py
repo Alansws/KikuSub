@@ -29,6 +29,11 @@ _FAST_CORR = 0.35
 _VAD_DIFF_MARGIN = 0.12
 _VAD_EAR_MAX_MIN = 0.50
 _DUAL_SPEAKER_MEAN_MIN = 0.25
+_VAD_REL_MAX_MIN = 0.75
+_VAD_REL_MEAN_MIN = 0.04
+_VAD_REL_MEAN_RATIO = 2.0
+_VAD_REL_MEAN_DELTA = 0.03
+_VAD_REL_MAX_DELTA = 0.15
 
 
 def rms_dbfs(samples: np.ndarray) -> float:
@@ -361,22 +366,32 @@ def route_segment_audio(
     vad_l_mean, vad_l_max = _score_with_vad(left, vad_model, sample_rate)
     vad_r_mean, vad_r_max = _score_with_vad(right, vad_model, sample_rate)
 
+    if (
+        vad_l_mean >= _DUAL_SPEAKER_MEAN_MIN
+        and vad_r_mean >= _DUAL_SPEAKER_MEAN_MIN
+        and abs(vad_l_mean - vad_r_mean) < _VAD_DIFF_MARGIN
+    ):
+        return mono_chunk
+
     chosen: str | None = None
     if vad_l_mean >= vad_r_mean + _VAD_DIFF_MARGIN and vad_l_max >= _VAD_EAR_MAX_MIN:
         chosen = "L"
     elif vad_r_mean >= vad_l_mean + _VAD_DIFF_MARGIN and vad_r_max >= _VAD_EAR_MAX_MIN:
         chosen = "R"
     elif (
-        vad_l_mean >= _DUAL_SPEAKER_MEAN_MIN
-        and vad_r_mean >= _DUAL_SPEAKER_MEAN_MIN
-        and abs(vad_l_mean - vad_r_mean) < _VAD_DIFF_MARGIN
+        vad_l_max >= _VAD_REL_MAX_MIN
+        and vad_l_mean >= _VAD_REL_MEAN_MIN
+        and vad_l_mean >= max(vad_r_mean * _VAD_REL_MEAN_RATIO, vad_r_mean + _VAD_REL_MEAN_DELTA)
+        and vad_l_max >= vad_r_max + _VAD_REL_MAX_DELTA
     ):
-        return mono_chunk
-    elif abs(pan_db) >= _FAST_PAN_DB:
-        if pan_db > 0 and vad_l_max >= _VAD_EAR_MAX_MIN:
-            chosen = "L"
-        elif pan_db < 0 and vad_r_max >= _VAD_EAR_MAX_MIN:
-            chosen = "R"
+        chosen = "L"
+    elif (
+        vad_r_max >= _VAD_REL_MAX_MIN
+        and vad_r_mean >= _VAD_REL_MEAN_MIN
+        and vad_r_mean >= max(vad_l_mean * _VAD_REL_MEAN_RATIO, vad_l_mean + _VAD_REL_MEAN_DELTA)
+        and vad_r_max >= vad_l_max + _VAD_REL_MAX_DELTA
+    ):
+        chosen = "R"
 
     if chosen is None:
         return mono_chunk

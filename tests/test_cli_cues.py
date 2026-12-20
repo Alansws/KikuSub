@@ -1519,6 +1519,7 @@ def test_cues_with_b_chunks_50_and_attaches_window_gaps(server, tmp_path, capsys
     assert out1["has_more"] is True
     assert out1["next_from"] == 51
     assert out1["remaining"] == 15
+    assert "advisories" not in out1
     assert [g["id"] for g in out1["gaps"]] == ["missed:1000:2000", "ensemble:10000:12000"]
 
     # 2) 指定 --to 60 时 remaining 按 orig_end=60 计算（=10，非 15）
@@ -1555,5 +1556,43 @@ def test_cues_with_b_chunks_50_and_attaches_window_gaps(server, tmp_path, capsys
     out6 = json.loads(raw6)
     assert len(out6["gaps"]) == 2
     assert all("text" not in g and isinstance(g.get("char_count"), int) for g in out6["gaps"])
+
+    # 7) b_flag == "asymmetric_diff" 在常规与敏感模式下均透传且不泄正文，表格加 [!] 前缀
+    _Handler.routes[("GET", "/api/alt-review")] = lambda h, b: (
+        200,
+        {
+            "rows": [
+                {
+                    "kind": "diff",
+                    "a_indices": [0],
+                    "b_text": "そのお嬢様さまがすぐ抜けちゃう、",
+                    "ratio": 0.1,
+                    "b_flag": "asymmetric_diff",
+                }
+            ]
+        },
+    )
+    mode_state["mode"] = "standard"
+    mode_state["sensitive"] = False
+    assert kikusub.main(["cues", "--with-b", "--from", "1", "--to", "2", "--no-metrics", "--json", "--runtime", str(path)]) == 0
+    out_std = json.loads(capsys.readouterr().out)
+    assert out_std["items"][0]["b_flag"] == "asymmetric_diff"
+
+    assert kikusub.main(["cues", "--with-b", "--from", "1", "--to", "2", "--no-metrics", "--runtime", str(path)]) == 0
+    tbl_std = capsys.readouterr().out
+    assert "[!] そのお嬢様さまがすぐ抜けちゃう、" in tbl_std
+
+    mode_state["mode"] = "sensitive"
+    mode_state["sensitive"] = True
+    assert kikusub.main(["cues", "--with-b", "--from", "1", "--to", "2", "--no-metrics", "--json", "--runtime", str(path)]) == 0
+    raw_sens = capsys.readouterr().out
+    assert "そのお嬢様" not in raw_sens
+    out_sens = json.loads(raw_sens)
+    assert out_sens["items"][0]["b_flag"] == "asymmetric_diff"
+
+    assert kikusub.main(["cues", "--with-b", "--from", "1", "--to", "2", "--no-metrics", "--runtime", str(path)]) == 0
+    tbl_sens = capsys.readouterr().out
+    assert "そのお嬢様" not in tbl_sens
+    assert "[!] [已脱敏 ·" in tbl_sens
 
 

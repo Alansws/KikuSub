@@ -12,8 +12,6 @@
 
 from __future__ import annotations
 
-from difflib import SequenceMatcher
-import re
 from typing import Iterable, Sequence
 
 from . import garble_qa, retry_quality
@@ -30,112 +28,6 @@ _SENSITIVE_STRIP_KEYS = (
     "detail",
     "nearest_a",
 )
-
-_STRIP_KANA_PUNCT_RE = re.compile(
-    r"[\s\u3000、。！？!?…‥⋯・：:；;，,．.\-ー〜～♪♬「」『』（）()\[\]【】\"']+"
-)
-_PURE_KANA_RE = re.compile(r"^[\u3041-\u3096\u30a1-\u30f6]+$")
-_SHORT_KANA_CLUSTER_WINDOW_S = 15.0
-_SHORT_KANA_CLUSTER_MIN_COUNT = 3
-_SHORT_KANA_SIM_MAX = 0.35
-
-
-def _fold_kana(text: str) -> str:
-    cleaned = _STRIP_KANA_PUNCT_RE.sub("", str(text or ""))
-    return "".join(chr(ord(ch) - 0x60) if 0x30A1 <= ord(ch) <= 0x30F6 else ch for ch in cleaned)
-
-
-def detect_short_kana_mismatch_clusters(
-    cues: Sequence,
-    alt_cues: Sequence | None,
-    *,
-    edited_ids: Iterable[str] | None = None,
-    rescued_ranges: Sequence[tuple[float, float]] | None = None,
-    handoff_ranges: Sequence[tuple[float, float]] | None = None,
-    index_map: list[int] | None = None,
-) -> list[dict]:
-    """按时间重叠检测连续短假名双轨失配簇（仅作 advisory，不阻塞翻译与导出）。"""
-    alt_list = list(alt_cues or [])
-    if not cues or not alt_list:
-        return []
-    edited = {str(x) for x in (edited_ids or []) if x}
-    rescued = list(rescued_ranges or [])
-    handoff = list(handoff_ranges or [])
-
-    mismatches: list[dict] = []
-    for pos, cue in enumerate(cues):
-        cue_id = str(getattr(cue, "id", "") or (cue.get("id") if isinstance(cue, dict) else "") or "")
-        if cue_id and cue_id in edited:
-            continue
-        start = float(getattr(cue, "start", None) if not isinstance(cue, dict) else cue.get("start") or 0.0)
-        end = float(getattr(cue, "end", None) if not isinstance(cue, dict) else cue.get("end") or start)
-        if _range_covered_by(start, end, rescued) or _range_covered_by(start, end, handoff):
-            continue
-        a_text = str(getattr(cue, "text", None) if not isinstance(cue, dict) else cue.get("text") or "")
-        a_folded = _fold_kana(a_text)
-        if not (1 <= len(a_folded) <= 4) or not _PURE_KANA_RE.match(a_folded):
-            continue
-
-        b_parts: list[str] = []
-        for alt in alt_list:
-            b_s = float(getattr(alt, "start", None) if not isinstance(alt, dict) else alt.get("start") or 0.0)
-            b_e = float(getattr(alt, "end", None) if not isinstance(alt, dict) else alt.get("end") or b_s)
-            if b_e > start and b_s < end:
-                b_txt = str(getattr(alt, "text", None) if not isinstance(alt, dict) else alt.get("text") or "")
-                if b_txt.strip():
-                    b_parts.append(b_txt.strip())
-        if not b_parts:
-            continue
-        b_joined = "".join(b_parts)
-        b_folded = _fold_kana(b_joined)
-        if not b_folded:
-            continue
-        # 子串包含视为断句差异而非听错，直接豁免。
-        if a_folded in b_folded or (len(b_folded) >= 2 and b_folded in a_folded):
-            continue
-        if SequenceMatcher(None, a_folded, b_folded).ratio() >= _SHORT_KANA_SIM_MAX:
-            continue
-        cue_idx = index_map[pos] if (index_map and pos < len(index_map)) else (pos + 1)
-        mismatches.append(
-            {
-                "start": start,
-                "end": end,
-                "cue_index": int(cue_idx),
-                "a_text": a_text.strip(),
-                "b_text": b_joined,
-            }
-        )
-
-    if len(mismatches) < _SHORT_KANA_CLUSTER_MIN_COUNT:
-        return []
-
-    mismatches.sort(key=lambda item: (item["start"], item["end"]))
-    clusters: list[dict] = []
-    i = 0
-    while i < len(mismatches):
-        win_start = mismatches[i]["start"]
-        j = i
-        while j + 1 < len(mismatches) and (mismatches[j + 1]["start"] - win_start) <= _SHORT_KANA_CLUSTER_WINDOW_S:
-            j += 1
-        group = mismatches[i : j + 1]
-        if len(group) >= _SHORT_KANA_CLUSTER_MIN_COUNT:
-            clusters.append(
-                {
-                    "kind": "short_kana_mismatch_cluster",
-                    "severity": "advisory",
-                    "start": round(group[0]["start"], 3),
-                    "end": round(max(item["end"] for item in group), 3),
-                    "cue_indices": [item["cue_index"] for item in group],
-                    "count": len(group),
-                    "a_sample": " / ".join(item["a_text"] for item in group[:3]),
-                    "b_sample": " / ".join(item["b_text"] for item in group[:3]),
-                }
-            )
-            i = j + 1
-        else:
-            i += 1
-    return clusters
-
 
 def _redact_item(item: dict) -> dict:
     """脱敏单条记录：剥离一切可能包含台词正文的字段。"""
@@ -237,6 +129,7 @@ def build_triage_report(
     scope: dict | None = None,
 ) -> dict:
     """单次构建 QA v2 统一分诊报告。"""
+    _ = alt_cues
     cue_list = list(cues or [])
     rescued = list(rescued_ranges or [])
     handoff = list(handoff_ranges or [])
@@ -253,14 +146,6 @@ def build_triage_report(
     )
     garble_errors = list(garble_res.get("errors") or [])
     garble_warnings = list(garble_res.get("warnings") or [])
-    short_kana_clusters = detect_short_kana_mismatch_clusters(
-        cue_list,
-        alt_cues,
-        edited_ids=edited_ids,
-        rescued_ranges=rescued,
-        handoff_ranges=handoff,
-        index_map=index_map,
-    )
 
     # 3. 从 .qa.json 提取 pending ensemble / acoustic_gaps（detached 或空时优雅降级）
     ensemble_clean: list[dict] = []
@@ -289,9 +174,7 @@ def build_triage_report(
                     if raw.get("text")
                     else []
                 )
-                assess = retry_quality.assess_retry_cues(item_cues)
-                flag = str(assess.get("quality_flag") or "")
-                if flag == "clean":
+                if retry_quality.is_auto_adoptable_ensemble(item_cues):
                     ensemble_clean.append(
                         {
                             "id": str(raw.get("id") or ""),
@@ -300,7 +183,7 @@ def build_triage_report(
                             "start": round(start, 3),
                             "end": round(end, 3),
                             "duration": round(dur, 2),
-                            "quality_flag": flag,
+                            "quality_flag": "clean",
                             "text": str(raw.get("text") or ""),
                         }
                     )
@@ -349,13 +232,11 @@ def build_triage_report(
         garble_errors_out = [_redact_item(it) for it in garble_errors]
         garble_warnings_out = [_redact_item(it) for it in garble_warnings]
         ensemble_clean_out = [_redact_item(it) for it in ensemble_clean]
-        short_kana_out = [_redact_item(it) for it in short_kana_clusters]
         missing_canonicals_out: list[str] | None = None
     else:
         garble_errors_out = garble_errors
         garble_warnings_out = garble_warnings
         ensemble_clean_out = ensemble_clean
-        short_kana_out = short_kana_clusters
         missing_canonicals_out = missing_canonicals
 
     # 5. 硬门禁与 next_action（与 propose translate 100% 对齐）
@@ -390,13 +271,11 @@ def build_triage_report(
             "ensemble_clean": ensemble_clean_out,
             "ensemble_noisy_count": ensemble_noisy_count,
             "garble_warnings": garble_warnings_out,
-            "short_kana_clusters": short_kana_out,
             "acoustic_gaps": acoustic_gaps,
             "acoustic_gaps_total": acoustic_gaps_total,
             "counts": {
                 "ensemble_clean": len(ensemble_clean_out),
                 "garble_warnings": len(garble_warnings_out),
-                "short_kana_clusters": len(short_kana_out),
                 "acoustic_gaps": len(acoustic_gaps),
             },
         },

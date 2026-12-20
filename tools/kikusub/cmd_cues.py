@@ -272,34 +272,6 @@ def _window_pending_gaps(
     return out
 
 
-def _window_short_kana_advisories(
-    client: Client,
-    *,
-    win_start: float,
-    win_end: float,
-    all_scopes: bool,
-) -> list[dict]:
-    path = "/api/qa/triage?top_gaps=0" + ("&all_scopes=1" if all_scopes else "")
-    try:
-        resp = client.get(path)
-    except CliError:
-        return []
-    if not isinstance(resp, dict):
-        return []
-    adv = resp.get("advisories")
-    if not isinstance(adv, dict):
-        return []
-    out: list[dict] = []
-    for item in adv.get("short_kana_clusters") or []:
-        if not isinstance(item, dict):
-            continue
-        it_start = float(item.get("start") or 0.0)
-        it_end = float(item.get("end") if item.get("end") is not None else it_start)
-        if it_end > win_start and it_start < win_end:
-            out.append(item)
-    return out
-
-
 def cmd_cues(client: Client, args) -> dict:
     sensitive = client.is_sensitive()
     snapshot = client.get("/api/cues")
@@ -360,6 +332,8 @@ def cmd_cues(client: Client, args) -> dict:
             else:
                 item["b_text"] = (row or {}).get("b_text")
                 item["b_kind"] = (row or {}).get("kind")
+            if (row or {}).get("b_flag"):
+                item["b_flag"] = row["b_flag"]
         items.append(item)
     payload: dict = {
         "total": total,
@@ -396,14 +370,6 @@ def cmd_cues(client: Client, args) -> dict:
             gaps = _window_pending_gaps(
                 client, win_start=win_start, win_end=win_end, sensitive=sensitive
             )
-            advisories = _window_short_kana_advisories(
-                client,
-                win_start=win_start,
-                win_end=win_end,
-                all_scopes=bool(getattr(args, "all", False)),
-            )
-        else:
-            advisories = []
         payload.update(
             {
                 "with_b_limit": WITH_B_MAX_WINDOW,
@@ -412,7 +378,6 @@ def cmd_cues(client: Client, args) -> dict:
                 "next_from": next_from,
                 "remaining": remaining,
                 "gaps": gaps,
-                "advisories": advisories,
             }
         )
     if sensitive:
@@ -436,9 +401,12 @@ def cmd_cues(client: Client, args) -> dict:
         if args.with_b:
             if sensitive:
                 b_cnt = item.get("b_char_count") or 0
-                row.append(f"[已脱敏 · {b_cnt}字]" if b_cnt else "—")
+                cell = f"[已脱敏 · {b_cnt}字]" if b_cnt else "—"
             else:
-                row.append(item.get("b_text") or "—")
+                cell = item.get("b_text") or "—"
+            if cell != "—" and item.get("b_flag") == "asymmetric_diff":
+                cell = f"[!] {cell}"
+            row.append(cell)
         if sensitive:
             row.append(f"[已脱敏 · {item.get('char_count', 0)}字]")
         else:

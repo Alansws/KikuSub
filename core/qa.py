@@ -432,7 +432,7 @@ def batch_adopt_or_mark(
     - ``action="mark"`` / ``"skip"``：按 ``ids`` 批量修改状态。
     - 传入 ``start_s`` / ``end_s`` 时，仅操作时间上落在该作用域区间内的条目，绝不越界触碰其他章节。
     """
-    from .retry_quality import assess_retry_cues
+    from .retry_quality import assess_retry_cues, is_auto_adoptable_ensemble
 
     existing = _unique_sorted_cues(review_cues, keep_empty=True)
     previous = list(existing)
@@ -492,6 +492,8 @@ def batch_adopt_or_mark(
                     skipped_noisy += 1
                     updated += 1
                     touched_ids.append(item_id)
+                continue
+            if clean_only and not is_auto_adoptable_ensemble(raw_cues):
                 continue
 
             # 逐条做邻居碰撞检测与边界夹紧，不再因为整簇边缘沾到一句而整簇丢弃

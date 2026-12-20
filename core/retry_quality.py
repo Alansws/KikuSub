@@ -167,3 +167,23 @@ def assess_retry_cues(cues: Iterable[Any]) -> dict[str, Any]:
         "repeat_cue_ratio": repeat_ratio,
         "quality_flag": flag,
     }
+
+
+def is_auto_adoptable_ensemble(cues: Iterable[Any]) -> bool:
+    """判断双引擎补漏候选是否足够可靠、允许 `qa triage --auto-adopt` 无人值守自动采纳。
+
+    在 `assess_retry_cues(cues)["quality_flag"] == "clean"` 的基础上，额外拦截
+    无汉字/数字且有效字数 <= 2 的单条纯假名短碎片（如 `どう`），避免无上下文误插；
+    这类条目保留在 `pending` 队列中，供 Agent 在 `cues --with-b` 窗口内结合上下文人工判定。
+    """
+    cue_list = list(cues or [])
+    if not cue_list:
+        return False
+    assess = assess_retry_cues(cue_list)
+    if str(assess.get("quality_flag") or "") != "clean":
+        return False
+    if len(cue_list) == 1:
+        cleaned = _clean_text(_cue_text(cue_list[0]))
+        if len(cleaned) <= 2 and not _KANJI_OR_DIGIT_RE.search(cleaned):
+            return False
+    return True

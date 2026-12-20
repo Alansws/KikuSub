@@ -251,3 +251,51 @@ def test_burst_cluster_detects_three_short_voiced_segments_and_ignores_two():
         t = np.arange(hi - lo) / sr
         audio2[lo:hi] += (0.15 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
     assert find_coverage_spans(audio2, cues, _FakeVad(0.9)) == []
+
+
+def test_burst_cluster_survives_intervening_sfx_and_slow_countdown_spacing():
+    sr = 16000
+    rng = np.random.default_rng(61)
+    cues = [_cue(0.0, 2.0), _cue(32.0, 36.0)]
+
+    class _FreqAwareVad:
+        def reset_states(self) -> None:
+            pass
+
+        def __call__(self, chunk, sample_rate):
+            arr = chunk.numpy() if hasattr(chunk, "numpy") else np.asarray(chunk)
+            if arr.size == 0:
+                return 0.0
+            spec = np.abs(np.fft.rfft(arr))
+            freqs = np.fft.rfftfreq(arr.size, d=1.0 / sample_rate)
+            peak_hz = float(freqs[int(np.argmax(spec))])
+            return 0.85 if 150.0 <= peak_hz <= 350.0 else 0.02
+
+    # 30s 空白内放入 3 段 0.6s 人声（间隔 4–5s），中间穿插 2 段 900Hz 水声短块
+    audio3 = rng.normal(0.0, 0.0005, int(36.0 * sr)).astype(np.float32)
+    for start, end in ((5.0, 5.6), (10.2, 10.8), (15.6, 16.2)):
+        lo, hi = int(round(start * sr)), int(round(end * sr))
+        t = np.arange(hi - lo) / sr
+        audio3[lo:hi] += (0.15 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    for start, end in ((7.8, 8.3), (12.8, 13.3)):
+        lo, hi = int(round(start * sr)), int(round(end * sr))
+        t = np.arange(hi - lo) / sr
+        audio3[lo:hi] += (0.18 * np.sin(2 * np.pi * 900 * t)).astype(np.float32)
+
+    spans = find_coverage_spans(audio3, cues, _FreqAwareVad())
+    assert len(spans) == 1
+    assert spans[0]["reason"] == "burst-cluster"
+    assert 4.8 <= spans[0]["start"] <= 5.2
+    assert 16.0 <= spans[0]["end"] <= 16.4
+
+    # 仅 2 段人声 + 3 段水声 -> 不检出
+    audio2 = rng.normal(0.0, 0.0005, int(36.0 * sr)).astype(np.float32)
+    for start, end in ((5.0, 5.6), (15.6, 16.2)):
+        lo, hi = int(round(start * sr)), int(round(end * sr))
+        t = np.arange(hi - lo) / sr
+        audio2[lo:hi] += (0.15 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    for start, end in ((7.8, 8.3), (10.2, 10.8), (12.8, 13.3)):
+        lo, hi = int(round(start * sr)), int(round(end * sr))
+        t = np.arange(hi - lo) / sr
+        audio2[lo:hi] += (0.18 * np.sin(2 * np.pi * 900 * t)).astype(np.float32)
+    assert find_coverage_spans(audio2, cues, _FreqAwareVad()) == []
