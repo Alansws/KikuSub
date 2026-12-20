@@ -639,9 +639,9 @@ def build_parser(
     )
     clean_p.add_argument(
         "--target-ellipsis",
-        choices=["trailing", "all", "keep"],
-        default="trailing",
-        help="译文省略号处理（默认 trailing：清行首尾及行尾 ！？!? 前，句中单 … 规范为 ……）",
+        choices=["auto", "trailing", "pause", "all", "keep"],
+        default="auto",
+        help="译文省略号处理（默认 auto：若活跃风格库禁句中省略号则自动用 pause，否则用 trailing）",
     )
     clean_p.add_argument(
         "--pause",

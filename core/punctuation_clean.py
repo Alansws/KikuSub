@@ -25,6 +25,7 @@ from typing import Literal
 
 MidStyle = Literal["delete", "half", "full"]
 EllipsisMode = Literal["trailing", "all", "keep"]
+TargetEllipsisMode = Literal["trailing", "pause", "all", "keep"]
 Flavor = Literal["ja", "target"]
 PauseStyle = Literal["half", "wide", "keep"]
 
@@ -193,15 +194,33 @@ def _count_target_marks(chunk: str) -> int:
     return sum(1 for ch in chunk if ch in _TARGET_EDGE)
 
 
-def normalize_target_ellipsis(value: EllipsisMode | bool | None) -> EllipsisMode:
+def normalize_target_ellipsis(value: TargetEllipsisMode | str | bool | None) -> TargetEllipsisMode:
     if value is None or value is True:
         return "trailing"
     if value is False:
         return "keep"
     s = str(value).strip().lower()
-    if s in ("trailing", "all", "keep"):
+    if s in ("trailing", "pause", "all", "keep"):
         return s  # type: ignore[return-value]
     return "trailing"
+
+
+def resolve_target_ellipsis(
+    value: TargetEllipsisMode | str | bool | None,
+    *,
+    forbid_mid_ellipsis: bool = False,
+) -> TargetEllipsisMode:
+    """校验并解析 ``target_ellipsis``；``"auto"`` 时按活跃风格库对齐 ``pause`` / ``trailing``。"""
+    if value is None or value is True:
+        return "pause" if forbid_mid_ellipsis else "trailing"
+    if value is False:
+        return "keep"
+    s = str(value).strip().lower()
+    if s == "auto":
+        return "pause" if forbid_mid_ellipsis else "trailing"
+    if s in ("trailing", "pause", "all", "keep"):
+        return s  # type: ignore[return-value]
+    raise ValueError(f"无效的 target_ellipsis 参数：{value}")
 
 
 def normalize_pause_style(value: PauseStyle | bool | None) -> PauseStyle:
@@ -240,7 +259,7 @@ def _pause_commas(text: str, sep: str) -> tuple[str, int]:
 
 
 def _strip_target_tail(
-    line: str, *, ell_mode: EllipsisMode, english: bool
+    line: str, *, ell_mode: TargetEllipsisMode, english: bool
 ) -> tuple[str, int]:
     s = line
     removed = 0
@@ -297,7 +316,7 @@ def _clean_target_line(
     line: str,
     *,
     lang: str = "",
-    target_ellipsis: EllipsisMode | bool = "trailing",
+    target_ellipsis: TargetEllipsisMode | bool = "trailing",
     target_collapse: bool = True,
     target_pause: PauseStyle | bool = "half",
 ) -> CleanedLine:
@@ -355,7 +374,7 @@ def _clean_target_line(
     s, tail_removed = _strip_target_tail(s, ell_mode=ell_mode, english=english)
     end += tail_removed
 
-    # 4. 句中省略号：all 全清；trailing 在中文行将单字符 … / ⋯ / ‥ 或超长串规范为 ……
+    # 4. 句中省略号：all 全清；pause 替换为停顿空格；trailing 在中文行将单字符 … / ⋯ / ‥ 或超长串规范为 ……
     if ell_mode == "all":
 
         def _drop_mid_ell(_m: re.Match[str]) -> str:
@@ -364,6 +383,15 @@ def _clean_target_line(
             return ""
 
         s = ELLIPSIS_RUN.sub(_drop_mid_ell, s)
+    elif ell_mode == "pause":
+        pause_sep = HALF_PAUSE if english else (WIDE_PAUSE if pause_style == "wide" else HALF_PAUSE)
+
+        def _pause_mid_ell(_m: re.Match[str]) -> str:
+            nonlocal mid
+            mid += 1
+            return pause_sep
+
+        s = ELLIPSIS_RUN.sub(_pause_mid_ell, s)
     elif ell_mode == "trailing" and not english and _TARGET_CJK.search(s):
 
         def _norm_cjk_ell(m: re.Match[str]) -> str:
@@ -437,7 +465,7 @@ def clean_line(
     ellipsis: EllipsisMode = "trailing",
     flavor: Flavor = "ja",
     lang: str = "",
-    target_ellipsis: EllipsisMode | bool = "trailing",
+    target_ellipsis: TargetEllipsisMode | bool = "trailing",
     target_collapse: bool = True,
     target_pause: PauseStyle | bool = "half",
 ) -> CleanedLine:
@@ -568,7 +596,7 @@ def clean_cue_text(
     ellipsis: EllipsisMode = "trailing",
     flavor: Flavor = "ja",
     lang: str = "",
-    target_ellipsis: EllipsisMode | bool = "trailing",
+    target_ellipsis: TargetEllipsisMode | bool = "trailing",
     target_collapse: bool = True,
     target_pause: PauseStyle | bool = "half",
     flatten_newlines_opt: bool = False,
@@ -637,7 +665,7 @@ def plan_clean(
     ellipsis: EllipsisMode = "trailing",
     flavor: Flavor = "ja",
     lang: str = "",
-    target_ellipsis: EllipsisMode | bool = "trailing",
+    target_ellipsis: TargetEllipsisMode | bool = "trailing",
     target_collapse: bool = True,
     target_pause: PauseStyle | bool = "half",
     flatten_newlines_opt: bool = False,

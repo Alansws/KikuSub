@@ -1231,7 +1231,7 @@ def cmd_clean_punct(client: Client, args) -> dict:
         "lang": str(getattr(args, "lang", "") or "").strip(),
         "mid": str(getattr(args, "mid", "delete") or "delete").strip(),
         "ellipsis": str(getattr(args, "ellipsis", "trailing") or "trailing").strip(),
-        "target_ellipsis": str(getattr(args, "target_ellipsis", "trailing") or "trailing").strip(),
+        "target_ellipsis": str(getattr(args, "target_ellipsis", "auto") or "auto").strip(),
         "target_pause": str(getattr(args, "pause", "half") or "half").strip(),
         "target_collapse": not bool(getattr(args, "no_collapse", False)),
         "flatten_newlines": bool(getattr(args, "flatten_newlines", False)),

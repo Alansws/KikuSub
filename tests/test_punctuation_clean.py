@@ -76,6 +76,20 @@ def test_target_zh_half_exclaim_question_and_mid_ellipsis() -> None:
         clean_line("呼…刚刚好舒服。", flavor="target", lang="zh-Hans", target_ellipsis="all").text
         == "呼刚刚好舒服"
     )
+    assert (
+        clean_line("呼…刚刚好舒服。", flavor="target", lang="zh-Hans", target_ellipsis="pause").text
+        == "呼 刚刚好舒服"
+    )
+    assert (
+        clean_line(
+            "不要……停下来", flavor="target", lang="zh-Hans", target_ellipsis="pause", target_pause="wide"
+        ).text
+        == f"不要{WIDE_PAUSE}停下来"
+    )
+    assert (
+        clean_line("Well... ok.", flavor="target", lang="en", target_ellipsis="pause").text
+        == "Well ok"
+    )
     # 纯英文不受中文全角规则影响
     assert clean_line("Are you ok?", flavor="target", lang="en").text == "Are you ok?"
 

@@ -43,6 +43,8 @@ KINDS = ("polish", "translate")
 
 # 单条文本相对源文本的最大膨胀倍数：超过就判定模型改写了这一句（见 §4.2.1）。
 MAX_TEXT_GROWTH = 3
+# 极短原句（<=5 字）的长度护栏平滑下限，避免 3 字幻觉词救回成正常短句时被 3x 误杀。
+MIN_TEXT_GROWTH_FLOOR = 16
 # 改动率超过这个比例时提示用户确认（防止模型整体改写原话，见 §9 R1）。
 WARN_CHANGE_RATE = 0.40
 # 一次最多回传多少条 warning，避免把几千条一起塞进响应体。
@@ -221,7 +223,7 @@ def _effective_after(
             return "", ""
         return source_text, "空文本已退回原文"
     src = str(source_text or "").strip()
-    if src and len(text) > len(src) * MAX_TEXT_GROWTH:
+    if src and len(text) > max(len(src) * MAX_TEXT_GROWTH, MIN_TEXT_GROWTH_FLOOR):
         return source_text, "长度异常已退回原文"
     return text, ""
 

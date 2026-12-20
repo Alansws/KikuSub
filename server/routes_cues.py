@@ -36,7 +36,7 @@ from core.punctuation_clean import (
     LONG_CARD_DURATION,
     clean_cue_text,
     normalize_pause_style,
-    normalize_target_ellipsis,
+    resolve_target_ellipsis,
 )
 from core.subtitles import (
     SubtitleCue,
@@ -173,7 +173,7 @@ class CleanPunctRequest(BaseModel):
     lang: str = ""  # 默认当前活跃译文轨（优先 zh-Hans）
     mid: str = "delete"  # "delete" | "half" | "full"
     ellipsis: str = "trailing"  # "trailing" | "all" | "keep"
-    target_ellipsis: str | bool = "trailing"  # "trailing" | "all" | "keep" | bool
+    target_ellipsis: str | bool = "auto"  # "auto" | "trailing" | "pause" | "all" | "keep" | bool
     target_pause: str | bool = "half"  # "half" | "wide" | "keep" | bool
     target_collapse: bool = True
     flatten_newlines: bool = False
@@ -718,13 +718,11 @@ def clean_punct(
     if ell_mode not in {"trailing", "all", "keep"}:
         raise HTTPException(status_code=422, detail=f"无效的 ellipsis 参数：{payload.ellipsis}")
 
-    if isinstance(payload.target_ellipsis, str):
-        t_ell_raw = payload.target_ellipsis.strip().lower()
-        if t_ell_raw not in {"trailing", "all", "keep"}:
-            raise HTTPException(
-                status_code=422, detail=f"无效的 target_ellipsis 参数：{payload.target_ellipsis}"
-            )
-    t_ell = normalize_target_ellipsis(payload.target_ellipsis)
+    from core.translation_style import active_profile_forbids_mid_ellipsis
+    try:
+        t_ell = resolve_target_ellipsis(payload.target_ellipsis, forbid_mid_ellipsis=active_profile_forbids_mid_ellipsis())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     if isinstance(payload.target_pause, str):
         t_pause_raw = payload.target_pause.strip().lower()

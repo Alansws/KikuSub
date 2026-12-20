@@ -142,6 +142,15 @@ def test_validate_falls_back_on_absurd_length():
     assert any("长度异常" in w for w in check.warnings)
 
 
+def test_validate_allows_short_source_rescued_under_floor():
+    short_texts = ["ちんぽ"]
+    data = proposal_for(texts=short_texts, after=["意地悪されたらすっごく"], notes=["救回"])
+    check = ap.validate_proposal(data, short_texts)
+    assert check.ok
+    assert check.effective[1] == "意地悪されたらすっごく"
+    assert not any("长度异常" in w for w in check.warnings)
+
+
 def test_validate_warns_on_high_change_rate():
     data = proposal_for(after=["A", "B", "C"])
     check = ap.validate_proposal(data, TEXTS)
