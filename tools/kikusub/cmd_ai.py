@@ -164,12 +164,18 @@ def cmd_propose(client: Client, args) -> dict:
             min_i = min(item_indices) if item_indices else None
             max_i = max(item_indices) if item_indices else None
             sensitive = client.is_sensitive()
+            glossary_is_empty = False
 
             # 硬门禁 1：词表缺译名拦截（404 优雅跳过）
             if not getattr(args, "allow_missing_glossary", False):
                 try:
                     gl_res = client.get("/api/glossary")
                     if isinstance(gl_res, dict):
+                        glossary_is_empty = bool(
+                            int(gl_res.get("count") or 0) == 0
+                            and not (gl_res.get("entities") or [])
+                            and not (gl_res.get("entries") or [])
+                        )
                         missing_cnt = int(gl_res.get("missing_target_count") or 0)
                         if missing_cnt > 0:
                             err_obj: dict = {
@@ -275,6 +281,30 @@ def cmd_propose(client: Client, args) -> dict:
             freshness_warn = _check_prompt_freshness(client, "translate", min_i, max_i)
             if freshness_warn:
                 summary["prompt_freshness_warning"] = freshness_warn
+            if glossary_is_empty:
+                try:
+                    disc = client.post("/api/glossary/discover", {"limit": 10, "repeat": 2})
+                    anchors = list(disc.get("anchors") or []) if isinstance(disc, dict) else []
+                    if anchors:
+                        glossary_empty_advisory: dict = {
+                            "candidate_count": len(anchors),
+                            "hint": (
+                                f"当前专名词表为空，但冷启动发现 {len(anchors)} 个高频候选专名；"
+                                "建议先执行 `kikusub glossary discover --json` 核查并补录后再批量翻译"
+                            ),
+                        }
+                        if not sensitive:
+                            samples = [
+                                str(a.get("text") or a.get("canonical") or "").strip()
+                                for a in anchors[:5]
+                                if isinstance(a, dict)
+                            ]
+                            samples = [s for s in samples if s]
+                            if samples:
+                                glossary_empty_advisory["sample_canonicals"] = samples
+                        summary["glossary_empty_advisory"] = glossary_empty_advisory
+                except CliError:
+                    pass
         if apply_now:
             if args.kind == "polish":
                 auto_checkpoint(client, "应用 polish 提案前")
@@ -313,6 +343,8 @@ def cmd_propose(client: Client, args) -> dict:
         print(f"变更    {summary['changed']} 处")
     for warning in summary.get("warnings") or []:
         print(f"提醒    {warning}")
+    if summary.get("glossary_empty_advisory"):
+        print(f"提醒    {summary['glossary_empty_advisory']['hint']}")
     if summary.get("style_warning_count"):
         print(f"风格质检 {summary['style_warning_count']} 处告警（见 JSON style_warnings）")
     print(summary["next"])
@@ -1542,11 +1574,12 @@ def cmd_glossary(client: Client, args) -> dict:
             "/api/glossary/discover",
             {"limit": int(getattr(args, "limit", 40)), "repeat": int(getattr(args, "repeat", 2))},
         )
-        payload = {"count": len(data.get("candidates") or data.get("items") or []), "mode": "sensitive", "redacted": True} if sensitive else data
+        anchors = data.get("anchors") or data.get("candidates") or data.get("items") or []
+        payload = {"count": len(anchors), "mode": "sensitive", "redacted": True} if sensitive else data
         if args.json:
             _json_out(payload)
         else:
-            print(f"冷启动发现候选：{len(data.get('candidates') or data.get('items') or [])} 项" + (" · [敏感脱敏]" if sensitive else ""))
+            print(f"冷启动发现候选：{len(anchors)} 项" + (" · [敏感脱敏]" if sensitive else ""))
         return payload
 
     if action == "scan":

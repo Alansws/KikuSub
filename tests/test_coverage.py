@@ -299,3 +299,97 @@ def test_burst_cluster_survives_intervening_sfx_and_slow_countdown_spacing():
         t = np.arange(hi - lo) / sr
         audio2[lo:hi] += (0.18 * np.sin(2 * np.pi * 900 * t)).astype(np.float32)
     assert find_coverage_spans(audio2, cues, _FreqAwareVad()) == []
+
+
+def test_stereo_independent_channel_threshold_detects_quiet_burst_cluster_under_loud_other_ear():
+    sr = 16000
+    rng = np.random.default_rng(73)
+    cues = [_cue(0.0, 2.0), _cue(27.0, 30.0)]
+    n_samples = int(30.0 * sr)
+
+    left = rng.normal(0.0, 0.00015, n_samples).astype(np.float32)
+    right = rng.normal(0.0, 0.04, n_samples).astype(np.float32)
+    # R 声道持续高能量水声/底噪（~0.04 RMS），L 声道仅 4 段 0.4s 轻声人声岛（~0.01 RMS，间隔 3s）
+    t_all = np.arange(n_samples) / sr
+    right += (0.04 * np.sin(2 * np.pi * 900 * t_all)).astype(np.float32)
+    islands = ((5.0, 5.4), (8.4, 8.8), (11.8, 12.2), (15.2, 15.6))
+    for start, end in islands:
+        lo, hi = int(round(start * sr)), int(round(end * sr))
+        t = np.arange(hi - lo) / sr
+        left[lo:hi] += (0.014 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+
+    stereo = np.stack([left, right], axis=1)
+    mono = ((left + right) * 0.5).astype(np.float32)
+
+    class _ChannelAwareVad:
+        def reset_states(self) -> None:
+            pass
+
+        def __call__(self, chunk, sample_rate):
+            arr = chunk.numpy() if hasattr(chunk, "numpy") else np.asarray(chunk)
+            if arr.size == 0:
+                return 0.0
+            spec = np.abs(np.fft.rfft(arr))
+            freqs = np.fft.rfftfreq(arr.size, d=1.0 / sample_rate)
+            peak_hz = float(freqs[int(np.argmax(spec))])
+            return 0.85 if 150.0 <= peak_hz <= 350.0 else 0.02
+
+    spans = find_coverage_spans(mono, cues, _ChannelAwareVad(), stereo_audio=stereo)
+    assert len(spans) == 1
+    span = spans[0]
+    assert span["reason"] == "burst-cluster"
+    assert "sub_spans" in span
+    assert len(span["sub_spans"]) == 4
+    for sub, (exp_s, exp_e) in zip(span["sub_spans"], islands):
+        assert sub["channel"] == "L"
+        assert exp_s - 0.25 <= sub["start"] <= exp_e
+        assert exp_s <= sub["end"] <= exp_e + 0.25
+
+
+def test_non_burst_coverage_span_omits_sub_spans_key():
+    sr = 16000
+    rng = np.random.default_rng(79)
+    cues = [_cue(0.0, 2.0), _cue(14.0, 16.0)]
+    audio = rng.normal(0.0, 0.001, int(16.0 * sr)).astype(np.float32)
+    lo, hi = int(4.5 * sr), int(7.5 * sr)
+    t = np.arange(hi - lo) / sr
+    audio[lo:hi] += (0.12 * np.sin(2 * np.pi * 240 * t)).astype(np.float32)
+
+    spans = find_coverage_spans(audio, cues, _FakeVad(0.85))
+    assert len(spans) == 1
+    assert spans[0]["reason"] == "uncovered-energy"
+    assert "sub_spans" not in spans[0]
+
+
+def test_audit_build_items_preserves_burst_cluster_reason_and_sub_spans():
+    from core import audit
+
+    cues = [_cue(0.0, 2.0), _cue(20.0, 22.0)]
+    sub_spans = [
+        {"start": 5.0, "end": 5.4, "dur": 0.4, "channel": "L"},
+        {"start": 8.4, "end": 8.8, "dur": 0.4, "channel": "L"},
+        {"start": 11.8, "end": 12.2, "dur": 0.4, "channel": "L"},
+    ]
+    spans = [
+        {
+            "start": 5.0,
+            "end": 12.2,
+            "dur": 7.2,
+            "gap_start": 2.0,
+            "gap_end": 20.0,
+            "peak": 0.02,
+            "rms": 0.01,
+            "vad_mean": 0.85,
+            "vad_max": 0.90,
+            "score": 3.6,
+            "reason": "burst-cluster",
+            "rule": "audio-gap",
+            "sub_spans": sub_spans,
+        }
+    ]
+    items = audit.build_audit_items([], None, cues, coverage_spans=spans)
+    cov = [it for it in items if it.get("kind") == "coverage"]
+    assert len(cov) == 1
+    assert cov[0]["rule"] == "audio-gap"
+    assert cov[0]["reason"] == "burst-cluster"
+    assert cov[0]["sub_spans"] == sub_spans

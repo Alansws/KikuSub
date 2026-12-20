@@ -65,9 +65,10 @@ class CoverageSpan:
     vad_max: float
     score: float
     reason: str = "uncovered-energy"
+    sub_spans: list[dict] | None = None
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "start": round(self.start, 3),
             "end": round(self.end, 3),
             "dur": round(self.end - self.start, 2),
@@ -82,6 +83,9 @@ class CoverageSpan:
             "reason": self.reason,
             "rule": "audio-gap",
         }
+        if self.sub_spans:
+            data["sub_spans"] = list(self.sub_spans)
+        return data
 
 
 def _cue_start(cue: Any) -> float:
@@ -221,7 +225,7 @@ def read_mono_16k_window(
 
 
 # 短促人声簇（burst-cluster）检测阈值：挡住单发气口/两口喘息，捕获连续短数字/呼唤
-DEFAULT_BURST_MIN_RUN_S = 0.30
+DEFAULT_BURST_MIN_RUN_S = 0.25
 DEFAULT_BURST_MIN_COUNT = 3
 DEFAULT_BURST_MAX_GAP_S = 9.0
 DEFAULT_BURST_MIN_TOTAL_S = 1.2
@@ -290,74 +294,101 @@ def _detect_burst_cluster(
     vad_model,
     sample_rate: int,
     time_offset: float,
+    channel_masks: list[tuple[str, np.ndarray]] | None = None,
 ) -> CoverageSpan | None:
-    short_runs = [
-        (s, e)
-        for s, e in _runs(gap_mask, times, frame_s, 0.15, DEFAULT_BURST_MIN_RUN_S)
-        if (e - s) < min_run_s and not _overlaps_any(s, e, existing_hits, time_offset)
-    ]
-    if len(short_runs) < DEFAULT_BURST_MIN_COUNT:
-        return None
-    if len(short_runs) > DEFAULT_BURST_MAX_EVAL_RUNS:
-        short_runs = sorted(short_runs, key=lambda r: r[1] - r[0], reverse=True)[
-            :DEFAULT_BURST_MAX_EVAL_RUNS
-        ]
-        short_runs.sort(key=lambda r: r[0])
-
-    # 先逐段跑 VAD 筛出人声块，避免中间夹杂的水声/喘息块打断连续计数。
-    voiced: list[tuple[float, float, float, float, float, float]] = []
-    for s, e in short_runs:
-        a0 = int(max(0.0, s) * sample_rate)
-        a1 = int(min(duration, e) * sample_rate)
-        if a1 <= a0:
-            continue
-        mono_seg = audio[a0:a1]
-        st_seg = None
-        if st_win is not None:
-            s0 = max(0, int(round((s - gap_start) * sample_rate)))
-            s1 = min(st_win.shape[0], int(round((e - gap_start) * sample_rate)))
-            if s1 > s0:
-                st_seg = st_win[s0:s1]
-        v_mean, v_max, peak, rms_val = _score_candidate(mono_seg, st_seg, vad_model, sample_rate)
-        if v_max >= DEFAULT_BURST_MIN_VAD_MAX and v_mean >= DEFAULT_BURST_MIN_VAD_MEAN:
-            voiced.append((s, e, v_mean, v_max, peak, rms_val))
-    if len(voiced) < DEFAULT_BURST_MIN_COUNT:
-        return None
-
-    # 再按相邻人声块间隔 <= DEFAULT_BURST_MAX_GAP_S 聚簇。
-    clusters: list[list[tuple[float, float, float, float, float, float]]] = []
-    for item in voiced:
-        if clusters and item[0] - clusters[-1][-1][1] <= DEFAULT_BURST_MAX_GAP_S:
-            clusters[-1].append(item)
-        else:
-            clusters.append([item])
-
+    eval_channels: list[tuple[str, np.ndarray]] = [*(channel_masks or []), ("M", gap_mask)]
     best_cluster: CoverageSpan | None = None
     gap_dur = max(0.1, gap_end - gap_start)
-    for cl in clusters:
-        if len(cl) < DEFAULT_BURST_MIN_COUNT:
+
+    for ch_tag, ch_mask in eval_channels:
+        short_runs = [
+            (s, e)
+            for s, e in _runs(ch_mask, times, frame_s, 0.15, DEFAULT_BURST_MIN_RUN_S)
+            if (e - s) < min_run_s and not _overlaps_any(s, e, existing_hits, time_offset)
+        ]
+        if len(short_runs) < DEFAULT_BURST_MIN_COUNT:
             continue
-        total_voiced = sum(item[1] - item[0] for item in cl)
-        if total_voiced < DEFAULT_BURST_MIN_TOTAL_S:
+        if len(short_runs) > DEFAULT_BURST_MAX_EVAL_RUNS:
+            short_runs = sorted(short_runs, key=lambda r: r[1] - r[0], reverse=True)[
+                :DEFAULT_BURST_MAX_EVAL_RUNS
+            ]
+            short_runs.sort(key=lambda r: r[0])
+
+        # 先逐段跑 VAD 筛出人声块，避免中间夹杂的水声/喘息块打断连续计数。
+        voiced: list[tuple[float, float, float, float, float, float]] = []
+        for s, e in short_runs:
+            a0 = int(max(0.0, s) * sample_rate)
+            a1 = int(min(duration, e) * sample_rate)
+            if a1 <= a0:
+                continue
+            mono_seg = audio[a0:a1]
+            if ch_tag in ("L", "R") and st_win is not None:
+                s0 = max(0, int(round((s - gap_start) * sample_rate)))
+                s1 = min(st_win.shape[0], int(round((e - gap_start) * sample_rate)))
+                if s1 <= s0:
+                    continue
+                ch_idx = 0 if ch_tag == "L" else 1
+                ch_seg = np.ascontiguousarray(st_win[s0:s1, ch_idx], dtype=np.float32)
+                v_mean, v_max, peak, rms_val = _score_candidate(
+                    ch_seg, None, vad_model, sample_rate
+                )
+            else:
+                st_seg = None
+                if not channel_masks and st_win is not None:
+                    s0 = max(0, int(round((s - gap_start) * sample_rate)))
+                    s1 = min(st_win.shape[0], int(round((e - gap_start) * sample_rate)))
+                    if s1 > s0:
+                        st_seg = st_win[s0:s1]
+                v_mean, v_max, peak, rms_val = _score_candidate(
+                    mono_seg, st_seg, vad_model, sample_rate
+                )
+            if v_max >= DEFAULT_BURST_MIN_VAD_MAX and v_mean >= DEFAULT_BURST_MIN_VAD_MEAN:
+                voiced.append((s, e, v_mean, v_max, peak, rms_val))
+        if len(voiced) < DEFAULT_BURST_MIN_COUNT:
             continue
-        avg_mean = sum(item[2] for item in cl) / len(cl)
-        max_vad = max(item[3] for item in cl)
-        max_peak = max(item[4] for item in cl)
-        avg_rms = sum(item[5] for item in cl) / len(cl)
-        span = CoverageSpan(
-            start=cl[0][0] + time_offset,
-            end=cl[-1][1] + time_offset,
-            gap_start=gap_start + time_offset,
-            gap_end=gap_end + time_offset,
-            peak=max_peak,
-            rms=avg_rms,
-            vad_mean=avg_mean,
-            vad_max=max_vad,
-            score=avg_mean * math.sqrt(gap_dur),
-            reason="burst-cluster",
-        )
-        if best_cluster is None or span.score > best_cluster.score:
-            best_cluster = span
+
+        # 再按相邻人声块间隔 <= DEFAULT_BURST_MAX_GAP_S 聚簇。
+        clusters: list[list[tuple[float, float, float, float, float, float]]] = []
+        for item in voiced:
+            if clusters and item[0] - clusters[-1][-1][1] <= DEFAULT_BURST_MAX_GAP_S:
+                clusters[-1].append(item)
+            else:
+                clusters.append([item])
+
+        for cl in clusters:
+            if len(cl) < DEFAULT_BURST_MIN_COUNT:
+                continue
+            total_voiced = sum(item[1] - item[0] for item in cl)
+            if total_voiced < DEFAULT_BURST_MIN_TOTAL_S:
+                continue
+            avg_mean = sum(item[2] for item in cl) / len(cl)
+            max_vad = max(item[3] for item in cl)
+            max_peak = max(item[4] for item in cl)
+            avg_rms = sum(item[5] for item in cl) / len(cl)
+            sub_spans = [
+                {
+                    "start": round(item[0] + time_offset, 3),
+                    "end": round(item[1] + time_offset, 3),
+                    "dur": round(item[1] - item[0], 2),
+                    "channel": ch_tag,
+                }
+                for item in cl
+            ]
+            span = CoverageSpan(
+                start=cl[0][0] + time_offset,
+                end=cl[-1][1] + time_offset,
+                gap_start=gap_start + time_offset,
+                gap_end=gap_end + time_offset,
+                peak=max_peak,
+                rms=avg_rms,
+                vad_mean=avg_mean,
+                vad_max=max_vad,
+                score=avg_mean * math.sqrt(gap_dur),
+                reason="burst-cluster",
+                sub_spans=sub_spans,
+            )
+            if best_cluster is None or span.score > best_cluster.score:
+                best_cluster = span
     return best_cluster
 
 
@@ -473,9 +504,10 @@ def find_coverage_spans(
             mask = rms >= threshold
             gap_mask = mask & (times >= gap_start) & (times < gap_end)
 
-            # 按需获取本空白窗立体声并判断是否启用三路取优与尺度无关包络并集。
+            # 按需获取本空白窗立体声并判断是否启用三路取优与分声道独立阈值掩码。
             active_st_win: np.ndarray | None = None
             raw_st_win: np.ndarray | None = None
+            burst_channel_masks: list[tuple[str, np.ndarray]] | None = None
             if st_arr is not None:
                 raw_st_win = st_arr[lo : min(hi, st_arr.shape[0])]
             elif media_is_stereo and media_path is not None:
@@ -491,16 +523,27 @@ def find_coverage_spans(
                         rms_r, _, _ = _rms_envelope(raw_st_win[:, 1], sample_rate)
                         n_st = min(rms_l.size, rms_r.size)
                         if n_st > 0:
-                            rms_lr = np.maximum(rms_l[:n_st], rms_r[:n_st])
-                            stereo_thresh = max(
-                                float(np.percentile(rms_lr, energy_percentile)),
-                                float(np.percentile(rms_lr, 20)) * 2.5,
+                            thresh_l = max(
+                                float(np.percentile(rms_l[:n_st], energy_percentile)),
+                                float(np.percentile(rms_l[:n_st], 20)) * 2.5,
+                                1e-4,
+                            )
+                            thresh_r = max(
+                                float(np.percentile(rms_r[:n_st], energy_percentile)),
+                                float(np.percentile(rms_r[:n_st], 20)) * 2.5,
                                 1e-4,
                             )
                             gap_idx = np.flatnonzero((times >= gap_start) & (times < gap_end))
                             n_copy = min(gap_idx.size, n_st)
                             if n_copy > 0:
-                                gap_mask[gap_idx[:n_copy]] |= rms_lr[:n_copy] >= stereo_thresh
+                                l_hits = rms_l[:n_copy] >= thresh_l
+                                r_hits = rms_r[:n_copy] >= thresh_r
+                                gap_mask[gap_idx[:n_copy]] |= l_hits | r_hits
+                                mask_l = np.zeros_like(gap_mask)
+                                mask_r = np.zeros_like(gap_mask)
+                                mask_l[gap_idx[:n_copy]] = l_hits
+                                mask_r[gap_idx[:n_copy]] = r_hits
+                                burst_channel_masks = [("L", mask_l), ("R", mask_r)]
 
             runs = _runs(gap_mask, times, frame_s, merge_gap_s, min_run_s)
             gap_hits: list[CoverageSpan] = []
@@ -570,6 +613,7 @@ def find_coverage_spans(
                     vad_model=vad_model,
                     sample_rate=sample_rate,
                     time_offset=offset_f,
+                    channel_masks=burst_channel_masks,
                 )
                 if cluster is not None:
                     gap_hits.append(cluster)

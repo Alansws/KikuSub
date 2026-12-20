@@ -56,12 +56,14 @@ kikusub transcribe --engine qwen --dual whisper --json
 ### 1.2 统一分诊与 50 条分片聚焦闭环（单点上限 2 轮）
 ```bash
 kikusub qa triage --auto-adopt --json                # 一步采纳干净补漏，并确认无真乱码 garble_errors
+kikusub glossary list --json && kikusub glossary discover --json  # 0-token 冷启动专名核查（若发现真实角色/设定专名，先落盘 glossary add + glossary apply 再进首轮 50 条润色）
 kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片，同屏附带本窗未处理 gaps
 ```
 - **分片聚焦与当场三选一闭环**：按 **50 条一段**循环推进（`next_from` 翻页），在当前窗口内直读 A/B 双轨与 `gaps`（遇带 `[!]` / `b_flag:"asymmetric_diff"` 的 A/B 严重非对称分歧句优先复听核验；若前句含倒数/引导预告且紧随 `>=15s` 无字幕空白，即使 `gaps` 为空也须定向 `rescue` 核查）。对发现的声学空档、听糊或上下文冲突句，按 `<=12s` 切窗逐条跑四声道 `rescue` 复听核验，并当场三选一落盘消项：
   1. **听清且合乎上下文** → `kikusub rescue --from T1 --to T2 --engine whisper --adopt <ID> --json` 或 `kikusub insert` 填回（自动消项 `qa_synced`；改条数后刷新本段条号）；
   2. **确认非台词 / 纯噪音** → `kikusub qa mark --ids <id> --status skipped --resolution not-speech --json`（立即消项）；
   3. **2 轮复听仍不收敛或专名多候选冲突** → `kikusub handoff add --from T1 --to T2 --reason "复听仍不可收敛" --tried "rescue(whisper L/R)" --json`（自动消项，严禁脑补硬写）。
+  - 若 `coverage` 空档携带 `sub_spans`（短促人声岛子区间），须按各子区间逐岛独立 `rescue`（±0.35s 留边）并分别落条，严禁把含多次停顿的 `>5s` 空白糊成单条字幕；若连续多个子岛复听均为 `weak`，直接把这组精确子区间坐标登记入 `handoff` 交人工填字，禁止脑补。
 - **本段疑点清零后**顺手提交本段（或每 1–2 段）`propose polish`，再进下一批 50 条；严禁攒到全片末尾一次性写回。
 - **双声道选轨铁律（`audio_channels >= 2`）**：先看各候选 `quality.flag` 与 `channel_stats.effective_dominant`（再看 `dominant` 与 `b_track`）：只要单声道 `[L]`/`[R]` 之一为 `clean` 而另一耳为 `noisy_sfx`/`weak`/`empty`，**即使 `dominant == balanced` 也以该唯一干净单声道为准**；**严禁把同源混音 `B + M + M_lvl` 当成“多数投票”否决唯一干净单声道 `[L]`/`[R]`**；双引擎在同一干净单声道一致命中的词，禁无证据退回混音轨。长 JSON 输出落 `/tmp` 复用，禁止同区间重复推理；`listen` 仅对 `reviewable: true` 引擎调用；`delete` 留下 `>1.5s` 断档须 `retime` 补齐，修正角色名同步 `glossary add --alias`。单声道常规漏句用 `kikusub retry --from T1 --to T2 --engine whisper --vad silero --whole-clip --dry-run --json`，核验干净再 `--apply --reject-noisy`。
 
@@ -69,6 +71,7 @@ kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片�
 - **`glossary`（本片法条，润色前必落盘）**：**仅收录真实人名/地名/机构/独创设定及译法有分歧的专名**（无专名允许保持为空，**禁止为凑流程塞入普通无歧义短语**；同音听错词严禁单独建正词，只挂正词 `--alias`）。存在上述专名且词表为空时，`prompts render` 前落盘并全片应用。翻译前 CLI 自动硬拦截空 `target`（`missing_target_count > 0`），需补齐或暂停确认，严禁照抄未译专名。
   ```bash
   kikusub glossary list --json
+  kikusub glossary discover --json   # 0-token 冷启动专名筛查，首轮 50 条润色前执行
   kikusub glossary add "规范原文" "固定译名" --alias "错写1" --note "角色名" --json
   kikusub glossary scan --json && kikusub glossary apply --json
   ```

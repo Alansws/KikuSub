@@ -1596,3 +1596,56 @@ def test_cues_with_b_chunks_50_and_attaches_window_gaps(server, tmp_path, capsys
     assert "[!] [已脱敏 ·" in tbl_sens
 
 
+def test_cues_with_b_passes_through_burst_cluster_reason_and_sub_spans(server, tmp_path, capsys):
+    """QA 队列存在带 reason=burst-cluster 与 sub_spans 的 coverage 项时，常规与敏感模式均透传且不泄正文。"""
+    mode_state = {"mode": "standard", "sensitive": False}
+    qa_items = [
+        {
+            "id": "coverage:5000:12200",
+            "kind": "coverage",
+            "start": 5.0,
+            "end": 12.2,
+            "dur": 7.2,
+            "text": "空白 18.0s 中检测到 7.2s 语音",
+            "reason": "burst-cluster",
+            "sub_spans": [
+                {"start": 5.0, "end": 5.4, "dur": 0.4, "channel": "L"},
+                {"start": 8.4, "end": 8.8, "dur": 0.4, "channel": "L"},
+            ],
+            "status": "pending",
+        }
+    ]
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, dict(mode_state)),
+        ("GET", "/api/cues"): lambda h, b: (
+            200,
+            {"cues": [{"start": 0.0, "end": 2.0, "text": "冒頭"}, {"start": 15.0, "end": 17.0, "text": "続き"}]},
+        ),
+        ("GET", "/api/alt-review"): lambda h, b: (200, {"rows": []}),
+        ("GET", "/api/qa"): lambda h, b: (200, {"items": qa_items, "statuses": {}}),
+    }
+    path = _runtime(tmp_path, server)
+
+    assert kikusub.main(["cues", "--with-b", "--no-metrics", "--json", "--runtime", str(path)]) == 0
+    out_std = json.loads(capsys.readouterr().out)
+    assert len(out_std["gaps"]) == 1
+    g_std = out_std["gaps"][0]
+    assert g_std["reason"] == "burst-cluster"
+    assert len(g_std["sub_spans"]) == 2
+    assert g_std["sub_spans"][0]["channel"] == "L"
+    assert "start_tc" in g_std["sub_spans"][0] and "end_tc" in g_std["sub_spans"][0]
+
+    mode_state["mode"] = "sensitive"
+    mode_state["sensitive"] = True
+    assert kikusub.main(["cues", "--with-b", "--no-metrics", "--json", "--runtime", str(path)]) == 0
+    raw_sens = capsys.readouterr().out
+    assert "空白 18.0s" not in raw_sens
+    out_sens = json.loads(raw_sens)
+    assert len(out_sens["gaps"]) == 1
+    g_sens = out_sens["gaps"][0]
+    assert "text" not in g_sens and isinstance(g_sens.get("char_count"), int)
+    assert g_sens["reason"] == "burst-cluster"
+    assert g_sens["sub_spans"] == g_std["sub_spans"]
+
+

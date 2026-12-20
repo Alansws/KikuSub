@@ -317,10 +317,15 @@ def test_water_sfx_tokens_and_auto_adopt_two_char_kana_gate():
     assert retry_quality.is_sfx_text("くそ…") is False
     assert retry_quality.assess_retry_cues([{"text": "くそ…"}])["quality_flag"] == "clean"
 
-    # 单条 <=2 字纯假名碎片（如 どう）在 auto-adopt 门禁被拦下，但 assess_retry_cues 原契约不变
+    # 单条 <=3 字纯假名碎片（如 どう、これか…）与非法词首截断碎片在 auto-adopt 门禁被拦下，但 assess_retry_cues 原契约不变
     assert retry_quality.assess_retry_cues([{"text": "ダメ…"}])["quality_flag"] == "clean"
+    assert retry_quality.assess_retry_cues([{"text": "いいよ…"}])["quality_flag"] == "clean"
     assert retry_quality.is_auto_adoptable_ensemble([{"text": "どう"}]) is False
     assert retry_quality.is_auto_adoptable_ensemble([{"text": "ダメ…"}]) is False
-    # 含汉字/数字的单条 <=2 字正常放行
+    assert retry_quality.is_auto_adoptable_ensemble([{"text": "これか…"}]) is False
+    assert retry_quality.is_auto_adoptable_ensemble([{"text": "っわかる…"}]) is False
+    assert retry_quality.is_auto_adoptable_ensemble([{"text": "ッわかる…"}]) is False
+    assert retry_quality.is_auto_adoptable_ensemble([{"text": "を教えて"}]) is False
+    # 含汉字/数字的单条 <=3 字（且非非法词首）正常放行
     assert retry_quality.is_auto_adoptable_ensemble([{"text": "5"}]) is True
     assert retry_quality.is_auto_adoptable_ensemble([{"text": "変態…"}]) is True
