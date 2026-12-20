@@ -536,3 +536,14 @@ def test_chat_vision_json_rejects_empty_images():
         client.chat_vision_json(local_cfg(), "sys", "user", [])
     with pytest.raises(client.AiError):
         client.chat_vision_json(local_cfg(), "sys", "user", [b""])
+
+
+def test_parse_prefilled_json_repairs_stray_index_bracket_typo():
+    assert client._parse_prefilled_json('{"items":[', '[121,"甲"],[122],"乙"]]}') == {
+        "items": [[121, "甲"], [122, "乙"]]
+    }
+    assert client._parse_prefilled_json('{"items":[', '{"items":[[121,"甲"],[122],"乙"]]}') == {
+        "items": [[121, "甲"], [122, "乙"]]
+    }
+    with pytest.raises(client.AiError):
+        client._parse_prefilled_json('{"items":[', "完全不是 JSON 文本")

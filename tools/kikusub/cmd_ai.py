@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -690,10 +691,116 @@ def cmd_handoff(client: Client, args) -> dict:
     raise CliError(f"不支持的 handoff 子命令：{action}")
 
 
+def _write_out_json(out_file: str, payload: dict) -> None:
+    if not out_file:
+        return
+    out_path = Path(out_file).expanduser()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _print_local_batch_result(kind: str, payload: dict) -> dict:
+    span = payload.get("range") or {}
+    span_str = f"第 {span.get('from', 1)}–{span.get('to', '?')} 条"
+    if payload.get("skipped"):
+        print(f"本地短批 {kind}  {span_str} · 无需处理（{payload.get('reason') or 'skipped'}）")
+        return payload
+    reloaded_str = "已重载" if payload.get("reloaded") else "复用已载实例"
+    cancel_str = " · [已中断]" if payload.get("cancelled") else ""
+    if kind == "anomaly_scan":
+        anomalies = payload.get("anomalies") or []
+        print(
+            f"本地异常巡检  {span_str} · {payload.get('batch_count', 0)} 批 · "
+            f"context={payload.get('context_length')}（{reloaded_str}）· "
+            f"检出 {len(anomalies)} 处{cancel_str} · {payload.get('elapsed_ms', 0)}ms"
+        )
+        for item in anomalies:
+            print(f"  #{item.get('i')}  [{item.get('severity')}] {item.get('kind')}")
+        return payload
+    if kind == "structure":
+        ops = payload.get("ops") or []
+        applied_str = "已自动应用（可 undo）" if payload.get("applied") else "仅预览（未写入）"
+        print(
+            f"本地结构整理  {span_str} · {payload.get('completed_batches', payload.get('batch_count', 0))}/{payload.get('batch_count', 0)} 窗 · "
+            f"操作 {len(ops)} 项（{payload.get('input_count', 0)}→{payload.get('output_count', 0)} 条）· "
+            f"context={payload.get('context_length')}（{reloaded_str}）· "
+            f"{applied_str}{cancel_str} · {payload.get('elapsed_ms', 0)}ms"
+        )
+        redacted = bool(payload.get("redacted") or payload.get("sensitive"))
+        for op in ops:
+            if redacted:
+                print(
+                    f"  {op.get('index_label')}  [{op.get('op')}]  "
+                    f"chars={op.get('char_count_before', 0)}→{op.get('char_count_after', 0)}  [敏感模式已脱敏]"
+                )
+            else:
+                reason = f"（{op.get('reason')}）" if op.get("reason") else ""
+                print(f"  {op.get('index_label')}  [{op.get('op')}]  {op.get('after') or '—'}{reason}")
+        if payload.get("proposal_path"):
+            print(f"  结构提案  {payload['proposal_path']}")
+        if payload.get("trace_html"):
+            print(f"  交互回放  {payload['trace_html']}")
+        return payload
+    applied_str = "已自动应用（可 undo）" if payload.get("applied") else "已保存提案（未应用）"
+    print(
+        f"本地短批 {kind}  {span_str} · {payload.get('completed_batches', payload.get('batch_count', 0))}/{payload.get('batch_count', 0)} 批 · "
+        f"变动 {payload.get('changed', 0)}/{payload.get('total_items', 0)} 条 · "
+        f"context={payload.get('context_length')}（{reloaded_str}）· "
+        f"{applied_str}{cancel_str} · {payload.get('elapsed_ms', 0)}ms"
+    )
+    if payload.get("proposal_path"):
+        print(f"  提案文件  {payload['proposal_path']}")
+    if payload.get("trace_html"):
+        print(f"  交互回放  {payload['trace_html']}")
+    return payload
+
+
 def cmd_local_llm(client: Client, args) -> dict:
     action = str(getattr(args, "local_llm_action", "") or "").strip()
     base_url = str(getattr(args, "base_url", "") or "").strip()
     model = str(getattr(args, "model", "") or "").strip()
+
+    if action == "wait":
+        batch_id = str(getattr(args, "batch_id", "") or "").strip()
+        timeout_s = max(0.1, float(getattr(args, "timeout", 1800.0) or 1800.0))
+        interval_s = max(0.05, float(getattr(args, "interval", 2.0) or 2.0))
+        out_file = str(getattr(args, "out", "") or "").strip()
+        quiet = bool(getattr(args, "quiet", False))
+        deadline = time.monotonic() + timeout_s
+        last_line = ""
+        query = f"?{urllib.parse.urlencode({'batch_id': batch_id})}" if batch_id else ""
+        while True:
+            resp = client.get(f"/api/ai/local-batch/status{query}", timeout=15)
+            status = str(resp.get("status") or "idle")
+            if status == "done":
+                last = resp.get("last") or {}
+                result = last.get("result") or {}
+                kind = str(last.get("kind") or result.get("kind") or "polish")
+                _write_out_json(out_file, result)
+                if args.json:
+                    _json_out(result)
+                    return result
+                return _print_local_batch_result(kind, result)
+            if status == "error":
+                last = resp.get("last") or {}
+                raise CliError(str(last.get("error") or "本地批处理失败"))
+            if status == "idle":
+                raise CliError(f"未找到运行中或已完成的本地批处理任务（batch_id={batch_id or '—'}）")
+            if not quiet:
+                active = resp.get("active") or {}
+                done_b = int(active.get("done_batches", 0) or 0)
+                total_b = int(active.get("total_batches", 0) or 0)
+                stage = str(active.get("stage") or "进行中")
+                eta_s = active.get("eta_s")
+                eta_note = f"  ETA {float(eta_s):.0f}s" if isinstance(eta_s, (int, float)) else ""
+                line = f"[{done_b}/{total_b}] {stage}{eta_note}"
+                if line != last_line:
+                    print(line, file=sys.stderr, flush=True)
+                    last_line = line
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise CliError(f"等待本地批处理超时（{timeout_s:.0f}s，batch_id={batch_id or '—'}）")
+            time.sleep(min(interval_s, remaining))
 
     if action == "cancel":
         payload = client.post("/api/ai/local-batch/cancel", {}, timeout=15)
@@ -973,68 +1080,26 @@ def cmd_local_llm(client: Client, args) -> dict:
             body["base_url"] = base_url
         if model:
             body["model"] = model
-        payload = client.post("/api/ai/local-batch", body, timeout=JOB_TIMEOUT)
+        run_async = bool(getattr(args, "run_async", False))
         out_file = str(getattr(args, "out", "") or "").strip()
-        if out_file:
-            Path(out_file).expanduser().write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-            )
+        if run_async:
+            body["async_mode"] = True
+            payload = client.post("/api/ai/local-batch", body, timeout=30)
+            batch_id = str(payload.get("batch_id") or "")
+            next_cmd = f"kikusub local-llm wait {batch_id} --json".strip()
+            payload = {**payload, "next_cmd": next_cmd}
+            _write_out_json(out_file, payload)
+            if args.json:
+                _json_out(payload)
+                return payload
+            print(f"已提交异步本地短批 {kind}  batch_id={batch_id}  →  {next_cmd}")
+            return payload
+        payload = client.post("/api/ai/local-batch", body, timeout=JOB_TIMEOUT)
+        _write_out_json(out_file, payload)
         if args.json:
             _json_out(payload)
             return payload
-        span = payload.get("range") or {}
-        span_str = f"第 {span.get('from', 1)}–{span.get('to', '?')} 条"
-        if payload.get("skipped"):
-            print(f"本地短批 {kind}  {span_str} · 无需处理（{payload.get('reason') or 'skipped'}）")
-            return payload
-        reloaded_str = "已重载" if payload.get("reloaded") else "复用已载实例"
-        cancel_str = " · [已中断]" if payload.get("cancelled") else ""
-        if kind == "anomaly_scan":
-            anomalies = payload.get("anomalies") or []
-            print(
-                f"本地异常巡检  {span_str} · {payload.get('batch_count', 0)} 批 · "
-                f"context={payload.get('context_length')}（{reloaded_str}）· "
-                f"检出 {len(anomalies)} 处{cancel_str} · {payload.get('elapsed_ms', 0)}ms"
-            )
-            for item in anomalies:
-                print(f"  #{item.get('i')}  [{item.get('severity')}] {item.get('kind')}")
-            return payload
-        if kind == "structure":
-            ops = payload.get("ops") or []
-            applied_str = "已自动应用（可 undo）" if payload.get("applied") else "仅预览（未写入）"
-            print(
-                f"本地结构整理  {span_str} · {payload.get('completed_batches', payload.get('batch_count', 0))}/{payload.get('batch_count', 0)} 窗 · "
-                f"操作 {len(ops)} 项（{payload.get('input_count', 0)}→{payload.get('output_count', 0)} 条）· "
-                f"context={payload.get('context_length')}（{reloaded_str}）· "
-                f"{applied_str}{cancel_str} · {payload.get('elapsed_ms', 0)}ms"
-            )
-            redacted = bool(payload.get("redacted") or payload.get("sensitive"))
-            for op in ops:
-                if redacted:
-                    print(
-                        f"  {op.get('index_label')}  [{op.get('op')}]  "
-                        f"chars={op.get('char_count_before', 0)}→{op.get('char_count_after', 0)}  [敏感模式已脱敏]"
-                    )
-                else:
-                    reason = f"（{op.get('reason')}）" if op.get("reason") else ""
-                    print(f"  {op.get('index_label')}  [{op.get('op')}]  {op.get('after') or '—'}{reason}")
-            if payload.get("proposal_path"):
-                print(f"  结构提案  {payload['proposal_path']}")
-            if payload.get("trace_html"):
-                print(f"  交互回放  {payload['trace_html']}")
-            return payload
-        applied_str = "已自动应用（可 undo）" if payload.get("applied") else "已保存提案（未应用）"
-        print(
-            f"本地短批 {kind}  {span_str} · {payload.get('completed_batches', payload.get('batch_count', 0))}/{payload.get('batch_count', 0)} 批 · "
-            f"变动 {payload.get('changed', 0)}/{payload.get('total_items', 0)} 条 · "
-            f"context={payload.get('context_length')}（{reloaded_str}）· "
-            f"{applied_str}{cancel_str} · {payload.get('elapsed_ms', 0)}ms"
-        )
-        if payload.get("proposal_path"):
-            print(f"  提案文件  {payload['proposal_path']}")
-        if payload.get("trace_html"):
-            print(f"  交互回放  {payload['trace_html']}")
-        return payload
+        return _print_local_batch_result(kind, payload)
 
     raise CliError(f"未知的 local-llm 子命令：{action}")
 

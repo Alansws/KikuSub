@@ -318,3 +318,242 @@ def test_server_vision_precheck_concurrency_lock_asr_release_and_neighbor_cues(t
     traces_resp = client.get("/api/ai/local-traces", headers=headers)
     assert traces_resp.status_code == 200
     assert traces_resp.json()["total_sessions"] == 1
+
+
+def test_server_local_batch_async_status_concurrency_and_error_release(tmp_path: Path, monkeypatch):
+    pytest.importorskip("fastapi")
+    import time
+    from fastapi.testclient import TestClient
+
+    from server import app as server_app
+    from server.app import create_app
+    from server.config import ServerConfig
+
+    monkeypatch.setattr(server_app.warmup_mod, "warmup_async", lambda _app: False)
+    token = "async-token"
+    app = create_app(ServerConfig(token=token, output_dir=tmp_path))
+    media = tmp_path / "demo.mp4"
+    media.write_bytes(b"video")
+    info = app.state.media.register(media)
+    monkeypatch.setattr(app.state.jobs.idle, "release_now", lambda reason="": [])
+
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {token}", "X-Kikusub-Session": "s-async", "X-Kikusub-Actor": "cli"}
+    assert client.post("/api/session/bind", json={"media_id": info.id}, headers=headers).status_code == 200
+
+    session = app.state.sessions.get("s-async")
+    session.mode = "sensitive"
+    session.replace_review(
+        [
+            SubtitleCue(start=1.0, end=2.5, text="前のセリフ"),
+            SubtitleCue(start=3.0, end=4.5, text="次のセリフ"),
+        ],
+        label="seed",
+    )
+
+    entered = threading.Event()
+    proceed = threading.Event()
+    state = {"fail": False}
+
+    def slow_polish(texts, cfg, **kwargs):
+        entered.set()
+        proceed.wait(timeout=5.0)
+        if state["fail"]:
+            raise ai_client.AiError("boom from local model")
+        from core import ai_proposal
+
+        items = [{"i": i + 1, "before": t, "after": t, "note": ""} for i, t in enumerate(texts)]
+        prop = ai_proposal.build_proposal(kind="polish", src_lang="ja", texts=texts, items=items, model=cfg.model)
+        return prop, [], {
+            "context_length": 4096,
+            "reloaded": False,
+            "estimated_max_tokens": 200,
+            "batch_count": 1,
+            "batch_size": 12,
+            "total_items": len(texts),
+            "changed": 0,
+            "changed_indices": [],
+            "batch_stats": [],
+        }
+
+    monkeypatch.setattr(ai_local_batch, "run_local_polish", slow_polish)
+
+    r_async = client.post(
+        "/api/ai/local-batch",
+        json={
+            "kind": "polish",
+            "base_url": "http://127.0.0.1:1234/v1",
+            "model": "qwen-27b",
+            "save_proposal": False,
+            "async_mode": True,
+        },
+        headers=headers,
+    )
+    assert r_async.status_code == 200
+    body = r_async.json()
+    assert body["async"] is True
+    assert body["status"] == "running"
+    assert body["sensitive"] is True
+    assert body["redacted"] is True
+    batch_id = body["batch_id"]
+    assert batch_id.startswith("lb-")
+
+    assert entered.wait(timeout=3.0)
+    st_running = client.get(f"/api/ai/local-batch/status?batch_id={batch_id}", headers=headers).json()
+    assert st_running["status"] == "running"
+    assert st_running["active"]["id"] == batch_id
+    assert st_running["last"] is None
+
+    r_conflict = client.post(
+        "/api/ai/local-batch",
+        json={
+            "kind": "polish",
+            "base_url": "http://127.0.0.1:1234/v1",
+            "model": "qwen-27b",
+            "save_proposal": False,
+        },
+        headers=headers,
+    )
+    assert r_conflict.status_code == 409
+
+    proceed.set()
+    st_done = {}
+    for _ in range(100):
+        st_done = client.get(f"/api/ai/local-batch/status?batch_id={batch_id}", headers=headers).json()
+        if st_done["status"] != "running":
+            break
+        time.sleep(0.02)
+    assert st_done["status"] == "done"
+    assert st_done["active"] is None
+    assert st_done["last"]["result"]["sensitive"] is True
+    assert st_done["last"]["result"]["redacted"] is True
+    dumped = json.dumps(st_done, ensure_ascii=False)
+    assert "前のセリフ" not in dumped
+    assert "次のセリフ" not in dumped
+
+    # 后台异常时状态变为 error 且单槽锁正常释放
+    state["fail"] = True
+    r_err = client.post(
+        "/api/ai/local-batch",
+        json={
+            "kind": "polish",
+            "base_url": "http://127.0.0.1:1234/v1",
+            "model": "qwen-27b",
+            "save_proposal": False,
+            "async_mode": True,
+        },
+        headers=headers,
+    )
+    assert r_err.status_code == 200
+    err_id = r_err.json()["batch_id"]
+    st_err = {}
+    for _ in range(100):
+        st_err = client.get(f"/api/ai/local-batch/status?batch_id={err_id}", headers=headers).json()
+        if st_err["status"] != "running":
+            break
+        time.sleep(0.02)
+    assert st_err["status"] == "error"
+    assert "boom from local model" in st_err["last"]["error"]
+
+    # 单槽锁已释放，下一次同步调用可以正常执行
+    state["fail"] = False
+    r_next = client.post(
+        "/api/ai/local-batch",
+        json={
+            "kind": "polish",
+            "base_url": "http://127.0.0.1:1234/v1",
+            "model": "qwen-27b",
+            "save_proposal": False,
+        },
+        headers=headers,
+    )
+    assert r_next.status_code == 200
+
+
+def test_cli_local_llm_async_and_wait(tmp_path: Path, capsys):
+    from tools.kikusub import cli_common, kikusub
+
+    class StubClient:
+        def __init__(self):
+            self.posts = []
+            self.gets = []
+            self.status_seq = []
+
+        def post(self, path, body, timeout=None):
+            self.posts.append((path, body, timeout))
+            return {
+                "ok": True,
+                "async": True,
+                "batch_id": "lb-abc123",
+                "kind": "translate",
+                "status": "running",
+                "sensitive": True,
+                "redacted": True,
+            }
+
+        def get(self, path, timeout=None):
+            self.gets.append((path, timeout))
+            if self.status_seq:
+                return self.status_seq.pop(0)
+            return {"status": "idle", "active": None, "last": None}
+
+    stub = StubClient()
+    parser = kikusub.build_parser()
+
+    args_async = parser.parse_args(["local-llm", "translate", "--lang", "zh-Hans", "--async", "--json"])
+    res_async = args_async.func(stub, args_async)
+    assert stub.posts[0][0] == "/api/ai/local-batch"
+    assert stub.posts[0][1]["async_mode"] is True
+    assert stub.posts[0][2] == 30
+    assert res_async["batch_id"] == "lb-abc123"
+    assert res_async["next_cmd"] == "kikusub local-llm wait lb-abc123 --json"
+    capsys.readouterr()
+
+    out_file = tmp_path / "nested" / "wait-result.json"
+    stub.status_seq = [
+        {
+            "status": "running",
+            "active": {"id": "lb-abc123", "done_batches": 1, "total_batches": 3, "stage": "翻译中", "eta_s": 12.0},
+            "last": None,
+        },
+        {
+            "status": "done",
+            "active": None,
+            "last": {
+                "batch_id": "lb-abc123",
+                "kind": "translate",
+                "status": "done",
+                "result": {
+                    "kind": "translate",
+                    "range": {"from": 1, "to": 10},
+                    "batch_count": 3,
+                    "completed_batches": 3,
+                    "changed": 10,
+                    "total_items": 10,
+                    "context_length": 4096,
+                    "reloaded": False,
+                    "applied": True,
+                    "elapsed_ms": 1500,
+                },
+            },
+        },
+    ]
+    args_wait = parser.parse_args(
+        ["local-llm", "wait", "lb-abc123", "--interval", "0.05", "--out", str(out_file), "--json"]
+    )
+    res_wait = args_wait.func(stub, args_wait)
+    assert res_wait["changed"] == 10
+    assert out_file.is_file()
+    assert json.loads(out_file.read_text(encoding="utf-8"))["changed"] == 10
+    assert "/api/ai/local-batch/status?batch_id=lb-abc123" in stub.gets[0][0]
+    capsys.readouterr()
+
+    stub.status_seq = [{"status": "error", "active": None, "last": {"batch_id": "lb-err", "error": "模型崩溃"}}]
+    args_err = parser.parse_args(["local-llm", "wait", "lb-err", "--interval", "0.05", "--quiet"])
+    with pytest.raises(cli_common.CliError, match="模型崩溃"):
+        args_err.func(stub, args_err)
+
+    stub.status_seq = [{"status": "idle", "active": None, "last": None}]
+    args_idle = parser.parse_args(["local-llm", "wait", "lb-idle", "--interval", "0.05", "--quiet"])
+    with pytest.raises(cli_common.CliError, match="未找到"):
+        args_idle.func(stub, args_idle)

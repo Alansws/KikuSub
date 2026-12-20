@@ -362,3 +362,14 @@ def test_water_sfx_tokens_and_auto_adopt_two_char_kana_gate():
     # 含汉字/数字的单条短句（且非非法词首）正常放行
     assert retry_quality.is_auto_adoptable_ensemble([{"text": "5"}]) is True
     assert retry_quality.is_auto_adoptable_ensemble([{"text": "変態…"}]) is True
+
+
+def test_chained_oral_sfx_flagged_as_noisy_sfx():
+    for sfx in (
+        "んじゅるっじゅるるるるるっぐぷっぐぽっぐっぽぐっぽぐぽぐぽっ!",
+        "ぺろっじゅるっ",
+        "れろれろぐっぽぐぽっ",
+    ):
+        assert retry_quality.is_sfx_text(sfx) is True, sfx
+        res = retry_quality.assess_retry_cues([{"start": 1.0, "end": 2.5, "text": sfx}])
+        assert res["quality_flag"] == "noisy_sfx", (sfx, res)

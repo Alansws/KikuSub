@@ -248,6 +248,65 @@ def _build_tier_b_tokens() -> frozenset[str]:
 
 TIER_B_SFX_TOKENS: frozenset[str] = _build_tier_b_tokens()
 
+_CHAINED_SFX_TAIL_ELONG = r"[ーっぁぃぅぇぉ]*"
+_CHAINED_SFX_CONNECTORS = frozenset("んあうはふ")
+
+
+def _build_chained_sfx_core_patterns() -> tuple[re.Pattern[str], ...]:
+    """构建专用于 Tier B 黏连切分的平假名拟声核心原语（不含高频实词短词根）。"""
+    stems: list[str] = []
+    for stem in TIER_A_ORAL_STEMS:
+        if stem in _TAIL_REPEAT_STEMS:
+            stems.append(stem[:-1] + stem[-1] + "+")
+        elif stem in _OPT_RU_STEMS:
+            stems.append(stem + "る*")
+        else:
+            stems.append(stem)
+    stems.extend(
+        (
+            "ぐぷ",
+            "ぐぽ",
+            "ぐっぽ",
+            "くぽ",
+            "ちゅぽ",
+            "ぴちゅ",
+            "ちゅ",
+            "ぐぅ",
+            "くぅ",
+            "ふぅ",
+            "はぁ",
+            "すぅ",
+            "んふ",
+            "んむ",
+        )
+    )
+    return tuple(re.compile(rf"(?:{pat}){_CHAINED_SFX_TAIL_ELONG}") for pat in stems)
+
+
+_CHAINED_SFX_CORE_PATTERNS: tuple[re.Pattern[str], ...] = _build_chained_sfx_core_patterns()
+
+
+def _is_chained_sfx_kana(folded: str) -> bool:
+    """判断纯假名串（已折平假名）是否可完全切分为 >=2 个核心口腔/喘息原语与少量衔接假名。"""
+    n = len(folded)
+    if n < 4 or not _KANA_ONLY_RE.match(folded):
+        return False
+    dp = [-1] * (n + 1)
+    dp[0] = 0
+    for i in range(n):
+        cur = dp[i]
+        if cur < 0:
+            continue
+        if folded[i] in _CHAINED_SFX_CONNECTORS and cur > dp[i + 1]:
+            dp[i + 1] = cur
+        for pat in _CHAINED_SFX_CORE_PATTERNS:
+            m = pat.match(folded, i)
+            if m:
+                j = m.end()
+                if cur + 1 > dp[j]:
+                    dp[j] = cur + 1
+    return dp[n] >= 2
+
 
 # ==============================================================================
 # Tier A 公开接口（主转写管线调用）
@@ -326,6 +385,8 @@ def is_sfx_part(part: str) -> bool:
     if len(base) == 1 and base in _SINGLE_KANA_FILLER:
         return True
     if len(part) == 1 and part in _SINGLE_KANA_FILLER:
+        return True
+    if _is_chained_sfx_kana(folded):
         return True
     return False
 

@@ -136,6 +136,7 @@ class LocalBatchRequest(BaseModel):
     #: 翻译通道的风格分组（空串 = 关闭）。2026-12-13：本地短批此前完全没接风格库，
     #: 而用户精校的敏感片主力就走这条通道，52 条样本一次都没生效过。
     style_profile: str = ""
+    async_mode: bool = False
 
 
 def _scope_span(total: int, range_from: int | None, range_to: int | None) -> tuple[int, int]:
@@ -1059,46 +1060,107 @@ def local_batch_run(
         "incremental": bool(payload.indices or payload.only_missing or payload.only_stale or payload.from_anomalies),
     }
 
+    def _run_body(*, is_async: bool) -> dict:
+        try:
+            release_idle_asr(request, f"本地短批 {kind} 前让出显存")
+            # 租约：整批期间钉住这个托管模型，空闲巡检绝不把正在推理的 27B 卸掉。
+            local_model_idle.TRACKER.acquire(config.base_url, config.model)
+            result = _execute_local_batch(
+                payload=payload,
+                kind=kind,
+                request=request,
+                session=session,
+                config=config,
+                is_sensitive=is_sensitive,
+                recorder=recorder,
+                trace_hook=trace_hook,
+                on_progress=_on_progress,
+                on_metrics=_on_metrics,
+                cancel_ev=cancel_ev,
+                resolved_first=first,
+                resolved_last=last,
+                resolved_scope=resolved_scope,
+                replace_key=f"local_batch:{batch_id}",
+            )
+            request.state.diag_metrics = {
+                "batch_count": result.get("batch_count", 0),
+                "completed_batches": result.get("completed_batches", result.get("batch_count", 0)),
+                "total_items": result.get("total_items", 0),
+                "changed": result.get("changed", 0),
+                "rejected_hallucinations": result.get("rejected_hallucinations", 0),
+                "rejected_neighbor_dup": result.get("rejected_neighbor_dup", 0),
+                "applied": bool(result.get("applied")),
+                "cancelled": bool(result.get("cancelled")),
+                "skipped": bool(result.get("skipped")),
+                "reloaded": bool(result.get("reloaded")),
+                "context_length": result.get("context_length"),
+            }
+            batch_state["last_result"] = {
+                "batch_id": batch_id,
+                "kind": kind,
+                "status": "done",
+                "result": result,
+                "finished_at": time.time(),
+            }
+            return result
+        except Exception as exc:
+            err_msg = str(getattr(exc, "detail", "") or getattr(exc, "message", "") or exc)
+            batch_state["last_result"] = {
+                "batch_id": batch_id,
+                "kind": kind,
+                "status": "error",
+                "error": err_msg,
+                "finished_at": time.time(),
+            }
+            if not is_async:
+                raise
+            return {}
+        finally:
+            local_model_idle.TRACKER.relinquish(config.base_url, config.model)
+            batch_state.pop("active", None)
+            batch_state.pop("cancel", None)
+            batch_lock.release()
+
+    if not payload.async_mode:
+        return _run_body(is_async=False)
+
+    worker = threading.Thread(
+        target=_run_body,
+        kwargs={"is_async": True},
+        daemon=True,
+        name=f"local-batch-{batch_id}",
+    )
     try:
-        release_idle_asr(request, f"本地短批 {kind} 前让出显存")
-        # 租约：整批期间钉住这个托管模型，空闲巡检绝不把正在推理的 27B 卸掉。
-        local_model_idle.TRACKER.acquire(config.base_url, config.model)
-        result = _execute_local_batch(
-            payload=payload,
-            kind=kind,
-            request=request,
-            session=session,
-            config=config,
-            is_sensitive=is_sensitive,
-            recorder=recorder,
-            trace_hook=trace_hook,
-            on_progress=_on_progress,
-            on_metrics=_on_metrics,
-            cancel_ev=cancel_ev,
-            resolved_first=first,
-            resolved_last=last,
-            resolved_scope=resolved_scope,
-            replace_key=f"local_batch:{batch_id}",
-        )
-        request.state.diag_metrics = {
-            "batch_count": result.get("batch_count", 0),
-            "completed_batches": result.get("completed_batches", result.get("batch_count", 0)),
-            "total_items": result.get("total_items", 0),
-            "changed": result.get("changed", 0),
-            "rejected_hallucinations": result.get("rejected_hallucinations", 0),
-            "rejected_neighbor_dup": result.get("rejected_neighbor_dup", 0),
-            "applied": bool(result.get("applied")),
-            "cancelled": bool(result.get("cancelled")),
-            "skipped": bool(result.get("skipped")),
-            "reloaded": bool(result.get("reloaded")),
-            "context_length": result.get("context_length"),
-        }
-        return result
-    finally:
-        local_model_idle.TRACKER.relinquish(config.base_url, config.model)
+        worker.start()
+    except Exception:
         batch_state.pop("active", None)
         batch_state.pop("cancel", None)
         batch_lock.release()
+        raise
+    request.state.diag_metrics = {"async": True, "batch_id": batch_id}
+    return {
+        "ok": True,
+        "async": True,
+        "batch_id": batch_id,
+        "kind": kind,
+        "status": "running",
+        "sensitive": is_sensitive,
+        "redacted": is_sensitive,
+        "trace_html": str(recorder.html_path),
+    }
+
+
+@router.get("/api/ai/local-batch/status")
+def local_batch_status(request: Request, batch_id: str = "") -> dict:
+    """只读查询当前或最近一次本地短批处理状态（供 `--async` + `wait` 单路轮询）。"""
+    active = active_local_batch(request.app)
+    if active and (not batch_id or active.get("id") == batch_id):
+        return {"status": "running", "active": active, "last": None}
+    _lock, batch_state = _local_batch_runtime(request.app)
+    last = batch_state.get("last_result")
+    if isinstance(last, dict) and (not batch_id or last.get("batch_id") == batch_id):
+        return {"status": last["status"], "active": None, "last": last}
+    return {"status": "idle", "active": None, "last": None}
 
 
 def _execute_local_batch(
