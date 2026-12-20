@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import difflib
 import math
 import re
 from pathlib import Path
@@ -13,6 +14,15 @@ from typing import Any, Callable
 
 _RESCUE_TOKEN_RE = re.compile(r"^[0-9a-f]{16}$")
 _BAD_FLAGS = {"empty", "weak", "noisy_sfx", "repetitive"}
+_NORM_PUNCT_RE = re.compile(r"[\s\u3000、。，．,.!！?？…‥・:：;；「」『』（）()【】〔〕\"'`\-—―ー〜～♪♫]+")
+
+
+def _text_similarity(a: str, b: str) -> float:
+    na = _NORM_PUNCT_RE.sub("", str(a or ""))
+    nb = _NORM_PUNCT_RE.sub("", str(b or ""))
+    if not na or not nb:
+        return 1.0
+    return difflib.SequenceMatcher(None, na, nb).ratio()
 
 
 def _max_channel_dbfs(channel_stats: dict[str, Any]) -> float | None:
@@ -109,6 +119,22 @@ def _recommend_rescue_action(
             eff = str(channel_stats.get("effective_dominant") or "")
             dom = str(channel_stats.get("dominant") or "")
             rec = eff if eff in ("L", "R") else (dom if dom in ("L", "R") else "")
+            l_text = str(by_id["L"].get("text") or "")
+            r_text = str(by_id["R"].get("text") or "")
+            if not sensitive and _text_similarity(l_text, r_text) < 0.45:
+                result_div: dict[str, str] = {
+                    "next_action": "review",
+                    "recommended_track": rec,
+                    "decision_reason": "双耳均清晰但文本分歧较大，建议结合上下文择优或按 export_hint 导出主导轨原声试听确认",
+                }
+                if job_id:
+                    ear_track = rec or _pick_best_ear_track(out_candidates, channel_stats)
+                    if ear_track:
+                        result_div["export_hint"] = (
+                            f"kikusub rescue --from-job {job_id} --export-track {ear_track}"
+                            " --out <GEMINI_WORKSPACE_DIR>/clip.wav --json"
+                        )
+                return result_div
             return {
                 "next_action": "review",
                 "recommended_track": rec,

@@ -65,6 +65,25 @@ def test_lint_translation_hallucination_only_on_flagged():
     assert warns[0]["kind"] == "source_garble_fluent_target"
 
 
+def test_split_sokuon_boundary_warning():
+    cues = [
+        SubtitleCue(0.0, 1.0, "じっ", id="s1"),
+        SubtitleCue(1.0, 2.0, "くりと見てね", id="s2"),
+        SubtitleCue(2.0, 3.0, "あっ", id="s3"),
+        SubtitleCue(3.0, 4.0, "待って", id="s4"),
+        SubtitleCue(4.0, 5.0, "もっと", id="s5"),
+        SubtitleCue(5.2, 6.0, "待って", id="s6"),
+    ]
+    res = garble_qa.scan_garble_cues(cues, index_map=[11, 12, 13, 14, 15, 16])
+    assert res["errors"] == []
+    assert len(res["warnings"]) == 1
+    w = res["warnings"][0]
+    assert w["kind"] == "split_sokuon_boundary"
+    assert w["cue_index"] == 11
+    assert w["next_cue_index"] == 12
+    assert w["severity"] == "warn"
+
+
 def test_garble_routes_exemptions_and_sensitive_redaction(tmp_path):
     cfg = ServerConfig(
         output_dir=tmp_path,

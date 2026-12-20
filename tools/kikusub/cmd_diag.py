@@ -198,6 +198,11 @@ def cmd_qa(client: Client, args) -> dict:
             ["乱码 error (blocker)", str(b_cnt.get("garble_errors", 0))],
             ["术语缺译名 (blocker)", str(b_cnt.get("glossary_missing_target", 0))],
             ["干净补漏 (advisory)", str(a_cnt.get("ensemble_clean", 0))],
+            [
+                "高置信待核 QA",
+                str(int(a_cnt.get("high_priority_gaps", advs.get("high_priority_gaps_count", 0)) or 0)
+                    + int(a_cnt.get("ensemble_pending", 0) or 0)),
+            ],
             ["乱码 warn (advisory)", str(a_cnt.get("garble_warnings", 0))],
             [
                 "声学空档 Top-K (advisory)",
@@ -238,6 +243,7 @@ def cmd_qa(client: Client, args) -> dict:
         gl_chk = checks.get("glossary") or {}
         tl_chk = checks.get("timeline") or {}
         tr_chk = checks.get("translation_and_style") or {}
+        pq_chk = checks.get("pending_qa") or {}
         adv = out_final.get("advisories") or {}
         blockers = list(out_final.get("blockers") or [])
         rows = [
@@ -257,6 +263,10 @@ def cmd_qa(client: Client, args) -> dict:
                         f"风格{tr_chk.get('style_warning_count', 0)})"
                     )
                 ),
+            ],
+            [
+                "待核 QA 销项",
+                "PASS" if pq_chk.get("passed", True) else f"FAIL ({pq_chk.get('total', 0)})",
             ],
             ["声学空档 (advisory)", str(adv.get("acoustic_gaps_total", 0))],
             ["人耳交接 (advisory)", str(adv.get("handoff_count", 0))],

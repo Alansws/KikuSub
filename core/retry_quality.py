@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable
 
+from .garble_qa import has_objective_garble
 from .nonverbal import (
     clean_nonverbal_text as _clean_text,
     is_sfx_text,
@@ -104,6 +105,8 @@ def assess_retry_cues(cues: Iterable[Any]) -> dict[str, Any]:
             "stretched_hallucination_count": 0,
             "dup_adjacent_count": 0,
             "repeat_cue_ratio": 0.0,
+            "garble_count": 0,
+            "illegal_onset_count": 0,
             "quality_flag": "empty",
         }
 
@@ -114,6 +117,8 @@ def assess_retry_cues(cues: Iterable[Any]) -> dict[str, Any]:
     stretched = 0
     dup_adjacent = 0
     lexical_hits = 0
+    garble_hits = 0
+    illegal_onset_hits = 0
     prev_clean = ""
 
     for cue in cue_list:
@@ -121,9 +126,13 @@ def assess_retry_cues(cues: Iterable[Any]) -> dict[str, Any]:
         cleaned = _clean_text(raw)
         dur = _cue_duration(cue)
         effective_chars += len(cleaned)
+        if has_objective_garble(raw):
+            garble_hits += 1
         if not cleaned:
             punct_only += 1
         else:
+            if _ILLEGAL_ONSET_RE.match(cleaned):
+                illegal_onset_hits += 1
             if len(cleaned) <= 2:
                 short_cues += 1
             is_sfx = _is_sfx_or_moan(raw, cleaned)
@@ -154,6 +163,9 @@ def assess_retry_cues(cues: Iterable[Any]) -> dict[str, Any]:
     elif lexical_hits == 0 and effective_chars < 4:
         # 仅在无汉字/数字/有效短词且极短时才判 weak，不误杀「変態…」「ダメ…」「なに?」「7」
         flag = "weak"
+    elif garble_hits > 0 or (total > 0 and illegal_onset_hits == total):
+        # 含客观乱码或全部候选均以非法句首假名开头（截断残片）：降级 weak 以稳定触发 Tier 3
+        flag = "weak"
     else:
         flag = "clean"
 
@@ -167,6 +179,8 @@ def assess_retry_cues(cues: Iterable[Any]) -> dict[str, Any]:
         "stretched_hallucination_count": stretched,
         "dup_adjacent_count": dup_adjacent,
         "repeat_cue_ratio": repeat_ratio,
+        "garble_count": garble_hits,
+        "illegal_onset_count": illegal_onset_hits,
         "quality_flag": flag,
     }
 

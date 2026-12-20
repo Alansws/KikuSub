@@ -67,9 +67,9 @@ kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片�
   | `next_action == "adopt"` | 直接 `kikusub rescue --from-job <id> --adopt <recommended_track> --json` 零重跑落盘 |
   | `next_action == "skip_empty"` | `kikusub qa mark --ids <id> --status skipped --resolution not-speech --json` |
   | `next_action == "tier3_ear"` 或拟入 `handoff` | **必须先走 Tier 3 原声试听（Standard 模式）**，听清直接 `edit`/`insert` 落盘，仍听不清才 `handoff add --tried "multimodal-ear(<ID>)"` |
-  | `next_action == "review"` | 结合上下文与 B 轨择优采纳或 `edit` |
+  | `next_action == "review"` | 结合上下文与 B 轨择优采纳或 `edit`；若返回 `export_hint` 且上下文仍存疑，按 Tier 3 试听确认 |
 - **Tier 3 多模态原生听觉（固定三步，零弹窗，防读旧文件）**：
-  - 仅限 Standard 模式且具备音频读取能力（如 Gemini `client:view_file`）；单片软上限 **≤ 8 次**，每段 **≤ 15s**；严禁跳过 Tier 2 直接听原混音（长空白同样先跑 `rescue` 分出最佳单声道）。
+  - 仅限 Standard 模式且具备音频读取能力（如 Gemini `client:view_file`）；按需触发（无硬性次数配额，每段 **≤ 15s**）：凡 Tier 2 未收敛（`next_action == "tier3_ear"`）、双耳文本分歧、或发现乱码/语境明显冲突时直接听原声，严禁跳过 Tier 2 直接听原混音（长空白同样先跑 `rescue` 分出最佳单声道）。
   - **固定三步**：
     1. `client:list_dir("$GEMINI_WORKSPACE_DIR")` 取会话私有工作区绝对路径 `<ws>`；
     2. 执行 `kikusub rescue --from-job <id> --export-track <recommended_track> --out <ws>/clip.wav --json`，取返回 JSON 中的精确路径 **`export.exported_path`**；
@@ -124,7 +124,7 @@ kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片�
 ```bash
 # 1) 双轨标点收尾（未翻译改 --tracks source；整片省略 --chapter）
 kikusub clean-punct --chapter "<章名>" --tracks both --apply --json
-# 2) 收尾必跑时间轴自检与 5 项红绿灯总检（garble error / glossary missing_target / timeline error / translation missing|stale / style_memory warning，不含声学空档；全绿方可交付）
+# 2) 收尾必跑时间轴自检与 6 项红绿灯总检（garble error / glossary missing_target / timeline error / translation missing|stale / style_memory warning / pending_qa 高置信待核销项；全绿方可交付，确认无台词用 qa mark --status skipped --resolution not-speech 销项）
 kikusub qa timeline --json
 kikusub qa timeline --align --json
 kikusub qa final --json

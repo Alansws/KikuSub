@@ -169,3 +169,69 @@ def test_triage_auto_adopt_gate_excludes_two_char_kana_fragment():
     rep = qa_v2.build_triage_report(cues, None, qa_payload)
     assert [it["id"] for it in rep["advisories"]["ensemble_clean"]] == ["ens-real"]
     assert rep["advisories"]["ensemble_noisy_count"] == 1
+    assert [it["id"] for it in rep["advisories"]["ensemble_pending"]] == ["ens-short"]
+
+
+def test_qa_v2_pending_qa_priority_ensemble_and_final_gate():
+    cues = [
+        SubtitleCue(start=1.0, end=2.0, text="こんにちは"),
+        SubtitleCue(start=50.0, end=52.0, text="すでにある台詞"),
+    ]
+    qa_payload = {
+        "items": [
+            # (a) coverage 无论时长均为 high
+            {"id": "cov-short", "kind": "coverage", "start": 5.0, "end": 5.9, "dur": 0.9, "rms": 0.08},
+            # (b) missed 1.2s 为 low（不阻塞）
+            {"id": "miss-low", "kind": "missed", "start": 10.0, "end": 11.2, "dur": 1.2, "rms": 0.10, "peak": 0.20},
+            # (b) missed 1.6s + peak 0.30 为 high（阻塞）
+            {"id": "miss-peak", "kind": "missed", "start": 15.0, "end": 16.6, "dur": 1.6, "rms": 0.10, "peak": 0.30},
+            # (b) missed 2.5s 为 high（阻塞）
+            {"id": "miss-long", "kind": "missed", "start": 20.0, "end": 22.5, "dur": 2.5, "rms": 0.05},
+            # (c) 短纯假名 ensemble -> ensemble_pending（阻塞）
+            {"id": "ens-weak", "kind": "ensemble", "start": 30.0, "end": 31.5, "text": "どう", "cues": [{"start": 30.0, "end": 31.5, "text": "どう"}]},
+            # (d) 纯 noisy_sfx ensemble -> 仅计入 ensemble_noisy_count，不进 ensemble_pending，不阻塞
+            {"id": "ens-sfx", "kind": "ensemble", "start": 35.0, "end": 36.5, "text": "はぁ…んっ…", "cues": [{"start": 35.0, "end": 36.5, "text": "はぁ…んっ…"}]},
+            # (e) 被现有字幕重叠 >= 0.3 / rescued / handoff 覆盖的 ensemble -> 自动过滤
+            {"id": "ens-ov", "kind": "ensemble", "start": 50.0, "end": 52.0, "text": "どう", "cues": [{"start": 50.0, "end": 52.0, "text": "どう"}]},
+            {"id": "ens-rescued", "kind": "ensemble", "start": 60.0, "end": 61.5, "text": "どう", "cues": [{"start": 60.0, "end": 61.5, "text": "どう"}]},
+            {"id": "ens-handoff", "kind": "ensemble", "start": 70.0, "end": 71.5, "text": "どう", "cues": [{"start": 70.0, "end": 71.5, "text": "どう"}]},
+        ],
+        "statuses": {},
+    }
+    # (f) top_gaps=3 截断时 high-priority gap 必须排在 low-priority gap 之前
+    rep = qa_v2.build_triage_report(
+        cues,
+        None,
+        qa_payload,
+        rescued_ranges=[(60.0, 61.5)],
+        handoff_ranges=[(70.0, 71.5)],
+        top_gaps=3,
+        sensitive=True,
+    )
+    assert rep["advisories"]["high_priority_gaps_count"] == 3
+    assert rep["advisories"]["counts"]["high_priority_gaps"] == 3
+    assert len(rep["advisories"]["acoustic_gaps"]) == 3
+    assert all(g["priority"] == "high" for g in rep["advisories"]["acoustic_gaps"])
+    assert [it["id"] for it in rep["advisories"]["ensemble_pending"]] == ["ens-weak"]
+    assert rep["advisories"]["ensemble_noisy_count"] == 2  # ens-weak + ens-sfx（已过滤 ov/rescued/handoff）
+    assert "text" not in rep["advisories"]["ensemble_pending"][0]
+    assert rep["advisories"]["ensemble_pending"][0]["char_count"] == 2
+    assert rep["next_action"] == "resolve_pending_qa"
+
+    final_blk = qa_v2.build_final_report(
+        rep, {"errors": 0, "warnings": 0}, {}, {}, {}, source_only=True, sensitive=True
+    )
+    assert final_blk["passed"] is False
+    assert "pending_qa" in final_blk["blocking_reasons"]
+    assert final_blk["checks"]["pending_qa"]["passed"] is False
+    assert final_blk["checks"]["pending_qa"]["high_priority_gaps"] == 3
+    assert final_blk["checks"]["pending_qa"]["ensemble_pending"] == 1
+    assert final_blk["checks"]["pending_qa"]["total"] == 4
+
+    # (g) detached=True 时不阻塞 qa final
+    rep_det = qa_v2.build_triage_report(cues, None, qa_payload, detached=True)
+    final_det = qa_v2.build_final_report(
+        rep_det, {"errors": 0, "warnings": 0}, {}, {}, {}, source_only=True
+    )
+    assert final_det["passed"] is True
+    assert final_det["checks"]["pending_qa"]["total"] == 0

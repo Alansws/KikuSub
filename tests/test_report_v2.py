@@ -215,6 +215,41 @@ def test_build_project_report_readiness_and_1based_indices():
     assert len(rep_adv["advisories"][0]["items"]) == 1
 
 
+def test_build_project_report_pending_qa_blocker_and_sensitive_redaction():
+    cues = _sample_cues()
+    metrics_src = report_v2.compute_subtitle_metrics(cues, media_duration_s=30.0)
+    qa_payload = {
+        "items": [
+            {"id": "gap-high", "kind": "missed", "start": 10.0, "end": 12.8, "dur": 2.8, "rms": 0.09},
+            {"id": "gap-low", "kind": "missed", "start": 15.0, "end": 16.1, "dur": 1.1, "rms": 0.06},
+            {"id": "ens-pend", "kind": "ensemble", "start": 20.0, "end": 21.5, "text": "どう", "cues": [{"start": 20.0, "end": 21.5, "text": "どう"}]},
+        ],
+        "statuses": {},
+    }
+    triage = qa_v2.build_triage_report(cues, None, qa_payload, sensitive=True)
+    final = qa_v2.build_final_report(triage, None, None, None, None, source_only=True, sensitive=True)
+    rep = report_v2.build_project_report(
+        media_name="secret.wav",
+        review_source="transcription",
+        metrics=metrics_src,
+        final_qa=final,
+        triage_qa=triage,
+        cues=cues,
+        sensitive=True,
+    )
+    assert rep["readiness"]["status"] == "needs_fix"
+    assert rep["readiness"]["blocker_count"] == 2
+    blk_by_id = {g["id"]: g for g in rep["blockers"]}
+    assert "pending_qa" in blk_by_id
+    assert blk_by_id["pending_qa"]["count"] == 2
+    # 敏感模式零明文泄露
+    assert "どう" not in json.dumps(rep, ensure_ascii=False)
+    # advisories 中仅保留低优空档，不重复计数
+    adv_by_id = {g["id"]: g for g in rep["advisories"]}
+    assert "ensemble_clean" not in adv_by_id
+    assert adv_by_id["acoustic_gaps"]["count"] == 1
+
+
 def test_sensitive_mode_redacts_all_texts():
     cues = [SubtitleCue(start=0.0, end=2.0, text="秘密台词テキスト")]
     metrics = report_v2.compute_subtitle_metrics(

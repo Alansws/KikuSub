@@ -82,6 +82,15 @@ def _range_covered_by(start: float, end: float, ranges: Sequence[tuple[float, fl
     return False
 
 
+def _is_actionable_gap(kind: str, dur: float, peak: float | None) -> bool:
+    """判定声学空档是否属于需销项的高置信待核 QA。"""
+    if kind == "coverage":
+        return True
+    if kind == "missed":
+        return dur >= 2.0 or (dur >= 1.5 and peak is not None and peak >= 0.25)
+    return False
+
+
 def _dedupe_acoustic_gaps(candidates: list[dict]) -> list[dict]:
     """按时间重叠 `overlap / min_dur >= 0.5` 去重，保留能量或时长更高者。"""
     if not candidates:
@@ -149,9 +158,11 @@ def build_triage_report(
 
     # 3. 从 .qa.json 提取 pending ensemble / acoustic_gaps（detached 或空时优雅降级）
     ensemble_clean: list[dict] = []
+    ensemble_pending: list[dict] = []
     ensemble_noisy_count = 0
     acoustic_gaps: list[dict] = []
     acoustic_gaps_total = 0
+    high_priority_gaps_count = 0
 
     if not detached and isinstance(qa_payload_dict, dict):
         raw_items = qa_payload_dict.get("items") or []
@@ -169,6 +180,10 @@ def build_triage_report(
             end = float(raw.get("end", start) or start)
             dur = max(0.0, float(raw.get("dur") if raw.get("dur") is not None else (end - start)))
             if kind == "ensemble":
+                if end > start and _overlap_ratio(start, end, cue_list) >= 0.3:
+                    continue
+                if _range_covered_by(start, end, rescued) or _range_covered_by(start, end, handoff):
+                    continue
                 item_cues = raw.get("cues") or (
                     [{"start": start, "end": end, "text": str(raw.get("text") or "")}]
                     if raw.get("text")
@@ -189,6 +204,20 @@ def build_triage_report(
                     )
                 else:
                     ensemble_noisy_count += 1
+                    q_flag = str(retry_quality.assess_retry_cues(item_cues).get("quality_flag") or "weak")
+                    if q_flag in {"clean", "weak"}:
+                        ensemble_pending.append(
+                            {
+                                "id": str(raw.get("id") or ""),
+                                "kind": "ensemble",
+                                "severity": "advisory",
+                                "start": round(start, 3),
+                                "end": round(end, 3),
+                                "duration": round(dur, 2),
+                                "quality_flag": q_flag,
+                                "text": str(raw.get("text") or ""),
+                            }
+                        )
             elif kind in {"missed", "coverage"}:
                 if end <= start:
                     continue
@@ -198,26 +227,38 @@ def build_triage_report(
                     continue
                 raw_rms = raw.get("rms")
                 raw_peak = raw.get("peak")
+                raw_peak_float = float(raw_peak) if isinstance(raw_peak, (int, float)) else None
                 energy = (
                     float(raw_rms)
                     if isinstance(raw_rms, (int, float))
-                    else (float(raw_peak) if isinstance(raw_peak, (int, float)) else 0.05)
+                    else (raw_peak_float if raw_peak_float is not None else 0.05)
                 )
                 score = (energy if energy > 0 else 0.05) * dur if (raw_rms is not None or raw_peak is not None) else dur
+                priority = "high" if _is_actionable_gap(kind, dur, raw_peak_float) else "low"
                 gap_candidates.append(
                     {
                         "id": str(raw.get("id") or ""),
                         "kind": kind,
                         "severity": "advisory",
+                        "priority": priority,
                         "start": round(start, 3),
                         "end": round(end, 3),
                         "duration": round(dur, 2),
                         "rms": round(float(raw_rms), 4) if isinstance(raw_rms, (int, float)) else None,
-                        "peak": round(float(raw_peak), 3) if isinstance(raw_peak, (int, float)) else None,
+                        "peak": round(raw_peak_float, 3) if raw_peak_float is not None else None,
                         "_score": score,
                     }
                 )
         deduped_gaps = _dedupe_acoustic_gaps(gap_candidates)
+        deduped_gaps.sort(
+            key=lambda x: (
+                1 if x.get("priority") == "high" else 0,
+                float(x.get("_score", 0.0)),
+                float(x.get("duration", 0.0)),
+            ),
+            reverse=True,
+        )
+        high_priority_gaps_count = sum(1 for g in deduped_gaps if g.get("priority") == "high")
         acoustic_gaps_total = len(deduped_gaps)
         limit_gaps = max(0, int(top_gaps))
         acoustic_gaps = [
@@ -232,11 +273,16 @@ def build_triage_report(
         garble_errors_out = [_redact_item(it) for it in garble_errors]
         garble_warnings_out = [_redact_item(it) for it in garble_warnings]
         ensemble_clean_out = [_redact_item(it) for it in ensemble_clean]
+        ensemble_pending_out = [
+            _redact_item({**it, "char_count": len(str(it.get("text") or ""))})
+            for it in ensemble_pending
+        ]
         missing_canonicals_out: list[str] | None = None
     else:
         garble_errors_out = garble_errors
         garble_warnings_out = garble_warnings
         ensemble_clean_out = ensemble_clean
+        ensemble_pending_out = ensemble_pending
         missing_canonicals_out = missing_canonicals
 
     # 5. 硬门禁与 next_action（与 propose translate 100% 对齐）
@@ -247,6 +293,8 @@ def build_triage_report(
         next_action = "fix_glossary_targets"
     elif ensemble_clean:
         next_action = "adopt_clean_ensemble"
+    elif high_priority_gaps_count > 0 or len(ensemble_pending) > 0:
+        next_action = "resolve_pending_qa"
     else:
         next_action = "ready_to_translate"
 
@@ -269,14 +317,18 @@ def build_triage_report(
         "blockers": blockers_obj,
         "advisories": {
             "ensemble_clean": ensemble_clean_out,
+            "ensemble_pending": ensemble_pending_out,
             "ensemble_noisy_count": ensemble_noisy_count,
             "garble_warnings": garble_warnings_out,
             "acoustic_gaps": acoustic_gaps,
             "acoustic_gaps_total": acoustic_gaps_total,
+            "high_priority_gaps_count": high_priority_gaps_count,
             "counts": {
                 "ensemble_clean": len(ensemble_clean_out),
+                "ensemble_pending": len(ensemble_pending_out),
                 "garble_warnings": len(garble_warnings_out),
                 "acoustic_gaps": len(acoustic_gaps),
+                "high_priority_gaps": high_priority_gaps_count,
             },
         },
         "next_action": next_action,
@@ -310,6 +362,17 @@ def build_final_report(
     garble_warn_cnt = int(triage_a_counts.get("garble_warnings") or 0)
     acoustic_gaps_total = int(triage_adv.get("acoustic_gaps_total") or 0)
     ensemble_clean_cnt = int(triage_a_counts.get("ensemble_clean") or 0)
+
+    if bool((triage_report or {}).get("detached")):
+        high_gaps_cnt = 0
+        ensemble_clean_cnt = 0
+        ens_pending_cnt = 0
+        pending_actionable = 0
+    else:
+        high_gaps_cnt = int(triage_adv.get("high_priority_gaps_count") or 0)
+        ensemble_clean_cnt = int(triage_a_counts.get("ensemble_clean") or 0)
+        ens_pending_cnt = int(triage_a_counts.get("ensemble_pending") or 0)
+        pending_actionable = high_gaps_cnt + ensemble_clean_cnt + ens_pending_cnt
 
     gl = glossary_summary or {}
     gl_missing_cnt = int(gl.get("missing_target_count") or 0)
@@ -376,6 +439,13 @@ def build_final_report(
             "advisory_only": True,
             "total": acoustic_gaps_total,
         },
+        "pending_qa": {
+            "passed": pending_actionable == 0,
+            "high_priority_gaps": high_gaps_cnt,
+            "ensemble_clean": ensemble_clean_cnt,
+            "ensemble_pending": ens_pending_cnt,
+            "total": pending_actionable,
+        },
     }
 
     blockers: list[dict] = []
@@ -434,8 +504,23 @@ def build_final_report(
             }
         )
 
+    if pending_actionable > 0:
+        blocking_reasons.append("pending_qa")
+        blockers.append(
+            {
+                "check": "pending_qa",
+                "count": pending_actionable,
+                "high_priority_gaps": high_gaps_cnt,
+                "ensemble_pending": ensemble_clean_cnt + ens_pending_cnt,
+                "message": f"仍有 {pending_actionable} 项高置信待核 QA 未销项（空档 {high_gaps_cnt} / 补漏 {ensemble_clean_cnt + ens_pending_cnt}）",
+                "fix": "逐项 rescue --adopt / edit / insert / handoff add，确认无台词用 kikusub qa mark --ids <id> --status skipped --resolution not-speech --json",
+            }
+        )
+
     advisories = {
         "acoustic_gaps_total": acoustic_gaps_total,
+        "high_priority_gaps_count": high_gaps_cnt,
+        "ensemble_pending_count": ens_pending_cnt,
         "garble_warning_count": garble_warn_cnt,
         "timeline_warning_count": tl_warn_cnt,
         "ensemble_clean_count": ensemble_clean_cnt,

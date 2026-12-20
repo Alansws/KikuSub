@@ -509,6 +509,7 @@ _GARBLE_SAFE_KEYS = (
     "id",
     "cue_id",
     "cue_index",
+    "next_cue_index",
     "start",
     "end",
     "severity",

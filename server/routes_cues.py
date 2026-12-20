@@ -53,7 +53,7 @@ from .errors import ApiError
 
 log = logging.getLogger(__name__)
 from .payloads import (
-    _draft_stem, _load_companion_i18n, _media_stem, _snapshot,
+    _draft_stem, _load_companion_i18n, _media_stem, _snapshot, stale_langs_for_cue,
     mark_garble_edited, mark_garble_rescued_range, sync_qa_after_range,
 )
 from .security import require_token
@@ -1127,7 +1127,8 @@ def patch_cue(
     if text != current.text:
         mark_garble_edited(request, session, [current.id])
     note_actor_activity(request, session, label, focus_index=index, focus_time=start)
-    return _snapshot(session, rebased=rebased)
+    stale_langs = stale_langs_for_cue(session, index) if text != current.text else []
+    return {**_snapshot(session, rebased=rebased), **({"stale_translations": stale_langs} if stale_langs else {})}
 
 
 @router.delete("/api/cues/{index}")

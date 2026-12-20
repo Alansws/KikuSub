@@ -646,6 +646,67 @@ def build_project_report(
             if g:
                 blocker_groups.append(g)
 
+    # 6. pending_qa（高置信待核 QA 销项门禁）
+    checks_obj = final_qa.get("checks") or {}
+    pending_qa_chk = checks_obj.get("pending_qa")
+    pending_qa_total = (
+        int(pending_qa_chk.get("total") or 0)
+        if isinstance(pending_qa_chk, Mapping)
+        else 0
+    )
+    if pending_qa_total > 0:
+        pq_items: list[dict[str, Any]] = []
+        raw_gaps_for_pq = list(triage_adv.get("acoustic_gaps") or [])
+        for idx, it in enumerate(raw_gaps_for_pq):
+            if it.get("priority") != "high":
+                continue
+            s = float(it.get("start", 0.0) or 0.0)
+            e = float(it.get("end", s) or s)
+            dur = float(it.get("duration") or max(0.0, e - s))
+            kind = str(it.get("kind") or "missed")
+            pq_items.append({
+                "id": str(it.get("id") or f"gap:{idx + 1}"),
+                "cue_index": None,
+                "start": round(s, 3),
+                "end": round(e, 3),
+                "time_text": _fmt_range(s, e),
+                "tag": kind,
+                "summary": f"声学高置信空档（{dur:.1f}s）",
+            })
+        for tag, list_key in (("ensemble_clean", "ensemble_clean"), ("ensemble_pending", "ensemble_pending")):
+            for idx, it in enumerate(list(triage_adv.get(list_key) or [])):
+                s = float(it.get("start", 0.0) or 0.0)
+                e = float(it.get("end", s) or s)
+                dur = float(it.get("duration") or max(0.0, e - s))
+                summary = (
+                    f"B 轨待核补漏（{dur:.1f}s）"
+                    if sensitive
+                    else (
+                        f"B 轨待核补漏（{dur:.1f}s）：{_clip_text(str(it.get('text') or ''))}"
+                        if it.get("text")
+                        else f"B 轨待核补漏（{dur:.1f}s）"
+                    )
+                )
+                pq_items.append({
+                    "id": str(it.get("id") or f"{tag}:{idx + 1}"),
+                    "cue_index": None,
+                    "start": round(s, 3),
+                    "end": round(e, 3),
+                    "time_text": _fmt_range(s, e),
+                    "tag": tag,
+                    "summary": summary,
+                })
+        g = _make_group(
+            group_id="pending_qa",
+            title="高置信待核 QA",
+            items=pq_items,
+            action="qa",
+            total_count=pending_qa_total,
+            limit=limit,
+        )
+        if g:
+            blocker_groups.append(g)
+
     # ---------------- Advisories ----------------
     advisory_groups: list[dict[str, Any]] = []
 
@@ -685,9 +746,9 @@ def build_project_report(
         if g:
             advisory_groups.append(g)
 
-    # 2. ensemble_clean
+    # 2. ensemble_clean（若已归入 pending_qa 阻断组则不再重复写入 advisories）
     raw_ensemble = list(triage_adv.get("ensemble_clean") or [])
-    if raw_ensemble:
+    if raw_ensemble and pending_qa_total == 0:
         ens_items: list[dict[str, Any]] = []
         for idx, it in enumerate(raw_ensemble[:limit]):
             s = float(it.get("start", 0.0) or 0.0)
@@ -723,9 +784,12 @@ def build_project_report(
         if g:
             advisory_groups.append(g)
 
-    # 3. acoustic_gaps
+    # 3. acoustic_gaps（若存在 pending_qa 阻断组，则仅展示低优空档，避免重复计数）
     raw_gaps = list(triage_adv.get("acoustic_gaps") or [])
     gaps_total = int(triage_adv.get("acoustic_gaps_total") or len(raw_gaps))
+    if isinstance(pending_qa_chk, Mapping) and pending_qa_total > 0:
+        raw_gaps = [g for g in raw_gaps if g.get("priority") != "high"]
+        gaps_total = max(0, gaps_total - int(pending_qa_chk.get("high_priority_gaps") or 0))
     if gaps_total > 0:
         gap_items: list[dict[str, Any]] = []
         for idx, it in enumerate(raw_gaps[:limit]):
