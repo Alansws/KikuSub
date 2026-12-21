@@ -15,7 +15,7 @@ description: >
 
 ## 0. 全局硬约束（MUST / NEVER）
 
-1. **附着探测与切工程规范（首步必做）**：所有解析命令一律加 `--json`。未启动时提示用户打开 KikuSub，禁止猜端口或盲扫全盘。多文件串行且用户需在 GUI 自由切看时，先 `kikusub session new --json` 并 `export KIKUSUB_SESSION=<id>`；单片交互保持默认附着。用户要求切换到导入页里的另一部作品/另一轨时，**先执行 `kikusub project list [--query <关键词>] --only-existing --json` 取精确 `media_path` 再 `kikusub open "<media_path>" --json`**（仅当列表未收录且属同目录分轨时才查看当前工程所在目录，否则向用户确认路径）。
+1. **附着探测与切工程规范（首步必做）**：所有解析命令一律加 `--json`。未启动时提示用户打开 KikuSub，禁止猜端口或盲扫全盘。多文件串行，或用户需在 GUI 切看/核对其他轨而 Agent 后台处理指定轨时，先 `kikusub session new --json` 并 `export KIKUSUB_SESSION=<id>`；单片交互保持默认附着。用户要求切换到导入页里的另一部作品/另一轨时，**先执行 `kikusub project list [--query <关键词>] --only-existing --json` 取精确 `media_path` 再 `kikusub open "<media_path>" --json`**（仅当列表未收录且属同目录分轨时才查看当前工程所在目录，否则向用户确认路径）。
    ```bash
    command -v kikusub || ls -l ~/.local/bin/kikusub
    kikusub project --json && kikusub mode --json
@@ -215,5 +215,5 @@ kikusub diag --anomalies --json
 详细 SOP 见 `references/asset-workflows.md`：
 - **个人词库深度整理 & 双语词块切音**：`kikusub lexicon export --out` / `update --file --dry-run` / `family` / `tags` / `near-forms` / `backfill-romaji` / `capture-clip --file`
 - **多风格库融合 → 翻译 V3 提示词写回**：`kikusub style export --profiles p1,p2 --out` / `import` / `batch-move` / `batch-pin` → `kikusub prompts create --category translate --file v3.txt --dry-run`
-- **官方台本清洗对齐 & 风格收割纪律**：`kikusub script parse --file <txt|docx> --out cleaned.txt` → `kikusub script align --file cleaned.txt --preset dlsite --json` → `kikusub qa timeline --json`；收割时关注 `style candidates --json` 的 `skipped_source_changed`（原文已改/拆并的句子已被自动过滤）
+- **官方台本清洗对齐 & 风格收割纪律**：`kikusub script parse --file <txt|docx> --out cleaned.txt` → `kikusub script align --file cleaned.txt --preset dlsite --json` → `kikusub qa timeline --align --json` + `kikusub qa list --json` 核销残差 → `qa final --json`；收割时关注 `style candidates --json` 的 `skipped_source_changed`（原文已改/拆并已自动过滤）
 - **风格库 / 词表 / 内存**：`kikusub style status|profiles|preview|mine`、`kikusub glossary discover|scan|apply|global`、`kikusub system memory|release|unload-llm --managed-only`

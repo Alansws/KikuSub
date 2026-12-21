@@ -92,11 +92,17 @@ kikusub style batch-pin --ids <id...> [--unpin] --json
 # 1) 解析清洗官方台本（默认去掉括号动作、音效、说话人与分隔线）
 kikusub script parse --file /path/to/official.txt --out /tmp/cleaned.txt --json
 
-# 2) 核对清洗行数后执行强制对齐（默认同步等待）
-kikusub script align --file /tmp/cleaned.txt --preset dlsite --json
+# 2) 按语种指定引擎执行强制对齐（日语优先 qwen；已有较完整初转写时可加 --reuse-cues 复用骨架）
+kikusub script align --file /tmp/cleaned.txt --engine qwen --preset dlsite --json
 
-# 3) 残差与时间轴复核（默认 dlsite 规范）
-kikusub qa timeline --json
+# 3) 对齐后微间隙贴齐与残差闭环（核对 unmatched / extra_speech 配对项，按需补录或销项）
+kikusub qa timeline --align --json
+kikusub qa list --json
+# 确认无台词的纯呼吸/噪声残差可销项：
+kikusub qa mark --ids <id> --status skipped --resolution not-speech --json
+
+# 4) 若 qa timeline 仍有 flash / cps 等告警，抽听对应片段微调边界，确认后终检
+kikusub qa final --json
 ```
 
 > 可选清洗保留参数：`--keep-brackets`、`--keep-sfx`、`--keep-speakers`、`--keep-separators`；`align` 另支持 `--reuse-cues` / `--separate` / `--max-chunk`。

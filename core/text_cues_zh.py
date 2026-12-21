@@ -563,17 +563,99 @@ def _extend_to_marks(
     return 0
 
 
+_JP_SMALL_KANA = frozenset("ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮー々ゝゞ")
+_JP_PARTICLES = frozenset("のがをにではとても")
+_JP_CONT_PARTICLES = frozenset("はものてでにをがと")
+_JP_PUNC_AFTER = frozenset("、。，,．.！？!?…」』）)")
+
+
+def _jp_char_class(ch: str) -> str:
+    """区分日语字符类别，供断句边界保护共用。"""
+    if not ch:
+        return "other"
+    if "\u3040" <= ch <= "\u309f":
+        return "kana_h"
+    if "\u30a0" <= ch <= "\u30ff" or ch == "ー":
+        return "kana_k"
+    if "\u4e00" <= ch <= "\u9fff":
+        return "kanji"
+    if _is_latin_word(ch):
+        return "latin"
+    return "other"
+
+
+def _jp_boundary_tier(text: str, pos: int) -> int:
+    """评估在 ``text[pos-1]`` 与 ``text[pos]`` 之间切分的优先级（0 表示禁切，越大越优）。"""
+    if pos <= 0 or pos >= len(text):
+        return 0
+    left = text[pos - 1]
+    right = text[pos]
+
+    # 禁切：小假名、长音符、叠字号、标点/闭括号之前；开括号之后；英文/数字词内部
+    if right in _JP_SMALL_KANA or right in STRONG_END or right in WEAK_END or right in CLOSERS or right == ".":
+        return 0
+    if left in OPENERS:
+        return 0
+    if _is_latin_word(left) and _is_latin_word(right):
+        return 0
+
+    # Tier 5: 标点后
+    if left in _JP_PUNC_AFTER or left in STRONG_END or left in WEAK_END or left in CLOSERS:
+        return 5
+    # Tier 4: 空格后
+    if left == " ":
+        return 4
+
+    cls_l = _jp_char_class(left)
+    cls_r = _jp_char_class(right)
+
+    # Tier 3: 常见助词后（排除续接助词与小假名）或干净字种切换边界（排除 お/ご + 汉字）
+    if left in _JP_PARTICLES and right not in _JP_CONT_PARTICLES:
+        return 3
+    if (
+        (cls_l == "kana_h" and cls_r == "kana_k")
+        or (cls_l == "kana_h" and cls_r == "kanji" and left not in ("お", "ご"))
+        or (cls_l == "kana_k" and cls_r == "kana_h")
+        or (cls_l == "kanji" and cls_r == "kana_k")
+    ):
+        return 3
+
+    # Tier 1: 强惩罚兜底（连续片假名词内部、连续汉字词内部、美化前缀 お/ご + 汉字）
+    if (
+        (cls_l == "kana_k" and cls_r == "kana_k")
+        or (cls_l == "kanji" and cls_r == "kanji")
+        or (left in ("お", "ご") and cls_r == "kanji")
+    ):
+        return 1
+
+    # Tier 2: 其他非禁切位置（如 kana_h -> kana_h、kanji -> kana_h）
+    return 2
+
+
 def _hard_cut(
     chars: list[TimedChar],
     start: int,
     limit: int,
     word_starts_set: set[int] | None = None,
 ) -> int:
-    """实在没有标点/停顿可用时的兜底：优先词首，其次空格，最后才按字数硬切。
+    """实在没有标点/停顿可用时的兜底：日语按字种边界分层，中文优先词首，其次空格，最后按字数硬切。"""
+    has_kana = any("\u3040" <= c.ch <= "\u30ff" for c in chars)
+    if has_kana:
+        raw_text = "".join(c.ch for c in chars)
+        win_lo = max(start + 2, limit - max(4, (limit - start) // 3))
+        best_tier = 0
+        best_pos = 0
+        for position in range(limit, win_lo - 1, -1):
+            if position >= len(chars):
+                continue
+            tier = _jp_boundary_tier(raw_text, position)
+            if tier > best_tier:
+                best_tier = tier
+                best_pos = position
+        if best_pos > 0:
+            return best_pos
+        return max(start + 1, min(limit, len(chars)))
 
-    jieba 的词边界在这里兜住「办 / 理」「手 / 机」这类事故；没有 jieba 时退化为
-    「不劈英文单词」的旧口径。
-    """
     best_safe = 0
     for position in range(limit, start + 1, -1):
         if position >= len(chars):
@@ -633,6 +715,7 @@ def split_cues(
     cue_pad_s: float = DEFAULT_PAD,
     min_cue_dur: float = MIN_CUE_DUR,
     strip_trailing_punc: bool = False,
+    allow_extend: bool = True,
 ) -> list[CueDraft]:
     """把字符时间轴切成字幕条。
 
@@ -650,7 +733,8 @@ def split_cues(
     min_chars = max(4, min(14 if max_chars >= 30 else 6, max_chars // 3))
 
     has_cjk = any(_is_cjk(char.ch) for char in chars)
-    starts_set = word_starts("".join(char.ch for char in chars)) if has_cjk else set()
+    has_kana = any("\u3040" <= char.ch <= "\u30ff" for char in chars)
+    starts_set = word_starts("".join(char.ch for char in chars)) if (has_cjk and not has_kana) else set()
 
     durations = sorted(
         char.end - char.start for char in chars if char.ch.strip()
@@ -678,7 +762,7 @@ def split_cues(
             end_index = _pick_cut(
                 chars, start_index, limit, min_chars, pause_floor, gap_floor, starts_set
             )
-            if not end_index:
+            if not end_index and allow_extend:
                 end_index = _extend_to_marks(
                     chars,
                     start_index,
@@ -695,7 +779,9 @@ def split_cues(
         # 中文句末常是一个数字 + 量词/标点，模型给标点的时间戳又偏晚，最容易踩。
         if 0 < total - end_index <= 2:
             span = chars[-1].end - chars[start_index].start
-            if span <= max_dur * 1.35 and (total - start_index) <= max_chars + 2:
+            max_tail_chars = max_chars + 2 if allow_extend else max_chars
+            max_tail_dur = max_dur * 1.35 if allow_extend else max_dur
+            if span <= max_tail_dur and (total - start_index) <= max_tail_chars:
                 end_index = total
 
         end_index = max(start_index + 1, min(end_index, total))

@@ -450,3 +450,294 @@ def test_enforce_dlsite_bounds_split_chain_merge_and_gap_qa():
     issues = evaluate_timeline_qa(spaced, preset="dlsite", fps=24.0)
     gap_issues = [it for it in issues if it.get("kind") == "gap"]
     assert gap_issues == []
+
+
+def test_normalize_align_text_digits_and_kanji_numerals():
+    from core.script_align import normalize_align_text
+
+    assert normalize_align_text("３、２、１……") == "321"
+    assert normalize_align_text("三、二、一") == "321"
+    assert normalize_align_text("〇零一二三四五六七八九") == "00123456789"
+    assert normalize_align_text("０１２３４５６７８９") == "0123456789"
+    # 不误伤 十/百/千 与普通平假名（如 に、いち）
+    assert normalize_align_text("十時") == "十時"
+    assert normalize_align_text("こんにちは") == "こんにちは"
+    assert normalize_align_text("いちにさん") == "いちにさん"
+
+
+def test_sandwiched_unmatched_line_rescued_only_with_speech_evidence():
+    from core.script_align import (
+        AlignedLine,
+        AsrSegment,
+        _rescue_sandwiched_unmatched,
+        anchor_script_to_segments,
+    )
+
+    # (a1) 跳号 line_no（5, 8, 12），夹心漏行（line_no=8）在空档内有 <1.5s 短未用 ASR 段（islands=None）
+    lines = [
+        AlignedLine(5, "今日もいい天気ですね", 0.0, 0.0, 0.0),
+        AlignedLine(8, "３、２、１……", 0.0, 0.0, 0.0),
+        AlignedLine(12, "それじゃあ始めましょう", 0.0, 0.0, 0.0),
+    ]
+    segs = [
+        AsrSegment(1.0, 3.5, "きょうもいい天気ですね"),
+        AsrSegment(4.2, 5.2, "あ"),  # < 1.5s 且字符不匹配，但提供了真实语音证据
+        AsrSegment(6.0, 8.5, "それじゃあ始めましょう"),
+    ]
+    anchor = anchor_script_to_segments(lines, segs, total_duration=10.0)
+    assert len(anchor.unmatched_lines) == 1
+    assert anchor.unmatched_lines[0]["line_no"] == 8
+
+    rescued = _rescue_sandwiched_unmatched(
+        lines, anchor, segs, None, buffer_s=0.5, extra_min_s=1.5, total_duration=10.0
+    )
+    assert [a.line_no for a in rescued.aligned] == [5, 8, 12]
+    assert rescued.unmatched_lines == []
+    assert 3.5 <= rescued.aligned[1].start <= 4.2
+    assert 5.2 <= rescued.aligned[1].end <= 6.0
+
+    # (a2) 有长 extra_audio_spans + VAD 语音岛时，抢救后必须从 extra_audio_spans 扣除重叠部分
+    lines2 = [
+        AlignedLine(1, "おはようございます", 0.0, 0.0, 0.0),
+        AlignedLine(2, "よろしくお願いします", 0.0, 0.0, 0.0),
+        AlignedLine(3, "それでは失礼します", 0.0, 0.0, 0.0),
+    ]
+    segs2 = [
+        AsrSegment(0.5, 2.5, "おはようございます"),
+        AsrSegment(3.2, 5.2, "別テキスト"),  # >= 1.5s 会进入 extra_audio_spans
+        AsrSegment(6.0, 8.0, "それでは失礼します"),
+    ]
+    islands2 = [AsrSegment(3.2, 5.2, "")]
+    anchor2 = anchor_script_to_segments(lines2, segs2, total_duration=10.0)
+    assert len(anchor2.extra_audio_spans) == 1
+    rescued2 = _rescue_sandwiched_unmatched(
+        lines2, anchor2, segs2, islands2, buffer_s=0.5, extra_min_s=1.5, total_duration=10.0
+    )
+    assert rescued2.unmatched_lines == []
+    assert rescued2.extra_audio_spans == []
+
+    # (b) 无语音证据的真漏读仍保留在 unmatched
+    lines3 = [
+        AlignedLine(1, "おはようございます", 0.0, 0.0, 0.0),
+        AlignedLine(2, "声优漏读的一句话", 0.0, 0.0, 0.0),
+        AlignedLine(3, "それでは失礼します", 0.0, 0.0, 0.0),
+    ]
+    segs3 = [
+        AsrSegment(0.5, 2.5, "おはようございます"),
+        AsrSegment(6.0, 8.0, "それでは失礼します"),
+    ]
+    anchor3 = anchor_script_to_segments(lines3, segs3, total_duration=10.0)
+    rescued3 = _rescue_sandwiched_unmatched(
+        lines3, anchor3, segs3, None, buffer_s=0.5, extra_min_s=1.5, total_duration=10.0
+    )
+    assert len(rescued3.unmatched_lines) == 1
+    assert rescued3.unmatched_lines[0]["line_no"] == 2
+
+
+def test_multiline_drift_triggers_single_line_realign_and_skips_shared_segment(monkeypatch, tmp_path):
+    import numpy as np
+    from core import script_align
+    from core.script_align import ScriptAlignConfig, run_script_alignment
+    from core.text_cues_zh import TimedChar, spread_text
+
+    dummy_media = tmp_path / "dummy.wav"
+    dummy_media.write_bytes(b"RIFF")
+
+    monkeypatch.setattr(
+        script_align,
+        "_load_audio",
+        lambda path, cancel_event=None: (np.zeros(16000 * 12, dtype=np.float32), 16000),
+    )
+
+    class DriftAligner:
+        def __init__(self):
+            self.calls: list[str] = []
+
+        def align_segment(self, audio, text, seg_start, seg_end, language="Japanese"):
+            self.calls.append(text)
+            if "\n" in text:
+                # 模拟多行块跨行抢跑：第一行提前截断（< line0.end - 0.5 - 0.8 = 2.7），第二行抢跑进第一行窗
+                lines = text.split("\n")
+                out: list[TimedChar] = []
+                out.extend(spread_text(lines[0], 0.5, 1.5))
+                nl_t = 1.5
+                out.append(TimedChar("\n", nl_t, nl_t))
+                out.extend(spread_text(lines[1], 1.6, 5.8))
+                return out
+            # 单行二次精对齐返回准确窗口
+            return spread_text(text, seg_start + 0.2, seg_end - 0.2)
+
+    drift_aligner = DriftAligner()
+    monkeypatch.setattr(script_align, "_aligner", lambda: drift_aligner)
+
+    # (a) 独立粗锚定窗（0.5-4.0 与 4.0-6.5，去缓冲分离），应触发单行二次精对齐
+    cfg_sep = ScriptAlignConfig(
+        preset="standard",
+        anchor_segments=[
+            {"start": 1.0, "end": 3.5, "text": "これは一行目の台詞です"},
+            {"start": 4.5, "end": 6.0, "text": "これは二行目の台詞です"},
+        ],
+    )
+    res_sep = run_script_alignment(
+        dummy_media,
+        ["これは一行目の台詞です", "これは二行目の台詞です"],
+        cfg_sep,
+    )
+    assert len(drift_aligner.calls) == 3  # 1 次多行 + 2 次单行重对齐
+    assert res_sep.cues[0].end >= 2.5
+    assert res_sep.cues[1].start >= 3.5
+
+    # (b) 两行共享同一 ASR 段，正常先后切分不应误触发单行重对齐
+    class SharedAligner:
+        def __init__(self):
+            self.calls: list[str] = []
+
+        def align_segment(self, audio, text, seg_start, seg_end, language="Japanese"):
+            self.calls.append(text)
+            lines = text.split("\n")
+            out: list[TimedChar] = []
+            out.extend(spread_text(lines[0], 1.0, 2.5))
+            out.append(TimedChar("\n", 2.5, 2.5))
+            out.extend(spread_text(lines[1], 2.6, 5.0))
+            return out
+
+    shared_aligner = SharedAligner()
+    monkeypatch.setattr(script_align, "_aligner", lambda: shared_aligner)
+
+    cfg_shared = ScriptAlignConfig(
+        preset="standard",
+        anchor_segments=[
+            {"start": 1.0, "end": 5.0, "text": "これは一行目の台詞ですこれは二行目の台詞です"},
+        ],
+    )
+    run_script_alignment(
+        dummy_media,
+        ["これは一行目の台詞です", "これは二行目の台詞です"],
+        cfg_shared,
+    )
+    assert len(shared_aligner.calls) == 1  # 未触发单行重对齐
+
+
+def test_japanese_split_avoids_mid_katakana_kanji_and_okurigana():
+    from core.script_align import _split_text_at_target
+    from core.text_cues_zh import split_cues, spread_text
+
+    # 1) _split_text_at_target 避开连续片假名（ブラジャー）、连续汉字（恋奴隷）、送假名（食べる）
+    pair1 = _split_text_at_target("私のブラジャーを外して", 5)
+    assert pair1 is not None
+    assert "ブラジャー" in pair1[0] or "ブラジャー" in pair1[1]
+
+    pair2 = _split_text_at_target("君は恋奴隷になるんだ", 4)
+    assert pair2 is not None
+    assert "恋奴隷" in pair2[0] or "恋奴隷" in pair2[1]
+
+    pair3 = _split_text_at_target("美味しいご飯を食べるよ", 8)
+    assert pair3 is not None
+    assert "食べる" in pair3[0] or "食べる" in pair3[1]
+
+    # 2) dlsite 模式下 split_cues(..., allow_extend=False) 严守 <= 28 字且不劈开片假名/汉字复合词
+    long_jp = "とても柔らかいブラジャーを身に着けて恋奴隷のように静かに微笑むよ"  # 31 chars (> 28)
+    chars = spread_text(long_jp, 0.0, 8.0)
+    drafts = split_cues(
+        chars,
+        seg_start=0.0,
+        seg_end=8.0,
+        max_cue_chars=28,
+        max_cue_dur=10.0,
+        allow_extend=False,
+    )
+    assert len(drafts) >= 2
+    for d in drafts:
+        assert len(d.text) <= 28
+    joined = "".join(d.text for d in drafts)
+    assert joined == long_jp
+    assert any("ブラジャー" in d.text for d in drafts)
+
+
+def test_resolve_overlaps_midpoint_and_contained_fallback():
+    from core.script_align import _resolve_overlaps
+
+    # 1) 轻微重叠（双方剩余 >= 0.2s）按中点切分
+    cues = [
+        SubtitleCue(0.0, 2.4, "a"),
+        SubtitleCue(2.0, 4.0, "b"),
+    ]
+    resolved = _resolve_overlaps(cues)
+    assert len(resolved) == 2
+    assert resolved[0].end == 2.2
+    assert resolved[1].start == 2.2
+
+    # 2) 包含型短条重叠：退化保短条且严格单调 0 overlap
+    contained = [
+        SubtitleCue(1.0, 5.0, "outer"),
+        SubtitleCue(2.0, 2.3, "inner"),
+        SubtitleCue(4.8, 6.0, "next"),
+    ]
+    resolved2 = _resolve_overlaps(contained)
+    for idx in range(1, len(resolved2)):
+        assert resolved2[idx].start >= resolved2[idx - 1].end
+        assert resolved2[idx].end > resolved2[idx].start
+
+
+def test_merge_extra_audio_spans_preserves_asr_text_and_filters_short_vad_noise():
+    from core.script_align import _merge_extra_audio_spans
+
+    asr_extras = [
+        {"start": 10.0, "end": 12.0, "dur": 2.0, "text": "アドリブ台詞A"},
+        {"start": 12.5, "end": 14.0, "dur": 1.5, "text": "アドリブ台詞B"},
+    ]
+    island_extras = [
+        {"start": 9.8, "end": 14.2, "dur": 4.4, "text": ""},   # 跨两段 ASR
+        {"start": 20.0, "end": 22.1, "dur": 2.1, "text": ""},  # < 2.5s 纯 VAD 噪声，应过滤
+        {"start": 30.0, "end": 33.0, "dur": 3.0, "text": ""},  # >= 2.5s 纯 VAD 长段，应保留
+    ]
+    merged = _merge_extra_audio_spans(asr_extras, island_extras, min_s=1.5)
+    assert len(merged) == 2
+    assert merged[0]["start"] == 9.8
+    assert merged[0]["end"] == 14.2
+    assert "アドリブ台詞A" in merged[0]["text"]
+    assert "アドリブ台詞B" in merged[0]["text"]
+    assert merged[1]["start"] == 30.0
+    assert merged[1]["end"] == 33.0
+
+
+def test_dlsite_preset_auto_snaps_micro_gaps_zero_gap_warnings(monkeypatch, tmp_path):
+    import numpy as np
+    from core import script_align
+    from core.script_align import ScriptAlignConfig, run_script_alignment
+    from core.text_cues_zh import spread_text
+    from core.timeline_qa import evaluate_timeline_qa
+
+    dummy_media = tmp_path / "dummy.wav"
+    dummy_media.write_bytes(b"RIFF")
+
+    monkeypatch.setattr(
+        script_align,
+        "_load_audio",
+        lambda path, cancel_event=None: (np.zeros(16000 * 12, dtype=np.float32), 16000),
+    )
+
+    class TwoChunkAligner:
+        def align_segment(self, audio, text, seg_start, seg_end, language="Japanese"):
+            return spread_text(text, seg_start + 0.05, seg_end - 0.05)
+
+    monkeypatch.setattr(script_align, "_aligner", lambda: TwoChunkAligner())
+
+    # 两行之间存在约 40ms 微间隙（< 83ms @ 24fps），dlsite 预设应自动贴齐为 0 gap 告警
+    cfg = ScriptAlignConfig(
+        preset="dlsite",
+        anchor_buffer_s=0.0,
+        anchor_segments=[
+            {"start": 0.0, "end": 2.0, "text": "これは一行目のテストです"},
+            {"start": 2.04, "end": 4.2, "text": "これは二行目のテストです"},
+        ],
+    )
+    res = run_script_alignment(
+        dummy_media,
+        ["これは一行目のテストです", "これは二行目のテストです"],
+        cfg,
+    )
+    issues = evaluate_timeline_qa(res.cues, preset="dlsite", fps=24.0)
+    assert [it for it in issues if it.get("kind") == "gap"] == []
+    assert [it for it in issues if it.get("kind") == "overlap"] == []
+    assert all((c.end - c.start) <= 12.0 + 1e-6 for c in res.cues)

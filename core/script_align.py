@@ -35,7 +35,8 @@ from typing import Callable
 
 from .dual_review import fold_kana
 from .subtitles import SubtitleCue, join_cue_texts
-from .text_cues_zh import TimedChar, split_cues, spread_text
+from .text_cues_zh import TimedChar, _jp_boundary_tier, split_cues, spread_text
+from .timeline_qa import plan_align_fixes
 
 log = logging.getLogger(__name__)
 
@@ -125,11 +126,12 @@ class ScriptAlignResult:
 # --------------------------------------------------------------------------- 归一化 / 锚定
 
 _NON_WORD_RE = re.compile(r"[^\w]|_", re.UNICODE)
+_DIGIT_TRANS = str.maketrans("０１２３４５６７８９〇零一二三四五六七八九", "012345678900123456789")
 
 
 def normalize_align_text(text: str) -> str:
-    """对齐用归一化：片假名折平假名、转小写、去标点空白。"""
-    folded = fold_kana(str(text or "")).lower()
+    """对齐用归一化：片假名折平假名、全角/汉字数字折半角、转小写、去标点空白。"""
+    folded = fold_kana(str(text or "")).lower().translate(_DIGIT_TRANS)
     return _NON_WORD_RE.sub("", folded)
 
 
@@ -395,6 +397,158 @@ def anchor_script_to_segments(
     return result
 
 
+def _rescue_sandwiched_unmatched(
+    line_items: list[AlignedLine],
+    anchor: AnchorResult,
+    anchor_segments: list[AsrSegment] | None,
+    islands: list[AsrSegment] | None,
+    *,
+    buffer_s: float = 0.5,
+    extra_min_s: float = 1.5,
+    total_duration: float | None = None,
+) -> AnchorResult:
+    """对夹在两个已匹配行之间、且有语音证据的 1–2 行漏行做局部窗口抢救。"""
+    if not line_items or not anchor.aligned or not anchor.unmatched_lines:
+        return anchor
+
+    matched_at: list[AlignedLine | None] = [None] * len(line_items)
+    a_idx = 0
+    for i, item in enumerate(line_items):
+        if (
+            a_idx < len(anchor.aligned)
+            and anchor.aligned[a_idx].line_no == item.line_no
+            and anchor.aligned[a_idx].text == item.text
+        ):
+            matched_at[i] = anchor.aligned[a_idx]
+            a_idx += 1
+
+    rescued_keys: set[tuple[int, str]] = set()
+    rescued_windows: list[tuple[float, float]] = []
+
+    i = 0
+    n = len(line_items)
+    while i < n:
+        if matched_at[i] is not None:
+            i += 1
+            continue
+        j = i
+        while j < n and matched_at[j] is None:
+            j += 1
+        run_len = j - i
+        if 1 <= run_len <= 2 and i > 0 and j < n:
+            prev_line = matched_at[i - 1]
+            next_line = matched_at[j]
+            assert prev_line is not None and next_line is not None
+            gap_start = max(prev_line.start, prev_line.end - buffer_s)
+            gap_end = min(next_line.end, next_line.start + buffer_s)
+            if 0.5 <= gap_end - gap_start <= 20.0:
+                ev_segs: list[AsrSegment] = []
+                for seg in anchor_segments or []:
+                    if min(seg.end, gap_end) - max(seg.start, gap_start) < 0.25:
+                        continue
+                    seg_dur = seg.end - seg.start
+                    if seg_dur <= 0:
+                        continue
+                    covered = any(
+                        max(
+                            0.0,
+                            min(seg.end, a.end - buffer_s) - max(seg.start, a.start + buffer_s),
+                        )
+                        >= 0.5 * seg_dur
+                        for a in anchor.aligned
+                        if (a.end - a.start) > 2.0 * buffer_s
+                    )
+                    if not covered:
+                        ev_segs.append(seg)
+
+                ev_islands: list[AsrSegment] = []
+                if not ev_segs and islands:
+                    for isl in islands:
+                        if min(isl.end, gap_end) - max(isl.start, gap_start) >= 0.4:
+                            ev_islands.append(isl)
+
+                chosen = ev_segs or ev_islands
+                if chosen:
+                    ev_start = max(gap_start, min(s.start for s in chosen))
+                    ev_end = min(gap_end, max(s.end for s in chosen))
+                    if ev_end - ev_start >= 0.3:
+                        run_items = line_items[i:j]
+                        if run_len == 1:
+                            sub_windows = [(ev_start, ev_end)]
+                        else:
+                            w0 = max(1, len(run_items[0].text))
+                            w1 = max(1, len(run_items[1].text))
+                            mid = ev_start + (ev_end - ev_start) * (w0 / (w0 + w1))
+                            sub_windows = [(ev_start, mid), (mid, ev_end)]
+                        for k, (sub_s, sub_e) in enumerate(sub_windows):
+                            w_s = max(gap_start, sub_s - buffer_s)
+                            w_e = min(gap_end, sub_e + buffer_s)
+                            if total_duration and total_duration > 0:
+                                w_s = min(w_s, total_duration)
+                                w_e = min(w_e, total_duration)
+                            if w_e <= w_s:
+                                w_e = w_s + 0.05
+                            rescued_line = AlignedLine(
+                                line_no=run_items[k].line_no,
+                                text=run_items[k].text,
+                                start=round(w_s, 3),
+                                end=round(w_e, 3),
+                                similarity=0.0,
+                            )
+                            matched_at[i + k] = rescued_line
+                            rescued_windows.append((rescued_line.start, rescued_line.end))
+                            rescued_keys.add((rescued_line.line_no, rescued_line.text))
+        i = j
+
+    if not rescued_keys:
+        return anchor
+
+    anchor.aligned = [m for m in matched_at if m is not None]
+    anchor.unmatched_lines = [
+        u
+        for u in anchor.unmatched_lines
+        if (int(u.get("line_no", 0)), str(u.get("text", ""))) not in rescued_keys
+    ]
+
+    if rescued_windows and anchor.extra_audio_spans:
+        sorted_wins = sorted(rescued_windows)
+        trimmed_extras: list[dict] = []
+        for span in anchor.extra_audio_spans:
+            s = float(span["start"])
+            e = float(span["end"])
+            cursor = s
+            for ws, we in sorted_wins:
+                if we <= cursor:
+                    continue
+                if ws >= e:
+                    break
+                if ws > cursor:
+                    if ws - cursor >= extra_min_s:
+                        trimmed_extras.append(
+                            {
+                                "start": round(cursor, 3),
+                                "end": round(ws, 3),
+                                "dur": round(ws - cursor, 2),
+                                "text": str(span.get("text") or "")[:160],
+                            }
+                        )
+                cursor = max(cursor, we)
+                if cursor >= e:
+                    break
+            if cursor < e and (e - cursor) >= extra_min_s:
+                trimmed_extras.append(
+                    {
+                        "start": round(cursor, 3),
+                        "end": round(e, 3),
+                        "dur": round(e - cursor, 2),
+                        "text": str(span.get("text") or "")[:160],
+                    }
+                )
+        anchor.extra_audio_spans = trimmed_extras
+
+    return anchor
+
+
 # --------------------------------------------------------------------------- 音频 / VAD / 骨架 ASR
 
 
@@ -527,7 +681,7 @@ def _aligner():
 def _chunk_aligned(
     aligned: list[AlignedLine],
     max_chunk_s: float,
-    max_gap_s: float = 4.0,
+    max_gap_s: float = 1.5,
 ) -> list[list[AlignedLine]]:
     """相邻匹配行按时间窗聚合成 ≤ `max_chunk_s` 且净静音间隔 ≤ `max_gap_s` 的对齐块。"""
     chunks: list[list[AlignedLine]] = []
@@ -609,6 +763,7 @@ def _split_line_cues(
         min_pause_s=0.25 if dlsite else 0.20,
         cue_pad_s=0.08 if dlsite else 0.10,
         min_cue_dur=0.30,
+        allow_extend=not dlsite,
     )
     return [
         SubtitleCue(start=round(float(d.start), 3), end=round(float(d.end), 3), text=str(d.text))
@@ -630,6 +785,7 @@ def _spread_line_cues(line: AlignedLine, cfg: ScriptAlignConfig) -> list[Subtitl
         min_pause_s=0.25 if dlsite else 0.20,
         cue_pad_s=0.08 if dlsite else 0.10,
         min_cue_dur=0.30,
+        allow_extend=not dlsite,
     )
     return [
         SubtitleCue(start=round(float(d.start), 3), end=round(float(d.end), 3), text=str(d.text))
@@ -646,38 +802,36 @@ def _resolve_overlaps(cues: list[SubtitleCue]) -> list[SubtitleCue]:
         cur = cues[index]
         if cur.start >= prev.end:
             continue
-        cut = round(cur.start, 3)
-        if cut - prev.start < 0.05:
+        mid = round((prev.end + cur.start) / 2.0, 3)
+        if mid - prev.start >= 0.2 and cur.end - mid >= 0.2:
+            prev.end = mid
+            cur.start = mid
+        elif cur.start - prev.start >= 0.05 and cur.end > cur.start:
+            prev.end = round(cur.start, 3)
+        else:
             cut = round(prev.start + 0.05, 3)
+            prev.end = cut
             cur.start = cut
-        prev.end = cut
     return [c for c in cues if c.end > c.start]
 
 
 def _split_text_at_target(text: str, target: int) -> tuple[str, str] | None:
-    """在 `target` 附近 ±25% 窗口优先找标点（英文其次找空格）切分台词。"""
+    """在 `target` 附近 ±25% 窗口按日语字种边界/标点/空格优先级切分台词。"""
     stripped = text.strip()
     if len(stripped) < 2:
         return None
     target = max(1, min(len(stripped) - 1, target))
     radius = max(1, len(stripped) // 4)
     best = -1
+    best_tier = 0
     for offset in range(0, radius + 1):
         for pos in (target + offset, target - offset):
-            if 0 < pos < len(stripped) and stripped[pos - 1] in "、。，,．.！？!?…」』）)":
-                best = pos
-                break
-        if best > 0:
-            break
-    if best <= 0:
-        for offset in range(0, radius + 1):
-            for pos in (target + offset, target - offset):
-                if 0 < pos < len(stripped) and stripped[pos - 1] == " ":
+            if 0 < pos < len(stripped):
+                tier = _jp_boundary_tier(stripped, pos)
+                if tier > best_tier:
+                    best_tier = tier
                     best = pos
-                    break
-            if best > 0:
-                break
-    cut = best if best > 0 else target
+    cut = best if (best > 0 and best_tier > 0) else target
     left, right = stripped[:cut].strip(), stripped[cut:].strip()
     if (not left or not right) and cut != target:
         left, right = stripped[:target].strip(), stripped[target:].strip()
@@ -837,6 +991,51 @@ def _extra_speech_from_islands(
     return out
 
 
+def _merge_extra_audio_spans(
+    asr_extras: list[dict],
+    island_extras: list[dict],
+    *,
+    min_s: float,
+) -> list[dict]:
+    """合并 ASR 残差与 VAD 语音岛残差：保留 ASR 文本、消除重叠重复、过滤短纯 VAD 噪声。"""
+    merged = [dict(s) for s in (asr_extras or [])]
+    vad_only_min_s = max(float(min_s), 2.5)
+    for isl in island_extras or []:
+        isl_s = float(isl["start"])
+        isl_e = float(isl["end"])
+        if isl_e <= isl_s:
+            continue
+        hit_indices = [
+            idx
+            for idx, m in enumerate(merged)
+            if min(float(m["end"]), isl_e) > max(float(m["start"]), isl_s)
+        ]
+        if hit_indices:
+            s = min(isl_s, *(float(merged[idx]["start"]) for idx in hit_indices))
+            e = max(isl_e, *(float(merged[idx]["end"]) for idx in hit_indices))
+            texts = [str(merged[idx].get("text") or "").strip() for idx in hit_indices]
+            isl_text = str(isl.get("text") or "").strip()
+            if isl_text:
+                texts.append(isl_text)
+            combined_text = " ".join(t for t in texts if t)[:160]
+            hit_set = set(hit_indices)
+            merged = [m for idx, m in enumerate(merged) if idx not in hit_set]
+            merged.append(
+                {
+                    "start": round(s, 3),
+                    "end": round(e, 3),
+                    "dur": round(e - s, 2),
+                    "text": combined_text,
+                }
+            )
+        else:
+            dur = float(isl.get("dur") if isl.get("dur") is not None else (isl_e - isl_s))
+            if dur >= vad_only_min_s:
+                merged.append(dict(isl))
+    merged.sort(key=lambda item: (float(item["start"]), float(item["end"])))
+    return merged
+
+
 def run_script_alignment(
     media_path: str | Path,
     lines,
@@ -908,6 +1107,15 @@ def run_script_alignment(
         min_similarity=config.min_similarity,
         extra_min_s=config.extra_speech_min_s,
     )
+    anchor = _rescue_sandwiched_unmatched(
+        line_items,
+        anchor,
+        anchor_segments,
+        islands,
+        buffer_s=config.anchor_buffer_s,
+        extra_min_s=config.extra_speech_min_s,
+        total_duration=duration_s or None,
+    )
 
     aligned = anchor.aligned
     if aligned and audio is None:
@@ -922,8 +1130,9 @@ def run_script_alignment(
         island_extras = _extra_speech_from_islands(
             islands, aligned, min_s=config.extra_speech_min_s
         )
-        if island_extras:
-            extra_spans = island_extras
+        extra_spans = _merge_extra_audio_spans(
+            extra_spans, island_extras, min_s=config.extra_speech_min_s
+        )
 
     cues: list[SubtitleCue] = []
     chunks = _chunk_aligned(aligned, float(config.max_chunk_s or 25.0))
@@ -972,13 +1181,72 @@ def run_script_alignment(
                     )
                     chars = []
         per_line = _line_chars_from_alignment(chars, chunk) if chars else None
+        realigned_lines: set[int] = set()
+        if len(chunk) >= 2 and per_line is not None:
+            realign_indices: set[int] = set()
+            for i, line in enumerate(chunk):
+                lc = per_line[i]
+                if not lc:
+                    continue
+                lc_start = lc[0].start
+                lc_end = lc[-1].end
+                if len(line.text) >= 4 and (lc_end - lc_start) < 0.15:
+                    realign_indices.add(i)
+                if lc_start < line.start - 1.0 or lc_end > line.end + 1.0:
+                    realign_indices.add(i)
+                if (
+                    i + 1 < len(chunk)
+                    and per_line[i + 1]
+                    and chunk[i + 1].start + config.anchor_buffer_s
+                    >= line.end - config.anchor_buffer_s - 0.2
+                ):
+                    if (
+                        per_line[i + 1][0].start < line.end - config.anchor_buffer_s - 0.8
+                        and lc_end < line.end - config.anchor_buffer_s - 0.8
+                    ):
+                        realign_indices.add(i)
+                        realign_indices.add(i + 1)
+
+            if realign_indices and aligner is not None and audio is not None:
+                for i in sorted(realign_indices):
+                    line = chunk[i]
+                    if line.end - line.start > max_aligner_span:
+                        continue
+                    la = max(0, int(round(line.start * sr)))
+                    lb = min(len(audio), int(round(line.end * sr)))
+                    sub_audio = audio[la:lb]
+                    if sub_audio.size <= 0:
+                        continue
+                    try:
+                        single_chars = aligner.align_segment(
+                            sub_audio,
+                            line.text,
+                            line.start,
+                            line.end,
+                            language=config.language,
+                        )
+                    except ScriptAlignCancelled:
+                        raise
+                    except Exception:  # noqa: BLE001
+                        log.warning(
+                            "台本对齐：第 %s 行单行二次精对齐失败，保留块内结果",
+                            line.line_no,
+                            exc_info=True,
+                        )
+                        single_chars = []
+                    if single_chars and "".join(c.ch for c in single_chars) == line.text:
+                        per_line[i] = single_chars
+                        realigned_lines.add(i)
+
         for line_index, line in enumerate(chunk):
             if per_line is not None:
+                use_start = line.start if line_index in realigned_lines else chunk_start
+                use_end = line.end if line_index in realigned_lines else chunk_end
                 line_cues = _split_line_cues(
                     line,
                     per_line[line_index],
-                    chunk_start=chunk_start,
-                    chunk_end=chunk_end,
+                    chunk_start=use_start,
+                    chunk_end=use_end,
                     cfg=config,
                 )
                 if not line_cues:
@@ -997,6 +1265,14 @@ def run_script_alignment(
             total_duration=duration_s or None,
         )
         cues = _resolve_overlaps(cues)
+        fix_plan = plan_align_fixes(cues, fps=24.0)
+        for change in fix_plan.get("changes", []):
+            idx = int(change["index"])
+            new_s = float(change["start"])
+            new_e = float(change["end"])
+            if 0 <= idx < len(cues) and new_e > new_s and (new_e - new_s) <= 12.0:
+                cues[idx].start = round(new_s, 3)
+                cues[idx].end = round(new_e, 3)
 
     progress(0.99, f"已对齐 {len(cues)} 条字幕")
     return ScriptAlignResult(
