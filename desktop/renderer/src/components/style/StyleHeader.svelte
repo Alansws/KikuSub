@@ -20,10 +20,12 @@
 
 <header class="sty-head">
   <div class="titles">
-    <h1>风格校准库</h1>
-    <p class="lead">
-      {activeProfileName()} · {allActive.length} 条对比样本 · {pinnedCount} 黄金置顶
-    </p>
+    <div class="title-row">
+      <h1>风格校准库</h1>
+      <span class="lead">
+        {activeProfileName()} · {allActive.length} 条对比样本 · {pinnedCount} 黄金置顶
+      </span>
+    </div>
   </div>
   <div class="head-actions">
     <MacButton
@@ -148,7 +150,7 @@
 <style>
   .sty-head {
     display: flex;
-    align-items: flex-end;
+    align-items: center;
     justify-content: space-between;
     gap: var(--sp-4);
     flex-wrap: wrap;
@@ -157,17 +159,23 @@
     flex: 1 1 auto;
     min-width: 240px;
   }
+  .title-row {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+  }
   .titles h1 {
     margin: 0;
-    font-size: 20px;
+    font-size: var(--fs-display);
     font-weight: 650;
     letter-spacing: -0.01em;
     color: var(--ink);
   }
   .lead {
-    margin: 3px 0 0;
-    font-size: 11.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
   }
   .head-actions {
     display: inline-flex;

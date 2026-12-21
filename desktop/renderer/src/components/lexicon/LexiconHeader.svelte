@@ -125,7 +125,7 @@
           data-lex-more
           onclick={toggle}
         >
-          ⋯
+          <Icon name="more" size={14} />
         </MacButton>
       {/snippet}
       {#snippet children()}

@@ -45,9 +45,9 @@ MAX_WRONG_FORMS = 12
 MAX_TAGS = 12
 MAX_TERM_LEN = 80
 
-#: 影片名尾部的时间码（`TRACK1 00:10:17`，也容忍 `1:02:03`、`00:10` 与毫秒）。
+#: 影片名尾部的时间码与句号索引（`TRACK1 00:10:17` / `foo.mp3 #107` / `foo.mp3 #107 00:01:23`，容忍毫秒及任意组合）。
 #: 与前端 `desktop/renderer/src/lib/filmName.ts` 的 `FILM_TAIL` 同一张表。
-_FILM_TAIL = re.compile(r"\s+\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?$")
+_FILM_TAIL = re.compile(r"(?:\s+(?:\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?|#\d+))+$")
 
 #: 播放器 / 素材常见的文件名后缀，剥掉后才是「影片名」。
 _MEDIA_EXT = re.compile(

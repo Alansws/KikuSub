@@ -57,3 +57,14 @@ test('空来源不参与筛选选项', () => {
   const rows = [row('1', ''), row('2', '  '), row('3', 'TRACK1')];
   assert.deepEqual(styleSources(rows), [{ source: 'TRACK1', count: 1 }]);
 });
+
+test('同一 .mp3 不同 #N 句号聚合为 1 项', () => {
+  const rows = [
+    row('1', '1.命乞い色仕掛けと搾精フェラチオ.mp3 #8'),
+    row('2', '1.命乞い色仕掛けと搾精フェラチオ.mp3 #17'),
+    row('3', '1.命乞い色仕掛けと搾精フェラチオ.mp3 #107'),
+  ];
+  assert.deepEqual(styleSources(rows), [
+    { source: '1.命乞い色仕掛けと搾精フェラチオ', count: 3 },
+  ]);
+});
