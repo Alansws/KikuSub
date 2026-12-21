@@ -843,7 +843,7 @@ def cmd_checkpoint(client: Client, args) -> dict:
     label = str(args.label or "").strip()
     if not label:
         raise CliError("检查点说明不能为空")
-    snap = auto_checkpoint(client, label, enabled=True) or {}
+    snap = client.post("/api/history/checkpoint", {"label": label, "record": True}) or {}
     payload = {
         "label": label,
         "count": snap.get("count", 0),

@@ -1,11 +1,11 @@
-"""可回溯历史（50 步）与撤销/重做标签的回归。
+"""可回溯历史（200 步）与撤销/重做标签的回归。
 
 用户要的是「历史列表能看出每一步做了什么，并能点任意一步跳回去」，不是只有
 can_undo/can_redo 两个布尔值。这里守住时间线的语义：
 
 - 每次编辑记一条带说明的状态，撤销返回被撤回的说明；
 - 从历史中间点回去后，后面步骤仍可重做；
-- 最多保留 50 步操作（外加「起始状态」）；
+- 最多保留 200 步操作（外加「起始状态」）；
 - 没有实际变化的 PATCH 不压历史。
 """
 
@@ -84,20 +84,24 @@ def test_history_labels_undo_redo_and_jump(client: TestClient) -> None:
     assert after["items"][-1]["state"] == "undone"
 
 
-def test_history_caps_at_fifty_operations(client: TestClient) -> None:
+def test_history_caps_at_200_operations(client: TestClient) -> None:
     client.post("/api/cues", headers=auth(), json={"cues": BASE_CUES})
-    for i in range(55):
-        client.patch("/api/cues/0", headers=auth(), json={"text": f"v{i}"})
+    first_seq = client.get("/api/cues/history", headers=auth()).json()["items"][0]["seq"]
+    for i in range(205):
+        idx = i % 2
+        client.patch(f"/api/cues/{idx}", headers=auth(), json={"text": f"v{i}"})
 
     history = client.get("/api/cues/history", headers=auth()).json()
-    assert len(history["items"]) == 51, "最多 50 步操作 + 一条起始状态"
-    assert history["cursor"] == 50
-    # 最早的操作已经被挤出窗口，最新一步仍在
-    assert history["items"][-1]["label"] == "修改第 1 条文本"
-    assert history["items"][0]["label"] == "修改第 1 条文本"
+    assert history["limit"] == 200
+    assert len(history["items"]) == 201, "最多 200 步操作 + 一条起始状态"
+    assert history["cursor"] == 200
+    # seq 单调递增，且被挤出窗口的旧 seq 跳转返回 409
+    seqs = [item["seq"] for item in history["items"]]
+    assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs)
+    assert client.post("/api/cues/history/jump", headers=auth(), json={"seq": first_seq}).status_code == 409
 
-    # 仍可连续撤回 50 步
-    for _ in range(50):
+    # 仍可连续撤回 200 步
+    for _ in range(200):
         assert client.post("/api/cues/undo", headers=auth()).status_code == 200
     assert client.post("/api/cues/undo", headers=auth()).status_code == 409
 

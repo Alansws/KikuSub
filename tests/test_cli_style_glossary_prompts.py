@@ -152,7 +152,7 @@ def test_glossary_v2_discover_scan_apply_and_global(server, tmp_path, capsys):
     _Handler.routes = {
         ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
         ("GET", "/api/session"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
-        ("POST", "/api/history/checkpoint"): lambda h, b: (calls.append(("checkpoint", b)), (200, {"ok": True}))[1],
+        ("POST", "/api/cues/milestones"): lambda h, b: (calls.append(("checkpoint", b)), (200, {"item": {"id": "ms_1"}, "count": 1}))[1],
         ("POST", "/api/glossary/discover"): lambda h, b: (200, {"candidates": [{"src": "綾波"}]}),
         ("POST", "/api/glossary/scan"): lambda h, b: (200, {"hits": [{"index": 1}]}),
         ("POST", "/api/glossary/apply"): lambda h, b: (calls.append(("apply", b)), (200, {"changed": 2}))[1],

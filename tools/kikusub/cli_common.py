@@ -235,11 +235,22 @@ class Client:
 
 
 def auto_checkpoint(client: Client, label: str, *, enabled: bool = True) -> dict | None:
-    """写操作前置统一检查点：供后续直改/批量应用命令复用，确保 ⌘Z / undo 一键回退。"""
+    """写操作前置静默自动里程碑：失败时静默降级不阻塞主命令。"""
     if not enabled:
         return None
-    clean = str(label or "").strip()[:120] or "CLI 自动检查点"
-    return client.post("/api/history/checkpoint", {"label": clean, "record": True})
+    clean = str(label or "").strip()[:80] or "CLI 自动存档"
+    try:
+        return client.post(
+            "/api/cues/milestones",
+            {
+                "title": clean,
+                "kind": "auto",
+                "category": "agent_pre_op",
+                "silent_timeline": True,
+            },
+        )
+    except Exception:  # noqa: BLE001 - 里程碑创建失败不能阻断主命令
+        return None
 
 
 def connect(explicit: str | None, *, session_id: str | None = None) -> Client:
