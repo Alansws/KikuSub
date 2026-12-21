@@ -355,6 +355,48 @@ def merge_flags(
     return normalize_flags(kept)
 
 
+def resplit_flags(
+    flags: Sequence[dict],
+    left_members: Sequence[object],
+    right_members: Sequence[object],
+    split_members: Sequence[object],
+    left_cue: object,
+    right_cue: object,
+    at: float = 0.0,
+) -> list[dict]:
+    """选区按播放头重断为两句后的疑难标记继承规则。
+
+    移除原选区所有成员的旧标记；凡归入前半句或被切分的成员有标记则 ``left_cue``
+    继承，凡归入后半句或被切分的成员有标记则 ``right_cue`` 继承。
+    """
+    left_ids = {str(getattr(cue, "id", "") or "") for cue in left_members} - {""}
+    right_ids = {str(getattr(cue, "id", "") or "") for cue in right_members} - {""}
+    split_ids = {str(getattr(cue, "id", "") or "") for cue in split_members} - {""}
+    all_ids = left_ids | right_ids | split_ids
+    existing = flag_ids(flags)
+    if not (all_ids & existing):
+        return list(flags)
+    kept = [item for item in flags if item.get("id") not in all_ids]
+    inherit_left = bool((left_ids | split_ids) & existing)
+    inherit_right = bool((right_ids | split_ids) & existing)
+    for inherit, cue in ((inherit_left, left_cue), (inherit_right, right_cue)):
+        if not inherit:
+            continue
+        cid = str(getattr(cue, "id", "") or "")
+        if not cid:
+            continue
+        kept.append(
+            UncertainFlag(
+                id=cid,
+                start=float(getattr(cue, "start", 0.0) or 0.0),
+                end=float(getattr(cue, "end", 0.0) or 0.0),
+                text=str(getattr(cue, "text", "") or ""),
+                at=at,
+            ).to_dict()
+        )
+    return normalize_flags(kept)
+
+
 def drop_flags(flags: Sequence[dict], cue_ids: Iterable[str]) -> list[dict]:
     """删除字幕之后：指向这些 id 的标记随句一起消失。"""
     gone = {str(cue_id or "") for cue_id in cue_ids}
