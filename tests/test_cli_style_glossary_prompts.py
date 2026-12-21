@@ -460,3 +460,170 @@ def test_style_batch_move_mixed_ids_cli(server, tmp_path, capsys):
     assert copied_out["copied_term_prefs"] == 1
     assert seen_bodies[-1]["mode"] == "copy"
 
+
+def test_style_status_profile_filter_standard_and_sensitive(server, tmp_path, capsys):
+    store_data = {
+        "active_profile": "pf_a",
+        "profiles": [
+            {"id": "default", "name": "通用默认", "max_inject": 8},
+            {"id": "pf_a", "name": "ASMR 组", "max_inject": 6},
+        ],
+        "examples": [
+            {"id": "sty_1", "profile": "default", "jp": "A", "good_zh": "甲"},
+            {"id": "sty_2", "profile": "pf_a", "jp": "B", "good_zh": "乙"},
+        ],
+        "term_prefs": [
+            {"id": "tp_1", "profile": "default", "jp": "X", "prefer": "1"},
+            {"id": "tp_2", "profile": "pf_a", "jp": "Y", "prefer": "2"},
+        ],
+        "stats": {"total": 2},
+        "history": {},
+    }
+    mode_state = {"mode": "standard", "sensitive": False}
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, mode_state),
+        ("GET", "/api/style-memory"): lambda h, b: (200, store_data),
+    }
+    rt = _runtime(tmp_path, server)
+
+    # Standard 模式：active / 名称 / ID 同时过滤 examples 和 term_prefs
+    assert kikusub.main(["style", "status", "--profile", "active", "--json", "--runtime", str(rt)]) == 0
+    out_active = json.loads(capsys.readouterr().out)
+    assert out_active["filtered_profile"] == "pf_a"
+    assert [e["id"] for e in out_active["examples"]] == ["sty_2"]
+    assert [t["id"] for t in out_active["term_prefs"]] == ["tp_2"]
+
+    assert kikusub.main(["style", "status", "--profile", "通用默认", "--json", "--runtime", str(rt)]) == 0
+    out_name = json.loads(capsys.readouterr().out)
+    assert out_name["filtered_profile"] == "default"
+    assert [e["id"] for e in out_name["examples"]] == ["sty_1"]
+    assert [t["id"] for t in out_name["term_prefs"]] == ["tp_1"]
+
+    # 不存在的分组报错
+    assert kikusub.main(["style", "status", "--profile", "nope", "--json", "--runtime", str(rt)]) == 2
+    capsys.readouterr()
+
+    # Sensitive 模式：仍校验分组，返回 filtered_profile 与计数且不泄露正文
+    mode_state.update({"mode": "sensitive", "sensitive": True})
+    assert kikusub.main(["style", "status", "--profile", "pf_a", "--json", "--runtime", str(rt)]) == 0
+    out_sens = json.loads(capsys.readouterr().out)
+    assert out_sens["redacted"] is True
+    assert out_sens["filtered_profile"] == "pf_a"
+    assert out_sens["example_count"] == 1
+    assert out_sens["term_pref_count"] == 1
+    assert "examples" not in out_sens
+    assert "term_prefs" not in out_sens
+
+
+def test_style_update_standard_and_sensitive(server, tmp_path, capsys):
+    seen: list[tuple[str, dict]] = []
+    mode_state = {"mode": "standard", "sensitive": False}
+
+    def _patch_ex(h, b):
+        seen.append(b)
+        return (200, {"ok": True, "example": {"id": "sty_1", **b}, "stats": {"total": 1}})
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, mode_state),
+        ("PATCH", "/api/style-memory/examples/sty_1"): _patch_ex,
+    }
+    rt = _runtime(tmp_path, server)
+
+    # 无参数报错
+    assert kikusub.main(["style", "update", "sty_1", "--runtime", str(rt)]) == 2
+    capsys.readouterr()
+
+    # Standard 模式原地更新
+    assert (
+        kikusub.main(
+            [
+                "style",
+                "update",
+                "sty_1",
+                "--good-zh",
+                "新译文",
+                "--pinned",
+                "--json",
+                "--runtime",
+                str(rt),
+            ]
+        )
+        == 0
+    )
+    res = json.loads(capsys.readouterr().out)
+    assert res["example"]["good_zh"] == "新译文"
+    assert seen[-1] == {"good_zh": "新译文", "pinned": True}
+
+    # Sensitive 模式拦截明文参数，允许 --file
+    mode_state.update({"mode": "sensitive", "sensitive": True})
+    assert kikusub.main(["style", "update", "sty_1", "--good-zh", "明文", "--runtime", str(rt)]) == 2
+    capsys.readouterr()
+
+    patch_file = tmp_path / "patch.json"
+    patch_file.write_text(json.dumps({"good_zh": "脱敏文件更新"}), "utf-8")
+    assert (
+        kikusub.main(["style", "update", "sty_1", "--file", str(patch_file), "--json", "--runtime", str(rt)])
+        == 0
+    )
+    sens_res = json.loads(capsys.readouterr().out)
+    assert sens_res["redacted"] is True
+    assert "example" not in sens_res
+
+
+def test_style_add_batch_array_and_term_pref_compact(server, tmp_path, capsys):
+    seen_imports: list[dict] = []
+
+    def _imp(h, b):
+        seen_imports.append(b)
+        return (200, {"ok": True, "imported": len(b.get("rows") or []), "stats": {"total": 2}})
+
+    def _tp(h, b):
+        return (
+            200,
+            {
+                "ok": True,
+                "item": {"id": "tp_new", "profile": "default", "jp": b["jp"], "prefer": b["prefer"]},
+                "term_prefs": [{"id": "tp_old"}, {"id": "tp_new"}],
+                "stats": {"total": 2},
+                "history": {"can_undo": True},
+            },
+        )
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("POST", "/api/style-memory/import"): _imp,
+        ("POST", "/api/style-memory/term-prefs"): _tp,
+    }
+    rt = _runtime(tmp_path, server)
+
+    arr_file = tmp_path / "batch.json"
+    arr_file.write_text(json.dumps([{"jp": "A", "good_zh": "甲"}, {"jp": "B", "good_zh": "乙"}]), "utf-8")
+    assert (
+        kikusub.main(["style", "add", "--file", str(arr_file), "--profile", "pf_a", "--json", "--runtime", str(rt)])
+        == 0
+    )
+    imp_out = json.loads(capsys.readouterr().out)
+    assert imp_out["imported"] == 2
+    assert seen_imports[-1]["profile"] == "pf_a"
+
+    # term-pref add 默认精简输出，--full 返回全表
+    assert (
+        kikusub.main(["style", "term-pref", "add", "--jp", "先生", "--prefer", "老师", "--json", "--runtime", str(rt)])
+        == 0
+    )
+    compact_tp = json.loads(capsys.readouterr().out)
+    assert compact_tp["item"]["id"] == "tp_new"
+    assert "term_prefs" not in compact_tp
+
+    assert (
+        kikusub.main(
+            ["style", "term-pref", "add", "--jp", "先生", "--prefer", "老师", "--full", "--json", "--runtime", str(rt)]
+        )
+        == 0
+    )
+    full_tp = json.loads(capsys.readouterr().out)
+    assert len(full_tp["term_prefs"]) == 2
+

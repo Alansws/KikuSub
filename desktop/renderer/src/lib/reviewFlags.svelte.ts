@@ -21,25 +21,85 @@ export const flagFilter = $state({
   busy: false,
 });
 
-/** 右键菜单触发的疑难备注编辑浮层状态。 */
+/** 疑难备注编辑浮层状态（支持单句与批量多句）。 */
 let notePopoverState = $state<{
-  cueId: string;
-  index: number;
+  cueIds: string[];
+  indices: number[];
   note: string;
   x: number;
   y: number;
+  /** 是否由「刚打上黄旗」自动弹出（决定底部提示文案与关闭行为） */
+  autoOpened?: boolean;
 } | null>(null);
 
 export function getNotePopover() {
   return notePopoverState;
 }
 
-export function openNotePopover(cueId: string, index: number, note: string, x: number, y: number) {
-  notePopoverState = { cueId, index, note, x, y };
+export function openNotePopover(
+  cueId: string,
+  index: number,
+  note: string,
+  x: number,
+  y: number,
+  autoOpened = false,
+) {
+  notePopoverState = { cueIds: [cueId], indices: [index], note, x, y, autoOpened };
+}
+
+export function openBatchNotePopover(
+  cueIds: string[],
+  indices: number[],
+  note: string,
+  x: number,
+  y: number,
+  autoOpened = true,
+) {
+  notePopoverState = {
+    cueIds: [...cueIds],
+    indices: [...indices],
+    note,
+    x,
+    y,
+    autoOpened,
+  };
 }
 
 export function closeNotePopover() {
   notePopoverState = null;
+}
+
+/** 计算备注浮层锚点：优先调用方坐标，其次目标行/小旗按钮位置，最末右上偏中。 */
+export function resolveAnchorPoint(
+  index: number,
+  anchor?: { x: number; y: number },
+): { x: number; y: number } {
+  if (anchor && Number.isFinite(anchor.x) && Number.isFinite(anchor.y)) {
+    return { x: anchor.x, y: anchor.y };
+  }
+  if (typeof document !== 'undefined') {
+    const selectors = [
+      `.row[data-i="${index}"]`,
+      '.row.row-sel',
+      '.row.active',
+      '[data-flag-toggle]',
+    ];
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 && rect.height <= 0) continue;
+      if (sel === '[data-flag-toggle]') {
+        return { x: rect.right - 220, y: rect.bottom + 6 };
+      }
+      return {
+        x: Math.min(rect.right - 304, window.innerWidth - 316),
+        y: rect.bottom + 4,
+      };
+    }
+  }
+  const winW = typeof window !== 'undefined' ? window.innerWidth : 960;
+  return { x: Math.max(16, winW - 360), y: 120 };
 }
 
 /** 疑难句悬停复核卡状态（延迟 ~150ms 打开，防误触）。 */
@@ -105,7 +165,10 @@ export function currentIsFlagged(): boolean {
 }
 
 /** 切换指定行的疑难标记（一次操作 = 一步历史）。 */
-export async function toggleFlagAt(index: number): Promise<boolean> {
+export async function toggleFlagAt(
+  index: number,
+  anchor?: { x: number; y: number },
+): Promise<boolean> {
   const cue = app.cues[index];
   if (!cue) {
     toast('先选一条字幕再标记', 'warn');
@@ -121,6 +184,13 @@ export async function toggleFlagAt(index: number): Promise<boolean> {
     const data = await api.toggleUncertain({ index, cue_id: cue.id ?? '' });
     applyCueSnapshot(data);
     if (flagFilter.only && currentFlagCount() === 0) resetFlagFilter();
+    if (data.flagged && cue.id) {
+      const pt = resolveAnchorPoint(index, anchor);
+      const existingNote = app.uncertain.find((item) => item.id === cue.id)?.note ?? '';
+      openBatchNotePopover([cue.id], [index], existingNote, pt.x, pt.y, true);
+    } else if (!data.flagged && cue.id && notePopoverState?.cueIds.includes(cue.id)) {
+      closeNotePopover();
+    }
     toast(
       data.flagged
         ? `第 ${index + 1} 句已标记为待回听（⌘Z 可撤回）`
@@ -136,11 +206,28 @@ export async function toggleFlagAt(index: number): Promise<boolean> {
 }
 
 /** 切换当前句的疑难标记（一次操作 = 一步历史）。 */
-export async function toggleCurrentFlag(): Promise<boolean> {
-  const index = play.selected;
-  const cue = app.cues[index];
-  if (!cue) {
-    toast('先选一条字幕再标记', 'warn');
+export async function toggleCurrentFlag(anchor?: { x: number; y: number }): Promise<boolean> {
+  return toggleFlagAt(play.selected, anchor);
+}
+
+/** 批量标记或取消标记多句疑难句（整批仅占 1 步 ⌘Z）。 */
+export async function batchFlagCues(
+  indices: number[],
+  on: boolean,
+  anchor?: { x: number; y: number },
+): Promise<boolean> {
+  const validIndices: number[] = [];
+  const cueIds: string[] = [];
+  const seen = new Set<string>();
+  for (const idx of indices) {
+    const cue = app.cues[idx];
+    if (!cue?.id || seen.has(cue.id)) continue;
+    seen.add(cue.id);
+    validIndices.push(idx);
+    cueIds.push(cue.id);
+  }
+  if (!cueIds.length) {
+    toast('没有可标记的字幕条目', 'warn');
     return false;
   }
   if (!app.connected) {
@@ -150,15 +237,23 @@ export async function toggleCurrentFlag(): Promise<boolean> {
   if (flagFilter.busy) return false;
   flagFilter.busy = true;
   try {
-    const data = await api.toggleUncertain({ index, cue_id: cue.id ?? '' });
+    const label = on
+      ? `批量标记 ${cueIds.length} 句为疑难句`
+      : `批量取消 ${cueIds.length} 句疑难标记`;
+    const data = await api.batchUncertain({ cue_ids: cueIds, on, label });
     applyCueSnapshot(data);
     if (flagFilter.only && currentFlagCount() === 0) resetFlagFilter();
-    toast(
-      data.flagged
-        ? `第 ${index + 1} 句已标记为待回听（⌘Z 可撤回）`
-        : `第 ${index + 1} 句的疑难标记已取消（⌘Z 可撤回）`,
-    );
-    return data.flagged;
+    if (on) {
+      const pt = resolveAnchorPoint(validIndices[0], anchor);
+      openBatchNotePopover(cueIds, validIndices, '', pt.x, pt.y, true);
+      toast(`已批量标记 ${cueIds.length} 句为疑难句（⌘Z 可撤回）`);
+    } else {
+      if (notePopoverState && cueIds.some((id) => notePopoverState!.cueIds.includes(id))) {
+        closeNotePopover();
+      }
+      toast(`已取消 ${cueIds.length} 句疑难标记（⌘Z 可撤回）`);
+    }
+    return true;
   } catch (err) {
     toast((err as Error).message, 'error');
     return false;
@@ -178,21 +273,38 @@ export async function setFlaggedCueIds(cueIds: string[], label: string) {
   }
 }
 
-/** 保存疑难句人工备注（一次操作 = 一步历史）。 */
-export async function saveFlagNote(cueId: string, note: string): Promise<boolean> {
+/** 保存单句或多句疑难备注（一次操作 = 一步历史）。 */
+export async function saveBatchFlagNotes(cueIds: string[], note: string): Promise<boolean> {
   if (!app.connected) {
     toast('内核还在启动，稍后再试', 'warn');
     return false;
   }
+  if (!cueIds.length) return false;
   try {
-    const data = await api.patchUncertain(cueId, { note });
-    applyCueSnapshot(data);
-    toast('已保存疑难备注（⌘Z 可撤回）');
+    if (cueIds.length === 1) {
+      const data = await api.patchUncertain(cueIds[0], { note });
+      applyCueSnapshot(data);
+      toast('已保存疑难备注（⌘Z 可撤回）');
+    } else {
+      const data = await api.batchUncertain({
+        cue_ids: cueIds,
+        on: true,
+        note,
+        label: `更新 ${cueIds.length} 句疑难备注`,
+      });
+      applyCueSnapshot(data);
+      toast(`已保存 ${cueIds.length} 句疑难备注（⌘Z 可撤回）`);
+    }
     return true;
   } catch (err) {
     toast((err as Error).message, 'error');
     return false;
   }
+}
+
+/** 保存疑难句人工备注（一次操作 = 一步历史）。 */
+export async function saveFlagNote(cueId: string, note: string): Promise<boolean> {
+  return saveBatchFlagNotes([cueId], note);
 }
 
 /** 一键验收所有已复核（绿旗）疑难句（保留黄旗和红旗，⌘Z 可撤回）。 */

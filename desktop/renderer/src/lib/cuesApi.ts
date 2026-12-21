@@ -541,6 +541,19 @@ export function cuesApi(req: CuesReq) {
       body: JSON.stringify(body),
     }),
 
+  /** 原子批量标记、取消标记或统一备注疑难句（整批占 1 步 ⌘Z）。 */
+  batchUncertain: (body: {
+    cue_ids: string[];
+    on?: boolean;
+    note?: string;
+    status?: UncertainStatus;
+    label?: string;
+  }) =>
+    req<CueSnapshot & { updated: number; flagged: boolean; cue_ids: string[]; count: number }>(
+      '/api/cues/uncertain/batch',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
   getUncertain: () =>
     req<{ uncertain: UncertainFlag[]; count: number }>('/api/cues/uncertain'),
 

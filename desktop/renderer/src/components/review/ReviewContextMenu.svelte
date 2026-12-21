@@ -20,9 +20,11 @@
   import { portal } from '../../lib/portal';
   import { tcShort } from '../../lib/time';
   import {
+    batchFlagCues,
     clearAllFlags,
     currentFlagCount,
     flagFilter,
+    openBatchNotePopover,
     openNotePopover,
     toggleCurrentFlag,
     toggleFlagFilter,
@@ -30,7 +32,7 @@
   import { cueRangeForAdd } from '../../lib/cueInsertPlan';
   import { clipBusy, exportCueAudioClip } from '../../lib/audioClip.svelte';
   import { flagForCue, isCueFlagged } from '../../lib/reviewFlags';
-  import UncertainNotePopover from './UncertainNotePopover.svelte';
+  import { indicesForLaneKeys } from '../../lib/selection';
   import { openLexiconCapture } from '../../lib/lexicon.svelte';
   import { openStyleCapture } from '../../lib/styleMemory.svelte';
   import { resplitPlanFor, triggerResplitAtPlayhead } from '../../lib/cueResplit.svelte';
@@ -91,6 +93,13 @@
 
   /** 整片疑难句总数：0 条时「只看疑难句」没有意义，菜单里就不放这一条。 */
   const flagTotal = $derived(currentFlagCount());
+  const selectedIndices = $derived.by(() => indicesForLaneKeys(app.cues, laneSelection));
+  const showBatchFlag = $derived(
+    selectedIndices.length >= 2 && (!menu || menu.index < 0 || selectedIndices.includes(menu.index)),
+  );
+  const allSelectedFlagged = $derived(
+    showBatchFlag && selectedIndices.every((idx) => isCueFlagged(app.cues[idx], app.uncertain)),
+  );
   const clipRunning = $derived(clipBusy.index >= 0);
   const resplitPlan = $derived(menu ? resplitPlanFor(laneSelection, selection) : { ok: false as const, reason: '' });
 
@@ -170,11 +179,12 @@
    * 走 `toggleCurrentFlag()` 的同一套服务端请求：一次操作 = 一步 ⌘Z。
    */
   function toggleFlagHere() {
-    const index = menu?.index ?? -1;
+    const m = menu;
+    const index = m?.index ?? -1;
     menu = null;
-    if (index < 0) return;
+    if (index < 0 || !m) return;
     play.selected = index;
-    void toggleCurrentFlag();
+    void toggleCurrentFlag({ x: m.x, y: m.y });
   }
 
   /**
@@ -317,6 +327,53 @@
           <span class="ctx-label">切割字幕</span>
         </button>
       {/if}
+      {#if showBatchFlag}
+        <button
+          class="ctx-item"
+          class:ctx-warn={!allSelectedFlagged}
+          onclick={() => {
+            const m = menu;
+            const indices = [...selectedIndices];
+            const turnOn = !allSelectedFlagged;
+            menu = null;
+            if (!m) return;
+            void batchFlagCues(indices, turnOn, { x: m.x, y: m.y });
+          }}
+          role="menuitem"
+          data-ctx-batch-flag
+          title={allSelectedFlagged
+            ? '取消所选句子的疑难标记（⌘Z 可撤回）'
+            : '批量标为待回听（整批占 1 步 ⌘Z）'}
+        >
+          <Icon name="flag" size={12} />
+          <span class="ctx-label">
+            {allSelectedFlagged
+              ? `取消这 ${selectedIndices.length} 句疑难标记`
+              : `批量标记这 ${selectedIndices.length} 句为疑难句`}
+          </span>
+        </button>
+        {#if allSelectedFlagged}
+          <button
+            class="ctx-item"
+            onclick={() => {
+              const m = menu;
+              const indices = [...selectedIndices];
+              const cueIds = indices
+                .map((idx) => app.cues[idx]?.id ?? '')
+                .filter((id) => Boolean(id));
+              menu = null;
+              if (!m || !cueIds.length) return;
+              openBatchNotePopover(cueIds, indices, '', m.x, m.y, false);
+            }}
+            role="menuitem"
+            data-ctx-batch-flag-note
+            title="为所选疑难句统一填写备注"
+          >
+            <Icon name="pencil" size={12} />
+            <span class="ctx-label">批量编辑疑难备注（{selectedIndices.length} 句）</span>
+          </button>
+        {/if}
+      {/if}
       <!-- 疑难句标记的正规入口（2026-12-09）：表格行与波形字幕条共用这一份菜单，
            所以两处右键都能标记 / 取消。检查器那枚小旗保留为快捷入口，不再是唯一路径。 -->
       <button
@@ -447,7 +504,6 @@
     </button>
   </div>
 {/if}
-<UncertainNotePopover />
 
 <style>
   .ctx-backdrop {

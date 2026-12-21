@@ -53,6 +53,19 @@ class ExamplePinRequest(BaseModel):
     pinned: bool = True
 
 
+class ExamplePatchRequest(BaseModel):
+    """局部更新单条风格样本。"""
+
+    profile: str | None = Field(default=None, max_length=40)
+    jp: str | None = Field(default=None, max_length=240)
+    bad_zh: str | None = Field(default=None, max_length=240)
+    good_zh: str | None = Field(default=None, max_length=240)
+    reason: str | None = Field(default=None, max_length=400)
+    terms: list[str] | None = None
+    source: str | None = Field(default=None, max_length=120)
+    pinned: bool | None = None
+
+
 class ImportRequest(BaseModel):
     text: str = Field(default="", max_length=MAX_IMPORT_TEXT)
     rows: list[dict] | None = None
@@ -265,6 +278,25 @@ def save_example(
     }
 
 
+@router.patch("/api/style-memory/examples/{example_id}")
+def patch_example(
+    example_id: str,
+    payload: ExamplePatchRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """原地局部修改单条风格样本。"""
+    patch = payload.model_dump(include=payload.model_fields_set)
+    try:
+        store, updated = style_store.patch_example(example_id, patch)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"未找到风格样本：{example_id}") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    note_actor_activity(request, session, "翻译风格库：更新 1 条对照", category="edit")
+    return {"ok": True, "example": updated, "stats": _derive(store), "history": _history()}
+
+
 @router.delete("/api/style-memory/examples/{example_id}")
 def delete_example(
     example_id: str,
@@ -398,11 +430,12 @@ def delete_profile(
 @router.post("/api/style-memory/term-prefs")
 def save_term_pref(payload: TermPrefRequest, session: Session = Depends(get_session)) -> dict:
     try:
-        store = style_store.upsert_term_pref(payload.model_dump())
+        store, saved_pref = style_store.upsert_term_pref_with_item(payload.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {
         "ok": True,
+        "item": saved_pref,
         "term_prefs": store.get("term_prefs") or [],
         "stats": _derive(store),
         "history": _history(),

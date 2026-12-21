@@ -72,10 +72,16 @@ kikusub prompts select <template_id> --category translate --json
 风格库批量整理辅助命令（`batch-move` 同时支持 `sty_*` 风格样本与 `tp_*` 术语偏好一次性混传移动/复制）：
 
 ```bash
+kikusub style status --profile <id|name|active> --json
+kikusub style add --file /tmp/single_or_array.json --profile p1 --json
+kikusub style update <sty_id> --good-zh "更自然的译文" --reason "口语化" --json
+kikusub style term-pref add --jp "お兄ちゃん" --prefer "哥哥" --profile p1 --json
 kikusub style import --file /tmp/rows.json --profile p1 --json
 kikusub style batch-move --ids <sty_...|tp_...> --to p2 [--copy] --json
 kikusub style batch-pin --ids <id...> [--unpin] --json
 ```
+
+> 注：`style status --profile` 同时过滤 `examples` 与 `term_prefs`；`style add --file` 自动兼容单条对象与批量数组；`style term-pref add` 默认仅回显精简 `item + stats + history`（传 `--full` 返回全表）。
 
 ---
 
