@@ -1051,7 +1051,7 @@ def run_dual(
                 output_dir=out_dir,
             )
         job.result = result_a.to_dict()
-        job.result["media_id"] = primary_request.media_id
+        job.result["media_id"] = getattr(primary_request, "media_id", "")
         apply_info: dict = {}
         if session is not None:
             apply_info = apply_cues(

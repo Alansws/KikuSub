@@ -79,10 +79,10 @@ test('页边里的疑难小旗是固定占位的一格，不是覆盖在质检�
   );
   assert.match(flag, /flex\s*:\s*0\s+0\s+10px/, '.cue-flag 必须是固定 10px 的一格，没标记时也要占位');
   // 模板里必须无条件渲染这一格（只在有标记时插进 flex 流会把句号列挤歪）
-  const markup = table.match(/<span class="cue-flag"[\s\S]*?<\/span>/);
+  const markup = table.match(/<span\s+class="cue-flag"[\s\S]*?<\/span>/);
   assert.ok(markup, '模板里找不到 .cue-flag');
   assert.ok(
-    !/\{#if flagged\}\s*<span class="cue-flag"/.test(table),
+    !/\{#if flagged\}\s*<span\s+class="cue-flag"/.test(table),
     '.cue-flag 必须无条件渲染（用 class:on 控制显影），否则句号列会随标记左右跳',
   );
 });

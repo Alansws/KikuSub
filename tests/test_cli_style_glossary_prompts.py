@@ -204,7 +204,7 @@ def test_glossary_add_preserves_existing_v2_translation_entities(server, tmp_pat
     capsys.readouterr()
     assert kikusub.main(["glossary", "add", "模範囚", "模范囚犯", "--json", "--runtime", str(rt)]) == 0
     capsys.readouterr()
-    assert kikusub.main(["glossary", "add", "甘夏", "カンナ", "--json", "--runtime", str(rt)]) == 0
+    assert kikusub.main(["glossary", "add", "甘夏", "カンナ", "--alias-only", "--json", "--runtime", str(rt)]) == 0
     out = json.loads(capsys.readouterr().out)
 
     assert out["count"] == 4

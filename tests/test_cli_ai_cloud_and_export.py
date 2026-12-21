@@ -45,7 +45,7 @@ def test_ai_run_translate_passes_dst_lang_range_and_env_key(server, tmp_path, ca
 
     def _handle_jobs(h, b):
         seen_jobs.append(b)
-        seen_keys.append(h.headers.get("X-Ai-Key"))
+        seen_keys.append(h.get("X-Ai-Key"))
         return (200, {"id": "job-tr-1", "status": "running"})
 
     _Handler.routes = {

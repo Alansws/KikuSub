@@ -95,5 +95,6 @@ test('回归契约：表头 × 退出筛选、右键菜单走 toggleFlagFilter�
   assert.match(storeSrc, /export function resetFlagFilter\(\)[\s\S]*flagFilter\.only = false;\s*pinnedCue = -1;/);
   assert.match(storeSrc, /export function syncFlagFilterProjection\(filtered: boolean\)[\s\S]*if \(flagFilter\.only && !filtered\) resetFlagFilter\(\);/);
   assert.match(storeSrc, /export async function clearAllFlags\(\)[\s\S]*resetFlagFilter\(\);/);
-  assert.match(storeSrc, /export async function toggleCurrentFlag\(\)[\s\S]*if \(flagFilter\.only && currentFlagCount\(\) === 0\) resetFlagFilter\(\);/);
+  assert.match(storeSrc, /export async function toggleFlagAt\([\s\S]*?if \(flagFilter\.only && currentFlagCount\(\) === 0\) resetFlagFilter\(\);/);
+  assert.match(storeSrc, /export async function toggleCurrentFlag\([\s\S]*?return toggleFlagAt\(play\.selected/);
 });

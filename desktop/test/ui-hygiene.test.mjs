@@ -192,6 +192,8 @@ const STRUCTURAL_CLASSES = [
   'row-btn', // 核对表行内悬浮图标（18×19，热区靠伪元素，撑不开就压行高）
   'fg-step', // 疑难句筛选的上/下/清除微按钮（15×18）
   'fg-count', // 疑难句计数开关（18px，表头零增高约束）
+  'fg-accept', // 疑难胶囊表头 18px 一键验收微按钮（与 fg-step / fg-count 同受表头零增高约束）
+  'unc-pop-backdrop', // 疑难备注浮层的透明关闭遮罩层（无可见图形，同 ins-scrim 豁免）
   'bk-chip', // 校对断点徽标（20px，表头零增高约束）
   'st-action', // 底栏 18px 状态胶囊按钮（MacButton 会撑高 24px 底栏）
   'detail-btn', // 引擎卡「详情」展开器（现在是 MacButton，留着防回退）

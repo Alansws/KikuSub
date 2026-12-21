@@ -88,9 +88,11 @@ test('Stage 4A：侧栏三段导航（单一项的「原文」分组已并入「
 test('Stage 4A：标题栏只留全局动作，页面级操作回到核对台页头', () => {
   const toolbar = src('components/Toolbar.svelte');
   // 全局工具组仍在
-  for (const needle of ['ariaLabel="撤回"', 'ariaLabel="重做"', 'ariaLabel="撤销历史"', 'ariaLabel="偏好设置"']) {
+  for (const needle of ['ariaLabel="撤回"', 'ariaLabel="重做"', '<HistoryPopover', 'ariaLabel="偏好设置"']) {
     assert.ok(toolbar.includes(needle), `标题栏缺少全局动作：${needle}`);
   }
+  const histPop = src('components/HistoryPopover.svelte');
+  assert.ok(histPop.includes('ariaLabel="历史与存档"'), '历史弹窗缺少触发器：ariaLabel="历史与存档"');
   // 页面级操作全部迁出标题栏
   for (const gone of ['EngineSwitch', 'PunctCleanPanel', 'data-punct-trigger', 'proxy-state', 'proxy-chip', 'openFillerPanel', 'openMonitorPanel', "setView('export')"]) {
     assert.equal(toolbar.includes(gone), false, `标题栏不应再承载页面级内容：${gone}`);

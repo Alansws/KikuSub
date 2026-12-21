@@ -55,8 +55,11 @@ const ALLOWED = new Map([
   ['components/tts/TtsManagerModal.svelte::.tts-modal-root', '音色库独立小窗（60）：use:portal 挂在 body，居中模态'],
   ['components/settings/FloatingPreferencesWindow.svelte::.pref-window', '可拖动 / 可缩放的偏好小窗（120）：portal + clampFloatBox'],
   ['components/review/LexiconLookupPopover.svelte::.lookup-scrim', '词库速查的轻遮罩（270）：use:portal 铺满视口，层级低于 PopoverControl（280）'],
+  ['components/review/UncertainNotePopover.svelte::.unc-pop', '疑难备注轻量非模态浮层（311）：use:portal 挂在 body 并按视口夹紧，按动态行坐标定位'],
+  ['components/review/UncertainNotePopover.svelte::.unc-pop-backdrop', '疑难备注浮层的透明关闭遮罩（310）：use:portal 铺满视口'],
   // ---- 模态 / 全屏遮罩（作用就是铺满视口，不是贴着触发器展开） ----
   ['App.svelte::.overlay', '首启 / 内核未连接 / 退出中的全屏遮罩（200），必须盖住整窗'],
+  ['App.svelte::.fs-exit-veil', '全屏退出 90ms 纯黑溶解幕（9999）：inset: 0; pointer-events: none 整屏遮罩，非触发器浮层'],
   ['components/EngineSetup.svelte::.setup-overlay', '引擎安装向导的模态层（320）'],
   ['components/FirstRun.svelte::.setup-overlay', '首启向导的模态层（320）'],
   ['components/ui/ModalSheet.svelte::.ui-sheet-backdrop', '通用模态纸（210），由 ModalSheet 统一管'],

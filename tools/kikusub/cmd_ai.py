@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 import tempfile
 import time
@@ -21,7 +20,6 @@ try:
     _json_out,
     _parse_handoff_time,
     _parse_indices_spec,
-    _resolve_cli_scope_cues,
     _tc,
     auto_checkpoint,
     table,
@@ -37,7 +35,6 @@ except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻�
     _json_out,
     _parse_handoff_time,
     _parse_indices_spec,
-    _resolve_cli_scope_cues,
     _tc,
     auto_checkpoint,
     table,
@@ -1156,12 +1153,6 @@ def cmd_structure_check(client: Client, args) -> dict:
         )
     print(table(["条号", "类型", "原因码", "时长", "间隙", "字数"], rows))
     return payload
-
-
-try:
-    from tools.kikusub.cmd_lexicon import cmd_lexicon
-except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻结态回退同级导入
-    from cmd_lexicon import cmd_lexicon  # type: ignore[no-redef]
 
 
 def cmd_anki(client: Client, args) -> dict:
