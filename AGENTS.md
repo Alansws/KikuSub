@@ -1,6 +1,6 @@
 ---
 created: 2026-11-12 21:26
-updated: 2026-12-19 17:05
+updated: 2026-12-21
 ---
 # AGENTS.md — 日语影片字幕转录工作台开发指南
 
@@ -39,7 +39,7 @@ updated: 2026-12-19 17:05
 - 四套转写引擎：Anime Whisper、Qwen3-ASR + CTC（逐字时间 + 日语断句）、可选装的
   FireRedASR2-AED / Parakeet-TDT v3（ONNX CPU，权重按需下载）；VAD 分段、人声分离、
   双引擎顺序协同（≥12GB 内存）、时间范围转录、取消后保存已完成字幕。
-- 核对台：视频 + 波形、质检待核、疑难句标记与单句 WAV 导出、50 步统一历史、区间章节与
+- 核对台：视频 + 波形、质检待核、疑难句三态协同与单句 WAV 导出、200 步统一历史与持久化里程碑、区间章节与
   独立时刻点解耦、SRT/VTT/ASS/TXT 导出、HandBrake 式画质/码率导出与 Dock 进度、视觉扫描。
 - AI 与复利：锁轴润色 / 重排断句 / 双语翻译三条车道、随包 Agent 技能 + `kikusub` CLI；
   跨片复利是个人词库（词库/词族/SRS 复习 + 原声切片 + 交互 HTML/Anki 导出）与风格校准库。
@@ -67,7 +67,7 @@ sidecar 也可单独启动：`python -m server --port 0`，stdout 首行是 `{"e
 | `core/` | **算法内核包**（无 UI 依赖）。`paths.py` 是运行期路径中枢；`engines.py` 是引擎注册表（新增引擎只改它 + `pipeline.py`）；`params.py` 是参数规格表。`python -m core.smoke` 与 `tests/test_core_boundary.py` 看守边界：**禁止 import gradio / fastapi**。 |
 | `server/` | **服务层（FastAPI）**。`/api/*` 走 Bearer token，`/media/*` 走 `?token=`。路由间共享实现放 `server/payloads.py`，禁止跨路由私有 import（`tests/test_import_graph.py` P4）。**禁止 import UI**。 |
 | `desktop/main/` | Electron 主进程：窗口 / 菜单 / 单实例、sidecar 生命周期、退出清理、AI 密钥、技能安装。窗口可见性判定是纯函数 `windowmode.cjs`（§0.5）。 |
-| `desktop/renderer/src/` | Svelte 5 渲染层：`views/` 各页面、`lib/store.svelte.ts`（工作区状态与 50 步历史）、`lib/api.ts`（传输层）、`lib/reviewConstants.ts`（核对台交互常量）。纯逻辑一律进 `lib/`，`views/` 只接线。 |
+| `desktop/renderer/src/` | Svelte 5 渲染层：`views/` 各页面、`lib/store.svelte.ts`（工作区状态与 200 步历史/里程碑）、`lib/api.ts`（传输层）、`lib/reviewConstants.ts`（核对台交互常量）。纯逻辑一律进 `lib/`，`views/` 只接线。 |
 | `desktop/resources/skill/` | **随包 Agent 技能**（装到 `~/.agents/skills/`）。是给外部 Agent 操作用户字幕的产品功能，**不是**研发规范，改动走 `SKILL.md` 自己的 SOP + `desktop/test/skill.test.cjs`。 |
 | `tools/` | `check/`（四层门禁）、`pack/`（构建装配）、`shots/`（静默截图与界面回归）、`dev/`（开发态取证）、`eval/`（评测台）、`kikusub/`（外部 CLI）、`gen/`（OpenAPI → TS 类型）、`release/`（发版闸门）。 |
 | `tests/` | pytest 回归（约 2700 例）；`pytest.ini` 的 marker 决定 CI 跳过哪些重依赖用例。 |
@@ -82,7 +82,7 @@ sidecar 也可单独启动：`python -m server --port 0`，stdout 首行是 `{"e
 | 你要改的东西 | 先读 | 关键契约 |
 | --- | --- | --- |
 | **前端 UI / 布局 / 样式 / 视觉重构** | **[DESIGN.md](DESIGN.md)** | **必读唯一设计真源**：双主题 OKLCH 令牌、20 个基础原语、页面骨架与 24 条反模式 |
-| 核对台交互、词库与风格库 | [docs/contracts/review-console.md](docs/contracts/review-console.md) | §0 不可退让事实表、50 步历史、`duration/69`；子契约在 `docs/contracts/review/`（含 `lexicon-and-style.md`） |
+| 核对台交互、词库与风格库 | [docs/contracts/review-console.md](docs/contracts/review-console.md) | §0 不可退让事实表、200 步历史与里程碑、`duration/69`；子契约在 `docs/contracts/review/`（含 `lexicon-and-style.md`） |
 | 快捷键与 `⌥Q` 往返 | [docs/contracts/shortcuts-and-mru.md](docs/contracts/shortcuts-and-mru.md) | 注册表、物理键位、MRU、模态守卫、快捷键面板 |
 | 启动/退出清理、日志与诊断、**无窗口模式** | [docs/contracts/desktop-lifecycle.md](docs/contracts/desktop-lifecycle.md) | 退出前清理顺序、日志留存、`--screenshot` 取证开关、窗口可见性判定（§3.7） |
 | AI 提案 / 双源 / 结构建议 / 断句重排 / 翻译轨 / 技能 | [docs/contracts/ai-proposal.md](docs/contracts/ai-proposal.md) | 源指纹 digest / digest_b、结构校验、`apply_polish()`、D-1～D-6、A1–A14、风格校准 |
@@ -102,7 +102,7 @@ sidecar 也可单独启动：`python -m server --port 0`，stdout 首行是 `{"e
    守卫：`tests/test_no_bare_binaries.py`（B1/B2，AST 判据）。
 4. **断句改动必须有数字**：改 `_break_costs` / `partition_cues` / VAD 参数前后，用
    `tools/eval/score_srt.py` 对同一区间跑 CER、劈词数、最长条；禁止凭个别样例"看起来更好"。
-5. **影片工作区历史只有一条线**：`Session.history` 是 ≤50 步的 `WorkspaceState` 时间线，所有编辑必须带 `label`（词库与风格库为跨片全局资产，各自独立维护 50 步撤销栈）。
+5. **影片工作区历史只有一条线**：`Session.history` 是 ≤200 步的 `WorkspaceState` 时间线（配合持久化命名里程碑），所有编辑必须带 `label`（词库与风格库为跨片全局资产，各自独立维护 50 步撤销栈）。
 6. **用户报障过的交互不许改回**：单击跳转 vs 4px 框选阈值、进度条复用 click-to-seek、`duration/69` 缩放步进、`lib/reviewConstants.ts` + `reviewConstants.test.mjs` 守卫。
 7. **前端必读 [`DESIGN.md`](DESIGN.md)（样式/组件红线）**：改任何 UI/样式/布局前必须先读 `DESIGN.md`；统一用 `components/ui/` 原语与 `app.css` OKLCH/间距令牌，禁写死 hex 与裸 px，禁止跨过原语私造控件。守卫：`style-drift.test.cjs` + `design-tokens.test.mjs` + `ui-primitives.test.mjs`。
 8. **导出设置必须进历史**：一律走 `setExport*` 与 `*ExportStyle*`，禁止视图或 `lib/` 绕过直接写 `exporter.*`（`layering.test.mjs` 守卫）。

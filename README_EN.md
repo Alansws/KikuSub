@@ -30,7 +30,7 @@ KikuSub brings the full subtitle workflow into one native macOS app. Your media 
 | --- | --- | --- |
 | **Transcribe** | Multi-engine local ASR | Built-in Anime Whisper & Qwen3-ASR, plus optional Chinese and European language engines |
 | **Align** | Script forced alignment | Import an existing script to generate accurate timestamps without re-transcribing |
-| **Review** | Frame-accurate console | Frame stepping, snapping, continuous speed, 50-step undo, and fullscreen playback |
+| **Review** | Frame-accurate console | Frame stepping, snapping, continuous speed, 200-step undo & milestones, and fullscreen playback |
 | **Check** | Automatic quality checks | Flags gaps, garbled text, repeats, and timing issues, with side-by-side dual-engine diff |
 | **AI Assist** | Polish, reshape & translate | Preview every change before applying; works with web LLMs, local models, or APIs |
 | **Library** | Lexicon & translation style | Vocabulary deck with audio clips and spaced review; reusable translation examples |
@@ -58,10 +58,10 @@ KikuSub brings the full subtitle workflow into one native macOS app. Your media 
 
 ![Dark mode review console](assets/images/workbench-dark.jpg)
 
-- **Light & dark themes** with 4 color palettes and independent Gothic/Mincho subtitle fonts.
-- **Fast editing**: frame step, split, snap in/out, 0.25×–4× playback speed, and IINA-style fullscreen.
+- **Light & dark themes** with 4 color palettes, caption style presets, independent Gothic/Mincho subtitle fonts, and real-time lexicon highlighting.
+- **Fast editing**: frame step, split, multi-cue resplit, snap in/out, 5-preset & 0.25×–4× playback speed, and IINA-style fullscreen.
 - **Quality checks**: surfaces acoustic gaps, garbled lines, repeats, pacing issues, overlaps, and inconsistent names with one-click snap.
-- **Handy tools**: zero-shot voice cloning comparison, Apple Vision on-screen text OCR, flagging, and single-line audio export.
+- **Handy tools**: zero-shot voice cloning comparison, Apple Vision on-screen text OCR, 3-state uncertain flagging with note popover, and single-line audio export.
 
 ![Dual-engine diff](assets/images/dual-view.jpg)
 
@@ -92,7 +92,7 @@ Every AI edit shows up as a preview before touching your project, with one-step 
 
 - Live 1:1 subtitle overlay on the video preview; drag on the waveform to trim.
 - Merge selected chapters into one file or split each chapter into its own output.
-- Hardcode subtitles, mux soft tracks, lossless remux, or pair audio with cover art for HD video.
+- Hardcode subtitles, mux soft tracks, lossless remux, or pair audio with auto-inherited cover art for HD video, with 6 built-in subtitle style presets synced across GUI and CLI.
 - Quality-first or bitrate-first controls, Apple hardware encoding, and Dock icon progress with ETA.
 
 ---
@@ -118,7 +118,7 @@ Every AI edit shows up as a preview before touching your project, with one-step 
 
 ![Preferences: Local & Agent](assets/images/settings-ai.jpg)
 
-- Install the bundled `kikusub` CLI and companion skill in one click from **Local & Agent** so tools like Antigravity, Claude Code, or Codex can help process subtitles.
+- Install the bundled `kikusub` CLI and companion skill in one click from **Local & Agent** so tools like Antigravity, Claude Code, or Codex can help process subtitles, with one-click rollback to any milestone from the Agent drawer.
 - Sensitive mode enforces offline redaction paired with local LM Studio.
 
 ---
