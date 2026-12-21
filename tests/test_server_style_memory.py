@@ -1081,3 +1081,69 @@ def test_batch_move_mixed_examples_and_term_prefs(client: TestClient):
     cur = client.get("/api/style-memory", headers=AUTH).json()
     assert not any(r["profile"] == "pf_src" for r in cur["term_prefs"])
 
+
+def test_patch_example_partial_update_validation_and_undo(client: TestClient) -> None:
+    _seed(client)
+    res_b = client.post(
+        "/api/style-memory/examples",
+        headers=AUTH,
+        json={"card": {"jp": "もう無理", "bad_zh": "不行了", "good_zh": "真的不行了"}},
+    )
+    assert res_b.status_code == 200
+
+    store = client.get("/api/style-memory", headers=AUTH).json()
+    ex_a = next(r for r in store["examples"] if r["jp"] == EXAMPLE["jp"])
+    ex_id = ex_a["id"]
+
+    # 局部更新 good_zh / reason
+    upd = client.patch(
+        f"/api/style-memory/examples/{ex_id}",
+        headers=AUTH,
+        json={"good_zh": "前列腺液都要流出来了", "reason": "更自然"},
+    )
+    assert upd.status_code == 200, upd.text
+    assert upd.json()["example"]["good_zh"] == "前列腺液都要流出来了"
+    assert upd.json()["example"]["reason"] == "更自然"
+
+    # 不存在 -> 404
+    assert (
+        client.patch("/api/style-memory/examples/sty_missing", headers=AUTH, json={"good_zh": "X"}).status_code
+        == 404
+    )
+
+    # 空 good_zh -> 422
+    assert (
+        client.patch(f"/api/style-memory/examples/{ex_id}", headers=AUTH, json={"good_zh": "   "}).status_code
+        == 422
+    )
+
+    # 修改后与另一条 (profile, jp, good_zh) 重复 -> 422
+    dup = client.patch(
+        f"/api/style-memory/examples/{ex_id}",
+        headers=AUTH,
+        json={"jp": "もう無理", "good_zh": "真的不行了"},
+    )
+    assert dup.status_code == 422
+
+    # 可 undo 回滚
+    undo_res = client.post("/api/style-memory/undo", headers=AUTH)
+    assert undo_res.status_code == 200
+    after_undo = client.get("/api/style-memory", headers=AUTH).json()
+    reverted = next(r for r in after_undo["examples"] if r["id"] == ex_id)
+    assert reverted["good_zh"] == EXAMPLE["good_zh"]
+
+
+def test_save_term_pref_returns_item(client: TestClient) -> None:
+    res = client.post(
+        "/api/style-memory/term-prefs",
+        headers=AUTH,
+        json={"profile": "unknown_profile", "jp": "お兄ちゃん", "prefer": "哥哥", "avoid": ["欧尼酱"]},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["item"] is not None
+    assert body["item"]["profile"] == "default"
+    assert body["item"]["jp"] == "お兄ちゃん"
+    assert body["item"]["prefer"] == "哥哥"
+    assert len(body["term_prefs"]) == 1
+

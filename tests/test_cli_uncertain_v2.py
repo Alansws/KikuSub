@@ -577,3 +577,102 @@ def test_uncertain_list_with_context_omits_redundant_uncertain_key(tmp_path, mon
     http_ctx = tc.get("/api/cues/uncertain?with_context=1", headers=AUTH).json()
     assert "uncertain" in http_ctx
     assert "items" in http_ctx
+
+
+def test_uncertain_batch_mark_note_unmark_and_undo(tmp_path, monkeypatch, capsys):
+    _app, tc, _media, cues = _setup_app(tmp_path)
+
+    # 1) 空列表 / 全无效 ID -> 422
+    assert tc.post("/api/cues/uncertain/batch", headers=AUTH, json={"cue_ids": []}).status_code == 422
+    assert (
+        tc.post("/api/cues/uncertain/batch", headers=AUTH, json={"cue_ids": ["nonexistent"]}).status_code
+        == 422
+    )
+
+    # 2) 批量打标（含无效 ID 过滤 + 重复去重）
+    ids = [cues[0]["id"], cues[2]["id"], "invalid_id", cues[0]["id"]]
+    resp = tc.post(
+        "/api/cues/uncertain/batch",
+        headers=AUTH,
+        json={"cue_ids": ids, "on": True},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["updated"] == 2
+    assert body["flagged"] is True
+    assert body["cue_ids"] == [cues[0]["id"], cues[2]["id"]]
+    assert body["count"] == 2
+
+    # 3) 批量补统一备注（3s 内合并进同一撤销步）
+    note_resp = tc.post(
+        "/api/cues/uncertain/batch",
+        headers=AUTH,
+        json={"cue_ids": [cues[0]["id"], cues[2]["id"]], "on": True, "note": "统一待核"},
+    )
+    assert note_resp.status_code == 200
+    notes = {f["id"]: f["note"] for f in note_resp.json()["uncertain"]}
+    assert notes[cues[0]["id"]] == "统一待核"
+    assert notes[cues[2]["id"]] == "统一待核"
+
+    # 4) 1 步 undo 完全还原到未标记状态
+    assert _run_cli(monkeypatch, tc, ["undo", "--json"]) == 0
+    capsys.readouterr()
+    assert tc.get("/api/cues/uncertain", headers=AUTH).json()["count"] == 0
+
+    # 5) 批量打标后批量取消标记
+    assert (
+        tc.post(
+            "/api/cues/uncertain/batch",
+            headers=AUTH,
+            json={"cue_ids": [cues[1]["id"], cues[3]["id"]], "on": True, "note": "待听"},
+        ).status_code
+        == 200
+    )
+    off_resp = tc.post(
+        "/api/cues/uncertain/batch",
+        headers=AUTH,
+        json={"cue_ids": [cues[1]["id"], cues[3]["id"]], "on": False},
+    )
+    assert off_resp.status_code == 200
+    assert off_resp.json()["flagged"] is False
+    assert off_resp.json()["count"] == 0
+
+
+def test_uncertain_list_include_rules_returns_profile_term_prefs_and_examples(
+    tmp_path, monkeypatch, capsys
+):
+    from core import translation_style as ts
+
+    style_path = tmp_path / "style_memory.json"
+    monkeypatch.setattr(ts, "default_path", lambda: style_path)
+
+    ts.upsert_profile({"id": "pf_a", "name": "分组A", "description": "口语自然", "banned_zh": ["禁词X"]}, path=style_path)
+    ts.set_active_profile("pf_a", path=style_path)
+    ts.upsert_term_pref({"profile": "default", "jp": "先生", "prefer": "默认老师"}, path=style_path)
+    ts.upsert_term_pref({"profile": "pf_a", "jp": "聞き取れない", "prefer": "听不清", "avoid": ["听不到"]}, path=style_path)
+    ts.upsert_example(
+        {"profile": "pf_a", "jp": "聞き取れない", "bad_zh": "听不到", "good_zh": "听不清", "pinned": True},
+        path=style_path,
+    )
+
+    _app, tc, _media, _cues = _setup_app(tmp_path)
+    assert _run_cli(monkeypatch, tc, ["uncertain", "mark", "2", "--on", "--json"]) == 0
+    capsys.readouterr()
+
+    res = tc.get("/api/cues/uncertain?include_rules=1", headers=AUTH)
+    assert res.status_code == 200
+    rules = res.json()["style_rules"]
+    assert rules["profile_id"] == "pf_a"
+    assert rules["profile_name"] == "分组A"
+    assert rules["banned_zh"] == ["禁词X"]
+    assert "口语自然" in rules["rules"]
+    assert [t["jp"] for t in rules["term_prefs"]] == ["聞き取れない"]
+    assert rules["term_prefs"][0]["avoid"] == ["听不到"]
+    assert len(rules["examples"]) == 1
+    assert rules["examples"][0]["good_zh"] == "听不清"
+
+    # Sensitive 模式严格不返回 style_rules 正文
+    assert tc.post("/api/session/mode", headers=AUTH, json={"mode": "sensitive"}).status_code == 200
+    sens = tc.get("/api/cues/uncertain?include_rules=1", headers=AUTH).json()
+    assert sens["redacted"] is True
+    assert "style_rules" not in sens

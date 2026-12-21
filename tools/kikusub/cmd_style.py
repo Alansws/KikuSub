@@ -31,6 +31,22 @@ def _redact_style_store(data: dict) -> dict:
     }
 
 
+def _resolve_profile_id(data: dict, value: str) -> str:
+    target = str(value or "").strip()
+    if target == "active":
+        return str(data.get("active_profile") or "default")
+    profiles = [p for p in (data.get("profiles") or []) if isinstance(p, dict)]
+    for p in profiles:
+        if str(p.get("id") or "") == target:
+            return str(p.get("id") or "")
+    folded_target = " ".join(target.split()).casefold()
+    for p in profiles:
+        folded_name = " ".join(str(p.get("name") or "").split()).casefold()
+        if folded_name and folded_name == folded_target:
+            return str(p.get("id") or "")
+    raise CliError(f"未找到风格分组：{target}")
+
+
 def cmd_style(client: Client, args) -> dict:
     action = str(getattr(args, "style_action", "") or "").strip()
     sensitive = client.is_sensitive()
@@ -38,14 +54,25 @@ def cmd_style(client: Client, args) -> dict:
     if action == "status":
         data = client.get("/api/style-memory")
         profile_filter = str(getattr(args, "profile", "") or "").strip()
+        resolved_id = _resolve_profile_id(data, profile_filter) if profile_filter else ""
         if sensitive or data.get("sensitive"):
             payload = _redact_style_store(data)
+            if resolved_id:
+                payload["filtered_profile"] = resolved_id
+                payload["example_count"] = sum(
+                    1 for e in (data.get("examples") or []) if e.get("profile") == resolved_id
+                )
+                payload["term_pref_count"] = sum(
+                    1 for t in (data.get("term_prefs") or []) if t.get("profile") == resolved_id
+                )
         else:
             payload = data
-            if profile_filter:
+            if resolved_id:
                 payload = {
                     **data,
-                    "examples": [e for e in (data.get("examples") or []) if e.get("profile") == profile_filter],
+                    "filtered_profile": resolved_id,
+                    "examples": [e for e in (data.get("examples") or []) if e.get("profile") == resolved_id],
+                    "term_prefs": [t for t in (data.get("term_prefs") or []) if t.get("profile") == resolved_id],
                 }
         if args.json:
             _json_out(payload)
@@ -53,7 +80,7 @@ def cmd_style(client: Client, args) -> dict:
         stats = payload.get("stats") or {}
         print(
             f"风格记忆库  激活分组 {payload.get('active_profile') or '—'}  ·  "
-            f"样本 {stats.get('total', payload.get('example_count', len(payload.get('examples') or [])))} 条"
+            f"样本 {payload.get('example_count', len(payload.get('examples') or [])) if resolved_id else stats.get('total', payload.get('example_count', len(payload.get('examples') or [])))} 条"
             + ("  ·  [敏感脱敏]" if payload.get("redacted") else "")
         )
         return payload
@@ -110,15 +137,95 @@ def cmd_style(client: Client, args) -> dict:
             raw = json.loads(src_path.read_text("utf-8-sig"))
         except ValueError as exc:
             raise CliError(f"不是合法的 JSON：{src_path}（{exc}）") from exc
-        card = raw.get("card") if isinstance(raw, dict) and isinstance(raw.get("card"), dict) else raw
-        if not isinstance(card, dict):
-            raise CliError("样本 JSON 必须是对象")
-        payload = client.post("/api/style-memory/examples", {"card": card})
-        out = {"ok": True, "redacted": True, "mode": "sensitive"} if sensitive else payload
+        prof = str(getattr(args, "profile", "") or "").strip()
+        batch_rows = None
+        if isinstance(raw, list):
+            batch_rows = raw
+        elif isinstance(raw, dict):
+            if isinstance(raw.get("rows"), list):
+                batch_rows = raw["rows"]
+            elif isinstance(raw.get("examples"), list):
+                batch_rows = raw["examples"]
+        if batch_rows is not None:
+            body: dict = {"rows": batch_rows}
+            if prof:
+                body["profile"] = prof
+            payload = client.post("/api/style-memory/import", body, timeout=60)
+            out = _redact_style_store(payload) if sensitive else payload
+        else:
+            card = raw.get("card") if isinstance(raw, dict) and isinstance(raw.get("card"), dict) else raw
+            if not isinstance(card, dict):
+                raise CliError("样本 JSON 必须是对象或数组")
+            if prof and not card.get("profile"):
+                card = {**card, "profile": prof}
+            payload = client.post("/api/style-memory/examples", {"card": card})
+            out = {"ok": True, "redacted": True, "mode": "sensitive"} if sensitive else payload
         if args.json:
             _json_out(out)
         else:
             print("已添加风格样本" + (" · [敏感脱敏]" if sensitive else ""))
+        return out
+
+    if action == "update":
+        patch: dict = {}
+        file_arg = str(getattr(args, "file", "") or "").strip()
+        if file_arg:
+            src_path = Path(file_arg).expanduser()
+            if not src_path.exists():
+                raise CliError(f"样本 JSON 文件不存在：{src_path}")
+            try:
+                raw = json.loads(src_path.read_text("utf-8-sig"))
+            except ValueError as exc:
+                raise CliError(f"不是合法的 JSON：{src_path}（{exc}）") from exc
+            obj = raw.get("card") if isinstance(raw, dict) and isinstance(raw.get("card"), dict) else raw
+            if not isinstance(obj, dict):
+                raise CliError("样本 JSON 必须是对象")
+            for k in ("profile", "jp", "bad_zh", "good_zh", "reason", "terms", "source", "pinned"):
+                if k in obj:
+                    patch[k] = obj[k]
+        plaintext_flags = {
+            "jp": getattr(args, "jp", None),
+            "bad_zh": getattr(args, "bad_zh", None),
+            "good_zh": getattr(args, "good_zh", None),
+            "reason": getattr(args, "reason", None),
+            "terms": getattr(args, "terms", None),
+        }
+        if sensitive and any(v is not None for v in plaintext_flags.values()):
+            raise CliError("敏感隔离模式下禁止通过命令行明文传入样本内容，请使用 --file")
+        for field_name in ("jp", "bad_zh", "good_zh", "reason"):
+            val = plaintext_flags[field_name]
+            if val is not None:
+                patch[field_name] = str(val)
+        if plaintext_flags["terms"] is not None:
+            patch["terms"] = [
+                t.strip()
+                for t in str(plaintext_flags["terms"]).replace("，", ",").split(",")
+                if t.strip()
+            ]
+        if getattr(args, "profile", None) is not None:
+            patch["profile"] = str(args.profile)
+        if getattr(args, "pinned", False):
+            patch["pinned"] = True
+        elif getattr(args, "unpin", False):
+            patch["pinned"] = False
+        if not patch:
+            raise CliError("请至少传入一个要修改的字段或 --file")
+        payload = client.patch(f"/api/style-memory/examples/{args.example_id}", patch)
+        out = (
+            {
+                "ok": True,
+                "redacted": True,
+                "mode": "sensitive",
+                "example_id": args.example_id,
+                "stats": payload.get("stats") or {},
+            }
+            if sensitive
+            else payload
+        )
+        if args.json:
+            _json_out(out)
+        else:
+            print(f"已更新风格样本 {args.example_id}" + (" · [敏感脱敏]" if sensitive else ""))
         return out
 
     if action == "delete":
@@ -155,11 +262,22 @@ def cmd_style(client: Client, args) -> dict:
                 "avoid": [a.strip() for a in (getattr(args, "avoid", None) or []) if a.strip()],
             }
             payload = client.post("/api/style-memory/term-prefs", body)
+            if sensitive:
+                out = _redact_style_store(payload)
+            elif getattr(args, "full", False):
+                out = payload
+            else:
+                out = {
+                    "ok": bool(payload.get("ok", True)),
+                    "item": payload.get("item"),
+                    "stats": payload.get("stats"),
+                    "history": payload.get("history"),
+                }
         elif tp_act == "delete":
             payload = client.delete(f"/api/style-memory/term-prefs/{args.pref_id}")
+            out = _redact_style_store(payload) if sensitive else payload
         else:
             raise CliError(f"未知的 style term-pref 子命令：{tp_act}")
-        out = _redact_style_store(payload) if sensitive else payload
         if args.json:
             _json_out(out)
         else:
@@ -432,7 +550,7 @@ def register_style_parser(sub, child: argparse.ArgumentParser, cmds: dict) -> No
     ssub = sp.add_subparsers(dest="style_action", required=True)
 
     st_p = ssub.add_parser("status", parents=[child], help="查看风格记忆库状态与分组")
-    st_p.add_argument("--profile", default="", help="按分组 ID 筛选")
+    st_p.add_argument("--profile", default="", help="按分组 ID、名称或 active 筛选")
     st_p.set_defaults(func=cmds["cmd_style"])
 
     prof_p = ssub.add_parser("profiles", parents=[child], help="管理风格分组")
@@ -456,9 +574,24 @@ def register_style_parser(sub, child: argparse.ArgumentParser, cmds: dict) -> No
     p_act.add_argument("profile_id", help="分组 ID 或 off")
     p_act.set_defaults(func=cmds["cmd_style"])
 
-    s_add = ssub.add_parser("add", parents=[child], help="从 JSON 文件添加风格样例")
-    s_add.add_argument("--file", required=True, help="样本 JSON 文件路径")
+    s_add = ssub.add_parser("add", parents=[child], help="从 JSON 文件添加风格样例（支持单条对象或批量数组）")
+    s_add.add_argument("--file", required=True, help="样本 JSON 文件路径（单条对象或数组）")
+    s_add.add_argument("--profile", default="", help="可选：目标分组 ID")
     s_add.set_defaults(func=cmds["cmd_style"])
+
+    s_upd = ssub.add_parser("update", parents=[child], help="原地局部修改单条风格样例")
+    s_upd.add_argument("example_id", help="样本 ID")
+    s_upd.add_argument("--jp", default=None, help="日语原文")
+    s_upd.add_argument("--bad-zh", dest="bad_zh", default=None, help="AI 初译/反例")
+    s_upd.add_argument("--good-zh", dest="good_zh", default=None, help="理想译文")
+    s_upd.add_argument("--reason", default=None, help="改法说明")
+    s_upd.add_argument("--terms", default=None, help="逗号分隔关键术语")
+    s_upd.add_argument("--profile", default=None, help="目标分组 ID")
+    upd_pin = s_upd.add_mutually_exclusive_group()
+    upd_pin.add_argument("--pinned", action="store_true", help="置顶")
+    upd_pin.add_argument("--unpin", action="store_true", help="取消置顶")
+    s_upd.add_argument("--file", default="", help="从 JSON 文件读取更新字段（敏感模式必用）")
+    s_upd.set_defaults(func=cmds["cmd_style"])
 
     s_del = ssub.add_parser("delete", parents=[child], help="删除风格样例")
     s_del.add_argument("example_id", help="样本 ID")
@@ -477,6 +610,7 @@ def register_style_parser(sub, child: argparse.ArgumentParser, cmds: dict) -> No
     tp_add.add_argument("--avoid", action="append", default=[], help="避用译法（可重复）")
     tp_add.add_argument("--profile", default="default", help="所属分组 ID")
     tp_add.add_argument("--id", default="", help="可选：偏好 ID")
+    tp_add.add_argument("--full", action="store_true", help="返回完整术语偏好表而非精简条目")
     tp_add.set_defaults(func=cmds["cmd_style"])
     tp_del = tpsub.add_parser("delete", parents=[child], help="删除术语偏好")
     tp_del.add_argument("pref_id", help="偏好 ID")
