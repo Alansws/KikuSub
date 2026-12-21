@@ -12,8 +12,10 @@ import {
   indicesForLaneKeys,
   isContiguous,
   keysInRange,
+  keysInRangeTolerant,
   mergeTargetsFor,
   neighborBounds,
+  nextRangeAnchor,
   planCueDrag,
   rangeSelection,
   stepIndexAfterDelete,
@@ -505,4 +507,23 @@ test('删句后 ↓ 落 C；编辑 C 后锚点作废，↓ 落 D', () => {
   assert.equal(at, null);
   // 普通上下句导航：从 C(1) ↓ 落到 D(2)
   assert.equal(stepIndexAfterDelete(afterDelete.length, selected, at, 1), 2);
+});
+
+test('keysInRangeTolerant：过滤擦边 20ms 邻句，命中 ≥80ms / ≥15% / 全包含', () => {
+  const cues = [
+    cue(0, 1.0), // 擦边 20ms (0.98..1.0): 2% < 15% 且 < 80ms -> 不命中
+    cue(1.0, 2.0), // 主体被覆盖
+    cue(2.0, 2.04), // 超短句 40ms 被完全包含 -> 命中
+    cue(2.1, 3.1), // 重叠 100ms (>= 80ms) -> 命中
+  ];
+  assert.deepEqual(keysInRangeTolerant(cues, 0.98, 2.2), ['1:2', '2:2.04', '2.1:3.1']);
+  // 占比 ≥ 15%（0.2s 句重叠 40ms = 20%）即使 < 80ms 也命中
+  assert.deepEqual(keysInRangeTolerant([cue(0, 0.2)], 0.16, 0.5), ['0:0.2']);
+});
+
+test('nextRangeAnchor：单选更新、多选锁定、空隙 -1 不覆写', () => {
+  assert.equal(nextRangeAnchor(2, 1, 5), 5);
+  assert.equal(nextRangeAnchor(2, 0, 4), 4);
+  assert.equal(nextRangeAnchor(2, 2, 5), 2, '多选态锁定锚点');
+  assert.equal(nextRangeAnchor(2, 1, -1), 2, '空隙点击不把锚点洗成 -1');
 });

@@ -45,7 +45,6 @@
     onpointerleave,
     onwheel,
     oncontextmenu,
-    ondblclick,
     onseekmark,
     onview,
     onselectionresize,
@@ -80,7 +79,6 @@
     onpointerleave: (e: PointerEvent) => void;
     onwheel: (e: WheelEvent) => void;
     oncontextmenu: (e: MouseEvent) => void;
-    ondblclick: (e: MouseEvent) => void;
     onseekmark: (id: string, start: number) => void;
     onview?: ((start: number) => void) | null;
     onselectionresize: (edge: 'l' | 'r', e: PointerEvent) => void;
@@ -111,9 +109,6 @@
   const flagShift = $derived(
     playheadX < 26 ? '0' : playheadX > waveW - 26 ? '-100%' : '-50%',
   );
-
-  // 双击 = 以点击处为中心放大到 1/5 跨度（1.5–10s）。坐标换算与 setView 都在父组件，
-  // 这里只把原始事件转回去。
 </script>
 
 <div
@@ -128,7 +123,6 @@
   {onpointerleave}
   {onwheel}
   {oncontextmenu}
-  ondblclick={ondblclick}
   class:dragging
 >
   <canvas bind:this={canvasEl}></canvas>

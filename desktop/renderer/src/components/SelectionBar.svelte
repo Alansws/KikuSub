@@ -18,6 +18,7 @@
   import { insertCueAt } from '../lib/cueInsert.svelte';
   import { addRangeChapter } from '../lib/chapters.svelte';
   import { extractVisualTextRange, cancelVisualTextExtract, handoff } from '../lib/handoff.svelte';
+  import { resplitPlanFor, triggerResplitAtPlayhead } from '../lib/cueResplit.svelte';
 
   let {
     selection = null,
@@ -44,6 +45,7 @@
   } = $props();
 
   const laneCount = $derived(laneSelection.length);
+  const resplitPlan = $derived(resplitPlanFor(laneSelection, selection));
   let moreOpen = $state(false);
 
   $effect(() => {
@@ -102,6 +104,17 @@
             title="删除选中字幕（⌘Z 可撤回）"
           >
             <Icon name="trash" size={11} />删除
+          </MacButton>
+        {/if}
+
+        {#if resplitPlan.ok}
+          <MacButton
+            variant="ghost"
+            size="sm"
+            onclick={() => void triggerResplitAtPlayhead(laneSelection, selection, clearAll)}
+            title="在播放头重断为两句（⇧W）"
+          >
+            <Icon name="split" size={11} />重断为两句
           </MacButton>
         {/if}
 
