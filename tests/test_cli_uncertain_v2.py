@@ -377,3 +377,203 @@ def test_uncertain_apply_timeline_atomic_and_compact_response(tmp_path, monkeypa
     empty_data = empty_resp.json()
     assert empty_data["applied"] == 0
     assert empty_data["items"] == []
+
+
+def test_uncertain_apply_splits_atomic_and_single_undo(tmp_path, monkeypatch, capsys):
+    from core.i18n import stale_indices
+    from server.translation_track import TranslationTrack
+
+    app, tc, _media, cues = _setup_app(tmp_path)
+    sid = tc.get("/api/session", headers=AUTH).json()["id"]
+    sess = app.state.sessions.get(sid)
+    sess.translations["zh-Hans"].ai_initial = ["旧AI0", "旧AI1", "旧AI2", "旧AI3"]
+    sess.translations["zh-Hans"].ai_initial_base = ["前文", "聞き取れない", "もう一つ", "後文"]
+    sess.translations["en"] = TranslationTrack(
+        lang="en",
+        texts=["Pre", "Unheard", "Another", "Post"],
+        base=["前文", "聞き取れない", "もう一つ", "後文"],
+        ai_initial=["E0", "E1", "E2", "E3"],
+        ai_initial_base=["前文", "聞き取れない", "もう一つ", "後文"],
+    )
+
+    assert _run_cli(monkeypatch, tc, ["uncertain", "mark", "1", "--on", "--note", "需要一拆三", "--json"]) == 0
+    capsys.readouterr()
+    assert _run_cli(monkeypatch, tc, ["uncertain", "mark", "3", "--on", "--json"]) == 0
+    capsys.readouterr()
+
+    payload_file = tmp_path / "splits.json"
+    payload_file.write_text(
+        json.dumps(
+            {
+                "items": [
+                    {
+                        "i": 1,
+                        "status": "reviewed",
+                        "agent_note": "拆成三段",
+                        "splits": [
+                            {"start": 0.0, "end": 0.3, "ja_after": "前", "zh_after": "前译"},
+                            {"start": 0.3, "end": 0.7, "ja_after": "文", "zh_after": "文译"},
+                            {"start": 0.7, "end": 1.0, "ja_after": "完", "zh_after": "完译"},
+                        ],
+                    },
+                    {
+                        "cue_id": cues[2]["id"],
+                        "zh_after": "另一个新译",
+                        "status": "reviewed",
+                        "agent_note": "微调译文",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert _run_cli(monkeypatch, tc, ["uncertain", "apply", "--file", str(payload_file), "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["applied"] == 2
+    assert [it["i"] for it in out["items"]] == [1, 2, 3, 5]
+
+    new_cues = tc.get("/api/cues", headers=AUTH).json()["cues"]
+    assert len(new_cues) == 6
+    assert [c["text"] for c in new_cues[:3]] == ["前", "文", "完"]
+    assert new_cues[4]["id"] == cues[2]["id"]
+
+    zh_tr = sess.translations["zh-Hans"]
+    assert zh_tr.texts[:3] == ["前译", "文译", "完译"]
+    assert zh_tr.base[:3] == ["前", "文", "完"]
+    assert zh_tr.texts[4] == "另一个新译"
+    assert zh_tr.ai_initial[:3] == ["", "", ""]
+    assert zh_tr.ai_initial_base[:3] == ["", "", ""]
+
+    en_tr = sess.translations["en"]
+    assert en_tr.texts[:3] == ["Pre", "", ""]
+    assert en_tr.base[:3] == ["前文", "", ""]
+    assert en_tr.ai_initial[:3] == ["", "", ""]
+    assert en_tr.ai_initial_base[:3] == ["", "", ""]
+    assert 0 in stale_indices(sess.review_cues, en_tr.base, en_tr.texts)
+
+    flags = tc.get("/api/cues/uncertain", headers=AUTH).json()["items"]
+    assert len(flags) == 4
+    for seg_i in range(3):
+        assert flags[seg_i]["status"] == "reviewed"
+        assert flags[seg_i]["note"] == "需要一拆三"
+
+    # 整批（含 3 段拆分 + #3 修改）仅占 1 步撤销栈
+    assert _run_cli(monkeypatch, tc, ["undo", "--json"]) == 0
+    capsys.readouterr()
+    reverted = tc.get("/api/cues", headers=AUTH).json()["cues"]
+    assert len(reverted) == 4
+    assert reverted[0]["text"] == "前文"
+    assert sess.translations["zh-Hans"].texts[2] == "另一个译"
+
+
+def test_uncertain_apply_splits_without_zh_preserves_stale(tmp_path, monkeypatch, capsys):
+    from core.i18n import stale_indices
+
+    app, tc, _media, cues = _setup_app(tmp_path)
+    sid = tc.get("/api/session", headers=AUTH).json()["id"]
+    sess = app.state.sessions.get(sid)
+    sess.translations["zh-Hans"].ai_initial = ["AI0", "AI1", "AI2", "AI3"]
+    sess.translations["zh-Hans"].ai_initial_base = ["前文", "聞き取れない", "もう一つ", "後文"]
+
+    assert _run_cli(monkeypatch, tc, ["uncertain", "mark", "2", "--on", "--json"]) == 0
+    capsys.readouterr()
+
+    resp = tc.post(
+        "/api/cues/uncertain/apply?compact=1",
+        headers=AUTH,
+        json={
+            "items": [
+                {
+                    "cue_id": cues[1]["id"],
+                    "status": "reviewed",
+                    "splits": [
+                        {"start": 1.2, "end": 1.8, "ja_after": "聞き取"},
+                        {"start": 1.8, "end": 2.4, "ja_after": "れない"},
+                    ],
+                }
+            ]
+        },
+    )
+    assert resp.status_code == 200
+    zh_tr = sess.translations["zh-Hans"]
+    assert zh_tr.texts[1] == "听不清译"
+    assert zh_tr.base[1] == "聞き取れない"
+    assert zh_tr.texts[2] == ""
+    assert zh_tr.base[2] == ""
+    assert zh_tr.ai_initial[1:3] == ["", ""]
+    assert zh_tr.ai_initial_base[1:3] == ["", ""]
+    stale = stale_indices(sess.review_cues, zh_tr.base, zh_tr.texts)
+    assert 1 in stale
+    assert 2 not in stale
+
+
+def test_uncertain_apply_splits_validation_rejects_bad_payload(tmp_path, monkeypatch, capsys):
+    _app, tc, _media, cues = _setup_app(tmp_path)
+    assert _run_cli(monkeypatch, tc, ["uncertain", "mark", "2", "--on", "--json"]) == 0
+    capsys.readouterr()
+
+    bad_cases = [
+        {"cue_id": cues[1]["id"], "splits": [{"start": 1.2, "end": 2.4, "ja_after": "一段"}]},
+        {
+            "cue_id": cues[1]["id"],
+            "splits": [
+                {"start": round(1.2 + i * 0.1, 2), "end": round(1.2 + (i + 1) * 0.1, 2), "ja_after": f"段{i}"}
+                for i in range(11)
+            ],
+        },
+        {
+            "cue_id": cues[1]["id"],
+            "ja_after": "混用",
+            "splits": [
+                {"start": 1.2, "end": 1.8, "ja_after": "A"},
+                {"start": 1.8, "end": 2.4, "ja_after": "B"},
+            ],
+        },
+        {
+            "cue_id": cues[1]["id"],
+            "splits": [
+                {"start": 1.2, "end": 1.9, "ja_after": "A"},
+                {"start": 1.8, "end": 2.4, "ja_after": "B"},
+            ],
+        },
+        {
+            "cue_id": cues[1]["id"],
+            "splits": [
+                {"start": 1.2, "end": 1.22, "ja_after": "太短"},
+                {"start": 1.3, "end": 2.4, "ja_after": "B"},
+            ],
+        },
+        {
+            "cue_id": cues[1]["id"],
+            "splits": [
+                {"start": 1.2, "end": 1.8, "ja_after": "   "},
+                {"start": 1.8, "end": 2.4, "ja_after": "B"},
+            ],
+        },
+    ]
+    for item in bad_cases:
+        resp = tc.post("/api/cues/uncertain/apply?compact=1", headers=AUTH, json={"items": [item]})
+        assert resp.status_code == 422
+
+    cur_cues = tc.get("/api/cues", headers=AUTH).json()["cues"]
+    assert len(cur_cues) == 4
+    assert cur_cues[1]["text"] == "聞き取れない"
+
+
+def test_uncertain_list_with_context_omits_redundant_uncertain_key(tmp_path, monkeypatch, capsys):
+    _app, tc, _media, _cues = _setup_app(tmp_path)
+    assert _run_cli(monkeypatch, tc, ["uncertain", "mark", "2", "--on", "--json"]) == 0
+    capsys.readouterr()
+
+    assert _run_cli(monkeypatch, tc, ["uncertain", "list", "--with-context", "1", "--json"]) == 0
+    cli_ctx = json.loads(capsys.readouterr().out)
+    assert "uncertain" not in cli_ctx
+    assert len(cli_ctx["items"]) == 1
+
+    assert _run_cli(monkeypatch, tc, ["uncertain", "list", "--json"]) == 0
+    cli_plain = json.loads(capsys.readouterr().out)
+    assert "uncertain" in cli_plain
+
+    http_ctx = tc.get("/api/cues/uncertain?with_context=1", headers=AUTH).json()
+    assert "uncertain" in http_ctx
+    assert "items" in http_ctx

@@ -387,3 +387,76 @@ def test_style_profiles_update_banned_zh_partial(server, tmp_path, capsys):
         "forbid_mid_ellipsis": True,
     }
 
+
+def test_style_batch_move_mixed_ids_cli(server, tmp_path, capsys):
+    seen_bodies: list[dict] = []
+
+    def _move(h, b):
+        seen_bodies.append(b)
+        mode = b.get("mode", "move")
+        return (
+            200,
+            {
+                "ok": True,
+                "mode": mode,
+                "moved": 2 if mode == "move" else 0,
+                "copied": 2 if mode == "copy" else 0,
+                "skipped": 0,
+                "moved_examples": 1 if mode == "move" else 0,
+                "moved_term_prefs": 1 if mode == "move" else 0,
+                "copied_examples": 1 if mode == "copy" else 0,
+                "copied_term_prefs": 1 if mode == "copy" else 0,
+                "profile": b["profile"],
+            },
+        )
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("POST", "/api/style-memory/batch-move"): _move,
+    }
+    rt = _runtime(tmp_path, server)
+
+    assert (
+        kikusub.main(
+            [
+                "style",
+                "batch-move",
+                "--ids",
+                "sty_1",
+                "tp_1",
+                "--to",
+                "pf_dst",
+                "--runtime",
+                str(rt),
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "已批量移动 2 条风格条目 → pf_dst" in out
+    assert seen_bodies[-1] == {"ids": ["sty_1", "tp_1"], "profile": "pf_dst", "mode": "move"}
+
+    assert (
+        kikusub.main(
+            [
+                "style",
+                "batch-move",
+                "--ids",
+                "sty_1",
+                "tp_1",
+                "--to",
+                "pf_dst",
+                "--copy",
+                "--json",
+                "--runtime",
+                str(rt),
+            ]
+        )
+        == 0
+    )
+    copied_out = json.loads(capsys.readouterr().out)
+    assert copied_out["copied"] == 2
+    assert copied_out["copied_term_prefs"] == 1
+    assert seen_bodies[-1]["mode"] == "copy"
+

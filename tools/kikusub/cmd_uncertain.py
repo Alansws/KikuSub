@@ -56,8 +56,13 @@ def cmd_uncertain(client: Client, args) -> dict:
         qs = f"?{urllib.parse.urlencode(params)}" if params else ""
         data = client.get(f"/api/cues/uncertain{qs}")
         if args.json:
-            _json_out(data)
-            return data
+            out = (
+                {k: v for k, v in data.items() if k != "uncertain"}
+                if (ctx > 0 and isinstance(data, dict) and "items" in data)
+                else data
+            )
+            _json_out(out)
+            return out
         by_st = data.get("by_status") or {}
         print(
             f"疑难句标记：共 {data.get('count', 0)} 条"
