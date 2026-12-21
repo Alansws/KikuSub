@@ -83,7 +83,7 @@
       </div>
     {/if}
 
-    {#if diff && (diff.ja_before !== undefined || diff.ja_after !== undefined || diff.zh_before !== undefined || diff.zh_after !== undefined)}
+    {#if diff && (diff.ja_before !== undefined || diff.ja_after !== undefined || diff.zh_before !== undefined || diff.zh_after !== undefined || diff.time_before !== undefined || diff.time_after !== undefined)}
       <div class="unc-hc-sec">
         <div class="unc-hc-label">修订对比</div>
         {#if diff.ja_before !== undefined || diff.ja_after !== undefined}
@@ -103,6 +103,16 @@
             {/if}
             {#if diff.zh_after !== undefined}
               <div class="diff-ins">{diff.zh_after}</div>
+            {/if}
+          </div>
+        {/if}
+        {#if diff.time_before !== undefined || diff.time_after !== undefined}
+          <div class="unc-hc-diff unc-hc-diff-time">
+            {#if diff.time_before !== undefined}
+              <div class="diff-del">{diff.time_before}</div>
+            {/if}
+            {#if diff.time_after !== undefined}
+              <div class="diff-ins">{diff.time_after}</div>
             {/if}
           </div>
         {/if}
@@ -183,5 +193,10 @@
   }
   .diff-ins {
     color: var(--diff-ins-ink);
+  }
+  .unc-hc-diff-time {
+    font-family: var(--font-mono);
+    font-size: var(--fs-label, 11px);
+    font-variant-numeric: tabular-nums;
   }
 </style>

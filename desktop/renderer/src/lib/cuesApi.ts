@@ -100,6 +100,8 @@ export interface UncertainDiff {
   ja_after?: string;
   zh_before?: string;
   zh_after?: string;
+  time_before?: string;
+  time_after?: string;
 }
 
 export interface UncertainFlag {

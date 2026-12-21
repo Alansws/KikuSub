@@ -139,7 +139,7 @@ kikusub handoff list --json
 `uncertain`（Human → Agent）与 `handoff`（Agent → Human）构成对称双向闭环：
 1. **拉齐上下文与规则**：`kikusub uncertain list --status open --with-context 10 --include-rules --json` 一步取回黄旗、人工备注（`note`）、前后 10 句、专名词表与风格规则（敏感模式自动脱敏含规则正文）；语境仍不够时再用 `cues`/`translate list --from/--to` 扩窗。
 2. **按备注分流**：备注明确「原文无误、仅审译文/风格」直接跳过切音；涉及听音/漏词/错词执行 `kikusub uncertain export-clips --out <ws> --json` 切出归一化 `L,R` WAV，并行 `client:view_file` 试听（强 BGM 才补跑 `rescue`）。
-3. **原子写回并清理**：`kikusub uncertain apply --file /tmp/uncertain_fixes.json --json`（确定标 `reviewed` 🟢，拿不准标 `needs_human` 🔴 且不擅自覆写；`diff` 由后端自动算），随后立即删临时 WAV；用户悬停绿/红旗验收销旗（`⌘Z` 可撤回）。
+3. **原子写回并清理**：`kikusub uncertain apply --file /tmp/uncertain_fixes.json --json`（确定标 `reviewed` 🟢，拿不准标 `needs_human` 🔴 且不擅自覆写；`diff` 由后端自动算；默认 `?compact=1` 返回零正文摘要），随后立即删临时 WAV；用户悬停绿/红旗核对后再点「确认销旗」（`⌘Z` 可撤回）。JSON 字段契约（**严禁使用 `text` / `translation`，后端 `extra="forbid"` 会直接 422 拒收**）：`{"items": [{"i": 35, "ja_after": "改后原文（可选）", "zh_after": "改后译文（可选）", "start": 239.05, "end": 242.291, "status": "reviewed|needs_human", "agent_note": "复核说明"}]}`
 
 ---
 

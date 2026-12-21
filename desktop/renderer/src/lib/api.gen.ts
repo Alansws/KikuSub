@@ -1331,12 +1331,14 @@ export interface UiReplyRequest {
   error?: string;
 }
 
-/** 原子批改中的单条修订。 */
+/** 原子批改中的单条修订（禁止未知字段，防止 text/translation 被静默丢弃）。 */
 export interface UncertainApplyItem {
   cue_id?: string | null;
   i?: number | null;
   ja_after?: string | null;
   zh_after?: string | null;
+  start?: number | null;
+  end?: number | null;
   status?: string;
   agent_note?: string;
 }
