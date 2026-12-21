@@ -45,21 +45,27 @@ export function cueDisplayText(text: string): string {
   return captionTextLines(text).join(' / ');
 }
 
+export interface CaptionLineEntry {
+  text: string;
+  role: 'source' | 'target';
+}
+
 /**
- * 画面字幕：当前时间对应的一整块 cue（双语同区间算一块），按当前轨道拼行。
+ * 画面字幕：当前时间对应的一整块 cue（双语同区间算一块），按当前轨道拼行，
+ * 并保留每行是 `source`（原文）还是 `target`（译文）的角色信息。
  *
  * - `source`：只显示原文；
- * - `target`：只显示译文，译文缺失时退回原文，绝不在画面上留空行；
+ * - `target`：只显示译文，译文缺失时退回原文（role 标为 `source`），绝不在画面上留空行；
  * - `both`：原文在上、译文在下，译文缺失时只留原文。
  *
  * 只收 `text.trim()` 非空的源 cue：整块都是空文本时画面不显示任何行。
  */
-export function captionLinesAt(
+export function captionEntriesAt(
   cues: readonly Cue[],
   time: number,
   track: TrackMode,
   translationAt: (index: number) => string,
-): string[] {
+): CaptionLineEntry[] {
   if (!cues.length) return [];
   const hit = cueIndexAtTimeExclusive(cues, time);
   if (hit < 0) return [];
@@ -74,20 +80,36 @@ export function captionLinesAt(
     if (cues[k].text.trim()) indices.push(k);
   }
 
-  const lines: string[] = [];
+  const entries: CaptionLineEntry[] = [];
   for (const index of indices) {
     const sourceLines = captionTextLines(cues[index].text);
     const targetLines = captionTextLines(translationAt(index));
     if (track === 'target') {
-      lines.push(...(targetLines.length ? targetLines : sourceLines));
+      if (targetLines.length) {
+        for (const text of targetLines) entries.push({ text, role: 'target' });
+      } else {
+        for (const text of sourceLines) entries.push({ text, role: 'source' });
+      }
     } else if (track === 'both') {
-      lines.push(...sourceLines);
-      if (targetLines.length) lines.push(...targetLines);
+      for (const text of sourceLines) entries.push({ text, role: 'source' });
+      for (const text of targetLines) entries.push({ text, role: 'target' });
     } else {
-      lines.push(...sourceLines);
+      for (const text of sourceLines) entries.push({ text, role: 'source' });
     }
   }
-  return lines;
+  return entries;
+}
+
+/**
+ * 画面字幕纯文本行数组（保持原有签名，内部复用 `captionEntriesAt`）。
+ */
+export function captionLinesAt(
+  cues: readonly Cue[],
+  time: number,
+  track: TrackMode,
+  translationAt: (index: number) => string,
+): string[] {
+  return captionEntriesAt(cues, time, track, translationAt).map((entry) => entry.text);
 }
 
 /**

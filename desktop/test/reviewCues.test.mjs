@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 const {
+  captionEntriesAt,
   captionLinesAt,
   captionTextLines,
   cueDisplayText,
@@ -61,4 +62,23 @@ test('captionLinesAt：整块源文本为空时不显示任何行；时间在块
   assert.deepEqual(captionLinesAt(cues, 0.2, 'source', noTranslation), []);
   assert.deepEqual(captionLinesAt(cues, 1.45, 'source', noTranslation), []);
   assert.deepEqual(captionLinesAt([], 0.2, 'source', noTranslation), []);
+});
+
+test('captionEntriesAt：保留 source / target 角色，译文缺失回退原文时标为 source', () => {
+  const cues = [cue(0, 1.4, 'よう、久しぶり。')];
+  const translation = () => '好久不见。';
+
+  assert.deepEqual(captionEntriesAt(cues, 0.2, 'source', translation), [
+    { text: 'よう、久しぶり。', role: 'source' },
+  ]);
+  assert.deepEqual(captionEntriesAt(cues, 0.2, 'target', translation), [
+    { text: '好久不见。', role: 'target' },
+  ]);
+  assert.deepEqual(captionEntriesAt(cues, 0.2, 'both', translation), [
+    { text: 'よう、久しぶり。', role: 'source' },
+    { text: '好久不见。', role: 'target' },
+  ]);
+  assert.deepEqual(captionEntriesAt(cues, 0.2, 'target', noTranslation), [
+    { text: 'よう、久しぶり。', role: 'source' },
+  ]);
 });
