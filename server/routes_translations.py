@@ -467,6 +467,7 @@ def patch_translation(
     index: int,
     payload: PatchTextRequest,
     request: Request,
+    compact: bool = False,
     session: Session = Depends(get_session),
 ) -> dict:
     """改某一条译文。核对台「译文 / 双语」模式下直接编辑走这里。"""
@@ -480,7 +481,18 @@ def patch_translation(
         focus_index=index,
         focus_time=focus_time,
     )
-    return track_payload(session, lang)
+    full = track_payload(session, lang)
+    if compact:
+        texts = full.get("texts") or []
+        return {
+            "lang": lang,
+            "index": index,
+            "index_1based": index + 1,
+            "text": texts[index] if 0 <= index < len(texts) else payload.text,
+            "stale_count": len(full.get("stale") or []),
+            "can_undo": bool(session.translation_undo.get(lang)),
+        }
+    return full
 
 
 @router.post("/api/translations/undo")

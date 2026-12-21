@@ -42,6 +42,7 @@ from .routes_alt_review import router as alt_review_router
 from .routes_anki import router as anki_router
 from .routes_chapters import router as chapters_router
 from .routes_cues import router as cues_router
+from .routes_uncertain import router as uncertain_router
 from .routes_cue_resplit import router as cue_resplit_router
 from .routes_export import router as export_router
 from .routes_filler import router as filler_router
@@ -598,6 +599,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         )
 
     app.include_router(media_router)
+    app.include_router(uncertain_router)
     app.include_router(cues_router)
     app.include_router(cue_resplit_router)
     app.include_router(audio_clip_router)

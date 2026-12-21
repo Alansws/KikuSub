@@ -31,6 +31,7 @@ from pathlib import Path
 
 from .paths import ffmpeg_bin, ffprobe_bin
 from .procutil import CommandCancelled, CommandTimeout, run_command
+from .rescue.stereo import probe_audio_channels
 
 # 默认前后各留 0.5 秒：字幕的起止通常贴着人声，直接切会削掉起音与尾音。
 DEFAULT_PAD_S = 0.5
@@ -42,6 +43,8 @@ MIN_CLIP_S = 0.05
 MAX_CLIP_S = 1800.0
 # 抽取超时：只解一段音频，正常在 1–3 秒内完成；慢盘 + 4K 源给到 120 秒。
 CLIP_TIMEOUT_S = 120.0
+# 弱人声动态归一化滤镜（与主链一致，单遍毫秒级完成）。
+DYNAUDNORM_FILTER = "dynaudnorm=f=150:g=15:m=10.0:r=0.9:b=1"
 
 
 def probe_audio_stream(media_path: str | Path, *, timeout: float = 30.0) -> bool:
@@ -230,33 +233,15 @@ def unique_target(path: Path) -> Path:
     raise AudioClipError("这个目录里同名片段太多了，换一个保存位置或先整理一下")
 
 
-def extract_wav(
-    media_path: str | Path,
-    target: str | Path,
+def _run_ffmpeg_wav(
+    source: Path,
+    dest: Path,
     clip: ClipRange,
     *,
+    audio_filter: str | None = None,
     timeout: float = CLIP_TIMEOUT_S,
     cancel_event=None,
 ) -> Path:
-    """用 ffmpeg 抽出 ``clip`` 范围的无损 PCM WAV 到 ``target``（原子落盘）。
-
-    采样率 / 声道数保持源文件（``-vn -acodec pcm_s16le``，不加 ``-ar/-ac``），
-    这样片段能直接丢回音频编辑器或模型，不需要用户再转一次格式。
-
-    失败抛 :class:`AudioClipError`；任何失败路径都会删掉 ``*.part.wav`` 半成品。
-    """
-    source = Path(str(media_path))
-    if not source.is_file():
-        raise AudioClipError(f"找不到媒体文件：{source}")
-    dest = Path(target)
-    try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise AudioClipError(f"无法创建保存目录：{exc}") from exc
-
-    if not probe_audio_stream(source):
-        raise AudioClipError("这部片没有音轨，抽不出音频片段")
-
     partial = dest.with_name(f"{dest.stem}.part{dest.suffix}")
     cmd = [
         ffmpeg_bin(),
@@ -275,12 +260,16 @@ def extract_wav(
         "-vn",
         "-map",
         "0:a:0",
+    ]
+    if audio_filter:
+        cmd.extend(["-af", audio_filter])
+    cmd.extend([
         "-acodec",
         "pcm_s16le",
         "-f",
         "wav",
         str(partial),
-    ]
+    ])
     try:
         proc = run_command(cmd, timeout=timeout, cancel_event=cancel_event)
     except FileNotFoundError as exc:
@@ -316,6 +305,101 @@ def extract_wav(
         _cleanup(partial)
         raise AudioClipError(f"保存片段失败：{exc}") from exc
     return dest
+
+
+def extract_wav(
+    media_path: str | Path,
+    target: str | Path,
+    clip: ClipRange,
+    *,
+    timeout: float = CLIP_TIMEOUT_S,
+    cancel_event=None,
+) -> Path:
+    """用 ffmpeg 抽出 ``clip`` 范围的无损 PCM WAV 到 ``target``（原子落盘）。
+
+    采样率 / 声道数保持源文件（``-vn -acodec pcm_s16le``，不加 ``-ar/-ac``），
+    这样片段能直接丢回音频编辑器或模型，不需要用户再转一次格式。
+
+    失败抛 :class:`AudioClipError`；任何失败路径都会删掉 ``*.part.wav`` 半成品。
+    """
+    source = Path(str(media_path))
+    if not source.is_file():
+        raise AudioClipError(f"找不到媒体文件：{source}")
+    dest = Path(target)
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise AudioClipError(f"无法创建保存目录：{exc}") from exc
+
+    if not probe_audio_stream(source):
+        raise AudioClipError("这部片没有音轨，抽不出音频片段")
+
+    return _run_ffmpeg_wav(
+        source,
+        dest,
+        clip,
+        timeout=timeout,
+        cancel_event=cancel_event,
+    )
+
+
+def extract_wav_variants(
+    media_path: str | Path,
+    clip: ClipRange,
+    out_dir: str | Path,
+    stem: str,
+    *,
+    split_lr: bool = False,
+    normalize: bool = False,
+    overwrite: bool = False,
+    timeout: float = CLIP_TIMEOUT_S,
+    cancel_event=None,
+) -> list[Path]:
+    """按需拆声道（L/R 或 M）及弱人声归一化导出 WAV 列表。"""
+    source = Path(str(media_path))
+    if not source.is_file():
+        raise AudioClipError(f"找不到媒体文件：{source}")
+    dest_dir = Path(out_dir)
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise AudioClipError(f"无法创建保存目录：{exc}") from exc
+
+    if not probe_audio_stream(source):
+        raise AudioClipError("这部片没有音轨，抽不出音频片段")
+
+    safe_stem = _safe_stem(stem, limit=80) or "clip"
+    jobs: list[tuple[str, str | None]] = []
+    if not split_lr:
+        af = DYNAUDNORM_FILTER if normalize else None
+        jobs.append((f"{safe_stem}.wav", af))
+    else:
+        channels = probe_audio_channels(source)
+        if channels >= 2:
+            for tag, pan in (("L", "pan=mono|c0=c0"), ("R", "pan=mono|c0=c1")):
+                af = f"{pan},{DYNAUDNORM_FILTER}" if normalize else pan
+                jobs.append((f"{safe_stem}_{tag}.wav", af))
+        else:
+            pan = "pan=mono|c0=c0"
+            af = f"{pan},{DYNAUDNORM_FILTER}" if normalize else pan
+            jobs.append((f"{safe_stem}_M.wav", af))
+
+    outputs: list[Path] = []
+    for filename, af in jobs:
+        target = dest_dir / filename
+        if not overwrite:
+            target = unique_target(target)
+        outputs.append(
+            _run_ffmpeg_wav(
+                source,
+                target,
+                clip,
+                audio_filter=af,
+                timeout=timeout,
+                cancel_event=cancel_event,
+            )
+        )
+    return outputs
 
 
 def _cleanup(path: Path) -> None:

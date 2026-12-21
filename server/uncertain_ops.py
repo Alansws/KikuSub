@@ -1,0 +1,604 @@
+"""疑难句协同工作流（v2）核心业务逻辑（2026-12-20）。
+
+承载加锁 + 50 步统一基线建档的读写、富列表组装（含敏感模式硬脱敏）、
+全校验原子批改（all-or-nothing）、以及聚窗切音（L/R 拆声道 + 归一化）。
+"""
+
+from __future__ import annotations
+
+import copy
+import secrets
+import time
+from pathlib import Path
+from typing import Any, Sequence
+
+from fastapi import HTTPException
+
+from core.audio_clip import AudioClipError, ClipRange, extract_wav_variants, plan_clip_range
+from core.glossary import load_entities
+from core.review_flags import (
+    _UNSET,
+    FLAG_STATUSES,
+    UncertainFlag,
+    cluster_flag_windows,
+    normalize_flags,
+    toggle_flag,
+    update_flag_meta,
+)
+from core.sensitive import MODE_SENSITIVE
+from core.subtitles import format_srt_timestamp
+from core.translation_style import load_store as load_style_store
+
+from .translation_track import TranslationTrack
+
+
+def _by_status_counts(flags: Sequence[dict]) -> dict[str, int]:
+    counts = {"open": 0, "reviewed": 0, "needs_human": 0}
+    for item in flags:
+        st = str(item.get("status") or "open")
+        counts[st if st in counts else "open"] += 1
+    return counts
+
+
+def _primary_track(session) -> TranslationTrack | None:
+    if not getattr(session, "translations", None):
+        return None
+    if "zh-Hans" in session.translations:
+        return session.translations["zh-Hans"]
+    return next(iter(session.translations.values()), None)
+
+
+def _b_text_for_range(session, start: float, end: float) -> str:
+    alt = getattr(session, "alt_review", None)
+    cues = getattr(alt, "cues", None) if alt is not None else None
+    if not cues:
+        return ""
+    hits = [
+        str(c.text or "").strip()
+        for c in cues
+        if float(c.end) > float(start) and float(c.start) < float(end) and str(c.text or "").strip()
+    ]
+    return " ".join(hits).strip()
+
+
+def _redact_flag(item: dict) -> dict:
+    return {
+        "id": item.get("id", ""),
+        "start": item.get("start", 0.0),
+        "end": item.get("end", 0.0),
+        "status": item.get("status", "open"),
+        "at": item.get("at", 0.0),
+    }
+
+
+def _align_track(track: TranslationTrack, n: int) -> None:
+    while len(track.texts) < n:
+        track.texts.append("")
+    while len(track.base) < n:
+        track.base.append("")
+    while len(track.ai_initial) < n:
+        track.ai_initial.append("")
+    while len(track.ai_initial_base) < n:
+        track.ai_initial_base.append("")
+
+
+def set_uncertain(
+    session,
+    cue_ids: list[str],
+    *,
+    label: str = "",
+    record: bool = True,
+) -> list[dict]:
+    """按 id 列表整组替换疑难标记，保留已有条目的 v2 元数据。"""
+    with session.lock:
+        wanted = {str(cue_id or "") for cue_id in cue_ids}
+        wanted.discard("")
+        by_id = {cue.id: cue for cue in session.review_cues}
+        existing_by_id = {str(item.get("id") or ""): item for item in session.uncertain}
+        kept: list[dict] = []
+        now = time.time()
+        for cue_id in wanted:
+            cue = by_id.get(cue_id)
+            if cue is None:
+                continue
+            prev = existing_by_id.get(cue_id)
+            if prev is not None:
+                kept.append(
+                    UncertainFlag(
+                        id=cue.id,
+                        start=cue.start,
+                        end=cue.end,
+                        text=cue.text,
+                        at=float(prev.get("at") or now),
+                        note=str(prev.get("note") or ""),
+                        status=str(prev.get("status") or "open"),
+                        agent_note=str(prev.get("agent_note") or ""),
+                        diff=prev.get("diff"),
+                    ).to_dict()
+                )
+            else:
+                kept.append(
+                    UncertainFlag(
+                        id=cue.id,
+                        start=cue.start,
+                        end=cue.end,
+                        text=cue.text,
+                        at=now,
+                    ).to_dict()
+                )
+        if record:
+            session._ensure_baseline()
+        session.uncertain = normalize_flags(kept)
+        session._persist_uncertain()
+        if record:
+            session._record((label or "更新疑难句标记").strip()[:120])
+            session.bump("cues")
+        else:
+            session.updated_at = time.time()
+        return copy.deepcopy(session.uncertain)
+
+
+def toggle_uncertain(
+    session,
+    index: int,
+    *,
+    on: bool | None = None,
+    label: str = "",
+    note: str | None = None,
+    status: str | None = None,
+) -> list[dict] | None:
+    """切换某一句的疑难标记；越界返回 ``None``。"""
+    with session.lock:
+        if not 0 <= index < len(session.review_cues):
+            return None
+        cue = session.review_cues[index]
+        session._ensure_baseline()
+        was = cue.id in {item.get("id") for item in session.uncertain}
+        session.uncertain = toggle_flag(
+            session.uncertain,
+            cue,
+            on=on,
+            at=time.time(),
+            note=_UNSET if note is None else note,
+            status=_UNSET if status is None else status,
+        )
+        now = cue.id in {item.get("id") for item in session.uncertain}
+        verb = "标记为疑难句" if now else "取消疑难标记"
+        default_label = f"{verb}：第 {index + 1} 句" if was != now else "刷新疑难标记"
+        session._record((label or default_label).strip()[:120])
+        session._persist_uncertain()
+        session.bump("cues")
+        return copy.deepcopy(session.uncertain)
+
+
+def patch_uncertain_flag(
+    session,
+    cue_id: str,
+    *,
+    note: Any = _UNSET,
+    status: Any = _UNSET,
+    agent_note: Any = _UNSET,
+    label: str = "",
+) -> list[dict]:
+    """局部更新已打旗标的备注或状态；无实际变更时不压空历史。"""
+    target_id = str(cue_id or "").strip()
+    with session.lock:
+        if not any(c.id == target_id for c in session.review_cues):
+            raise HTTPException(status_code=404, detail="这句字幕不在当前表里")
+        if not any(item.get("id") == target_id for item in session.uncertain):
+            raise HTTPException(status_code=422, detail="这句字幕尚未标记为疑难句")
+        if status is not _UNSET and str(status or "").strip() not in FLAG_STATUSES:
+            raise HTTPException(status_code=422, detail=f"无效的疑难句状态：{status}")
+
+        updated = update_flag_meta(
+            session.uncertain,
+            target_id,
+            note=note,
+            status=status,
+            agent_note=agent_note,
+        )
+        if updated == session.uncertain:
+            return copy.deepcopy(session.uncertain)
+
+        session._ensure_baseline()
+        session.uncertain = updated
+        session._record((label or "更新疑难句备注").strip()[:120])
+        session._persist_uncertain()
+        session.bump("cues")
+        return copy.deepcopy(session.uncertain)
+
+
+def accept_reviewed_flags(session, *, label: str = "验收已复核疑难句") -> dict:
+    """一键清除所有 ``status == 'reviewed'`` 的绿旗，保留黄旗与红旗。"""
+    with session.lock:
+        kept = [item for item in session.uncertain if item.get("status") != "reviewed"]
+        removed = len(session.uncertain) - len(kept)
+        if removed == 0:
+            return {
+                "removed": 0,
+                "remaining": len(session.uncertain),
+                "by_status": _by_status_counts(session.uncertain),
+                "uncertain": copy.deepcopy(session.uncertain),
+            }
+        session._ensure_baseline()
+        session.uncertain = normalize_flags(kept)
+        session._record((label or f"验收 {removed} 条已复核疑难句").strip()[:120])
+        session._persist_uncertain()
+        session.bump("cues")
+        return {
+            "removed": removed,
+            "remaining": len(session.uncertain),
+            "by_status": _by_status_counts(session.uncertain),
+            "uncertain": copy.deepcopy(session.uncertain),
+        }
+
+
+def _active_style_summary() -> dict:
+    store = load_style_store()
+    active_id = str(store.get("active_profile") or "default")
+    profiles = store.get("profiles") or []
+    profile = next((p for p in profiles if p.get("id") == active_id), None)
+    if profile is None and profiles:
+        profile = profiles[0]
+    if not isinstance(profile, dict):
+        return {"profile_name": "", "banned_zh": [], "rules": ""}
+    return {
+        "profile_name": str(profile.get("name") or ""),
+        "banned_zh": list(profile.get("banned_zh") or []),
+        "rules": str(profile.get("rules") or profile.get("notes") or "")[:800],
+    }
+
+
+def enrich_uncertain_list(
+    session,
+    *,
+    status: str = "all",
+    with_context: int = 0,
+    include_rules: bool = False,
+    chapter: str = "",
+    from_i: int | None = None,
+    to_i: int | None = None,
+    sensitive: bool | None = None,
+    output_dir: str | Path | None = None,
+    media_path: str | Path | None = None,
+) -> dict:
+    """组装疑难句富列表；敏感模式下严格脱敏正文、备注、上下文与规则正文。"""
+    with session.lock:
+        is_sensitive = (
+            bool(sensitive)
+            if sensitive is not None
+            else getattr(session, "mode", "standard") == MODE_SENSITIVE
+        )
+        flags = copy.deepcopy(session.uncertain)
+        cues = list(session.review_cues)
+        track = _primary_track(session)
+        chapters = list(getattr(session, "chapters", []) or [])
+        sess_media = str(getattr(session, "media_path", "") or "")
+        alt_media = str(media_path or getattr(session, "uncertain_media", "") or "")
+        sess_out_dir = output_dir or getattr(session, "uncertain_dir", None)
+        glossary_scope = str(getattr(session, "glossary_scope", "") or "series")
+
+    by_status = _by_status_counts(flags)
+    idx_by_id = {c.id: idx for idx, c in enumerate(cues)}
+
+    ch_range: tuple[float, float] | None = None
+    ch_key = str(chapter or "").strip()
+    if ch_key:
+        matched_ch = next(
+            (ch for ch in chapters if ch.id == ch_key or ch.title == ch_key),
+            None,
+        )
+        if matched_ch is None:
+            ch_range = (-1.0, -1.0)
+        else:
+            ch_range = (
+                float(matched_ch.start),
+                float(matched_ch.end) if matched_ch.end is not None else float("inf"),
+            )
+
+    ctx_n = max(0, min(10, int(with_context or 0)))
+    items: list[dict] = []
+    for flag in flags:
+        st = str(flag.get("status") or "open")
+        if status and status != "all" and st != status:
+            continue
+        cid = str(flag.get("id") or "")
+        idx = idx_by_id.get(cid, -1)
+        if idx < 0:
+            continue
+        i_1 = idx + 1
+        if from_i is not None and i_1 < from_i:
+            continue
+        if to_i is not None and i_1 > to_i:
+            continue
+        cue = cues[idx]
+        if ch_range is not None:
+            if not (ch_range[0] <= float(cue.start) <= ch_range[1]):
+                continue
+
+        if is_sensitive:
+            items.append({
+                "i": i_1,
+                "id": cid,
+                "start": round(float(cue.start), 3),
+                "end": round(float(cue.end), 3),
+                "status": st,
+            })
+            continue
+
+        tr_text = track.texts[idx] if track is not None and idx < len(track.texts) else ""
+        row: dict[str, Any] = {
+            "i": i_1,
+            "id": cid,
+            "start": round(float(cue.start), 3),
+            "end": round(float(cue.end), 3),
+            "start_tc": format_srt_timestamp(cue.start),
+            "end_tc": format_srt_timestamp(cue.end),
+            "text": cue.text,
+            "b_text": _b_text_for_range(session, cue.start, cue.end),
+            "translation": tr_text,
+            "note": flag.get("note", ""),
+            "status": st,
+            "agent_note": flag.get("agent_note", ""),
+            "diff": flag.get("diff"),
+            "at": flag.get("at", 0.0),
+        }
+        if ctx_n > 0:
+            row["context_before"] = [
+                {
+                    "i": j + 1,
+                    "text": cues[j].text,
+                    "translation": track.texts[j] if track is not None and j < len(track.texts) else "",
+                }
+                for j in range(max(0, idx - ctx_n), idx)
+            ]
+            row["context_after"] = [
+                {
+                    "i": j + 1,
+                    "text": cues[j].text,
+                    "translation": track.texts[j] if track is not None and j < len(track.texts) else "",
+                }
+                for j in range(idx + 1, min(len(cues), idx + 1 + ctx_n))
+            ]
+        items.append(row)
+
+    out: dict[str, Any] = {
+        "uncertain": [_redact_flag(f) for f in flags] if is_sensitive else flags,
+        "count": len(flags),
+        "by_status": by_status,
+        "items": items,
+    }
+    if is_sensitive:
+        out["redacted"] = True
+
+    if include_rules:
+        entities = load_entities(sess_out_dir, sess_media, scope=glossary_scope) if sess_out_dir else []
+        if not entities and sess_out_dir and alt_media and alt_media != sess_media:
+            entities = load_entities(sess_out_dir, alt_media, scope=glossary_scope)
+        if is_sensitive:
+            out["glossary_count"] = len(entities)
+        else:
+            out["glossary"] = [
+                {
+                    "src": e.canonical,
+                    "dst": e.target,
+                    "note": e.note,
+                    "aliases": list(e.aliases),
+                }
+                for e in entities
+                if e.canonical
+            ]
+            out["style_rules"] = _active_style_summary()
+    return out
+
+
+def apply_uncertain_batch(
+    session,
+    items: Sequence[dict],
+    *,
+    lang: str = "zh-Hans",
+    label: str = "",
+) -> dict:
+    """全校验原子批改疑难句（all-or-nothing），单次压入 50 步统一历史。"""
+    if not items:
+        with session.lock:
+            return {
+                "applied": 0,
+                "edited_cue_ids": [],
+                "by_status": _by_status_counts(session.uncertain),
+                "uncertain": copy.deepcopy(session.uncertain),
+            }
+
+    with session.lock:
+        cues = session.review_cues
+        idx_by_id = {c.id: idx for idx, c in enumerate(cues)}
+        flagged_ids = {str(f.get("id") or "") for f in session.uncertain}
+
+        # 阶段 1：纯校验（不修改任何状态）
+        resolved: list[tuple[int, str, dict]] = []
+        seen_targets: set[str] = set()
+        for pos, raw in enumerate(items):
+            cid = str(raw.get("cue_id") or "").strip()
+            if cid:
+                if cid not in idx_by_id:
+                    raise HTTPException(status_code=422, detail=f"第 {pos + 1} 条找不到 cue_id={cid}")
+                idx = idx_by_id[cid]
+            else:
+                i_1 = raw.get("i")
+                if i_1 is None or not isinstance(i_1, int) or not (1 <= i_1 <= len(cues)):
+                    raise HTTPException(status_code=422, detail=f"第 {pos + 1} 条序号 i={i_1} 越界")
+                idx = i_1 - 1
+                cid = cues[idx].id
+
+            if cid not in flagged_ids:
+                raise HTTPException(status_code=422, detail=f"第 {idx + 1} 句（{cid}）尚未标记为疑难句")
+            if cid in seen_targets:
+                raise HTTPException(status_code=422, detail=f"批量请求中存在重复目标：{cid}")
+            seen_targets.add(cid)
+
+            st = str(raw.get("status") or "reviewed").strip()
+            if st not in FLAG_STATUSES:
+                raise HTTPException(status_code=422, detail=f"第 {idx + 1} 句状态无效：{st}")
+            resolved.append((idx, cid, dict(raw, _status=st)))
+
+        # 阶段 2：先建基线，再原子写回
+        session._ensure_baseline()
+        track = session.translations.get(lang)
+        zh_touched = False
+        edited_cue_ids: list[str] = []
+        flags = copy.deepcopy(session.uncertain)
+
+        for idx, cid, raw in resolved:
+            cue = cues[idx]
+            ja_before = str(cue.text or "")
+            ja_after = raw.get("ja_after")
+            zh_has = "zh_after" in raw and raw.get("zh_after") is not None
+            zh_after = str(raw["zh_after"]) if zh_has else None
+            zh_before = (
+                str(track.texts[idx])
+                if track is not None and idx < len(track.texts)
+                else ""
+            )
+
+            diff_obj: dict[str, str] = {}
+            if ja_after is not None:
+                ja_new = str(ja_after)
+                if ja_new != ja_before:
+                    cue.text = ja_new
+                    edited_cue_ids.append(cid)
+                    diff_obj["ja_before"] = ja_before
+                    diff_obj["ja_after"] = ja_new
+            cur_src = str(cue.text or "")
+
+            if zh_after is not None:
+                if track is None:
+                    if zh_after:
+                        n = len(cues)
+                        track = TranslationTrack(
+                            lang=lang,
+                            texts=[""] * n,
+                            base=[c.text for c in cues],
+                        )
+                        session.translations[lang] = track
+                if track is not None:
+                    _align_track(track, len(cues))
+                    track.texts[idx] = zh_after
+                    track.base[idx] = cur_src
+                    zh_touched = True
+                if zh_after != zh_before:
+                    diff_obj["zh_before"] = zh_before
+                    diff_obj["zh_after"] = zh_after
+
+            agent_note = raw.get("agent_note")
+            flags = update_flag_meta(
+                flags,
+                cid,
+                status=raw["_status"],
+                agent_note="" if agent_note is None else str(agent_note),
+                diff=diff_obj or None,
+            )
+            # 同步更新旗标上的文本锚点
+            for f in flags:
+                if f.get("id") == cid:
+                    f["text"] = cur_src[:200]
+                    break
+
+        session.uncertain = normalize_flags(flags)
+        if zh_touched:
+            session._drop_translation_undo()
+        session._record((label or f"Agent 复核疑难句：{len(resolved)} 条").strip()[:120])
+        session._persist_uncertain()
+        if zh_touched:
+            session.bump("cues", "translations")
+        else:
+            session.bump("cues")
+
+        return {
+            "applied": len(resolved),
+            "edited_cue_ids": edited_cue_ids,
+            "by_status": _by_status_counts(session.uncertain),
+            "uncertain": copy.deepcopy(session.uncertain),
+        }
+
+
+def export_uncertain_clips(
+    session,
+    media_path: str | Path,
+    duration: float,
+    *,
+    out_dir: str | Path,
+    status: str = "open",
+    pad: float = 0.5,
+    merge_gap: float = 2.0,
+    max_window: float = 15.0,
+) -> dict:
+    """聚窗批量切出疑难句的归一化 L/R 单声道 WAV（敏感模式 403 硬拒）。"""
+    if getattr(session, "mode", "standard") == MODE_SENSITIVE:
+        raise HTTPException(status_code=403, detail="敏感模式下禁止导出疑难句音频片段")
+
+    with session.lock:
+        flags = copy.deepcopy(session.uncertain)
+        cues = list(session.review_cues)
+
+    idx_by_id = {c.id: idx for idx, c in enumerate(cues)}
+    matching: list[dict] = []
+    for flag in flags:
+        st = str(flag.get("status") or "open")
+        if status and status != "all" and st != status:
+            continue
+        cid = str(flag.get("id") or "")
+        idx = idx_by_id.get(cid, -1)
+        if idx < 0:
+            continue
+        cue = cues[idx]
+        matching.append({
+            "id": cid,
+            "i": idx + 1,
+            "start": float(cue.start),
+            "end": float(cue.end),
+        })
+
+    if not matching:
+        return {"clips": [], "count": 0, "window_count": 0}
+
+    windows = cluster_flag_windows(
+        matching,
+        pad=pad,
+        merge_gap=merge_gap,
+        max_window=max_window,
+        duration=duration,
+    )
+    clips_out: list[dict] = []
+    dest_dir = Path(out_dir).expanduser()
+    for w_idx, win in enumerate(windows):
+        try:
+            clip = plan_clip_range(win["start"], win["end"], duration, pad=0.0)
+        except AudioClipError:
+            clip = ClipRange(start=win["start"], end=max(win["start"] + 0.05, win["end"]), pad=0.0)
+        stem = f"uncertain_w{w_idx + 1:02d}_{secrets.token_hex(3)}"
+        try:
+            files = extract_wav_variants(
+                media_path,
+                clip,
+                dest_dir,
+                stem,
+                split_lr=True,
+                normalize=True,
+            )
+        except AudioClipError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        clips_out.append({
+            "window_index": w_idx + 1,
+            "start": clip.start,
+            "end": clip.end,
+            "range_tc": f"{format_srt_timestamp(clip.start)} --> {format_srt_timestamp(clip.end)}",
+            "indices": win["indices"],
+            "cue_ids": win["cue_ids"],
+            "files": [str(p) for p in files],
+        })
+
+    return {
+        "clips": clips_out,
+        "count": len(matching),
+        "window_count": len(clips_out),
+    }

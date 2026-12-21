@@ -47,6 +47,12 @@ log = logging.getLogger(__name__)
 
 # 一条字幕在历史快照 / 边车里最多带多少字的锚点文本（与断点同一口径）。
 MAX_ANCHOR_TEXT = 200
+MAX_NOTE_LEN = 300
+MAX_AGENT_NOTE_LEN = 500
+FLAG_STATUSES = ("open", "reviewed", "needs_human")
+_STATUS_PRIORITY = {"needs_human": 2, "open": 1, "reviewed": 0}
+_DIFF_KEYS = ("ja_before", "ja_after", "zh_before", "zh_after")
+_UNSET = object()
 
 # 视觉上取「区分大小写」的稳定口径：同一句原文在两台机器上补出的 id 必须一致。
 _ID_PREFIX = "c"
@@ -126,15 +132,75 @@ def fresh_id_for(start: float, end: float, text: str, cues: Iterable[object] = (
 # ---------------------------------------------------------------------------
 
 
+def _norm_status(raw: object) -> str:
+    val = str(raw or "").strip()
+    return val if val in FLAG_STATUSES else "open"
+
+
+def _norm_note(raw: object, limit: int = MAX_NOTE_LEN) -> str:
+    return str(raw or "").strip()[:limit]
+
+
+def _norm_diff(raw: object) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    cleaned = {k: str(raw[k]) for k in _DIFF_KEYS if raw.get(k) is not None}
+    return cleaned or None
+
+
+def _meta_from_item(item: dict | None) -> dict:
+    if not isinstance(item, dict):
+        return {"note": "", "status": "open", "agent_note": "", "diff": None}
+    return {
+        "note": _norm_note(item.get("note"), MAX_NOTE_LEN),
+        "status": _norm_status(item.get("status")),
+        "agent_note": _norm_note(item.get("agent_note"), MAX_AGENT_NOTE_LEN),
+        "diff": _norm_diff(item.get("diff")),
+    }
+
+
+def _join_unique_notes(values: Sequence[str], limit: int) -> str:
+    seen: set[str] = set()
+    parts: list[str] = []
+    for raw in values:
+        text = str(raw or "").strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        parts.append(text)
+    return "；".join(parts)[:limit]
+
+
+def _merge_meta(items: Sequence[dict]) -> dict:
+    if not items:
+        return {"note": "", "status": "open", "agent_note": "", "diff": None}
+    metas = [_meta_from_item(item) for item in items]
+    status = max((m["status"] for m in metas), key=lambda s: _STATUS_PRIORITY.get(s, 1))
+    note = _join_unique_notes([m["note"] for m in metas], MAX_NOTE_LEN)
+    agent_note = _join_unique_notes([m["agent_note"] for m in metas], MAX_AGENT_NOTE_LEN)
+    diffs = [m["diff"] for m in metas if m["diff"]]
+    diff = diffs[0] if diffs else None
+    return {
+        "note": note,
+        "status": status,
+        "agent_note": agent_note,
+        "diff": diff,
+    }
+
+
 @dataclass
 class UncertainFlag:
-    """一条「待回听」标记。``id`` 是主身份，其余是兜底锚点。"""
+    """一条「待回听」标记。``id`` 是主身份，其余是兜底锚点与 v2 协同元数据。"""
 
     id: str
     start: float = 0.0
     end: float = 0.0
     text: str = ""
     at: float = 0.0
+    note: str = ""
+    status: str = "open"
+    agent_note: str = ""
+    diff: dict | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -143,6 +209,10 @@ class UncertainFlag:
             "end": round(float(self.end), 3),
             "text": _norm_text(self.text)[:MAX_ANCHOR_TEXT],
             "at": float(self.at or 0.0),
+            "note": _norm_note(self.note, MAX_NOTE_LEN),
+            "status": _norm_status(self.status),
+            "agent_note": _norm_note(self.agent_note, MAX_AGENT_NOTE_LEN),
+            "diff": _norm_diff(self.diff),
         }
 
     @classmethod
@@ -167,6 +237,10 @@ class UncertainFlag:
             end=end,
             text=_norm_text(raw.get("text"))[:MAX_ANCHOR_TEXT],
             at=at,
+            note=_norm_note(raw.get("note"), MAX_NOTE_LEN),
+            status=_norm_status(raw.get("status")),
+            agent_note=_norm_note(raw.get("agent_note"), MAX_AGENT_NOTE_LEN),
+            diff=_norm_diff(raw.get("diff")),
         )
 
 
@@ -238,6 +312,7 @@ def rebuild_flags(
                 cue = matches[0]
         if cue is None:
             continue
+        meta = _meta_from_item(item)
         out.append(
             UncertainFlag(
                 id=str(getattr(cue, "id", "") or item.get("id") or ""),
@@ -245,6 +320,7 @@ def rebuild_flags(
                 end=float(getattr(cue, "end", 0.0) or 0.0),
                 text=str(getattr(cue, "text", "") or ""),
                 at=float(item.get("at") or 0.0),
+                **meta,
             )
         )
     return normalize_flags([flag.to_dict() for flag in out])
@@ -256,6 +332,8 @@ def toggle_flag(
     *,
     on: bool | None = None,
     at: float = 0.0,
+    note: object = _UNSET,
+    status: object = _UNSET,
 ) -> list[dict]:
     """给一条字幕加 / 去标记（``on=None`` = 切换）。返回新列表，不改入参。
 
@@ -275,6 +353,8 @@ def toggle_flag(
                 end=float(getattr(cue, "end", 0.0) or 0.0),
                 text=str(getattr(cue, "text", "") or ""),
                 at=at,
+                note="" if note is _UNSET or note is None else _norm_note(note, MAX_NOTE_LEN),
+                status="open" if status is _UNSET or status is None else _norm_status(status),
             ).to_dict()
         )
         return normalize_flags(current)
@@ -287,6 +367,11 @@ def toggle_flag(
             if item.get("id") != cue_id:
                 refreshed.append(item)
                 continue
+            meta = _meta_from_item(item)
+            if note is not _UNSET and note is not None:
+                meta["note"] = _norm_note(note, MAX_NOTE_LEN)
+            if status is not _UNSET and status is not None:
+                meta["status"] = _norm_status(status)
             refreshed.append(
                 UncertainFlag(
                     id=cue_id,
@@ -294,6 +379,7 @@ def toggle_flag(
                     end=float(getattr(cue, "end", 0.0) or 0.0),
                     text=str(getattr(cue, "text", "") or ""),
                     at=float(item.get("at") or 0.0),
+                    **meta,
                 ).to_dict()
             )
         return normalize_flags(refreshed)
@@ -315,6 +401,8 @@ def split_flag(
     new_id = str(getattr(new_cue, "id", "") or "")
     if not cue_id or not is_flagged(flags, cue_id) or not new_id:
         return list(flags)
+    orig = next((item for item in flags if item.get("id") == cue_id), None)
+    meta = _meta_from_item(orig)
     out = [item for item in flags]
     out.append(
         UncertainFlag(
@@ -323,6 +411,7 @@ def split_flag(
             end=float(getattr(new_cue, "end", 0.0) or 0.0),
             text=str(getattr(new_cue, "text", "") or ""),
             at=at,
+            **meta,
         ).to_dict()
     )
     return normalize_flags(out)
@@ -342,6 +431,8 @@ def merge_flags(
     member_ids.discard("")
     if not (member_ids & flag_ids(flags)):
         return list(flags)
+    old_items = [item for item in flags if item.get("id") in member_ids]
+    meta = _merge_meta(old_items)
     kept = [item for item in flags if item.get("id") not in member_ids]
     kept.append(
         UncertainFlag(
@@ -350,6 +441,7 @@ def merge_flags(
             end=float(getattr(merged, "end", 0.0) or 0.0),
             text=str(getattr(merged, "text", "") or ""),
             at=at,
+            **meta,
         ).to_dict()
     )
     return normalize_flags(kept)
@@ -377,14 +469,15 @@ def resplit_flags(
     if not (all_ids & existing):
         return list(flags)
     kept = [item for item in flags if item.get("id") not in all_ids]
-    inherit_left = bool((left_ids | split_ids) & existing)
-    inherit_right = bool((right_ids | split_ids) & existing)
-    for inherit, cue in ((inherit_left, left_cue), (inherit_right, right_cue)):
-        if not inherit:
+    left_src = [item for item in flags if item.get("id") in (left_ids | split_ids)]
+    right_src = [item for item in flags if item.get("id") in (right_ids | split_ids)]
+    for src_items, cue in ((left_src, left_cue), (right_src, right_cue)):
+        if not src_items:
             continue
         cid = str(getattr(cue, "id", "") or "")
         if not cid:
             continue
+        meta = _merge_meta(src_items)
         kept.append(
             UncertainFlag(
                 id=cid,
@@ -392,9 +485,99 @@ def resplit_flags(
                 end=float(getattr(cue, "end", 0.0) or 0.0),
                 text=str(getattr(cue, "text", "") or ""),
                 at=at,
+                **meta,
             ).to_dict()
         )
     return normalize_flags(kept)
+
+
+def update_flag_meta(
+    flags: Sequence[dict],
+    cue_id: str,
+    *,
+    note: object = _UNSET,
+    status: object = _UNSET,
+    agent_note: object = _UNSET,
+    diff: object = _UNSET,
+) -> list[dict]:
+    """局部更新已打旗标的元数据（``_UNSET`` 表示保持不变）。"""
+    target_id = str(cue_id or "").strip()
+    if not target_id:
+        return list(flags)
+    out: list[dict] = []
+    for item in flags:
+        if item.get("id") != target_id:
+            out.append(item)
+            continue
+        updated = dict(item)
+        if note is not _UNSET:
+            updated["note"] = _norm_note(note, MAX_NOTE_LEN)
+        if status is not _UNSET:
+            updated["status"] = _norm_status(status)
+        if agent_note is not _UNSET:
+            updated["agent_note"] = _norm_note(agent_note, MAX_AGENT_NOTE_LEN)
+        if diff is not _UNSET:
+            updated["diff"] = _norm_diff(diff)
+        out.append(updated)
+    return normalize_flags(out)
+
+
+def cluster_flag_windows(
+    items: Sequence[dict],
+    *,
+    pad: float = 0.5,
+    merge_gap: float = 2.0,
+    max_window: float = 15.0,
+    duration: float | None = None,
+) -> list[dict]:
+    """把疑难句按时间排序、两侧扩展 ``pad`` 并合并近邻窗口，用于批量切音。"""
+    if not items:
+        return []
+    pad_s = max(0.0, float(pad))
+    gap_s = max(0.0, float(merge_gap))
+    max_w = max(0.1, float(max_window))
+    dur = float(duration) if duration is not None and float(duration) > 0 else None
+
+    expanded: list[dict] = []
+    for item in items:
+        s = max(0.0, float(item.get("start") or 0.0) - pad_s)
+        e = max(s, float(item.get("end") or s) + pad_s)
+        if dur is not None:
+            e = min(dur, e)
+            if s > e:
+                s = e
+        cid = str(item.get("id") or item.get("cue_id") or "").strip()
+        idx = item.get("i") if item.get("i") is not None else item.get("index")
+        expanded.append({
+            "start": s,
+            "end": e,
+            "cue_ids": [cid] if cid else [],
+            "indices": [int(idx)] if idx is not None else [],
+        })
+    expanded.sort(key=lambda w: (w["start"], w["end"]))
+
+    windows: list[dict] = []
+    for win in expanded:
+        if not windows:
+            windows.append(win)
+            continue
+        cur = windows[-1]
+        merged_end = max(cur["end"], win["end"])
+        if (win["start"] - cur["end"] <= gap_s) and (merged_end - cur["start"] <= max_w):
+            cur["end"] = merged_end
+            for cid in win["cue_ids"]:
+                if cid not in cur["cue_ids"]:
+                    cur["cue_ids"].append(cid)
+            for idx in win["indices"]:
+                if idx not in cur["indices"]:
+                    cur["indices"].append(idx)
+        else:
+            windows.append(win)
+
+    for win in windows:
+        win["start"] = round(win["start"], 3)
+        win["end"] = round(win["end"], 3)
+    return windows
 
 
 def drop_flags(flags: Sequence[dict], cue_ids: Iterable[str]) -> list[dict]:
