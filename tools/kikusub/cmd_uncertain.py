@@ -132,7 +132,7 @@ def cmd_uncertain(client: Client, args) -> dict:
             "lang": str(getattr(args, "lang", "zh-Hans") or "zh-Hans"),
             "label": str(getattr(args, "label", "") or ""),
         }
-        payload = client.post("/api/cues/uncertain/apply", body)
+        payload = client.post("/api/cues/uncertain/apply?compact=1", body)
         if args.json:
             _json_out(payload)
         else:

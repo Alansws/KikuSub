@@ -263,3 +263,117 @@ def test_translate_list_slice_compact_edit_and_same_text_clears_stale(tmp_path, 
     assert ed["index_1based"] == 2
     assert ed["stale_count"] == 0
     assert "texts" not in ed
+
+
+def test_uncertain_apply_strict_schema_rejects_unknown_fields(tmp_path, monkeypatch, capsys):
+    _app, tc, _media, cues = _setup_app(tmp_path)
+    tc.post("/api/cues/uncertain", headers=AUTH, json={"index": 1, "on": True})
+
+    # item 级未知字段 text / translation：HTTP 422 拦截且原句与旗标未变
+    resp = tc.post(
+        "/api/cues/uncertain/apply",
+        headers=AUTH,
+        json={"items": [{"i": 2, "text": "误用字段", "translation": "误用译文", "status": "reviewed"}]},
+    )
+    assert resp.status_code == 422
+
+    bad_item_file = tmp_path / "bad_fields.json"
+    bad_item_file.write_text(
+        json.dumps({"items": [{"i": 2, "text": "误用字段", "translation": "误用译文", "status": "reviewed"}]}),
+        encoding="utf-8",
+    )
+    assert _run_cli(monkeypatch, tc, ["uncertain", "apply", "--file", str(bad_item_file), "--json"]) == 1
+    capsys.readouterr()
+
+    cur_cues = tc.get("/api/cues", headers=AUTH).json()["cues"]
+    assert cur_cues[1]["text"] == "聞き取れない"
+    cur_flags = tc.get("/api/cues/uncertain", headers=AUTH).json()["items"]
+    assert len(cur_flags) == 1
+    assert cur_flags[0]["status"] == "open"
+
+    # 顶层未知字段 fixes：HTTP 422 拦截
+    top_resp = tc.post("/api/cues/uncertain/apply", headers=AUTH, json={"fixes": []})
+    assert top_resp.status_code == 422
+
+
+def test_uncertain_apply_timeline_atomic_and_compact_response(tmp_path, monkeypatch, capsys):
+    _app, tc, _media, cues = _setup_app(tmp_path)
+    tc.post("/api/cues/uncertain", headers=AUTH, json={"index": 1, "on": True})
+    tc.post("/api/cues/uncertain", headers=AUTH, json={"index": 2, "on": True})
+
+    # start >= end：422 且整批回滚（同批合法条目第 3 句也不被写入）
+    bad_time_resp = tc.post(
+        "/api/cues/uncertain/apply",
+        headers=AUTH,
+        json={
+            "items": [
+                {"i": 3, "ja_after": "不应该写入", "status": "reviewed"},
+                {"i": 2, "start": 2.5, "end": 2.0, "status": "reviewed"},
+            ]
+        },
+    )
+    assert bad_time_resp.status_code == 422
+    cur_cues = tc.get("/api/cues", headers=AUTH).json()["cues"]
+    assert cur_cues[2]["text"] == "もう一つ"
+    assert cur_cues[1]["start"] == 1.2 and cur_cues[1]["end"] == 2.4
+
+    # 合法时间轴 + 原文 + 译文原子修改，CLI 走 ?compact=1 精简返回
+    ok_file = tmp_path / "ok_time.json"
+    ok_file.write_text(
+        json.dumps({
+            "items": [
+                {
+                    "i": 2,
+                    "start": 1.5,
+                    "end": 2.3,
+                    "ja_after": "改后",
+                    "zh_after": "改后译",
+                    "status": "reviewed",
+                    "agent_note": "重对齐起点",
+                }
+            ]
+        }),
+        encoding="utf-8",
+    )
+    assert _run_cli(monkeypatch, tc, ["uncertain", "apply", "--file", str(ok_file), "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "cues" not in out
+    assert out["applied"] == 1
+    assert out["edited_cue_ids"] == [cues[1]["id"]]
+    assert out["by_status"] == {"open": 1, "reviewed": 1, "needs_human": 0}
+    assert out["can_undo"] is True
+    assert isinstance(out["undo_label"], str) and out["undo_label"]
+    assert len(out["items"]) == 1
+    summary_item = out["items"][0]
+    assert summary_item["i"] == 2
+    assert summary_item["cue_id"] == cues[1]["id"]
+    assert summary_item["status"] == "reviewed"
+    assert summary_item["changed_fields"] == ["ja", "zh", "time"]
+    assert "改后" not in json.dumps(out, ensure_ascii=False)
+
+    # 校验 cue 时间轴与旗标锚点/diff 同步更新
+    updated_cues = tc.get("/api/cues", headers=AUTH).json()["cues"]
+    assert updated_cues[1]["start"] == 1.5
+    assert updated_cues[1]["end"] == 2.3
+    flags = tc.get("/api/cues/uncertain", headers=AUTH).json()["items"]
+    f2 = next(item for item in flags if item["id"] == cues[1]["id"])
+    assert f2["start"] == 1.5 and f2["end"] == 2.3
+    assert "time_before" in f2["diff"] and "time_after" in f2["diff"]
+
+    # 仅改 start（省略 end）且 start < old_end 合法通过
+    only_start_resp = tc.post(
+        "/api/cues/uncertain/apply?compact=1",
+        headers=AUTH,
+        json={"items": [{"i": 2, "start": 1.6, "status": "reviewed"}]},
+    )
+    assert only_start_resp.status_code == 200
+    assert only_start_resp.json()["items"][0]["changed_fields"] == ["time"]
+    assert tc.get("/api/cues", headers=AUTH).json()["cues"][1]["start"] == 1.6
+    assert tc.get("/api/cues", headers=AUTH).json()["cues"][1]["end"] == 2.3
+
+    # ?compact=1 空入参不报错
+    empty_resp = tc.post("/api/cues/uncertain/apply?compact=1", headers=AUTH, json={"items": []})
+    assert empty_resp.status_code == 200
+    empty_data = empty_resp.json()
+    assert empty_data["applied"] == 0
+    assert empty_data["items"] == []
