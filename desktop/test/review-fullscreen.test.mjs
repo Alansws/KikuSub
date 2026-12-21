@@ -211,7 +211,10 @@ describe('核对台全屏播放器结构与接线守卫', () => {
       stageSrc,
       /\.cursor-hidden\s*,[\s\S]*?\.cursor-hidden\s+\*\s*\{[^}]*cursor:\s*none\s*!important/,
     );
-    assert.match(stageSrc, /\.frame\.is-fullscreen\s+\.caption\s+span[\s\S]*?white-space:\s*normal/);
+    assert.match(
+      stageSrc,
+      /\.frame\.is-fullscreen\s+\.caption\s+(?:>\s*)?(?:span|\.cap-line)[\s\S]*?white-space:\s*normal/,
+    );
     assert.match(stageSrc, /if\s*\(stageFullscreen\.active\)\s*closed\s*=\s*false/);
     assert.doesNotMatch(stageSrc, /hud-open/);
   });

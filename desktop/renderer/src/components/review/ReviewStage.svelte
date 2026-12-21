@@ -9,11 +9,31 @@
    * `{@attach bindVideo}` 的挂载 / 卸载语义不能改：`bindVideo` 返回的清理函数
    * 负责 detach，视频节点换掉时必须走到它。
    */
+  import { untrack } from 'svelte';
   import ProxyGate from '../ProxyGate.svelte';
   import Icon from '../Icon.svelte';
-  import { MacButton } from '../ui';
+  import { MacButton, PopoverControl, SegmentedControl, ToggleSwitch } from '../ui';
+  import LexiconHoverCard from './LexiconHoverCard.svelte';
   import ReviewFullscreenHud from './ReviewFullscreenHud.svelte';
-  import { app, play } from '../../lib/store.svelte';
+  import { app, play, translationAt } from '../../lib/store.svelte';
+  import { captionEntriesAt, type CaptionLineEntry } from '../../lib/reviewCues';
+  import {
+    captionPrefs,
+    setCaptionPreset,
+    setCaptionWrap,
+    toggleLexiconHighlight,
+  } from '../../lib/captionStyleState.svelte';
+  import type { CaptionStylePreset } from '../../lib/captionStylePrefs';
+  import { lexicon } from '../../lib/lexicon.svelte';
+  import { matchLexiconSpans } from '../../lib/lexiconMatch';
+  import { getLexiconMatcher } from '../../lib/lexiconMatcherState.svelte';
+  import {
+    clearLexiconHover,
+    lexiconHover,
+    scheduleLexiconHover,
+    scheduleLexiconHoverClose,
+  } from '../../lib/lexiconHover.svelte';
+  import { jumpToLexiconCard } from '../../lib/lexiconJump.svelte';
   import { togglePlayback } from '../../lib/transport.svelte';
   import {
     bindFullscreenSync,
@@ -79,6 +99,61 @@
   /** 「关闭画面」只收起监看区，字幕 / 时间轴 / 声音都还在：视频节点不卸载，播放不中断。 */
   let closed = $state(false);
   let lastMediaId = '';
+  let stylePopOpen = $state(false);
+
+  const captionEntries = $derived.by<CaptionLineEntry[]>(() => {
+    void app.track;
+    void app.trackLang;
+    void app.cuesRevision;
+    void app.translations[app.trackLang]?.texts.length;
+    void app.translationsRevision;
+    if (app.cues.length > 0) {
+      return captionEntriesAt(app.cues, play.time, app.track, translationAt);
+    }
+    return captionLines.map((text, i) => ({
+      text,
+      role: i === 0 ? 'source' : 'target',
+    }));
+  });
+
+  const captionSignature = $derived(captionEntries.map((e) => e.text).join('\n'));
+  const lexiconMatcher = $derived(getLexiconMatcher());
+  const cardById = $derived(new Map(lexicon.cards.map((c) => [c.id, c])));
+
+  interface StageRun {
+    text: string;
+    cardId: string | null;
+  }
+
+  function stageRuns(entry: CaptionLineEntry): StageRun[] {
+    if (entry.role !== 'source' || !lexiconMatcher) {
+      return [{ text: entry.text, cardId: null }];
+    }
+    const spans = matchLexiconSpans(entry.text, lexiconMatcher);
+    if (!spans.length) {
+      return [{ text: entry.text, cardId: null }];
+    }
+    const runs: StageRun[] = [];
+    let cursor = 0;
+    for (const span of spans) {
+      if (span.start > cursor) {
+        runs.push({ text: entry.text.slice(cursor, span.start), cardId: null });
+      }
+      runs.push({ text: entry.text.slice(span.start, span.end), cardId: span.cardId });
+      cursor = span.end;
+    }
+    if (cursor < entry.text.length) {
+      runs.push({ text: entry.text.slice(cursor), cardId: null });
+    }
+    return runs;
+  }
+
+  $effect(() => {
+    void captionSignature;
+    untrack(() => {
+      if (lexiconHover.scope === 'stage') clearLexiconHover();
+    });
+  });
 
   $effect(() => {
     if (videoEl) onvideo?.(videoEl);
@@ -267,10 +342,46 @@
     </div>
   {/if}
 
-  {#if captionLines.length}
-    <div class="caption">
-      {#each captionLines as line, i (i)}
-        <span>{line}</span>
+  {#if captionEntries.length}
+    <div
+      class="caption"
+      class:preset-bilingual={captionPrefs.preset === 'bilingual'}
+      class:preset-outline={captionPrefs.preset === 'outline'}
+      class:wrap={captionPrefs.wrap}
+    >
+      {#each captionEntries as entry, i (i)}
+        <span
+          class="cap-line"
+          class:source={entry.role === 'source'}
+          class:target={entry.role === 'target'}
+        >
+          {#each stageRuns(entry) as run}
+            {#if run.cardId}
+              {@const cid = run.cardId}
+              <button
+                type="button"
+                tabindex="-1"
+                class="lex-hit"
+                onpointerdown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                }}
+                ondblclick={(e) => e.stopPropagation()}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  void jumpToLexiconCard(cid);
+                }}
+                onmouseenter={(e) => {
+                  const card = cardById.get(cid);
+                  if (card) scheduleLexiconHover('stage', card, e.currentTarget);
+                }}
+                onmouseleave={scheduleLexiconHoverClose}
+              >{run.text}</button>
+            {:else}
+              {run.text}
+            {/if}
+          {/each}
+        </span>
       {/each}
     </div>
   {/if}
@@ -291,6 +402,62 @@
       >
         <Icon name="close" size={11} />
       </button>
+      <div class="frame-style-wrap" class:open={stylePopOpen}>
+        <PopoverControl bind:open={stylePopOpen} align="right" width={260} ariaLabel="画面字幕样式">
+          {#snippet trigger({ open, toggle })}
+            <button
+              type="button"
+              class="frame-style-btn"
+              class:active={open}
+              onpointerdown={(e) => e.stopPropagation()}
+              ondblclick={(e) => e.stopPropagation()}
+              onclick={(e) => {
+                e.stopPropagation();
+                toggle();
+                (e.currentTarget as HTMLButtonElement).blur();
+              }}
+              title="画面字幕样式"
+              aria-label="画面字幕样式"
+            >
+              <Icon name="sliders" size={12} />
+            </button>
+          {/snippet}
+          {#snippet children()}
+            <div class="cap-pop" onpointerdown={(e) => e.stopPropagation()}>
+              <div class="cap-pop-title">字幕样式</div>
+              <SegmentedControl
+                size="sm"
+                block
+                value={captionPrefs.preset}
+                options={[
+                  { value: 'classic', label: '经典' },
+                  { value: 'bilingual', label: '双语层级' },
+                  { value: 'outline', label: '无底框' },
+                ]}
+                onchange={(v) => setCaptionPreset(v as CaptionStylePreset)}
+              />
+              <div class="cap-pop-row">
+                <span>长句自动换行</span>
+                <ToggleSwitch
+                  size="sm"
+                  checked={captionPrefs.wrap}
+                  label="长句自动换行"
+                  onclick={() => setCaptionWrap(!captionPrefs.wrap)}
+                />
+              </div>
+              <div class="cap-pop-row">
+                <span>个人词库高亮</span>
+                <ToggleSwitch
+                  size="sm"
+                  checked={captionPrefs.lexiconHighlight}
+                  label="个人词库高亮"
+                  onclick={toggleLexiconHighlight}
+                />
+              </div>
+            </div>
+          {/snippet}
+        </PopoverControl>
+      </div>
       <button
         class="frame-fullscreen"
         onclick={() => void toggleStageFullscreen(frameEl)}
@@ -333,6 +500,7 @@
     ondblclick={() => ondragbar?.(0)}
   ></button>
 </div>
+<LexiconHoverCard scope="stage" />
 
 <style>
   /* 监看舞台：通栏画布（2026-11-24 Phase 2；同日二改）。
@@ -489,6 +657,60 @@
     opacity: 1;
     transform: scale(1.04);
   }
+  .frame-style-wrap {
+    position: absolute;
+    right: 38px;
+    bottom: var(--sp-2);
+    z-index: 3;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--dur-fast) var(--ease);
+  }
+  .stage:hover .frame-style-wrap,
+  .frame:hover .frame-style-wrap,
+  .frame-style-wrap.open,
+  .frame-style-wrap:focus-within {
+    opacity: 0.92;
+    pointer-events: auto;
+  }
+  .frame-style-btn {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid var(--hud-border);
+    border-radius: var(--rad-pill);
+    background: var(--hud-bg);
+    color: var(--hud-ink);
+    display: grid;
+    place-items: center;
+    cursor: default;
+    backdrop-filter: var(--hud-blur);
+    -webkit-backdrop-filter: var(--hud-blur);
+    transition: opacity var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+  }
+  .frame-style-btn:hover,
+  .frame-style-btn.active {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+  .cap-pop {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+  .cap-pop-title {
+    font-size: var(--fs-label, 11px);
+    font-weight: 600;
+    color: var(--ink-3);
+  }
+  .cap-pop-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    font-size: var(--fs-sm, 12px);
+    color: var(--ink);
+  }
 
   /* 全屏 / 剧场全屏容器：高特异性压过 `.player[style*='--stage-h'] .frame` */
   .stage .player .frame:fullscreen,
@@ -514,6 +736,8 @@
   }
   .stage .player .frame:fullscreen .frame-close,
   .stage .player .frame.is-fullscreen .frame-close,
+  .stage .player .frame:fullscreen .frame-style-wrap,
+  .stage .player .frame.is-fullscreen .frame-style-wrap,
   .stage .player .frame:fullscreen .frame-fullscreen,
   .stage .player .frame.is-fullscreen .frame-fullscreen {
     display: none;
@@ -607,10 +831,60 @@
     flex-direction: column;
     gap: 1px;
   }
-  .caption span {
+  .caption > .cap-line {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .caption.preset-bilingual {
+    gap: 3px;
+  }
+  .caption.preset-bilingual > .cap-line.source {
+    font-weight: 500;
+    font-size: 1.04em;
+  }
+  .caption.preset-bilingual > .cap-line.target {
+    font-size: 0.88em;
+    opacity: 0.82;
+  }
+  .caption.preset-outline {
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    padding: 2px 6px;
+    text-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.92),
+      0 0 6px rgba(0, 0, 0, 0.78),
+      0 1px 10px rgba(0, 0, 0, 0.55);
+  }
+  .caption.wrap {
+    max-width: 90%;
+  }
+  .caption.wrap > .cap-line {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    text-wrap: balance;
+  }
+  .caption .lex-hit {
+    appearance: none;
+    display: inline;
+    vertical-align: baseline;
+    white-space: inherit;
+    text-align: inherit;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    font: inherit;
+    line-height: inherit;
+    color: inherit;
+    background: transparent;
+    border-bottom: 1.5px solid rgba(255, 214, 102, 0.78);
+    cursor: pointer;
+    pointer-events: auto;
+  }
+  .caption.preset-outline .lex-hit {
+    filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.85));
   }
   .stage .player .frame:fullscreen .caption,
   .stage .player .frame.is-fullscreen .caption {
@@ -620,8 +894,8 @@
     /* 全屏字幕固定在底部安全区（始终高于抬高后的 .fs-hud），不随控制条显隐上下跳动 */
     bottom: clamp(102px, 12vh, 124px);
   }
-  .stage .player .frame:fullscreen .caption span,
-  .stage .player .frame.is-fullscreen .caption span {
+  .stage .player .frame:fullscreen .caption > .cap-line,
+  .stage .player .frame.is-fullscreen .caption > .cap-line {
     white-space: normal;
     overflow: visible;
     text-overflow: clip;

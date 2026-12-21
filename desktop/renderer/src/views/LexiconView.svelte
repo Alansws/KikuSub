@@ -65,6 +65,10 @@
   });
 
   $effect(() => {
+    if (app.view !== 'lexicon' && exportOpen) exportOpen = false;
+  });
+
+  $effect(() => {
     if (view === 'review' && !reviewStage.open) view = 'library';
   });
 

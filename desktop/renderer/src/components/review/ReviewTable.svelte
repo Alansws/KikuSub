@@ -18,12 +18,27 @@
    */
   import Icon from '../Icon.svelte';
   import { MacButton } from '../ui';
+  import LexiconHoverCard from './LexiconHoverCard.svelte';
   import ReviewBookmarkChip from './ReviewBookmarkChip.svelte';
   import UncertainCueBar from './UncertainCueBar.svelte';
   import { tcShort } from '../../lib/time';
   import { cueMarkTitle, type CueMark } from '../../lib/reviewMargin';
   import { clipBusy } from '../../lib/audioClip.svelte';
   import type { Cue } from '../../lib/api';
+  import { captionPrefs, toggleLexiconHighlight } from '../../lib/captionStyleState.svelte';
+  import { lexicon } from '../../lib/lexicon.svelte';
+  import {
+    composeHighlightRuns,
+    matchLexiconSpans,
+    type ComposedRun,
+  } from '../../lib/lexiconMatch';
+  import { getLexiconMatcher } from '../../lib/lexiconMatcherState.svelte';
+  import {
+    clearLexiconHover,
+    scheduleLexiconHover,
+    scheduleLexiconHoverClose,
+  } from '../../lib/lexiconHover.svelte';
+  import { jumpToLexiconCard } from '../../lib/lexiconJump.svelte';
 
   /** 查找栏要用的一整组状态与动作（父组件持有）。 */
   export interface FindBindings {
@@ -160,9 +175,69 @@
     if (view.track === 'both') return '查找原文 / 译文';
     return '查找原文';
   }
+
+  const lexiconMatcher = $derived(getLexiconMatcher());
+  const cardById = $derived(new Map(lexicon.cards.map((c) => [c.id, c])));
+
+  function sourceRuns(index: number, rawText: string): ComposedRun[] {
+    const displayText = view.displayText(rawText);
+    const findSegs = view.highlight(
+      displayText,
+      'source',
+      view.ordinalFor(index, 'source'),
+      view.skippedFor(index, 'source'),
+    );
+    if (!lexiconMatcher) {
+      return findSegs.map((seg) => ({
+        text: seg.text,
+        findHit: seg.hit,
+        findCur: seg.cur,
+        findSkipped: seg.skipped,
+        cardId: null,
+      }));
+    }
+    return composeHighlightRuns(
+      displayText,
+      findSegs,
+      matchLexiconSpans(displayText, lexiconMatcher),
+    );
+  }
 </script>
 
 <div class="table-area cue-sheet">
+  {#snippet sourceLine(index: number, rawText: string)}
+    {#each sourceRuns(index, rawText) as run}
+      {#if run.cardId}
+        {@const cid = run.cardId}
+        <span
+          role="button"
+          tabindex="-1"
+          class="lex-hit"
+          class:text-hit={run.findHit}
+          class:cur={run.findCur}
+          class:skipped={run.findSkipped}
+          onclick={(e) => {
+            if (!e.metaKey && !e.shiftKey && !e.ctrlKey && !e.altKey) {
+              e.stopPropagation();
+              void jumpToLexiconCard(cid);
+            }
+          }}
+          ondblclick={(e) => e.stopPropagation()}
+          onmouseenter={(e) => {
+            const card = cardById.get(cid);
+            if (card) scheduleLexiconHover('table', card, e.currentTarget);
+          }}
+          onmouseleave={scheduleLexiconHoverClose}>{run.text}</span
+        >
+      {:else}
+        <span
+          class:text-hit={run.findHit}
+          class:cur={run.findCur}
+          class:skipped={run.findSkipped}>{run.text}</span
+        >
+      {/if}
+    {/each}
+  {/snippet}
   {#if find.open}
     <div class="find-bar">
       <Icon name="search" size={12} />
@@ -295,6 +370,22 @@
     <!-- 表头右端的一簇（绝对定位，与行网格无关）：疑难句入口 + 校对断点徽章。
          疑难入口在 0 条标记时**什么都不渲染**，不占任何纵向空间。 -->
     <div class="hdr-tools">
+      <button
+        type="button"
+        class="lex-toggle"
+        class:on={captionPrefs.lexiconHighlight && lexicon.cards.length > 0}
+        onclick={(e) => {
+          toggleLexiconHighlight();
+          (e.currentTarget as HTMLButtonElement).blur();
+        }}
+        title={lexicon.cards.length > 0
+          ? `词库高亮（${lexicon.cards.length} 词）· 单击跳详情`
+          : '个人词库高亮（暂无词条）'}
+        aria-pressed={captionPrefs.lexiconHighlight}
+      >
+        <Icon name="book" size={10} />
+        <span class="lex-toggle-label">词库</span>
+      </button>
       <UncertainCueBar />
       <ReviewBookmarkChip />
     </div>
@@ -306,6 +397,7 @@
     class:scrolled
     onscroll={(e) => {
       scrolled = e.currentTarget.scrollTop > 0;
+      clearLexiconHover();
       onscroll(e.currentTarget.scrollTop);
     }}
   >
@@ -380,18 +472,7 @@
               </span>
             {:else if view.track === 'both'}
               <span class="line">
-                {#each view.highlight(
-                  view.displayText(cue.text),
-                  'source',
-                  view.ordinalFor(i, 'source'),
-                  view.skippedFor(i, 'source'),
-                ) as part}
-                  <span
-                    class:text-hit={part.hit}
-                    class:cur={part.cur}
-                    class:skipped={part.skipped}>{part.text}</span
-                  >
-                {/each}
+                {@render sourceLine(i, cue.text)}
               </span>
               <span class="line sub" class:stale={view.isStale(i)}>
                 {#if view.translationAt(i)}
@@ -414,18 +495,7 @@
               </span>
             {:else}
               <span class="line">
-                {#each view.highlight(
-                  view.displayText(cue.text),
-                  'source',
-                  view.ordinalFor(i, 'source'),
-                  view.skippedFor(i, 'source'),
-                ) as part}
-                  <span
-                    class:text-hit={part.hit}
-                    class:cur={part.cur}
-                    class:skipped={part.skipped}>{part.text}</span
-                  >
-                {/each}
+                {@render sourceLine(i, cue.text)}
               </span>
             {/if}
           </div>
@@ -489,6 +559,7 @@
     {/if}
   </div>
 </div>
+<LexiconHoverCard scope="table" />
 
 <style>
   /* ---------------- 台本纸 ---------------- */
@@ -556,6 +627,31 @@
     margin-left: 3px;
     padding-left: var(--sp-2);
     border-left: 1px solid var(--line-2);
+  }
+  .lex-toggle {
+    appearance: none;
+    height: 18px;
+    padding: 0 6px;
+    border: 1px solid transparent;
+    border-radius: var(--rad-pill);
+    background: transparent;
+    color: var(--ink-3);
+    font-family: var(--font-sans);
+    font-size: var(--fs-label);
+    line-height: 16px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    cursor: default;
+    transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  }
+  .lex-toggle:hover {
+    background: var(--fill);
+    color: var(--ink-2);
+  }
+  .lex-toggle.on {
+    background: var(--accent-soft);
+    color: var(--accent-text);
   }
   .rows {
     flex: 1;
@@ -768,6 +864,10 @@
     text-decoration: line-through;
     text-decoration-thickness: 1px;
   }
+  .c-text .lex-hit {
+    border-bottom: 1.5px solid color-mix(in srgb, var(--accent-ui) 52%, transparent);
+    cursor: pointer;
+  }
   .c-acts {
     display: flex;
     justify-content: flex-end;
@@ -958,6 +1058,9 @@
     }
     .find-case,
     .find-sep {
+      display: none;
+    }
+    .lex-toggle-label {
       display: none;
     }
   }
