@@ -260,7 +260,7 @@ const EVAL = String.raw`
       visible: Boolean(box && box.width > 0 && box.height > 0),
       readout: readout(),
       sliderValue: Number(sliderEl?.value ?? -1),
-      // 9 个预设胶囊，含 1× 与 4×
+      // 5 个预设胶囊，含 1× 与 4×
       presets: [...document.querySelectorAll('[data-rate-preset]')].map((el) =>
         (el.textContent || '').trim(),
       ),
@@ -547,8 +547,8 @@ check('浮层读数与当前倍速一致', result.openPanel.readout === '1.1×',
   slider: result.openPanel.sliderValue,
 });
 check(
-  '浮层有 9 个预设胶囊（含 1× 与 4×）',
-  result.openPanel.presets.length === 9 &&
+  '浮层有 5 个预设胶囊（含 1× 与 4×）',
+  result.openPanel.presets.length === 5 &&
     result.openPanel.presets.includes('1×') &&
     result.openPanel.presets.includes('4×'),
   result.openPanel.presets,

@@ -387,4 +387,30 @@ describe('核对台全屏播放器结构与接线守卫', () => {
     assert.match(stageSrc, /\bpointerDownOnBlank\b/);
     assert.match(stageSrc, /e\.detail\s*>=\s*2/);
   });
+
+  it('防止全屏「双语 → 译文 → 原文」切回原文时被默认双语 $effect 强行翻回双语', () => {
+    const reviewSrc = read('renderer/src/views/ReviewView.svelte');
+    const transSrc = read('renderer/src/lib/translations.svelte.ts');
+
+    const effectMatch = reviewSrc.match(/\$effect\(\(\)\s*=>\s*\{[^}]*claimTranslationDefault\(\)[^}]*\}\);/);
+    assert.ok(effectMatch, 'ReviewView.svelte 未找到默认双语 $effect');
+    assert.doesNotMatch(
+      effectMatch[0],
+      /if\s*\([^)]*app\.track\s*!==\s*'source'[^)]*\)\s*return\b/,
+      '默认双语 $effect 不得在提前 return 中跳过非 source 态，否则从未消耗名额',
+    );
+    assert.match(
+      effectMatch[0],
+      /claimTranslationDefault\(\)\s*&&\s*app\.track\s*===\s*'source'/,
+      '必须先调用 claimTranslationDefault() 消耗名额，再判断 app.track === \'source\'',
+    );
+
+    const setTrackMatch = transSrc.match(/export function setTrackMode\([\s\S]*?\n\}/);
+    assert.ok(setTrackMatch, 'translations.svelte.ts 未找到 setTrackMode');
+    assert.match(
+      setTrackMatch[0],
+      /markTranslationDefaultClaimed\(\)/,
+      'setTrackMode 必须调用 markTranslationDefaultClaimed() 封死启动自动翻双语名额',
+    );
+  });
 });

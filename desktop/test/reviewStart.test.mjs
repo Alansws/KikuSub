@@ -6,6 +6,7 @@ const {
   SHORT_FILM_SECONDS,
   MIN_INITIAL_SPAN,
   claimTranslationDefault,
+  markTranslationDefaultClaimed,
   planInitialReviewView,
   resetTranslationDefault,
 } = await import('../renderer/src/lib/reviewStart.ts');
@@ -67,6 +68,14 @@ test('「有译文轨就默认双语」只在本次启动生效一次', () => {
   resetTranslationDefault();
   assert.equal(claimTranslationDefault(), true);
   // 换片 / 切页回来不再抢用户自己选的显示模式
+  assert.equal(claimTranslationDefault(), false);
+  resetTranslationDefault();
+  assert.equal(claimTranslationDefault(), true);
+});
+
+test('markTranslationDefaultClaimed 显式消耗默认双语名额，防止后续切回原文时反跳双语', () => {
+  resetTranslationDefault();
+  markTranslationDefaultClaimed();
   assert.equal(claimTranslationDefault(), false);
   resetTranslationDefault();
   assert.equal(claimTranslationDefault(), true);

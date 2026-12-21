@@ -37,21 +37,52 @@
 
 {#if count > 0}
   <div class="fg" data-flag-bar>
-    <button
-      type="button"
-      class="fg-count"
-      class:on={flagFilter.only}
-      onclick={toggleFlagFilter}
-      title={flagFilter.only
-        ? `正在只看疑难句（${count} 条）：点这里回到全量字幕列表`
-        : `全片 ${count} 条疑难句：点这里只看它们`}
-      aria-pressed={flagFilter.only}
-      aria-label={flagFilter.only ? '退出疑难筛选' : '只看疑难句'}
-      data-flag-filter
-    >
-      <Icon name="flag" size={10} />
-      <span class="fg-num">{posLabel}</span>
-    </button>
+    <div class="fg-group" class:filtering={flagFilter.only}>
+      <button
+        type="button"
+        class="fg-count"
+        class:on={flagFilter.only}
+        onclick={toggleFlagFilter}
+        title={flagFilter.only
+          ? `正在只看疑难句（${count} 条）：点这里回到全量字幕列表`
+          : `全片 ${count} 条疑难句：点这里只看它们`}
+        aria-pressed={flagFilter.only}
+        aria-label={flagFilter.only ? '退出疑难筛选' : '只看疑难句'}
+        data-flag-filter
+      >
+        <Icon name="flag" size={10} />
+        <span class="fg-num">{posLabel}</span>
+      </button>
+      {#if flagFilter.only}
+        <button
+          type="button"
+          class="fg-step"
+          onclick={() => stepFlag(-1)}
+          title="上一条疑难句（⌥⌘↑）"
+          aria-label="上一条疑难句"
+        >
+          <Icon name="chevron-left" size={10} />
+        </button>
+        <button
+          type="button"
+          class="fg-step"
+          onclick={() => stepFlag(1)}
+          title="下一条疑难句（⌥⌘↓）"
+          aria-label="下一条疑难句"
+        >
+          <Icon name="chevron-right" size={10} />
+        </button>
+        <button
+          type="button"
+          class="fg-step"
+          onclick={disableFlagFilter}
+          title="退出疑难筛选，回到全量字幕列表"
+          aria-label="退出疑难筛选"
+        >
+          <Icon name="close" size={9} />
+        </button>
+      {/if}
+    </div>
     {#if reviewedCount > 0}
       <button
         type="button"
@@ -65,35 +96,6 @@
         <span>验收 {reviewedCount}</span>
       </button>
     {/if}
-    {#if flagFilter.only}
-      <button
-        type="button"
-        class="fg-step"
-        onclick={() => stepFlag(-1)}
-        title="上一条疑难句（⌥⌘↑）"
-        aria-label="上一条疑难句"
-      >
-        <Icon name="chevron-left" size={10} />
-      </button>
-      <button
-        type="button"
-        class="fg-step"
-        onclick={() => stepFlag(1)}
-        title="下一条疑难句（⌥⌘↓）"
-        aria-label="下一条疑难句"
-      >
-        <Icon name="chevron-right" size={10} />
-      </button>
-      <button
-        type="button"
-        class="fg-step"
-        onclick={disableFlagFilter}
-        title="退出疑难筛选，回到全量字幕列表"
-        aria-label="退出疑难筛选"
-      >
-        <Icon name="close" size={9} />
-      </button>
-    {/if}
   </div>
 {/if}
 
@@ -102,19 +104,28 @@
   .fg {
     display: inline-flex;
     align-items: center;
-    gap: 1px;
+    gap: 4px;
     flex: 0 0 auto;
+  }
+  .fg-group {
+    display: inline-flex;
+    align-items: center;
+  }
+  .fg-group.filtering {
+    height: 20px;
+    border-radius: var(--rad-control);
+    border: 1px solid color-mix(in srgb, var(--warn) 42%, transparent);
+    background: var(--surface);
+    overflow: hidden;
+    align-items: stretch;
+    gap: 0;
   }
   .fg-count {
     appearance: none;
-    height: 18px;
-    padding: 0 6px;
-    /* 2026-12（R4 反向用法）：这枚**能点**，所以必须有按钮边界 ——
-       常驻 1px 描边 + 极淡底，与只读 `Badge`（无边框、无 hover、无 pointer）
-       在「遮住文字只看外形」时就能分开。原来它是无底无框的纯字，用户
-       以为「⚑ 19」只是状态计数。 */
-    border: 1px solid color-mix(in srgb, var(--warn) 26%, transparent);
-    border-radius: var(--rad-pill);
+    height: 20px;
+    padding: 0 7px;
+    border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
+    border-radius: var(--rad-control);
     background: var(--warn-soft);
     color: var(--warn);
     font: inherit;
@@ -138,21 +149,27 @@
     outline: 2px solid var(--accent-ring);
     outline-offset: 1px;
   }
-  /* 筛选态：描边与底再深一档，让人一眼看出「列表被筛过」。 */
+  /* 筛选态：贴合 .fg-group.filtering 左端，去外框与圆角，底色更实一档。 */
   .fg-count.on {
-    background: color-mix(in srgb, var(--warn) 24%, transparent);
-    border-color: color-mix(in srgb, var(--warn) 52%, transparent);
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+    background: color-mix(in srgb, var(--warn) 22%, transparent);
+  }
+  .fg-count.on:hover {
+    background: color-mix(in srgb, var(--warn) 28%, transparent);
   }
   .fg-num {
     letter-spacing: 0;
   }
   .fg-step {
     appearance: none;
-    width: 15px;
-    height: 18px;
+    width: 18px;
+    height: 100%;
     padding: 0;
     border: 0;
-    border-radius: 4px;
+    border-left: 1px solid var(--line);
+    border-radius: 0;
     background: transparent;
     color: var(--ink-3);
     display: inline-flex;
@@ -166,11 +183,10 @@
   }
   .fg-accept {
     appearance: none;
-    height: 18px;
-    padding: 0 6px;
-    margin-left: 2px;
+    height: 20px;
+    padding: 0 7px;
     border: 1px solid color-mix(in srgb, var(--success) 32%, transparent);
-    border-radius: var(--rad-pill);
+    border-radius: var(--rad-control);
     background: var(--success-soft);
     color: var(--success);
     font: inherit;

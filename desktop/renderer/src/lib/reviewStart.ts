@@ -101,6 +101,11 @@ export function claimTranslationDefault(): boolean {
   return true;
 }
 
+/** 显式标记「本次启动的双语默认名额已消耗」（用户手动切轨或启动即非原文态时调用）。 */
+export function markTranslationDefaultClaimed(): void {
+  translationDefaultClaimed = true;
+}
+
 /** 仅供测试：把名额还回去。 */
 export function resetTranslationDefault(): void {
   translationDefaultClaimed = false;
