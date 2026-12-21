@@ -33,7 +33,6 @@
     scheduleUncertainHoverClose,
     scheduleUncertainHoverOpen,
   } from '../../lib/reviewFlags.svelte';
-  import { captionPrefs, toggleLexiconHighlight } from '../../lib/captionStyleState.svelte';
   import { lexicon } from '../../lib/lexicon.svelte';
   import {
     composeHighlightRuns,
@@ -400,22 +399,6 @@
     <!-- 表头右端的一簇（绝对定位，与行网格无关）：疑难句入口 + 校对断点徽章。
          疑难入口在 0 条标记时**什么都不渲染**，不占任何纵向空间。 -->
     <div class="hdr-tools">
-      <button
-        type="button"
-        class="lex-toggle"
-        class:on={captionPrefs.lexiconHighlight && lexicon.cards.length > 0}
-        onclick={(e) => {
-          toggleLexiconHighlight();
-          (e.currentTarget as HTMLButtonElement).blur();
-        }}
-        title={lexicon.cards.length > 0
-          ? `词库高亮（${lexicon.cards.length} 词）· 单击跳详情`
-          : '个人词库高亮（暂无词条）'}
-        aria-pressed={captionPrefs.lexiconHighlight}
-      >
-        <Icon name="book" size={10} />
-        <span class="lex-toggle-label">词库</span>
-      </button>
       <UncertainCueBar />
       <ReviewBookmarkChip />
     </div>
@@ -652,7 +635,7 @@
     transform: translateY(-50%);
     display: inline-flex;
     align-items: center;
-    gap: 3px;
+    gap: 6px;
   }
   .thead {
     position: relative;
@@ -681,37 +664,6 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  /* 疑难入口与断点徽章同时出现时，中间一道 1px 细线（`--line-2`，不是 5% 灰）。 */
-  .hdr-tools :global(.fg + .bk-wrap) {
-    margin-left: 3px;
-    padding-left: var(--sp-2);
-    border-left: 1px solid var(--line-2);
-  }
-  .lex-toggle {
-    appearance: none;
-    height: 18px;
-    padding: 0 6px;
-    border: 1px solid transparent;
-    border-radius: var(--rad-pill);
-    background: transparent;
-    color: var(--ink-3);
-    font-family: var(--font-sans);
-    font-size: var(--fs-label);
-    line-height: 16px;
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    cursor: default;
-    transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-  }
-  .lex-toggle:hover {
-    background: var(--fill);
-    color: var(--ink-2);
-  }
-  .lex-toggle.on {
-    background: var(--accent-soft);
-    color: var(--accent-text);
   }
   .rows {
     flex: 1;
@@ -1135,9 +1087,6 @@
     }
     .find-case,
     .find-sep {
-      display: none;
-    }
-    .lex-toggle-label {
       display: none;
     }
   }

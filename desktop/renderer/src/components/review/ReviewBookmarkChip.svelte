@@ -49,45 +49,41 @@
 
 <div class="bk-wrap">
   {#if hasBookmark}
-    <!--
-      2026-12（§1.2 列表头右簇）：它**可点**（跳回断点），但原来是「只读蓝色状态
-      胶囊」的长相 —— 没有跳转图标、hover 只换描边。现在补 `target` 跳转图标 +
-      hover 浮起反馈，让它一眼看出是个能按的入口。高度仍是 20px，
-      表头零额外高度约束不变（用户曾否决 26px 独立条）。
-    -->
-    <button
-      class="bk-chip"
-      onclick={() => gotoBookmark()}
-      title={gotoHint.title}
-      aria-label={gotoHint.ariaLabel}
-    >
-      <span class="bk-rule" aria-hidden="true"></span>
-      <span class="bk-label">{label}</span>
-      <span class="bk-jump" aria-hidden="true"><Icon name="target" size={9} /></span>
-    </button>
-    <!-- 铅笔 = 更新 / 推进（不跳回）；图标从徽章本体里独立出来，避免两件事共用一个热区 -->
-    <MacButton
-      variant="ghost"
-      size="sm"
-      icon
-      class="bk-mark"
-      onclick={(e) => void markBookmark(e.shiftKey)}
-      title={hint.title}
-      ariaLabel={hint.ariaLabel}
-    >
-      <Icon name="pencil" size={10} />
-    </MacButton>
-    <MacButton
-      variant="ghost"
-      size="sm"
-      icon
-      class="bk-clear"
-      onclick={() => void clearBookmark()}
-      title="清除校对断点（⌘Z 可撤回）"
-      ariaLabel="清除校对断点"
-    >
-      <Icon name="close" size={9} />
-    </MacButton>
+    <div class="bk-group">
+      <button
+        type="button"
+        class="bk-chip"
+        onclick={() => gotoBookmark()}
+        title={gotoHint.title}
+        aria-label={gotoHint.ariaLabel}
+      >
+        <span class="bk-jump" aria-hidden="true"><Icon name="target" size={10} /></span>
+        <span class="bk-label">{label}</span>
+      </button>
+      <!-- 铅笔 = 更新 / 推进（不跳回）；图标从徽章本体里独立出来，避免两件事共用一个热区 -->
+      <MacButton
+        variant="ghost"
+        size="sm"
+        icon
+        class="bk-mark"
+        onclick={(e) => void markBookmark(e.shiftKey)}
+        title={hint.title}
+        ariaLabel={hint.ariaLabel}
+      >
+        <Icon name="pencil" size={10} />
+      </MacButton>
+      <MacButton
+        variant="ghost"
+        size="sm"
+        icon
+        class="bk-clear"
+        onclick={() => void clearBookmark()}
+        title="清除校对断点（⌘Z 可撤回）"
+        ariaLabel="清除校对断点"
+      >
+        <Icon name="close" size={9} />
+      </MacButton>
+    </div>
   {:else}
     <MacButton
       variant="ghost"
@@ -114,31 +110,40 @@
     flex: 0 0 auto;
     display: flex;
     align-items: center;
-    gap: 2px;
     z-index: 2;
   }
   .bk-wrap :global(.bk-ghost) {
+    width: 20px;
+    height: 20px;
+    border-radius: var(--rad-control);
     color: var(--ink-3);
     opacity: 0.68;
   }
-  .bk-wrap :global(.bk-ghost:hover) {
+  .bk-wrap :global(.bk-ghost:hover:not(:disabled)) {
     opacity: 1;
     background: var(--accent-soft);
     color: var(--accent);
   }
-  /* 徽章 = 一枚**能按**的标签：蓝铅笔色的细线 + 句号位置 + 跳转图标。
-     2026-12 补交互态：hover 时描边变实、底色提亮、整枚上浮 0.5px —— 与只读
-     `Badge`（永不 hover、永不 cursor:pointer）在「遮住文字只看外形」时分开。 */
+  .bk-group {
+    height: 20px;
+    border-radius: var(--rad-control);
+    border: 1px solid var(--line-2);
+    background: var(--surface);
+    overflow: hidden;
+    display: inline-flex;
+    align-items: stretch;
+  }
+  /* 徽章 = 分段组合条左段：目标图标 + 等宽位置读数，无外框与圆角。 */
   .bk-chip {
     appearance: none;
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    height: 20px;
-    padding: 0 6px 0 0;
-    border: 1px solid var(--accent-line);
-    border-radius: 10px;
-    background: var(--accent-soft);
+    height: 100%;
+    padding: 0 7px 0 6px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
     color: var(--accent-text);
     font: inherit;
     font-size: var(--fs-label);
@@ -146,49 +151,43 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     cursor: default;
-    transition:
-      border-color var(--dur-fast) var(--ease),
-      background var(--dur-fast) var(--ease),
-      transform var(--dur-fast) var(--ease);
+    transition: background var(--dur-fast) var(--ease);
   }
   .bk-chip:hover {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 16%, transparent);
-    transform: translateY(-0.5px);
+    background: var(--accent-soft);
   }
   .bk-chip:focus-visible {
     outline: 2px solid var(--accent-ring);
-    outline-offset: 1px;
+    outline-offset: -2px;
   }
   .bk-jump {
     display: inline-flex;
     align-items: center;
-    opacity: 0.72;
-  }
-  .bk-chip:hover .bk-jump {
-    opacity: 1;
-  }
-  .bk-rule {
-    width: 3px;
-    align-self: stretch;
-    border-radius: 10px 0 0 10px;
-    background: var(--accent);
+    color: var(--accent);
   }
   .bk-label {
     font-family: var(--font-mono);
     letter-spacing: -0.01em;
   }
-  /* 铅笔与 × 是 18px 的安静图标按钮：比徽章再低一档，只有悬停才浮起来。 */
-  .bk-wrap :global(.bk-mark),
-  .bk-wrap :global(.bk-clear) {
-    width: 18px;
-    height: 18px;
-    border-radius: var(--rad-pill);
+  .bk-wrap .bk-group :global(.bk-mark),
+  .bk-wrap .bk-group :global(.bk-clear) {
+    height: 100%;
+    width: 20px;
+    border-radius: 0;
+    border: 0;
+    border-left: 1px solid var(--line);
     color: var(--ink-3);
   }
-  .bk-wrap :global(.bk-mark:hover),
-  .bk-wrap :global(.bk-clear:hover) {
+  .bk-wrap .bk-group :global(.bk-mark:active),
+  .bk-wrap .bk-group :global(.bk-clear:active) {
+    transform: none;
+  }
+  .bk-wrap .bk-group :global(.bk-mark:hover:not(:disabled)) {
     background: var(--accent-soft);
     color: var(--accent);
+  }
+  .bk-wrap .bk-group :global(.bk-clear:hover:not(:disabled)) {
+    background: var(--fill);
+    color: var(--ink);
   }
 </style>
