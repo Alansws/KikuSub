@@ -802,6 +802,89 @@ def upsert_term_pref(raw: dict, *, path: str | Path | None = None) -> dict:
     return store
 
 
+def upsert_term_prefs_batch(
+    rows: Iterable[dict],
+    *,
+    profile: str = "",
+    path: str | Path | None = None,
+) -> tuple[dict, list[dict], int]:
+    """原子批量保存术语偏好（整批仅占 1 步撤销历史）。"""
+    valid_rows: list[dict] = []
+    pre_skipped = 0
+    for raw in rows:
+        if not isinstance(raw, dict):
+            pre_skipped += 1
+            continue
+        if not _clip(raw.get("jp"), 80) or not _clip(raw.get("prefer"), MAX_ZH):
+            pre_skipped += 1
+            continue
+        valid_rows.append(raw)
+    if not valid_rows:
+        raise ValueError("至少需要一条有效的术语偏好（jp 与 prefer 均不能为空）")
+
+    outcome: dict[str, Any] = {"saved": [], "skipped": pre_skipped}
+
+    def apply(store: dict) -> None:
+        valid_profiles = {p["id"] for p in store["profiles"]}
+        saved_by_id: dict[str, dict] = {}
+        extra_skipped = 0
+        now = time.time()
+        for raw in valid_rows:
+            jp = _clip(raw.get("jp"), 80)
+            prefer = _clip(raw.get("prefer"), MAX_ZH)
+            row_profile = _clip(raw.get("profile") or profile or "default", 40) or "default"
+            if row_profile not in valid_profiles:
+                row_profile = "default"
+            raw_avoid = raw.get("avoid")
+            if isinstance(raw_avoid, str):
+                avoid_seq: Iterable[Any] = [raw_avoid]
+            elif isinstance(raw_avoid, (list, tuple)):
+                avoid_seq = raw_avoid
+            else:
+                avoid_seq = []
+            avoid = [_clip(item, MAX_ZH) for item in avoid_seq if _clip(item, MAX_ZH)]
+            raw_id = _clip(raw.get("id"), 64)
+            at = next(
+                (i for i, row in enumerate(store["term_prefs"]) if raw_id and row["id"] == raw_id),
+                -1,
+            )
+            if at < 0:
+                at = next(
+                    (
+                        i
+                        for i, row in enumerate(store["term_prefs"])
+                        if row["profile"] == row_profile and fold(row["jp"]) == fold(jp)
+                    ),
+                    -1,
+                )
+            payload = {
+                "profile": row_profile,
+                "jp": jp,
+                "prefer": prefer,
+                "avoid": _dedupe(avoid)[:6],
+                "updated_at": now,
+            }
+            if at >= 0:
+                store["term_prefs"][at] = {**store["term_prefs"][at], **payload}
+                saved_row = store["term_prefs"][at]
+                saved_by_id[saved_row["id"]] = saved_row
+            else:
+                if len(store["term_prefs"]) >= MAX_TERM_PREFS:
+                    extra_skipped += 1
+                    continue
+                payload["id"] = raw_id or _new_id(
+                    "tp", f"{jp}|{prefer}", {row["id"] for row in store["term_prefs"]}
+                )
+                store["term_prefs"].append(payload)
+                saved_row = store["term_prefs"][-1]
+                saved_by_id[saved_row["id"]] = saved_row
+        outcome["saved"] = list(saved_by_id.values())
+        outcome["skipped"] = pre_skipped + extra_skipped
+
+    store = _mutate(path, apply, label=lambda: f"批量保存词偏好（{len(outcome['saved'])} 条）")
+    return store, outcome["saved"], outcome["skipped"]
+
+
 def patch_example(
     example_id: str,
     patch: dict,
@@ -2062,6 +2145,7 @@ __all__ = [
     "set_example_pinned",
     "upsert_term_pref",
     "upsert_term_pref_with_item",
+    "upsert_term_prefs_batch",
     "delete_term_pref",
     "delete_examples",
     "set_examples_pinned",

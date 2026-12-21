@@ -101,6 +101,11 @@ class TermPrefRequest(BaseModel):
     avoid: list[str] = Field(default_factory=list, max_length=8)
 
 
+class TermPrefBatchRequest(BaseModel):
+    items: list[dict] = Field(min_length=1, max_length=200)
+    profile: str = Field(default="", max_length=40)
+
+
 class CandidatesRequest(BaseModel):
     lang: str = Field(default="", max_length=20)
     max_items: int = Field(default=60, ge=1, le=200)
@@ -437,6 +442,34 @@ def save_term_pref(payload: TermPrefRequest, session: Session = Depends(get_sess
         "ok": True,
         "item": saved_pref,
         "term_prefs": store.get("term_prefs") or [],
+        "stats": _derive(store),
+        "history": _history(),
+    }
+
+
+@router.post("/api/style-memory/term-prefs/batch")
+def save_term_prefs_batch(
+    payload: TermPrefBatchRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        store, saved_items, skipped = style_store.upsert_term_prefs_batch(
+            payload.items, profile=payload.profile
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    note_actor_activity(
+        request,
+        session,
+        f"翻译风格库：批量保存术语偏好（{len(saved_items)} 条）",
+        category="edit",
+    )
+    return {
+        "ok": True,
+        "imported": len(saved_items),
+        "skipped": skipped,
+        "items": saved_items,
         "stats": _derive(store),
         "history": _history(),
     }

@@ -1020,15 +1020,22 @@ def import_payload(
         upsert_cards(kept, path)
     else:
         replace_all(kept, path)
-    added_keys = {
-        _fold_key(Card.from_mapping(item).term)
-        for item in kept
-        if _fold_key(Card.from_mapping(item).term) not in before
-    }
+    after_by_key = {_fold_key(c.term): c for c in load_cards(path)}
+    seen_added: set[str] = set()
+    added: list[dict[str, str]] = []
+    for item in kept:
+        key = _fold_key(Card.from_mapping(item).term)
+        if key in before or key in seen_added:
+            continue
+        seen_added.add(key)
+        saved = after_by_key.get(key)
+        if saved is not None:
+            added.append({"id": saved.id, "term": saved.term})
     return {
-        "imported": len(added_keys),
+        "imported": len(added),
         "skipped": len(incoming) - len(kept),
         "mode": normalized,
+        "added": added,
     }
 
 
