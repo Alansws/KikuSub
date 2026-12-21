@@ -8,11 +8,15 @@ import {
   clipFileName,
   clipSummaryLabel,
   flagCountLabel,
+  flagForCue,
+  flagStatusOf,
   flagTitle,
   flaggedCount,
   flaggedIds,
   flaggedRows,
+  hasFlagDetails,
   isCueFlagged,
+  reviewedFlagCount,
   stepFlaggedRow,
   visibleRows,
 } from '../renderer/src/lib/reviewFlags.ts';
@@ -104,4 +108,23 @@ test('片段时长文案带留白说明', () => {
 test('flaggedIds 去重且跳过空 id', () => {
   const ids = flaggedIds([flag('a'), flag('a'), flag(''), { id: undefined }]);
   assert.deepEqual([...ids], ['a']);
+});
+
+test('v2 flagForCue / flagStatusOf / reviewedFlagCount / hasFlagDetails', () => {
+  const v2Flags = [
+    { id: 'c1', start: 0, end: 1, text: 'a', at: 1 },
+    { id: 'c2', start: 1, end: 2, text: 'b', at: 1, status: 'reviewed', agent_note: '已补全' },
+    { id: 'c3', start: 2, end: 3, text: 'c', at: 1, status: 'needs_human', note: '帮听' },
+    { id: 'gone', start: 9, end: 10, text: 'x', at: 1, status: 'reviewed' },
+  ];
+  assert.equal(flagForCue(CUES[1], v2Flags)?.id, 'c2');
+  assert.equal(flagForCue(CUES[4], v2Flags), null);
+  assert.equal(flagStatusOf(v2Flags[0]), 'open');
+  assert.equal(flagStatusOf(v2Flags[1]), 'reviewed');
+  assert.equal(flagStatusOf(v2Flags[2]), 'needs_human');
+  assert.equal(reviewedFlagCount(CUES, v2Flags), 1);
+  assert.equal(hasFlagDetails(v2Flags[0]), false);
+  assert.equal(hasFlagDetails(v2Flags[1]), true);
+  assert.equal(hasFlagDetails(v2Flags[2]), true);
+  assert.equal(hasFlagDetails({ ...v2Flags[0], diff: { ja_before: 'x', ja_after: 'y' } }), true);
 });

@@ -8,7 +8,7 @@
  * 纯计算在 `lib/reviewFlags.ts`；这里只负责请求、导航与 toast。放在独立文件
  * 而不是 `store.svelte.ts`，是为了不再给那个 3000 行文件增加行数（红线 11）。
  */
-import { api } from './api';
+import { api, type UncertainFlag } from './api';
 import { registerProjectResetHook } from './projectLifecycle.svelte';
 import { app, applyCueSnapshot, jumpToCue, play, toast } from './store.svelte';
 import { flaggedCount, flaggedRows, stepFlaggedRow } from './reviewFlags';
@@ -20,6 +20,77 @@ export const flagFilter = $state({
   /** 正在标记 / 取消（按钮防抖）。 */
   busy: false,
 });
+
+/** 右键菜单触发的疑难备注编辑浮层状态。 */
+let notePopoverState = $state<{
+  cueId: string;
+  index: number;
+  note: string;
+  x: number;
+  y: number;
+} | null>(null);
+
+export function getNotePopover() {
+  return notePopoverState;
+}
+
+export function openNotePopover(cueId: string, index: number, note: string, x: number, y: number) {
+  notePopoverState = { cueId, index, note, x, y };
+}
+
+export function closeNotePopover() {
+  notePopoverState = null;
+}
+
+/** 疑难句悬停复核卡状态（延迟 ~150ms 打开，防误触）。 */
+let uncertainHoverState = $state<{
+  flag: UncertainFlag | null;
+  anchorEl: HTMLElement | null;
+}>({ flag: null, anchorEl: null });
+
+let hoverOpenTimer: ReturnType<typeof setTimeout> | null = null;
+let hoverCloseTimer: ReturnType<typeof setTimeout> | null = null;
+
+function cancelHoverTimers() {
+  if (hoverOpenTimer) {
+    clearTimeout(hoverOpenTimer);
+    hoverOpenTimer = null;
+  }
+  if (hoverCloseTimer) {
+    clearTimeout(hoverCloseTimer);
+    hoverCloseTimer = null;
+  }
+}
+
+export function getUncertainHover() {
+  return uncertainHoverState;
+}
+
+export function scheduleUncertainHoverOpen(flag: UncertainFlag, anchorEl: HTMLElement) {
+  cancelHoverTimers();
+  hoverOpenTimer = setTimeout(() => {
+    uncertainHoverState = { flag, anchorEl };
+  }, 150);
+}
+
+export function scheduleUncertainHoverClose() {
+  cancelHoverTimers();
+  hoverCloseTimer = setTimeout(() => {
+    uncertainHoverState = { flag: null, anchorEl: null };
+  }, 120);
+}
+
+export function cancelUncertainHoverClose() {
+  if (hoverCloseTimer) {
+    clearTimeout(hoverCloseTimer);
+    hoverCloseTimer = null;
+  }
+}
+
+export function clearUncertainHover() {
+  cancelHoverTimers();
+  uncertainHoverState = { flag: null, anchorEl: null };
+}
 
 /** 当前表的有效疑难句数（只算还存在的句子）。 */
 export function currentFlagCount(): number {
@@ -107,6 +178,40 @@ export async function setFlaggedCueIds(cueIds: string[], label: string) {
   }
 }
 
+/** 保存疑难句人工备注（一次操作 = 一步历史）。 */
+export async function saveFlagNote(cueId: string, note: string): Promise<boolean> {
+  if (!app.connected) {
+    toast('内核还在启动，稍后再试', 'warn');
+    return false;
+  }
+  try {
+    const data = await api.patchUncertain(cueId, { note });
+    applyCueSnapshot(data);
+    toast('已保存疑难备注（⌘Z 可撤回）');
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 一键验收所有已复核（绿旗）疑难句（保留黄旗和红旗，⌘Z 可撤回）。 */
+export async function acceptAllReviewedFlags(): Promise<number> {
+  if (!app.connected) return 0;
+  try {
+    const data = await api.acceptReviewedUncertain();
+    applyCueSnapshot(data);
+    if (flagFilter.only && currentFlagCount() === 0) resetFlagFilter();
+    if (data.removed > 0) {
+      toast(`已验收 ${data.removed} 条疑难句（⌘Z 可撤回）`);
+    }
+    return data.removed;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return 0;
+  }
+}
+
 /** 清除全部疑难标记。 */
 export async function clearAllFlags() {
   if (!app.uncertain.length) {
@@ -159,6 +264,8 @@ export function disableFlagFilter() {
 export function resetFlagFilter() {
   flagFilter.only = false;
   pinnedCue = -1;
+  notePopoverState = null;
+  clearUncertainHover();
 }
 
 /** 当筛选投影因标记归零而自动退出时，同步复位 `flagFilter.only` 与 `pinnedCue`。 */

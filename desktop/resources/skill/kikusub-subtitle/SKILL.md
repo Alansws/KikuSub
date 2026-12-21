@@ -69,7 +69,7 @@ kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片�
   | `next_action == "tier3_ear"` 或拟入 `handoff` | **必须先走 Tier 3 原声试听（Standard 模式）**，听清直接 `edit`/`insert` 落盘，仍听不清才 `handoff add --tried "multimodal-ear(<ID>)"` |
   | `next_action == "review"` | 结合上下文与 B 轨择优采纳或 `edit`；若返回 `export_hint` 且上下文仍存疑，按 Tier 3 试听确认 |
 - **Tier 3 多模态原生听觉（固定三步，零弹窗，防读旧文件）**：
-  - 仅限 Standard 模式且具备音频读取能力（如 Gemini `client:view_file`）；按需触发（无硬性次数配额，每段 **≤ 15s**）：凡 Tier 2 未收敛（`next_action == "tier3_ear"`）、双耳文本分歧、或发现乱码/语境明显冲突时直接听原声，严禁跳过 Tier 2 直接听原混音（长空白同样先跑 `rescue` 分出最佳单声道）。
+  - 仅限 Standard 模式且具备音频读取能力（如 Gemini `client:view_file`）；按需触发（无硬性次数配额，每段 **≤ 15s**）：长空白/初转写扫漏保留 Tier 2 `rescue` 前置门禁；人工疑难句专场直接走 **§1.6 快车道**。凡 Tier 2 未收敛（`next_action == "tier3_ear"`）、双耳文本分歧、或发现乱码/语境明显冲突时直接听原声，严禁跳过 Tier 2 直接听原混音（长空白同样先跑 `rescue` 分出最佳单声道）。
   - **固定三步**：
     1. `client:list_dir("$GEMINI_WORKSPACE_DIR")` 取会话私有工作区绝对路径 `<ws>`；
     2. 按 `export_hint` 执行 `kikusub rescue --from-job <id> --export-track L,R --out <ws>/clip.wav --json`（双声道一步导出左右独立单声道，取 **`exports[].exported_path`**；单声道/单轨取 **`export.exported_path`**）；
@@ -134,6 +134,12 @@ kikusub qa final --json
 kikusub export srt --format SRT --track both --lang zh-Hans --json
 kikusub handoff list --json
 ```
+
+### 1.6 人工疑难句专场复核 SOP（Human → Agent Fast-Track）
+`uncertain`（Human → Agent）与 `handoff`（Agent → Human）构成对称双向闭环：
+1. **拉齐上下文与规则**：`kikusub uncertain list --status open --with-context 2 --include-rules --json` 一步取回黄旗、人工备注（`note`）、前后 2 句、专名词表与风格规则（敏感模式自动脱敏含规则正文）。
+2. **按备注分流**：备注明确「原文无误、仅审译文/风格」直接跳过切音；涉及听音/漏词/错词执行 `kikusub uncertain export-clips --out <ws> --json` 切出归一化 `L,R` WAV，并行 `client:view_file` 试听（强 BGM 才补跑 `rescue`）。
+3. **原子写回并清理**：`kikusub uncertain apply --file /tmp/uncertain_fixes.json --json`（确定标 `reviewed` 🟢，拿不准标 `needs_human` 🔴 且不擅自覆写；`diff` 由后端自动算），随后立即删临时 WAV；用户悬停绿/红旗验收销旗（`⌘Z` 可撤回）。
 
 ---
 

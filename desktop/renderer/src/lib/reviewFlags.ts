@@ -11,6 +11,58 @@
  */
 import type { Cue, UncertainFlag } from './api';
 
+export type UncertainStatus = NonNullable<UncertainFlag['status']>;
+
+/** 查找某句对应的疑难标记对象。 */
+export function flagForCue(
+  cue: Cue | null | undefined,
+  flags: readonly UncertainFlag[] | null | undefined,
+): UncertainFlag | null {
+  const id = String(cue?.id || '');
+  if (!id) return null;
+  for (const flag of flags || []) {
+    if (flag?.id === id) return flag;
+  }
+  return null;
+}
+
+/** 归一化疑难状态（旧数据缺省回落为 `open`）。 */
+export function flagStatusOf(flag: UncertainFlag | null | undefined): UncertainStatus {
+  const st = flag?.status;
+  if (st === 'reviewed' || st === 'needs_human') return st;
+  return 'open';
+}
+
+/** 已复核（绿旗）且仍在当前表中的疑难句数。 */
+export function reviewedFlagCount(
+  cues: readonly Cue[],
+  flags: readonly UncertainFlag[] | null | undefined,
+): number {
+  if (!flags?.length) return 0;
+  const byId = new Map<string, UncertainFlag>();
+  for (const flag of flags) {
+    const id = String(flag?.id || '');
+    if (id) byId.set(id, flag);
+  }
+  let count = 0;
+  for (const cue of cues) {
+    const id = String(cue?.id || '');
+    if (!id) continue;
+    const f = byId.get(id);
+    if (f && flagStatusOf(f) === 'reviewed') count += 1;
+  }
+  return count;
+}
+
+/** 该疑难标记是否带有值得悬停展示的详情（人工备注 / 复核说明 / Diff）。 */
+export function hasFlagDetails(flag: UncertainFlag | null | undefined): boolean {
+  if (!flag) return false;
+  if (String(flag.note || '').trim()) return true;
+  if (String(flag.agent_note || '').trim()) return true;
+  if (flag.diff && Object.keys(flag.diff).length > 0) return true;
+  return false;
+}
+
 /** 标记 id 集合（跳过空串：没有 id 的旧响应不该把第 0 句误当成标记句）。 */
 export function flaggedIds(flags: readonly UncertainFlag[] | null | undefined): Set<string> {
   const out = new Set<string>();

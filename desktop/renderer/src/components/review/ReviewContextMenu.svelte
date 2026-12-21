@@ -19,10 +19,18 @@
   import { chooseSplitTime } from '../../lib/timelineQa';
   import { portal } from '../../lib/portal';
   import { tcShort } from '../../lib/time';
-  import { clearAllFlags, currentFlagCount, flagFilter, toggleCurrentFlag, toggleFlagFilter } from '../../lib/reviewFlags.svelte';
+  import {
+    clearAllFlags,
+    currentFlagCount,
+    flagFilter,
+    openNotePopover,
+    toggleCurrentFlag,
+    toggleFlagFilter,
+  } from '../../lib/reviewFlags.svelte';
   import { cueRangeForAdd } from '../../lib/cueInsertPlan';
   import { clipBusy, exportCueAudioClip } from '../../lib/audioClip.svelte';
-  import { isCueFlagged } from '../../lib/reviewFlags';
+  import { flagForCue, isCueFlagged } from '../../lib/reviewFlags';
+  import UncertainNotePopover from './UncertainNotePopover.svelte';
   import { openLexiconCapture } from '../../lib/lexicon.svelte';
   import { openStyleCapture } from '../../lib/styleMemory.svelte';
   import { resplitPlanFor, triggerResplitAtPlayhead } from '../../lib/cueResplit.svelte';
@@ -324,6 +332,30 @@
         <Icon name="flag" size={12} />
         <span class="ctx-label">{targetFlagged ? '取消疑难标记' : '标记为疑难句'}</span>
       </button>
+      {#if targetFlagged}
+        <button
+          class="ctx-item"
+          onclick={() => {
+            const m = menu;
+            if (!m || m.index < 0) return;
+            const cue = app.cues[m.index];
+            const flag = flagForCue(cue, app.uncertain);
+            const x = m.x;
+            const y = m.y;
+            const idx = m.index;
+            menu = null;
+            if (cue?.id) {
+              openNotePopover(cue.id, idx, flag?.note ?? '', x, y);
+            }
+          }}
+          role="menuitem"
+          data-ctx-flag-note
+          title="为这条疑难句添加或修改人工备注"
+        >
+          <Icon name="pencil" size={12} />
+          <span class="ctx-label">编辑疑难备注</span>
+        </button>
+      {/if}
       {#if flagTotal > 0}
         <button
           class="ctx-item"
@@ -415,6 +447,7 @@
     </button>
   </div>
 {/if}
+<UncertainNotePopover />
 
 <style>
   .ctx-backdrop {

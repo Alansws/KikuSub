@@ -21,10 +21,18 @@
   import LexiconHoverCard from './LexiconHoverCard.svelte';
   import ReviewBookmarkChip from './ReviewBookmarkChip.svelte';
   import UncertainCueBar from './UncertainCueBar.svelte';
+  import UncertainHoverCard from './UncertainHoverCard.svelte';
   import { tcShort } from '../../lib/time';
   import { cueMarkTitle, type CueMark } from '../../lib/reviewMargin';
   import { clipBusy } from '../../lib/audioClip.svelte';
-  import type { Cue } from '../../lib/api';
+  import type { Cue, UncertainFlag } from '../../lib/api';
+  import { app } from '../../lib/store.svelte';
+  import { flagStatusOf, hasFlagDetails } from '../../lib/reviewFlags';
+  import {
+    clearUncertainHover,
+    scheduleUncertainHoverClose,
+    scheduleUncertainHoverOpen,
+  } from '../../lib/reviewFlags.svelte';
   import { captionPrefs, toggleLexiconHighlight } from '../../lib/captionStyleState.svelte';
   import { lexicon } from '../../lib/lexicon.svelte';
   import {
@@ -140,6 +148,28 @@
 
   /** 正在导出片段的那一句（`-1` = 空闲）：导出中把行内按钮禁用，避免重复落盘。 */
   const clipBusyIndex = $derived(clipBusy.index);
+
+  const flagByCueId = $derived.by(() => {
+    const map = new Map<string, UncertainFlag>();
+    for (const f of app.uncertain) {
+      if (f?.id) map.set(f.id, f);
+    }
+    return map;
+  });
+
+  function flagBtnTitle(flagged: boolean, status: 'open' | 'reviewed' | 'needs_human'): string {
+    if (!flagged) return '标为待回听 / 低把握：不改字幕文本，只是你自己的待办';
+    if (status === 'reviewed') return '验收并取消此条已复核标记（⌘Z 可撤回）';
+    if (status === 'needs_human') return '需人工拍板：点这里取消疑难标记（⌘Z 可撤回）';
+    return '取消这一句的疑难标记（⌘Z 可撤回）';
+  }
+
+  function marginFlagTitle(flagged: boolean, status: 'open' | 'reviewed' | 'needs_human'): string {
+    if (!flagged) return '';
+    if (status === 'reviewed') return 'Agent 已复核：悬停查看详情';
+    if (status === 'needs_human') return '需人工拍板：悬停查看详情';
+    return '人工标记「待回听 / 低把握」';
+  }
 
   $effect(() => {
     if (rowsNode) onrows(rowsNode);
@@ -398,6 +428,7 @@
     onscroll={(e) => {
       scrolled = e.currentTarget.scrollTop > 0;
       clearLexiconHover();
+      clearUncertainHover();
       onscroll(e.currentTarget.scrollTop);
     }}
   >
@@ -409,10 +440,15 @@
         {@const i = view.rowIndices[k] ?? -1}
         {@const mark = view.marks.get(i)}
         {@const flagged = view.flaggedRows.has(i)}
+        {@const flagObj = cue.id ? flagByCueId.get(cue.id) : undefined}
+        {@const flagSt = flagObj ? flagStatusOf(flagObj) : 'open'}
+        {@const flagHasDetails = hasFlagDetails(flagObj)}
         <div
           class="row"
           class:dual={view.track === 'both'}
           class:row-flag={flagged}
+          class:flag-reviewed={flagged && flagSt === 'reviewed'}
+          class:flag-needs-human={flagged && flagSt === 'needs_human'}
           class:row-sel={isSelected(cue, i)}
           class:row-match={view.matchedSet.has(i)}
           class:row-cur={view.findCue === i}
@@ -442,7 +478,21 @@
               {/if}
             </span>
             <!-- 疑难句记号：页边最右一格的一枚小旗（永远占位，避免序号左右跳）。 -->
-            <span class="cue-flag" class:on={flagged} title={flagged ? '人工标记「待回听 / 低把握」' : ''}>
+            <span
+              class="cue-flag"
+              class:on={flagged}
+              class:flag-reviewed={flagged && flagSt === 'reviewed'}
+              class:flag-needs-human={flagged && flagSt === 'needs_human'}
+              title={flagHasDetails ? undefined : marginFlagTitle(flagged, flagSt)}
+              onmouseenter={(e) => {
+                if (flagged && flagObj && flagHasDetails) {
+                  scheduleUncertainHoverOpen(flagObj, e.currentTarget as HTMLElement);
+                }
+              }}
+              onmouseleave={() => {
+                if (flagHasDetails) scheduleUncertainHoverClose();
+              }}
+            >
               {#if flagged}<Icon name="flag" size={12} />{/if}
             </span>
           </div>
@@ -505,13 +555,22 @@
             <button
               class="row-btn row-flag-btn"
               class:on={flagged}
+              class:flag-reviewed={flagged && flagSt === 'reviewed'}
+              class:flag-needs-human={flagged && flagSt === 'needs_human'}
               onclick={(e) => {
                 e.stopPropagation();
+                clearUncertainHover();
                 rowflag(i);
               }}
-              title={flagged
-                ? '取消这一句的疑难标记（⌘Z 可撤回）'
-                : '标为待回听 / 低把握：不改字幕文本，只是你自己的待办'}
+              onmouseenter={(e) => {
+                if (flagged && flagObj && flagHasDetails) {
+                  scheduleUncertainHoverOpen(flagObj, e.currentTarget as HTMLElement);
+                }
+              }}
+              onmouseleave={() => {
+                if (flagHasDetails) scheduleUncertainHoverClose();
+              }}
+              title={flagBtnTitle(flagged, flagSt)}
               aria-label={flagged ? '取消疑难标记' : '标记为疑难句'}
               aria-pressed={flagged}
             >
@@ -560,6 +619,7 @@
   </div>
 </div>
 <LexiconHoverCard scope="table" />
+<UncertainHoverCard />
 
 <style>
   /* ---------------- 台本纸 ---------------- */
@@ -718,6 +778,15 @@
   }
   .cue-flag.on {
     opacity: 0.85;
+    pointer-events: auto;
+  }
+  .cue-flag.flag-reviewed,
+  .row-flag.flag-reviewed .c-idx {
+    color: var(--success);
+  }
+  .cue-flag.flag-needs-human,
+  .row-flag.flag-needs-human .c-idx {
+    color: var(--danger);
   }
   .row-flag .c-idx {
     color: var(--warn);
@@ -907,6 +976,14 @@
   .row-btn.row-flag-btn.on {
     color: var(--warn);
     background: var(--warn-soft);
+  }
+  .row-btn.row-flag-btn.on.flag-reviewed {
+    color: var(--success);
+    background: var(--success-soft);
+  }
+  .row-btn.row-flag-btn.on.flag-needs-human {
+    color: var(--danger);
+    background: var(--danger-soft);
   }
   .row-btn.row-clip-btn:hover {
     color: var(--accent-text);
