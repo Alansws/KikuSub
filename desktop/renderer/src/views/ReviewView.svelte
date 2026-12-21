@@ -708,13 +708,13 @@
   });
 
   /**
-   * 已经挂了译文轨就默认双语：本次启动只在第一次「有译文轨 + 当前是原文」时
-   * 翻一次，之后用户选什么就是什么（`setTrackMode` 仍负责持久化）。
+   * 已经挂了译文轨就默认双语：首次满足「有字幕 + 有译文轨」即消耗本次启动名额，
+   * 仅当当时确实处于 `'source'` 时才自动翻成 `'both'`；之后用户选什么就是什么。
    */
   $effect(() => {
     const hasTrack = Boolean(app.translations[app.trackLang]);
-    if (!app.cues.length || !hasTrack || app.track !== 'source') return;
-    if (claimTranslationDefault()) setTrackMode('both');
+    if (!app.cues.length || !hasTrack) return;
+    if (claimTranslationDefault() && app.track === 'source') setTrackMode('both');
   });
 
   // 质检 / 选区聚焦请求

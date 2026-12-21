@@ -9,6 +9,7 @@
 import { api, type TranslationTrack, type TrackMode } from './api';
 import { countPending, cueIsStale } from './translationStatus';
 import { writeMediaTrackPref } from './mediaTrackPrefs';
+import { markTranslationDefaultClaimed } from './reviewStart';
 
 
 export interface TranslationsBridge {
@@ -53,6 +54,7 @@ export async function loadTranslations(opts: { keepPref?: boolean } = {}) {
 }
 
 export function setTrackMode(mode: TrackMode) {
+  markTranslationDefaultClaimed();
   deps().app.track = mode;
   if (deps().app.media?.path) {
     writeMediaTrackPref(deps().app.media.path, { track: mode, lang: deps().app.trackLang });
