@@ -45,7 +45,7 @@ def start_script_align_job(
     *,
     session,
     media_path: str | Path,
-    lines: list[str],
+    lines: list[str] | list[dict],
     cfg: script_align.ScriptAlignConfig,
     session_id: str = "",
     loop=None,
@@ -106,6 +106,7 @@ def start_script_align_job(
                     "unmatched": len(result.unmatched_lines),
                     "extra_speech": len(result.extra_audio_spans),
                     "qa_pending": len(qa_items),
+                    "reused_existing_cues": bool(cfg.anchor_segments),
                 }
             )
             return data

@@ -50,13 +50,13 @@ router = APIRouter(dependencies=[Depends(require_token)])
 _AUDIO_SUFFIXES = MEDIA_SUFFIXES - VIDEO_SUFFIXES
 
 #: 会读 `outputs/.cache/audio` 的任务类型：这些在跑时不许清音频缓存。
-AUDIO_KINDS = {"transcribe", "dual", "compare", "rescue"}
+AUDIO_KINDS = {"transcribe", "dual", "compare", "rescue", "script-align"}
 #: 会写 `outputs/web_proxies` 的任务类型。
 PROXY_KINDS = {"proxy"}
 #: 会写 `outputs/rescue` / `local_llm_traces` / `agent_runs` 的任务类型。
 TRACE_KINDS = {"rescue", "arbitrate", "reshape", "vision", "vision_ocr"}
 #: 工程重置/删除前必须避让的活跃任务类型。
-PROJECT_BUSY_KINDS = AUDIO_KINDS | PROXY_KINDS | TRACE_KINDS | {"export", "script_align"}
+PROJECT_BUSY_KINDS = AUDIO_KINDS | PROXY_KINDS | TRACE_KINDS | {"export"}
 
 
 def _resolve_lib_dir(request: Request, output_dir: Path) -> Path:

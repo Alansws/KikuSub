@@ -50,9 +50,12 @@ export const scriptAlign = $state({
     strip_brackets: true,
     strip_sfx: true,
     strip_speakers: true,
-  } as Required<Pick<ScriptCleanPayload, 'strip_brackets' | 'strip_sfx' | 'strip_speakers'>>,
+    strip_separators: true,
+  } as Required<ScriptCleanPayload>,
   preset: 'standard' as 'standard' | 'dlsite',
   engine: 'whisper',
+  engineTouched: false,
+  language: 'Japanese',
   reuseExistingCues: false,
   separateVocals: false,
   parsing: false,
@@ -89,6 +92,7 @@ function optionsPayload(): ScriptCleanPayload {
     strip_brackets: scriptAlign.options.strip_brackets,
     strip_sfx: scriptAlign.options.strip_sfx,
     strip_speakers: scriptAlign.options.strip_speakers,
+    strip_separators: scriptAlign.options.strip_separators,
   };
 }
 
@@ -159,12 +163,20 @@ export function resetScriptAlign(): void {
   scriptAlign.stage = '';
 }
 
-/** 当前预览文本的非空行（提交给服务端的台本行）。 */
+/** 当前预览文本的非空行（保留 1 基原始行号，供服务端精确定位 QA）。 */
+export function scriptAlignLineItems(): Array<{ line_no: number; text: string }> {
+  const out: Array<{ line_no: number; text: string }> = [];
+  const raw = scriptAlign.cleanedText.split(/\r?\n/);
+  for (let i = 0; i < raw.length; i += 1) {
+    const text = raw[i].trim();
+    if (text) out.push({ line_no: i + 1, text });
+  }
+  return out;
+}
+
+/** 当前预览文本的非空行（向后兼容旧调用方）。 */
 export function scriptAlignLines(): string[] {
-  return scriptAlign.cleanedText
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
+  return scriptAlignLineItems().map((item) => item.text);
 }
 
 export function cancelScriptAlign(): void {
@@ -245,7 +257,7 @@ export async function submitScriptAlign(): Promise<void> {
     toast('请先导入媒体', 'warn');
     return;
   }
-  const lines = scriptAlignLines();
+  const lines = scriptAlignLineItems();
   if (!lines.length) {
     toast('台本为空：请先导入或粘贴至少一行台词', 'warn');
     return;
@@ -268,6 +280,7 @@ export async function submitScriptAlign(): Promise<void> {
       lines,
       preset: scriptAlign.preset,
       engine: scriptAlign.engine,
+      language: scriptAlign.language,
       reuse_existing_cues: scriptAlign.reuseExistingCues,
       separate_vocals: scriptAlign.separateVocals,
     });

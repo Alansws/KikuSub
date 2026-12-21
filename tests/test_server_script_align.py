@@ -282,3 +282,95 @@ def test_script_align_single_slot_conflict_returns_409(client: TestClient, tmp_p
         release.set()
     snap = _wait_job(client, first.json()["id"])
     assert snap["status"] == "done"
+
+
+def test_script_align_preserves_original_line_no_duration_and_reuse_flag(
+    client: TestClient, tmp_path: Path, monkeypatch
+):
+    media_id = _import_media(client, tmp_path)
+    media_obj = client.app.state.media.get(media_id)
+    media_obj.duration = 42.5
+    captured = {}
+
+    def fake_run(media_path, lines, cfg, *, on_progress=None, cancel_event=None):
+        from core import script_align
+
+        captured["lines"] = list(lines)
+        captured["media_duration_s"] = cfg.media_duration_s
+        return script_align.ScriptAlignResult(
+            cues=[SubtitleCue(0.0, 2.0, "こんにちは")],
+            unmatched_lines=[{"line_no": 5, "text": "読まれなかった台詞"}],
+            extra_audio_spans=[],
+            preset="standard",
+            matched_lines=1,
+            windows=1,
+            elapsed_s=0.1,
+        )
+
+    monkeypatch.setattr("core.script_align.run_script_alignment", fake_run)
+    resp = client.post(
+        "/api/script/align",
+        headers=AUTH,
+        json={
+            "media_id": media_id,
+            "lines": [
+                {"line_no": 2, "text": "こんにちは"},
+                {"line_no": 5, "text": "読まれなかった台詞"},
+            ],
+            "reuse_existing_cues": True,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    snap = _wait_job(client, resp.json()["id"])
+    assert snap["status"] == "done", snap
+    assert snap["result"]["reused_existing_cues"] is False  # 会话无字幕，实际未复用
+    assert captured["media_duration_s"] == 42.5
+    assert captured["lines"] == [
+        {"line_no": 2, "text": "こんにちは"},
+        {"line_no": 5, "text": "読まれなかった台詞"},
+    ]
+    qa = client.get("/api/qa", headers=AUTH).json()
+    unmatched = next(it for it in qa["items"] if it["kind"] == "unmatched")
+    assert unmatched["id"] == "unmatched:line:5"
+    assert unmatched["line_no"] == 5
+
+
+def test_script_align_blocks_storage_prune_and_project_purge(
+    client: TestClient, tmp_path: Path, monkeypatch
+):
+    media_id = _import_media(client, tmp_path)
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocking_run(media_path, lines, cfg, *, on_progress=None, cancel_event=None):
+        started.set()
+        release.wait(timeout=5.0)
+        return _fake_result()
+
+    monkeypatch.setattr("core.script_align.run_script_alignment", blocking_run)
+    resp = client.post(
+        "/api/script/align",
+        headers=AUTH,
+        json={"media_id": media_id, "lines": ["こんにちは"]},
+    )
+    assert resp.status_code == 201, resp.text
+    assert started.wait(timeout=5.0)
+    try:
+        prune_resp = client.post(
+            "/api/storage/prune",
+            headers=AUTH,
+            json={"key": "audio_cache"},
+        )
+        assert prune_resp.status_code == 409, prune_resp.text
+        assert prune_resp.json()["code"] == "JOB_BUSY"
+
+        purge_resp = client.post(
+            "/api/projects/purge",
+            headers=AUTH,
+            json={"media_id": media_id},
+        )
+        assert purge_resp.status_code == 409, purge_resp.text
+        assert purge_resp.json()["code"] == "JOB_BUSY"
+    finally:
+        release.set()
+    _wait_job(client, resp.json()["id"])

@@ -231,6 +231,10 @@ _SEPARATOR_CHARS = set(" \t\u3000-=＝―—─━═＿_~～*＊※#＃♪♫�
 _SPEAKER_RE = re.compile(
     r"^(?:[■◆●★☆▶▷▼▽・\-]\s*)?[\u3040-\u30ff\u4e00-\u9fffA-Za-z0-9_ー]{1,16}\s*[：:]$"
 )
+_INLINE_SPEAKER_RE = re.compile(
+    r"^(?:[■◆●★☆▶▷▼▽・\-]\s*)?([\u3040-\u30ff\u4e00-\u9fffA-Za-z_ー][\u3040-\u30ff\u4e00-\u9fffA-Za-z0-9_ー]{0,15})\s*[：:](?!//)\s*(?=\S)"
+)
+_INLINE_SPEAKER_DENY = frozenset({"http", "https", "ftp", "mailto", "file"})
 
 
 def _is_separator(line: str) -> bool:
@@ -302,6 +306,11 @@ def clean_script_text(
             stats.removed_speakers += 1
             out_lines.append("")
             continue
+        if options.strip_speakers and not _SFX_PREFIX_RE.match(line):
+            m_inline = _INLINE_SPEAKER_RE.match(line)
+            if m_inline and m_inline.group(1).lower() not in _INLINE_SPEAKER_DENY:
+                line = line[m_inline.end() :].strip()
+                stats.removed_speakers += 1
         if options.strip_brackets:
             stripped = _strip_brackets_from_line(line, stats)
             if stripped is None:

@@ -369,7 +369,7 @@ export interface ScriptParseResult {
 
 export interface ScriptAlignStartPayload {
   media_id: string;
-  lines?: string[];
+  lines?: Array<string | { line_no: number; text: string }>;
   text?: string;
   preset?: 'standard' | 'dlsite';
   engine?: string;

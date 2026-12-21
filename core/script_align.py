@@ -28,6 +28,7 @@ import logging
 import math
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -275,6 +276,8 @@ def anchor_script_to_segments(
     blocks = [b for b in matcher.get_matching_blocks() if b.size > 0]
 
     max_duration = float(total_duration) if total_duration and total_duration > 0 else None
+    last_seg_first = -1
+    prev_win_start: float | None = None
     cursor = 0
     for idx, line in enumerate(line_items):
         norm = norm_lines[idx]
@@ -288,8 +291,7 @@ def anchor_script_to_segments(
             continue
 
         matched = 0
-        asr_lo: int | None = None
-        asr_hi: int | None = None
+        seg_counts: dict[int, int] = {}
         for block in blocks:
             j0 = block.b
             j1 = block.b + block.size
@@ -297,23 +299,57 @@ def anchor_script_to_segments(
             ov_end = min(j1, line_end)
             if ov_end <= ov_start:
                 continue
-            matched += ov_end - ov_start
             a0 = block.a + (ov_start - j0)
             a1 = block.a + (ov_end - j0)
-            asr_lo = a0 if asr_lo is None else min(asr_lo, a0)
-            asr_hi = a1 if asr_hi is None else max(asr_hi, a1)
+            for a_idx in range(a0, a1):
+                seg_idx = asr_seg_of[a_idx]
+                seg_counts[seg_idx] = seg_counts.get(seg_idx, 0) + 1
 
+        seg_hits = sorted(seg_counts.items())
+        if seg_hits:
+            max_line_span_s = max(15.0, len(norm) * 0.65 + 8.0)
+            total_span = segments[seg_hits[-1][0]].end - segments[seg_hits[0][0]].start
+            if total_span > max_line_span_s and len(seg_hits) >= 2:
+                best_i = 0
+                best_j = 0
+                best_hits = -1
+                best_span = float("inf")
+                for i in range(len(seg_hits)):
+                    start_t = segments[seg_hits[i][0]].start
+                    cluster_hits = 0
+                    cur_j = i
+                    for j in range(i, len(seg_hits)):
+                        if j == i or segments[seg_hits[j][0]].end - start_t <= max_line_span_s:
+                            cluster_hits += seg_hits[j][1]
+                            cur_j = j
+                        else:
+                            break
+                    span = segments[seg_hits[cur_j][0]].end - start_t
+                    if cluster_hits > best_hits or (cluster_hits == best_hits and span < best_span):
+                        best_hits = cluster_hits
+                        best_span = span
+                        best_i = i
+                        best_j = cur_j
+                seg_hits = seg_hits[best_i : best_j + 1]
+
+        matched = sum(hits for _, hits in seg_hits)
         similarity = matched / max(1, len(norm))
-        if matched <= 0 or asr_lo is None or asr_hi is None or similarity < min_similarity:
+        if not seg_hits or matched <= 0 or similarity < min_similarity:
             result.unmatched_lines.append(
                 {"line_no": line.line_no, "text": line.text}
             )
             continue
 
-        seg_first = asr_seg_of[asr_lo]
-        seg_last = asr_seg_of[max(asr_lo, asr_hi - 1)]
-        for seg_idx in range(seg_first, seg_last + 1):
-            used[seg_idx] = True
+        seg_first = seg_hits[0][0]
+        seg_last = seg_hits[-1][0]
+        max_line_span_s = max(15.0, len(norm) * 0.65 + 8.0)
+        actual_span = segments[seg_last].end - segments[seg_first].start
+        if actual_span > max(45.0, max_line_span_s * 1.5):
+            result.unmatched_lines.append(
+                {"line_no": line.line_no, "text": line.text}
+            )
+            continue
+
         win_start = max(0.0, segments[seg_first].start - buffer_s)
         win_end = segments[seg_last].end + buffer_s
         if max_duration is not None:
@@ -321,6 +357,30 @@ def anchor_script_to_segments(
             win_end = min(win_end, max_duration)
         if win_end <= win_start:
             win_end = win_start + 0.05
+
+        if (
+            result.aligned
+            and seg_first < last_seg_first
+            and prev_win_start is not None
+            and win_start < prev_win_start - 2.0 * buffer_s
+        ):
+            result.unmatched_lines.append(
+                {"line_no": line.line_no, "text": line.text}
+            )
+            continue
+
+        last_seg_first = seg_first
+        prev_win_start = win_start
+
+        for hit_pos, (seg_idx, _) in enumerate(seg_hits):
+            used[seg_idx] = True
+            if hit_pos + 1 < len(seg_hits):
+                next_seg_idx = seg_hits[hit_pos + 1][0]
+                if next_seg_idx - seg_idx == 2:
+                    mid_idx = seg_idx + 1
+                    if segments[mid_idx].end - segments[mid_idx].start < extra_min_s:
+                        used[mid_idx] = True
+
         result.aligned.append(
             AlignedLine(
                 line_no=line.line_no,
@@ -464,20 +524,33 @@ def _aligner():
     return forced_aligner.LAYER
 
 
-def _chunk_aligned(aligned: list[AlignedLine], max_chunk_s: float) -> list[list[AlignedLine]]:
-    """相邻匹配行按时间窗聚合成 ≤ `max_chunk_s` 的对齐块。"""
+def _chunk_aligned(
+    aligned: list[AlignedLine],
+    max_chunk_s: float,
+    max_gap_s: float = 4.0,
+) -> list[list[AlignedLine]]:
+    """相邻匹配行按时间窗聚合成 ≤ `max_chunk_s` 且净静音间隔 ≤ `max_gap_s` 的对齐块。"""
     chunks: list[list[AlignedLine]] = []
     current: list[AlignedLine] = []
+    cur_start = 0.0
+    cur_end = 0.0
     for line in aligned:
         if not current:
             current = [line]
+            cur_start = line.start
+            cur_end = line.end
             continue
-        chunk_start = current[0].start
-        if line.end - chunk_start > max_chunk_s:
+        next_start = min(cur_start, line.start)
+        next_end = max(cur_end, line.end)
+        if next_end - next_start > max_chunk_s or line.start - cur_end > max_gap_s:
             chunks.append(current)
             current = [line]
+            cur_start = line.start
+            cur_end = line.end
         else:
             current.append(line)
+            cur_start = next_start
+            cur_end = next_end
     if current:
         chunks.append(current)
     return chunks
@@ -505,6 +578,16 @@ def _line_chars_from_alignment(
     return out
 
 
+def _dlsite_max_cue_chars(language: str) -> int:
+    """按 `core/timeline_qa.py::CPL_LIMITS` 映射 DLsite 单条字符上限。"""
+    lang = str(language or "").strip().lower()
+    if lang in ("zh", "chinese"):
+        return 26
+    if lang in ("en", "english"):
+        return 52
+    return 28
+
+
 def _split_line_cues(
     line: AlignedLine,
     chars: list[TimedChar],
@@ -521,7 +604,7 @@ def _split_line_cues(
         seg_chars,
         seg_start=min(chunk_start, line.start),
         seg_end=max(chunk_end, line.end),
-        max_cue_chars=48 if dlsite else int(cfg.max_cue_chars),
+        max_cue_chars=_dlsite_max_cue_chars(cfg.language) if dlsite else int(cfg.max_cue_chars),
         max_cue_dur=10.0 if dlsite else float(cfg.max_cue_dur),
         min_pause_s=0.25 if dlsite else 0.20,
         cue_pad_s=0.08 if dlsite else 0.10,
@@ -542,7 +625,7 @@ def _spread_line_cues(line: AlignedLine, cfg: ScriptAlignConfig) -> list[Subtitl
         chars,
         seg_start=line.start,
         seg_end=line.end,
-        max_cue_chars=48 if dlsite else int(cfg.max_cue_chars),
+        max_cue_chars=_dlsite_max_cue_chars(cfg.language) if dlsite else int(cfg.max_cue_chars),
         max_cue_dur=10.0 if dlsite else float(cfg.max_cue_dur),
         min_pause_s=0.25 if dlsite else 0.20,
         cue_pad_s=0.08 if dlsite else 0.10,
@@ -571,22 +654,33 @@ def _resolve_overlaps(cues: list[SubtitleCue]) -> list[SubtitleCue]:
     return [c for c in cues if c.end > c.start]
 
 
-def _split_text_in_halves(text: str) -> tuple[str, str] | None:
-    """把一条过长台词按字符中点附近（优先标点）切成两半。"""
+def _split_text_at_target(text: str, target: int) -> tuple[str, str] | None:
+    """在 `target` 附近 ±25% 窗口优先找标点（英文其次找空格）切分台词。"""
     stripped = text.strip()
     if len(stripped) < 2:
         return None
-    mid = len(stripped) // 2
+    target = max(1, min(len(stripped) - 1, target))
+    radius = max(1, len(stripped) // 4)
     best = -1
-    for offset in range(0, max(1, len(stripped) // 4)):
-        for pos in (mid + offset, mid - offset):
+    for offset in range(0, radius + 1):
+        for pos in (target + offset, target - offset):
             if 0 < pos < len(stripped) and stripped[pos - 1] in "、。，,．.！？!?…」』）)":
                 best = pos
                 break
         if best > 0:
             break
-    cut = best if best > 0 else mid
+    if best <= 0:
+        for offset in range(0, radius + 1):
+            for pos in (target + offset, target - offset):
+                if 0 < pos < len(stripped) and stripped[pos - 1] == " ":
+                    best = pos
+                    break
+            if best > 0:
+                break
+    cut = best if best > 0 else target
     left, right = stripped[:cut].strip(), stripped[cut:].strip()
+    if (not left or not right) and cut != target:
+        left, right = stripped[:target].strip(), stripped[target:].strip()
     if not left or not right:
         return None
     return left, right
@@ -597,74 +691,109 @@ def _enforce_dlsite_bounds(
     *,
     min_dur: float = 1.0,
     max_dur: float = 12.0,
+    max_merge_gap_s: float = 1.5,
+    max_cue_chars: int = 28,
+    total_duration: float | None = None,
 ) -> list[SubtitleCue]:
-    """DLsite 1–12s 规范：超长按字数比例切分，过短尽量与邻条合并且不超 12s。"""
-    # 1) 超长切分
+    """DLsite 1–12s + CPL 规范：超长/超字数均匀切分，短条链式合并，孤立短条温和延展。"""
+    # 1) 超长（> max_dur）或超 CPL（> max_cue_chars）均匀迭代切分
     split_out: list[SubtitleCue] = []
-    for cue in cues:
+    queue: deque[tuple[SubtitleCue, int]] = deque((cue, 0) for cue in cues)
+    while queue:
+        cue, splits = queue.popleft()
         dur = cue.end - cue.start
-        if dur <= max_dur:
+        text = cue.text.strip()
+        if (
+            splits >= 16
+            or dur < 0.4
+            or "\n" in text
+            or len(text) < 2
+            or (dur <= max_dur and len(text) <= max_cue_chars)
+        ):
             split_out.append(cue)
             continue
-        parts = max(2, int(math.ceil(dur / max_dur)))
-        text = cue.text
-        slices: list[tuple[float, float, str]] = []
-        start = cue.start
-        remaining = text
-        for index in range(parts):
-            if index == parts - 1:
-                piece = remaining
-            else:
-                halves = _split_text_in_halves(remaining)
-                if halves is None:
-                    piece, remaining = remaining, ""
-                else:
-                    piece, remaining = halves[0], halves[1]
-            if not piece:
-                continue
-            share = len(piece) / max(1, len(text))
-            end = cue.end if index == parts - 1 else min(cue.end, start + max(min_dur, dur * share))
-            slices.append((round(start, 3), round(end, 3), piece))
-            start = end
-        if len(slices) <= 1:
+        parts = max(2, math.ceil(dur / max_dur), math.ceil(len(text) / max_cue_chars))
+        target = max(1, round(len(text) / parts))
+        pair = _split_text_at_target(text, target)
+        if pair is None:
             split_out.append(cue)
-        else:
-            for s, e, piece in slices:
-                if e - s < 0.2:
-                    e = round(s + 0.2, 3)
-                split_out.append(SubtitleCue(start=s, end=e, text=piece))
-    cues = split_out
+            continue
+        left, right = pair
+        mid_t = round(cue.start + dur * (len(left) / (len(left) + len(right))), 3)
+        mid_t = max(round(cue.start + 0.2, 3), min(round(cue.end - 0.2, 3), mid_t))
+        if mid_t <= cue.start or mid_t >= cue.end:
+            split_out.append(cue)
+            continue
+        right_cue = SubtitleCue(start=mid_t, end=cue.end, text=right)
+        left_cue = SubtitleCue(start=cue.start, end=mid_t, text=left)
+        queue.appendleft((right_cue, splits + 1))
+        queue.appendleft((left_cue, splits + 1))
 
-    # 2) 过短合并（与后一条优先，其次前一条；合并后不得超过 max_dur）
+    # 2a) 链式短条合并（校验静音间隔、合并总长与合并后 CPL）
+    def _can_merge(a: SubtitleCue, b: SubtitleCue) -> bool:
+        if b.start - a.end > max_merge_gap_s:
+            return False
+        if b.end - a.start > max_dur:
+            return False
+        return len(join_cue_texts([a.text, b.text])) <= max_cue_chars
+
     merged: list[SubtitleCue] = []
     index = 0
-    while index < len(cues):
-        cue = cues[index]
-        dur = cue.end - cue.start
-        if dur < min_dur and index + 1 < len(cues):
-            nxt = cues[index + 1]
-            if nxt.end - cue.start <= max_dur:
-                merged.append(
-                    SubtitleCue(
-                        start=cue.start,
-                        end=nxt.end,
-                        text=join_cue_texts([cue.text, nxt.text]),
-                    )
-                )
-                index += 2
-                continue
-        if dur < min_dur and merged:
-            prev = merged[-1]
-            if cue.end - prev.start <= max_dur:
-                merged[-1] = SubtitleCue(
-                    start=prev.start,
-                    end=cue.end,
-                    text=join_cue_texts([prev.text, cue.text]),
-                )
-                index += 1
-                continue
-        merged.append(cue)
+    while index < len(split_out):
+        cur = split_out[index]
         index += 1
+        while (
+            cur.end - cur.start < min_dur
+            and index < len(split_out)
+            and _can_merge(cur, split_out[index])
+        ):
+            nxt = split_out[index]
+            cur = SubtitleCue(
+                start=cur.start,
+                end=nxt.end,
+                text=join_cue_texts([cur.text, nxt.text]),
+            )
+            index += 1
+        if cur.end - cur.start < min_dur and merged and _can_merge(merged[-1], cur):
+            prev = merged[-1]
+            merged[-1] = SubtitleCue(
+                start=prev.start,
+                end=cur.end,
+                text=join_cue_texts([prev.text, cur.text]),
+            )
+            continue
+        merged.append(cur)
+
+    # 2b) 孤立短条温和延展（避免落入 24fps < 83ms 微间隙 gap 告警区）
+    for i, cue in enumerate(merged):
+        if cue.end - cue.start >= min_dur:
+            continue
+        target_end = round(cue.start + min_dur, 3)
+        if i + 1 < len(merged):
+            nxt = merged[i + 1]
+            if target_end >= nxt.start:
+                cue.end = nxt.start
+            elif nxt.start - target_end < 0.10 and nxt.start - cue.start <= max_dur:
+                cue.end = nxt.start
+            else:
+                cue.end = target_end
+        elif total_duration is not None and total_duration > 0:
+            cue.end = round(min(target_end, max(cue.end, total_duration)), 3)
+        else:
+            cue.end = target_end
+
+        if cue.end - cue.start < min_dur:
+            target_start = round(cue.end - min_dur, 3)
+            if i > 0:
+                prev = merged[i - 1]
+                if target_start <= prev.end:
+                    cue.start = prev.end
+                elif target_start - prev.end < 0.10 and cue.end - prev.end <= max_dur:
+                    cue.start = prev.end
+                else:
+                    cue.start = target_start
+            else:
+                cue.start = max(0.0, target_start)
     return merged
 
 
@@ -802,14 +931,24 @@ def run_script_alignment(
     total_chunks = max(1, len(chunks))
     for chunk_index, chunk in enumerate(chunks):
         check_cancel()
-        chunk_start = chunk[0].start
-        chunk_end = chunk[-1].end
+        chunk_start = min(item.start for item in chunk)
+        chunk_end = max(item.end for item in chunk)
+        if chunk_end <= chunk_start:
+            chunk_end = chunk_start + 0.05
         progress(
             0.50 + 0.44 * (chunk_index / total_chunks),
             f"正在逐字精对齐第 {chunk_index + 1}/{total_chunks} 块…",
         )
         chars: list[TimedChar] = []
-        if aligner is not None and audio is not None:
+        max_aligner_span = max(30.0, float(config.max_chunk_s or 25.0) * 1.5)
+        if chunk_end - chunk_start > max_aligner_span:
+            log.warning(
+                "台本对齐：第 %s 块时间窗过长（%.1fs > %.1fs），跳过逐字对齐退化为按时间窗铺开",
+                chunk_index + 1,
+                chunk_end - chunk_start,
+                max_aligner_span,
+            )
+        elif aligner is not None and audio is not None:
             a = max(0, int(round(chunk_start * sr)))
             b = min(len(audio), int(round(chunk_end * sr)))
             slice_audio = audio[a:b]
@@ -850,7 +989,13 @@ def run_script_alignment(
 
     cues = _resolve_overlaps(cues)
     if config.preset == "dlsite":
-        cues = _enforce_dlsite_bounds(cues, min_dur=1.0, max_dur=12.0)
+        cues = _enforce_dlsite_bounds(
+            cues,
+            min_dur=1.0,
+            max_dur=12.0,
+            max_cue_chars=_dlsite_max_cue_chars(config.language),
+            total_duration=duration_s or None,
+        )
         cues = _resolve_overlaps(cues)
 
     progress(0.99, f"已对齐 {len(cues)} 条字幕")

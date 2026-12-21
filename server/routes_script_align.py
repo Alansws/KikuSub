@@ -49,9 +49,14 @@ class ScriptParseRequest(BaseModel):
     options: ScriptCleanOptionsPayload = Field(default_factory=ScriptCleanOptionsPayload)
 
 
+class ScriptLineInput(BaseModel):
+    line_no: int = Field(ge=1)
+    text: str
+
+
 class ScriptAlignRequest(BaseModel):
     media_id: str
-    lines: list[str] = Field(default_factory=list)
+    lines: list[str | ScriptLineInput] = Field(default_factory=list)
     text: str = ""
     preset: str = Field(default="standard", pattern="^(standard|dlsite)$")
     engine: str = "whisper"
@@ -111,9 +116,18 @@ async def start_script_align(
     if not media_path.is_file():
         raise HTTPException(status_code=404, detail=f"媒体文件不存在：{media_path}")
 
-    lines = [str(item).strip() for item in (payload.lines or []) if str(item).strip()]
+    lines: list[dict] = []
+    for idx, item in enumerate(payload.lines or [], start=1):
+        if isinstance(item, ScriptLineInput):
+            text = item.text.strip()
+            if text:
+                lines.append({"line_no": int(item.line_no), "text": text})
+        else:
+            text = str(item or "").strip()
+            if text:
+                lines.append({"line_no": idx, "text": text})
     if not lines and str(payload.text or "").strip():
-        lines = [line.text for line in split_script_lines(payload.text)]
+        lines = [{"line_no": line.line_no, "text": line.text} for line in split_script_lines(payload.text)]
     if not lines:
         raise HTTPException(status_code=422, detail="台本为空：请先导入或粘贴至少一行台词")
 
@@ -147,6 +161,7 @@ async def start_script_align(
         vad_backend=payload.vad_backend,
         separate_vocals=bool(payload.separate_vocals),
         max_chunk_s=float(payload.max_chunk_s or 25.0),
+        media_duration_s=float(getattr(media, "duration", 0.0) or 0.0),
     )
 
     session.media_id = payload.media_id
@@ -165,10 +180,11 @@ async def start_script_align(
     except JobConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     log.info(
-        "台本强制对齐任务已提交 | job=%s | lines=%s | preset=%s | engine=%s",
+        "台本强制对齐任务已提交 | job=%s | lines=%s | preset=%s | engine=%s | reused_existing_cues=%s",
         job.id,
         len(lines),
         cfg.preset,
         cfg.engine,
+        bool(anchor_segments),
     )
     return job.snapshot()

@@ -24,7 +24,7 @@ except ImportError:  # pragma: no cover
 
 
 def _current_media_id(client: Client) -> str:
-    state = client.get("/api/state")
+    state = client.get("/api/session")
     media = state.get("media") if isinstance(state, dict) else None
     media_id = str((media or {}).get("id") or state.get("media_id") or "").strip()
     if not media_id:
@@ -32,18 +32,56 @@ def _current_media_id(client: Client) -> str:
     return media_id
 
 
-def _extract_script_lines(data: dict) -> list[str]:
-    """兼容 `/api/script/parse` 返回的 `[{"line_no": int, "text": str}]` 或 `list[str]`。"""
+def _extract_script_line_items(data: dict) -> list[dict]:
+    """从 `/api/script/parse` 提取保留 1 基 `line_no` 的台词条目列表。"""
     raw = data.get("lines") or []
-    out: list[str] = []
-    for item in raw:
+    out: list[dict] = []
+    for idx, item in enumerate(raw, start=1):
         if isinstance(item, dict):
             text = str(item.get("text") or "").strip()
+            raw_no = item.get("line_no")
+            try:
+                line_no = int(raw_no) if raw_no is not None else idx
+            except (TypeError, ValueError):
+                line_no = idx
         else:
             text = str(item or "").strip()
+            line_no = idx
         if text:
-            out.append(text)
+            out.append({"line_no": max(1, line_no), "text": text})
     return out
+
+
+def _extract_script_lines(data: dict) -> list[str]:
+    """兼容 `/api/script/parse` 返回的 `[{"line_no": int, "text": str}]` 或 `list[str]`。"""
+    return [item["text"] for item in _extract_script_line_items(data)]
+
+
+def _resolve_default_engine(client: Client) -> str:
+    """按 `/api/settings` 当前配置解析默认锚定引擎（404 兼容旧 mock）。"""
+    try:
+        data = client.get("/api/settings", timeout=5)
+    except CliError as exc:
+        if exc.status == 404:
+            return "whisper"
+        raise
+    if not isinstance(data, dict):
+        return "whisper"
+    top_engine = str(data.get("engine") or "").strip()
+    if top_engine:
+        return top_engine
+    for item in data.get("engines") or []:
+        if isinstance(item, dict) and item.get("enabled") and item.get("installed"):
+            key = str(item.get("key") or "").strip()
+            if key:
+                return key
+    settings_obj = data.get("settings")
+    if isinstance(settings_obj, dict):
+        for key in settings_obj.get("enabled_engines") or []:
+            val = str(key or "").strip()
+            if val:
+                return val
+    return "whisper"
 
 
 def _build_clean_options(args) -> dict:
@@ -72,7 +110,8 @@ def cmd_script(client: Client, args) -> dict:
         else:
             body["text"] = text_arg
         data = client.post("/api/script/parse", body)
-        lines = _extract_script_lines(data)
+        line_items = _extract_script_line_items(data)
+        lines = [item["text"] for item in line_items]
         out_arg = str(getattr(args, "out", "") or "").strip()
         out_file = ""
         if out_arg:
@@ -83,7 +122,12 @@ def cmd_script(client: Client, args) -> dict:
         if sensitive:
             payload = {"line_count": len(lines), "out_file": out_file, "mode": "sensitive", "redacted": True}
         else:
-            payload = {**data, "lines": lines, **({"out_file": out_file} if out_file else {})}
+            payload = {
+                **data,
+                "lines": lines,
+                "line_items": line_items,
+                **({"out_file": out_file} if out_file else {}),
+            }
         if args.json:
             _json_out(payload)
         else:
@@ -98,29 +142,43 @@ def cmd_script(client: Client, args) -> dict:
         if sensitive and text_arg:
             raise CliError("敏感隔离模式下禁止通过 --text 明文传入台本，请改用 --file")
         media_id = _current_media_id(client)
-        lines: list[str] = []
-        if file_arg:
-            parsed = client.post(
-                "/api/script/parse",
+        no_clean = bool(getattr(args, "no_clean", False))
+        line_items: list[dict] = []
+        if file_arg or not no_clean:
+            parse_opts = (
                 {
-                    "path": str(Path(file_arg).expanduser().resolve()),
-                    "options": _build_clean_options(args),
-                },
+                    "strip_brackets": False,
+                    "strip_sfx": False,
+                    "strip_speakers": False,
+                    "strip_separators": False,
+                }
+                if no_clean
+                else _build_clean_options(args)
             )
-            lines = _extract_script_lines(parsed)
-            if not lines:
+            parse_body: dict = {"options": parse_opts}
+            if file_arg:
+                parse_body["path"] = str(Path(file_arg).expanduser().resolve())
+            else:
+                parse_body["text"] = text_arg
+            parsed = client.post("/api/script/parse", parse_body)
+            line_items = _extract_script_line_items(parsed)
+            if not line_items:
                 raise CliError("台本解析后没有可对齐的有效台词行")
+        engine = str(getattr(args, "engine", "") or "").strip() or _resolve_default_engine(client)
+        vad_backend = str(getattr(args, "vad_backend", "") or "").strip()
         body: dict = {
             "media_id": media_id,
             "preset": str(getattr(args, "preset", "standard") or "standard"),
-            "engine": str(getattr(args, "engine", "whisper") or "whisper"),
+            "engine": engine,
             "language": str(getattr(args, "language", "Japanese") or "Japanese"),
             "reuse_existing_cues": bool(getattr(args, "reuse_cues", False)),
             "separate_vocals": bool(getattr(args, "separate", False)),
             "max_chunk_s": float(getattr(args, "max_chunk", 25.0)),
         }
-        if lines:
-            body["lines"] = lines
+        if vad_backend:
+            body["vad_backend"] = vad_backend
+        if line_items:
+            body["lines"] = line_items
         else:
             body["text"] = text_arg
         created = client.post("/api/script/align", body)
@@ -148,6 +206,7 @@ def cmd_script(client: Client, args) -> dict:
             "unmatched": result.get("unmatched"),
             "extra_speech": result.get("extra_speech"),
             "qa_pending": result.get("qa_pending"),
+            "reused_existing_cues": result.get("reused_existing_cues"),
             "elapsed": result.get("elapsed"),
             "next_step": "kikusub qa timeline --json",
             **({"mode": "sensitive", "redacted": True} if sensitive else {}),
@@ -190,8 +249,10 @@ def register_script_parser(sub, child: argparse.ArgumentParser, cmds: dict, job_
     p_align.add_argument("--file", default="", help="台本文件路径（自动先调 parse 清洗）")
     p_align.add_argument("--text", default="", help="直接传入台本文本（敏感模式禁用）")
     p_align.add_argument("--preset", choices=["standard", "dlsite"], default="standard", help="对齐预设")
-    p_align.add_argument("--engine", default="whisper", help="对齐辅助 ASR 引擎")
+    p_align.add_argument("--engine", default="", help="对齐辅助 ASR 引擎（默认取当前启用引擎）")
     p_align.add_argument("--language", default="Japanese", help="语言")
+    p_align.add_argument("--vad-backend", dest="vad_backend", default="", help="VAD 后端（可选）")
+    p_align.add_argument("--no-clean", dest="no_clean", action="store_true", help="跳过规则清洗")
     p_align.add_argument("--keep-brackets", action="store_true", help="保留括号内动作/舞台提示")
     p_align.add_argument("--keep-sfx", action="store_true", help="保留音效标记")
     p_align.add_argument("--keep-speakers", action="store_true", help="保留说话人前缀")
