@@ -349,3 +349,104 @@ def test_import_script_align_does_not_load_torch():
     )
     assert proc.returncode == 0, proc.stderr
     assert "ok" in proc.stdout
+
+
+def test_anchor_script_outlier_guard_and_single_long_segment():
+    from core.script_align import _chunk_aligned
+
+    # 场景 1：跨 120s 静音的重复短语与中间即兴语音
+    segments = [
+        AsrSegment(0.0, 3.0, "おはようございます今日もいい天気ですね"),
+        AsrSegment(40.0, 44.0, "ここは即兴のアドリブ音声です"),
+        AsrSegment(120.0, 121.0, "おはようございます"),
+    ]
+    res = anchor_script_to_segments(
+        [{"line_no": 1, "text": "おはようございます、今日もいい天気ですね"}],
+        segments,
+        total_duration=130.0,
+    )
+    assert len(res.aligned) == 1
+    assert res.aligned[0].end <= 4.0
+    assert any(span["start"] == 40.0 for span in res.extra_audio_spans)
+
+    # 场景 2：单条 18s 长 ASR 段 + 120s 处 1 字噪点，必须允许单段成簇
+    segments2 = [
+        AsrSegment(0.0, 18.0, "あいうえおかきくけこさしすせそたちつてと"),
+        AsrSegment(120.0, 120.5, "と"),
+    ]
+    res2 = anchor_script_to_segments(
+        [{"line_no": 1, "text": "あいうえおかきくけこさしすせそたちつてと"}],
+        segments2,
+        total_duration=130.0,
+    )
+    assert len(res2.aligned) == 1
+    assert res2.aligned[0].start == 0.0
+    assert res2.aligned[0].end <= 19.0
+
+    # _chunk_aligned 遇到 > 4.0s 长静音拆块，且嵌套窗口取 min(start)/max(end)
+    from core.script_align import AlignedLine
+
+    chunks = _chunk_aligned(
+        [
+            AlignedLine(1, "a", 1.0, 5.0, 1.0),
+            AlignedLine(2, "b", 2.0, 4.0, 1.0),
+            AlignedLine(3, "c", 10.5, 13.0, 1.0),
+        ],
+        max_chunk_s=25.0,
+        max_gap_s=4.0,
+    )
+    assert len(chunks) == 2
+    assert min(x.start for x in chunks[0]) == 1.0
+    assert max(x.end for x in chunks[0]) == 5.0
+
+
+def test_enforce_dlsite_bounds_split_chain_merge_and_gap_qa():
+    from core.script_align import _enforce_dlsite_bounds
+    from core.timeline_qa import evaluate_timeline_qa
+
+    # 1) 30s 长句（parts=3）均匀切分且 <= 12.0s & <= 28 字
+    long_text = "あいうえおかきくけこ" * 4  # 40 字
+    split_cues = _enforce_dlsite_bounds(
+        [SubtitleCue(0.0, 30.0, long_text)],
+        min_dur=1.0,
+        max_dur=12.0,
+        max_cue_chars=28,
+    )
+    assert len(split_cues) >= 3
+    for idx, cue in enumerate(split_cues):
+        assert 1.0 <= cue.end - cue.start <= 12.0 + 1e-6
+        assert len(cue.text) <= 28
+        if idx > 0:
+            assert cue.start >= split_cues[idx - 1].end - 1e-6
+
+    # 2) 连续三条 0.35s 短字幕链式合并至 >= 1.0s
+    chained = _enforce_dlsite_bounds(
+        [
+            SubtitleCue(0.0, 0.35, "あ"),
+            SubtitleCue(0.4, 0.75, "い"),
+            SubtitleCue(0.8, 1.15, "う"),
+        ],
+        min_dur=1.0,
+        max_dur=12.0,
+        max_cue_chars=28,
+    )
+    assert len(chained) == 1
+    assert chained[0].end - chained[0].start >= 1.0
+
+    # 3) 相隔 6s 静音的两条 0.6s 短字幕不跨静音合并，且温和延展后不触发 < 83ms gap 告警
+    spaced = _enforce_dlsite_bounds(
+        [
+            SubtitleCue(0.0, 0.6, "あいう"),
+            SubtitleCue(6.6, 7.2, "えおか"),
+        ],
+        min_dur=1.0,
+        max_dur=12.0,
+        max_cue_chars=28,
+        total_duration=10.0,
+    )
+    assert len(spaced) == 2
+    assert spaced[0].end - spaced[0].start >= 1.0
+    assert spaced[1].end - spaced[1].start >= 1.0
+    issues = evaluate_timeline_qa(spaced, preset="dlsite", fps=24.0)
+    gap_issues = [it for it in issues if it.get("kind") == "gap"]
+    assert gap_issues == []

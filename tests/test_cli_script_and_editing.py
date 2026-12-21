@@ -17,8 +17,7 @@ def test_script_parse_and_align(server, tmp_path, capsys):
 
     _Handler.routes = {
         ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
-        ("GET", "/api/session"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
-        ("GET", "/api/state"): lambda h, b: (200, {"media": {"id": "m42", "name": "ep.wav"}}),
+        ("GET", "/api/session"): lambda h, b: (200, {"mode": "standard", "sensitive": False, "media": {"id": "m42", "name": "ep.wav"}}),
         ("POST", "/api/script/parse"): lambda h, b: (
             seen_parse.append(b),
             (
@@ -38,7 +37,7 @@ def test_script_parse_and_align(server, tmp_path, capsys):
             200,
             {
                 "id": "j-align",
-                "kind": "script_align",
+                "kind": "script-align",
                 "status": "done",
                 "percent": 100,
                 "result": {
@@ -87,7 +86,7 @@ def test_script_parse_and_align(server, tmp_path, capsys):
     assert seen_align[0]["reuse_existing_cues"] is True
     assert seen_align[0]["separate_vocals"] is True
     assert seen_align[0]["max_chunk_s"] == 18.0
-    assert seen_align[0]["lines"] == ["おはよう", "さようなら"]
+    assert seen_align[0]["lines"] == [{"line_no": 1, "text": "おはよう"}, {"line_no": 2, "text": "さようなら"}]
 
 
 def test_translate_edit_replace_and_sensitive_guard(server, tmp_path, capsys):
@@ -135,3 +134,89 @@ def test_cues_replace_all_uncertain_alt_bookmark(server, tmp_path, capsys):
 
     assert kikusub.main(["bookmark", "set", "--cue-index", "3", "--label", "校对点", "--json", "--runtime", str(rt)]) == 0
     assert json.loads(capsys.readouterr().out)["bookmark"]["cue_index"] == 2
+
+
+def test_script_align_text_no_clean_engine_and_vad_backend(server, tmp_path, capsys):
+    script_file = tmp_path / "raw.txt"
+    script_file.write_text("（ため息）\nユイ：おはよう\n", encoding="utf-8")
+    seen_parse = []
+    seen_align = []
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session"): lambda h, b: (200, {"mode": "standard", "sensitive": False, "media": {"id": "m99", "name": "ep.wav"}}),
+        ("GET", "/api/settings"): lambda h, b: (
+            200,
+            {
+                "settings": {"enabled_engines": ["qwen"]},
+                "engines": [
+                    {"key": "whisper", "enabled": False, "installed": True},
+                    {"key": "qwen", "enabled": True, "installed": True},
+                ],
+            },
+        ),
+        ("POST", "/api/script/parse"): lambda h, b: (
+            seen_parse.append(b),
+            (200, {"lines": [{"line_no": 2, "text": "おはよう"}], "text": "\nおはよう", "line_count": 1}),
+        )[1],
+        ("POST", "/api/script/align"): lambda h, b: (seen_align.append(b), (201, {"job_id": "j-align-2"}))[1],
+        ("GET", "/api/jobs/j-align-2"): lambda h, b: (
+            200,
+            {
+                "id": "j-align-2",
+                "kind": "script-align",
+                "status": "done",
+                "percent": 100,
+                "result": {
+                    "cue_count": 1,
+                    "matched_lines": 1,
+                    "unmatched": 0,
+                    "extra_speech": 0,
+                    "qa_pending": 0,
+                    "reused_existing_cues": True,
+                    "elapsed": 0.4,
+                },
+            },
+        ),
+    }
+    rt = _runtime(tmp_path, server)
+
+    # 1) --text 默认先走 /api/script/parse 清洗并保留 line_no，且从 /api/settings 解析 qwen 引擎
+    assert kikusub.main([
+        "script", "align",
+        "--text", "（ため息）\nユイ：おはよう",
+        "--vad-backend", "silero",
+        "--quiet", "--json", "--runtime", str(rt),
+    ]) == 0
+    out1 = json.loads(capsys.readouterr().out)
+    assert out1["reused_existing_cues"] is True
+    assert seen_parse[-1]["text"] == "（ため息）\nユイ：おはよう"
+    assert seen_align[-1]["engine"] == "qwen"
+    assert seen_align[-1]["vad_backend"] == "silero"
+    assert seen_align[-1]["lines"] == [{"line_no": 2, "text": "おはよう"}]
+
+    # 2) --text + --no-clean 直接透传 body["text"]
+    assert kikusub.main([
+        "script", "align",
+        "--text", "一行目\n二行目",
+        "--no-clean",
+        "--quiet", "--json", "--runtime", str(rt),
+    ]) == 0
+    capsys.readouterr()
+    assert seen_align[-1]["text"] == "一行目\n二行目"
+    assert "lines" not in seen_align[-1]
+
+    # 3) --file + --no-clean 仍走 /api/script/parse，但四项清洗开关全 False
+    assert kikusub.main([
+        "script", "align",
+        "--file", str(script_file),
+        "--no-clean",
+        "--quiet", "--json", "--runtime", str(rt),
+    ]) == 0
+    capsys.readouterr()
+    assert seen_parse[-1]["options"] == {
+        "strip_brackets": False,
+        "strip_sfx": False,
+        "strip_speakers": False,
+        "strip_separators": False,
+    }

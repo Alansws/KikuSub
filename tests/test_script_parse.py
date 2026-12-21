@@ -152,3 +152,31 @@ def test_split_script_lines_accepts_text_or_cleaned():
     assert lines == [ScriptLine(2, "「あ」"), ScriptLine(4, "「い」")]
     raw_lines = split_script_lines("「あ」\n\n「い」")
     assert raw_lines == [ScriptLine(1, "「あ」"), ScriptLine(3, "「い」")]
+
+
+def test_clean_inline_speaker_prefix_and_guards():
+    raw = "\n".join(
+        [
+            "ユイ：おはよう",
+            "ユイ：（小声で）おはよう",
+            "ユイ：（ドアを開ける）",
+            "12:30 集合",
+            "https://example.com",
+            "mailto:a@b.com",
+            "SE: 足音",
+        ]
+    )
+    cleaned = clean_script_text(raw)
+    assert [(line.line_no, line.text) for line in cleaned.lines] == [
+        (1, "おはよう"),
+        (2, "おはよう"),
+        (4, "12:30 集合"),
+        (5, "https://example.com"),
+        (6, "mailto:a@b.com"),
+    ]
+    assert cleaned.stats.removed_speakers == 3
+    assert cleaned.stats.removed_sfx == 1
+
+    # strip_sfx=False 时也不把 SE: 误当作角色名剥离
+    keep_sfx = clean_script_text("SE: 足音\nユイ：おはよう", ScriptCleanOptions(strip_sfx=False))
+    assert [line.text for line in keep_sfx.lines] == ["SE: 足音", "おはよう"]

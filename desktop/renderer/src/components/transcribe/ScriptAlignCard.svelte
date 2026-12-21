@@ -58,6 +58,11 @@
     { value: 'standard', label: '影视通用' },
     { value: 'dlsite', label: 'DLsite 音声' },
   ];
+  const languageOptions = [
+    { value: 'Japanese', label: '日文' },
+    { value: 'Chinese', label: '中文' },
+    { value: 'English', label: '英文' },
+  ];
   const canSubmit = $derived(
     Boolean(app.media) &&
       !scriptAlign.running &&
@@ -79,6 +84,15 @@
     refreshScriptAlignAsset();
   });
 
+  $effect(() => {
+    if (scriptAlign.engineTouched || engines.length === 0) return;
+    if (app.engine && engines.some((item) => item.key === app.engine)) {
+      scriptAlign.engine = app.engine;
+    } else if (!engines.some((item) => item.key === scriptAlign.engine)) {
+      scriptAlign.engine = engines[0].key;
+    }
+  });
+
   async function pickScript() {
     const bridge = typeof window !== 'undefined' ? window.kikusub : undefined;
     if (!bridge?.pickSubtitle) {
@@ -98,7 +112,7 @@
   }
 
   async function toggleOption(
-    key: 'strip_brackets' | 'strip_sfx' | 'strip_speakers',
+    key: 'strip_brackets' | 'strip_sfx' | 'strip_speakers' | 'strip_separators',
     next: boolean,
   ) {
     scriptAlign.options[key] = next;
@@ -188,13 +202,22 @@
       onclick={() => void toggleOption('strip_sfx', !scriptAlign.options.strip_sfx)}
     />
   </InsetRow>
-  <InsetRow label="去角色名" sublabel="剔除独立的「角色名：」行" compact>
+  <InsetRow label="去角色名" sublabel="剔除独立角色名行及行首「角色名：」前缀" compact>
     <ToggleSwitch
       size="sm"
       checked={scriptAlign.options.strip_speakers}
       disabled={scriptAlign.running}
       ariaLabel="去角色名"
       onclick={() => void toggleOption('strip_speakers', !scriptAlign.options.strip_speakers)}
+    />
+  </InsetRow>
+  <InsetRow label="去分隔线" sublabel="剔除 --- / === / ☆☆☆ 等纯符号装饰分隔线" compact>
+    <ToggleSwitch
+      size="sm"
+      checked={scriptAlign.options.strip_separators}
+      disabled={scriptAlign.running}
+      ariaLabel="去分隔线"
+      onclick={() => void toggleOption('strip_separators', !scriptAlign.options.strip_separators)}
     />
   </InsetRow>
 
@@ -232,6 +255,15 @@
       ariaLabel="目标规范"
     />
   </InsetRow>
+  <InsetRow label="对齐语言" compact>
+    <SelectControl
+      class="sa-engine"
+      bind:value={scriptAlign.language}
+      options={languageOptions}
+      size="sm"
+      ariaLabel="对齐语言"
+    />
+  </InsetRow>
   <InsetRow
     label="锚定引擎"
     info="先用 ASR 锚定时间窗，再逐字精对齐；勾选复用则跳过 ASR。"
@@ -243,7 +275,10 @@
       options={engineOptions}
       size="sm"
       ariaLabel="锚定引擎"
-      onchange={(e) => (scriptAlign.engine = e.currentTarget.value)}
+      onchange={(e) => {
+        scriptAlign.engineTouched = true;
+        scriptAlign.engine = e.currentTarget.value;
+      }}
     />
   </InsetRow>
   <InsetRow
