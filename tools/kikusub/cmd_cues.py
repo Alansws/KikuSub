@@ -50,6 +50,38 @@ except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻�
 
 def cmd_project(client: Client, args) -> dict:
     action = str(getattr(args, "project_action", "status") or "status").strip()
+    if action == "list":
+        params: dict[str, object] = {"limit": int(getattr(args, "limit", 50) or 50)}
+        query = str(getattr(args, "query", "") or "").strip()
+        if query:
+            params["query"] = query
+        if bool(getattr(args, "only_existing", False)):
+            params["only_existing"] = "true"
+        res = client.get("/api/projects", params=params)
+        if args.json:
+            _json_out(res)
+            return res
+        items = res.get("items") or []
+        if not items:
+            print("暂无匹配的工程记录。")
+            return res
+        rows = []
+        for idx, it in enumerate(items, 1):
+            mark = "*" if it.get("is_current") else ""
+            tr = it.get("translations") or {}
+            tr_str = ",".join(f"{k}:{v}" for k, v in sorted(tr.items())) if tr else "-"
+            status_flag = "" if it.get("exists", True) else " [缺失]"
+            rows.append([
+                f"{idx}{mark}",
+                f"{it.get('name') or ''}{status_flag}",
+                str(it.get("cue_count", 0)),
+                tr_str,
+                str(it.get("mode") or "standard"),
+                str(it.get("media_path") or ""),
+            ])
+        print(table(["#", "文件名", "条数", "译文", "模式", "路径"], rows))
+        return res
+
     if action in ("reset", "delete"):
         if not bool(getattr(args, "yes", False)):
             raise CliError(

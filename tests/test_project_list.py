@@ -158,3 +158,57 @@ def test_list_projects_overlays_live_session_and_marks_current(tmp_path: Path) -
     assert item["is_current"] is True
     assert item["cue_count"] == 1
     assert item["translations"] == {"zh-Hans": 1}
+
+
+def test_cli_project_list_parser_and_command(capsys) -> None:
+    from tools.kikusub.cmd_cues import cmd_project
+    from tools.kikusub.kikusub import build_parser
+
+    parser = build_parser()
+    args = parser.parse_args(["project", "list", "--query", "レベル", "--limit", "10", "--only-existing", "--json"])
+    assert args.project_action == "list"
+    assert args.query == "レベル"
+    assert args.limit == 10
+    assert args.only_existing is True
+    assert args.json is True
+
+    calls: list[tuple[str, dict | None]] = []
+
+    class FakeClient:
+        def get(self, path: str, params=None) -> dict:
+            calls.append((path, params))
+            return {
+                "total": 1,
+                "count": 1,
+                "current_media_path": "/tmp/a.mp3",
+                "items": [
+                    {
+                        "media_path": "/tmp/a.mp3",
+                        "name": "a.mp3",
+                        "dir": "/tmp",
+                        "exists": True,
+                        "is_audio": True,
+                        "is_current": True,
+                        "mode": "standard",
+                        "cue_count": 261,
+                        "translations": {"zh-Hans": 261},
+                        "translation_langs": ["zh-Hans"],
+                        "chapter_count": 0,
+                        "saved_at": 1000.0,
+                    }
+                ],
+            }
+
+    res = cmd_project(FakeClient(), args)
+    assert calls == [("/api/projects", {"limit": 10, "query": "レベル", "only_existing": "true"})]
+    assert res["count"] == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["items"][0]["media_path"] == "/tmp/a.mp3"
+
+    # 非 --json 时打印人类可读表格
+    args_text = parser.parse_args(["project", "list"])
+    cmd_project(FakeClient(), args_text)
+    rendered = capsys.readouterr().out
+    assert "a.mp3" in rendered
+    assert "261" in rendered
+    assert "zh-Hans:261" in rendered
