@@ -21,12 +21,13 @@ from core.review_flags import (
     FLAG_STATUSES,
     UncertainFlag,
     cluster_flag_windows,
+    fresh_id_for,
     normalize_flags,
     toggle_flag,
     update_flag_meta,
 )
 from core.sensitive import MODE_SENSITIVE
-from core.subtitles import format_srt_timestamp
+from core.subtitles import SubtitleCue, format_srt_timestamp
 from core.translation_style import load_store as load_style_store
 
 from .translation_track import TranslationTrack
@@ -448,40 +449,214 @@ def apply_uncertain_batch(
                 raise HTTPException(status_code=422, detail=f"第 {idx + 1} 句状态无效：{st}")
 
             cue = cues[idx]
-            old_start = round(float(cue.start), 3)
-            old_end = round(float(cue.end), 3)
-            time_requested = raw.get("start") is not None or raw.get("end") is not None
-            new_start = round(float(raw["start"]), 3) if raw.get("start") is not None else old_start
-            new_end = round(float(raw["end"]), 3) if raw.get("end") is not None else old_end
-            if time_requested and (new_start < 0 or new_end <= new_start):
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"第 {idx + 1} 句时间轴无效（start={new_start}, end={new_end}，要求 0 <= start < end）",
+            splits = raw.get("splits")
+            if splits is not None:
+                if any(raw.get(k) is not None for k in ("ja_after", "zh_after", "start", "end")):
+                    raise HTTPException(
+                        status_code=422,
+                        detail="splits 不可与单条 ja_after/zh_after/start/end 混用",
+                    )
+                if not (2 <= len(splits) <= 10):
+                    raise HTTPException(
+                        status_code=422,
+                        detail="splits 至少包含 2 段且不超过 10 段",
+                    )
+                prev_end: float | None = None
+                for seg_idx, seg in enumerate(splits):
+                    seg_start = round(float(seg["start"]), 3)
+                    seg_end = round(float(seg["end"]), 3)
+                    if seg_start < 0 or seg_end - seg_start < 0.05:
+                        raise HTTPException(
+                            status_code=422,
+                            detail=f"第 {idx + 1} 句第 {seg_idx + 1} 段时间轴无效（要求 start >= 0 且时长 >= 0.05s）",
+                        )
+                    if not str(seg.get("ja_after") or "").strip():
+                        raise HTTPException(
+                            status_code=422,
+                            detail=f"第 {idx + 1} 句第 {seg_idx + 1} 段 ja_after 不能为空",
+                        )
+                    if prev_end is not None and seg_start < prev_end:
+                        raise HTTPException(
+                            status_code=422,
+                            detail=f"第 {idx + 1} 句拆分段存在倒序或重叠（第 {seg_idx} 段 end={prev_end} > 第 {seg_idx + 1} 段 start={seg_start}）",
+                        )
+                    prev_end = seg_end
+                    seg_st = seg.get("status")
+                    if seg_st is not None and str(seg_st).strip() not in FLAG_STATUSES:
+                        raise HTTPException(
+                            status_code=422,
+                            detail=f"第 {idx + 1} 句第 {seg_idx + 1} 段状态无效：{seg_st}",
+                        )
+                resolved.append(
+                    (
+                        idx,
+                        cid,
+                        dict(
+                            raw,
+                            _status=st,
+                            _time_requested=False,
+                            _new_start=round(float(cue.start), 3),
+                            _new_end=round(float(cue.end), 3),
+                        ),
+                    )
+                )
+            else:
+                old_start = round(float(cue.start), 3)
+                old_end = round(float(cue.end), 3)
+                time_requested = raw.get("start") is not None or raw.get("end") is not None
+                new_start = round(float(raw["start"]), 3) if raw.get("start") is not None else old_start
+                new_end = round(float(raw["end"]), 3) if raw.get("end") is not None else old_end
+                if time_requested and (new_start < 0 or new_end <= new_start):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"第 {idx + 1} 句时间轴无效（start={new_start}, end={new_end}，要求 0 <= start < end）",
+                    )
+
+                resolved.append(
+                    (
+                        idx,
+                        cid,
+                        dict(
+                            raw,
+                            _status=st,
+                            _time_requested=time_requested,
+                            _new_start=new_start,
+                            _new_end=new_end,
+                        ),
+                    )
                 )
 
-            resolved.append(
-                (
-                    idx,
-                    cid,
-                    dict(
-                        raw,
-                        _status=st,
-                        _time_requested=time_requested,
-                        _new_start=new_start,
-                        _new_end=new_end,
-                    ),
-                )
-            )
-
-        # 阶段 2：先建基线，再原子写回
+        # 阶段 2：先建基线，再原子写回（按 orig_idx 降序执行防止多条混批时索引漂移）
         session._ensure_baseline()
         track = session.translations.get(lang)
         zh_touched = False
+        did_split = False
         edited_cue_ids: list[str] = []
-        applied_summary: list[dict] = []
+        applied_records: list[tuple[str, str, list[str]]] = []
         flags = copy.deepcopy(session.uncertain)
 
-        for idx, cid, raw in resolved:
+        for idx, cid, raw in sorted(resolved, key=lambda t: t[0], reverse=True):
+            segs = raw.get("splits")
+            if segs is not None:
+                cue = cues[idx]
+                orig_ja = str(cue.text or "")
+                orig_start = round(float(cue.start), 3)
+                orig_end = round(float(cue.end), 3)
+                orig_flag = next((f for f in flags if f.get("id") == cid), None)
+                orig_note = str((orig_flag or {}).get("note") or "")
+                orig_zh = (
+                    str(track.texts[idx])
+                    if track is not None and idx < len(track.texts)
+                    else ""
+                )
+                parent_agent_note = "" if raw.get("agent_note") is None else str(raw.get("agent_note"))
+
+                if track is None and any(str(seg.get("zh_after") or "") for seg in segs):
+                    n = len(cues)
+                    track = TranslationTrack(
+                        lang=lang,
+                        texts=[""] * n,
+                        base=[c.text for c in cues],
+                    )
+                    session.translations[lang] = track
+                for tr in session.translations.values():
+                    _align_track(tr, len(cues))
+
+                s0 = round(float(segs[0]["start"]), 3)
+                e0 = round(float(segs[0]["end"]), 3)
+                ja0 = str(segs[0]["ja_after"])
+                cues[idx] = SubtitleCue(start=s0, end=e0, text=ja0, id=cid)
+                seg_cids = [cid]
+                for k in range(1, len(segs)):
+                    sk = round(float(segs[k]["start"]), 3)
+                    ek = round(float(segs[k]["end"]), 3)
+                    jak = str(segs[k]["ja_after"])
+                    new_cid = fresh_id_for(sk, ek, jak, cues)
+                    cues.insert(idx + k, SubtitleCue(start=sk, end=ek, text=jak, id=new_cid))
+                    seg_cids.append(new_cid)
+                did_split = True
+
+                for tr_lang, tr in session.translations.items():
+                    if tr_lang == lang:
+                        seg0_zh = None if segs[0].get("zh_after") is None else str(segs[0]["zh_after"])
+                        if seg0_zh is not None:
+                            tr.texts[idx] = seg0_zh
+                            tr.base[idx] = ja0
+                            zh_touched = True
+                        tr.ai_initial[idx] = ""
+                        tr.ai_initial_base[idx] = ""
+                        for k in range(1, len(segs)):
+                            segk_zh = segs[k].get("zh_after")
+                            if segk_zh is not None:
+                                tr.texts.insert(idx + k, str(segk_zh))
+                                tr.base.insert(idx + k, str(segs[k]["ja_after"]))
+                                zh_touched = True
+                            else:
+                                tr.texts.insert(idx + k, "")
+                                tr.base.insert(idx + k, "")
+                            tr.ai_initial.insert(idx + k, "")
+                            tr.ai_initial_base.insert(idx + k, "")
+                    else:
+                        tr.ai_initial[idx] = ""
+                        tr.ai_initial_base[idx] = ""
+                        for k in range(1, len(segs)):
+                            tr.texts.insert(idx + k, "")
+                            tr.base.insert(idx + k, "")
+                            tr.ai_initial.insert(idx + k, "")
+                            tr.ai_initial_base.insert(idx + k, "")
+
+                for k, seg in enumerate(segs):
+                    seg_cid = seg_cids[k]
+                    sk = round(float(seg["start"]), 3)
+                    ek = round(float(seg["end"]), 3)
+                    jak = str(seg["ja_after"])
+                    segk_zh = None if seg.get("zh_after") is None else str(seg["zh_after"])
+                    segk_status = str(seg.get("status") or raw["_status"]).strip()
+                    segk_note = parent_agent_note if seg.get("agent_note") is None else str(seg.get("agent_note"))
+                    segk_diff: dict[str, str] = {
+                        "ja_before": orig_ja,
+                        "ja_after": jak,
+                        "time_before": f"{format_srt_timestamp(orig_start)} --> {format_srt_timestamp(orig_end)}",
+                        "time_after": f"{format_srt_timestamp(sk)} --> {format_srt_timestamp(ek)}",
+                    }
+                    if segk_zh is not None:
+                        segk_diff["zh_before"] = orig_zh
+                        segk_diff["zh_after"] = segk_zh
+
+                    if k == 0:
+                        flags = update_flag_meta(
+                            flags,
+                            cid,
+                            status=segk_status,
+                            agent_note=segk_note,
+                            diff=segk_diff,
+                        )
+                        for f in flags:
+                            if f.get("id") == cid:
+                                f["start"] = sk
+                                f["end"] = ek
+                                f["text"] = jak[:200]
+                                break
+                    else:
+                        flags.append(
+                            UncertainFlag(
+                                id=seg_cid,
+                                start=sk,
+                                end=ek,
+                                text=jak,
+                                at=time.time(),
+                                note=orig_note,
+                                status=segk_status,
+                                agent_note=segk_note,
+                                diff=segk_diff,
+                            ).to_dict()
+                        )
+                    edited_cue_ids.append(seg_cid)
+                    applied_records.append(
+                        (seg_cid, segk_status, ["split", "ja", "time"] + (["zh"] if segk_zh is not None else []))
+                    )
+                continue
+
             cue = cues[idx]
             ja_before = str(cue.text or "")
             ja_after = raw.get("ja_after")
@@ -550,19 +725,30 @@ def apply_uncertain_batch(
                     f["text"] = cur_src[:200]
                     break
 
-            applied_summary.append({
-                "i": idx + 1,
-                "cue_id": cid,
-                "status": raw["_status"],
-                "changed_fields": changed_fields,
-            })
+            applied_records.append((cid, raw["_status"], changed_fields))
+
+        final_idx = {c.id: i + 1 for i, c in enumerate(cues)}
+        applied_summary = sorted(
+            [
+                {
+                    "i": final_idx[rec_cid],
+                    "cue_id": rec_cid,
+                    "status": rec_status,
+                    "changed_fields": rec_fields,
+                }
+                for rec_cid, rec_status, rec_fields in applied_records
+                if rec_cid in final_idx
+            ],
+            key=lambda item: item["i"],
+        )
 
         session.uncertain = normalize_flags(flags)
-        if zh_touched:
+        tracks_mutated = zh_touched or (did_split and bool(session.translations))
+        if tracks_mutated:
             session._drop_translation_undo()
         session._record((label or f"Agent 复核疑难句：{len(resolved)} 条").strip()[:120])
         session._persist_uncertain()
-        if zh_touched:
+        if tracks_mutated:
             session.bump("cues", "translations")
         else:
             session.bump("cues")

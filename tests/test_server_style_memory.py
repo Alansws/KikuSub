@@ -1033,3 +1033,51 @@ def test_style_auto_prepend_and_lint_endpoint(client: TestClient, monkeypatch):
     assert sens_body.get("redacted") is True
     assert sens_body["warnings"] == [{"i": 1, "kind": "banned_word"}]
 
+
+def test_batch_move_mixed_examples_and_term_prefs(client: TestClient):
+    assert client.post("/api/style-memory/profiles", headers=AUTH, json={"id": "pf_src", "name": "源组"}).status_code == 200
+    assert client.post("/api/style-memory/profiles", headers=AUTH, json={"id": "pf_dst", "name": "目标组"}).status_code == 200
+
+    ex_res = client.post(
+        "/api/style-memory/examples",
+        headers=AUTH,
+        json={"card": {"profile": "pf_src", "jp": "大丈夫", "good_zh": "没关系"}},
+    )
+    assert ex_res.status_code == 200
+    cur_before = client.get("/api/style-memory", headers=AUTH).json()
+    ex_id = next(r["id"] for r in cur_before["examples"] if r["profile"] == "pf_src")
+
+    tp_res = client.post(
+        "/api/style-memory/term-prefs",
+        headers=AUTH,
+        json={"profile": "pf_src", "jp": "先生", "prefer": "老师"},
+    )
+    assert tp_res.status_code == 200
+    tp_id = next(r["id"] for r in tp_res.json()["term_prefs"] if r["profile"] == "pf_src")
+
+    copy_res = client.post(
+        "/api/style-memory/batch-move",
+        headers=AUTH,
+        json={"ids": [ex_id, tp_id], "profile": "pf_dst", "mode": "copy"},
+    )
+    assert copy_res.status_code == 200
+    copy_body = copy_res.json()
+    assert copy_body["copied"] == 2
+    assert copy_body["copied_examples"] == 1
+    assert copy_body["copied_term_prefs"] == 1
+    assert copy_body["skipped"] == 0
+
+    move_res = client.post(
+        "/api/style-memory/batch-move",
+        headers=AUTH,
+        json={"ids": [ex_id, tp_id], "profile": "pf_dst", "mode": "move"},
+    )
+    assert move_res.status_code == 200
+    move_body = move_res.json()
+    assert move_body["moved"] == 0
+    assert move_body["skipped"] == 2
+    assert move_body["skipped_examples"] == 1
+    assert move_body["skipped_term_prefs"] == 1
+    cur = client.get("/api/style-memory", headers=AUTH).json()
+    assert not any(r["profile"] == "pf_src" for r in cur["term_prefs"])
+

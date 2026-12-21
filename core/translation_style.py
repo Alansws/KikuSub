@@ -941,6 +941,160 @@ def copy_examples(
     return store, stats["copied"], stats["skipped"]
 
 
+def move_items_with_stats(
+    ids: Iterable[str], profile: str, *, path: str | Path | None = None
+) -> tuple[dict, dict]:
+    """同时批量移动风格样本（`sty_*`）与术语偏好（`tp_*`）到目标分组；单次写盘 = 1 步撤销。"""
+    target = _clip(profile, 40) or "default"
+    wanted = _wanted_ids(ids)
+    stats = {
+        "moved_examples": 0,
+        "moved_term_prefs": 0,
+        "skipped_examples": 0,
+        "skipped_term_prefs": 0,
+    }
+
+    def apply(store: dict) -> None:
+        now = time.time()
+        target_ex_keys = {
+            (fold(row["jp"]), fold(row["good_zh"]))
+            for row in store["examples"]
+            if row["profile"] == target
+        }
+        kept_ex: list[dict] = []
+        for row in store["examples"]:
+            if row["id"] in wanted and row["profile"] != target:
+                pair = (fold(row["jp"]), fold(row["good_zh"]))
+                if pair in target_ex_keys:
+                    stats["skipped_examples"] += 1
+                    continue
+                row["profile"] = target
+                row["updated_at"] = now
+                target_ex_keys.add(pair)
+                stats["moved_examples"] += 1
+            kept_ex.append(row)
+        store["examples"] = kept_ex
+
+        target_tp_jps = {
+            fold(row["jp"])
+            for row in store["term_prefs"]
+            if row.get("profile") == target
+        }
+        kept_tp: list[dict] = []
+        for row in store["term_prefs"]:
+            if row["id"] in wanted and row.get("profile") != target:
+                jp_key = fold(row["jp"])
+                if jp_key in target_tp_jps:
+                    stats["skipped_term_prefs"] += 1
+                    continue
+                row["profile"] = target
+                row["updated_at"] = now
+                target_tp_jps.add(jp_key)
+                stats["moved_term_prefs"] += 1
+            kept_tp.append(row)
+        store["term_prefs"] = kept_tp
+
+    def _label() -> str:
+        mex, mtp = stats["moved_examples"], stats["moved_term_prefs"]
+        if mex and mtp:
+            return f"批量移入分组（{mex} 条样本 / {mtp} 条词偏好）"
+        if mtp and not mex:
+            return f"批量移入术语偏好（{mtp} 条）"
+        return f"批量移入分组（{mex} 条）"
+
+    store = _mutate(path, apply, label=_label)
+    return store, {
+        "moved": stats["moved_examples"] + stats["moved_term_prefs"],
+        "skipped": stats["skipped_examples"] + stats["skipped_term_prefs"],
+        **stats,
+    }
+
+
+def copy_items_with_stats(
+    ids: Iterable[str], profile: str, *, path: str | Path | None = None
+) -> tuple[dict, dict]:
+    """同时批量复制风格样本（`sty_*`）与术语偏好（`tp_*`）到目标分组；单次写盘 = 1 步撤销。"""
+    target = _clip(profile, 40) or "default"
+    wanted = _wanted_ids(ids)
+    stats = {
+        "copied_examples": 0,
+        "copied_term_prefs": 0,
+        "skipped_examples": 0,
+        "skipped_term_prefs": 0,
+    }
+
+    def apply(store: dict) -> None:
+        now = time.time()
+        target_ex_keys = {
+            (fold(row["jp"]), fold(row["good_zh"]))
+            for row in store["examples"]
+            if row["profile"] == target
+        }
+        seen_ex_ids = {row["id"] for row in store["examples"]}
+        for row in list(store["examples"]):
+            if row["id"] not in wanted or row["profile"] == target:
+                continue
+            if len(store["examples"]) >= MAX_EXAMPLES:
+                break
+            pair = (fold(row["jp"]), fold(row["good_zh"]))
+            if pair in target_ex_keys:
+                stats["skipped_examples"] += 1
+                continue
+            cloned = copy.deepcopy(row)
+            cloned["id"] = _new_id(
+                "sty", f"{target}|{row['jp']}|{row['good_zh']}", seen_ex_ids
+            )
+            cloned["profile"] = target
+            cloned["used_count"] = 0
+            cloned["created_at"] = now
+            cloned["updated_at"] = now
+            store["examples"].append(cloned)
+            seen_ex_ids.add(cloned["id"])
+            target_ex_keys.add(pair)
+            stats["copied_examples"] += 1
+
+        target_tp_jps = {
+            fold(row["jp"])
+            for row in store["term_prefs"]
+            if row.get("profile") == target
+        }
+        seen_tp_ids = {row["id"] for row in store["term_prefs"]}
+        for row in list(store["term_prefs"]):
+            if row["id"] not in wanted or row.get("profile") == target:
+                continue
+            if len(store["term_prefs"]) >= MAX_TERM_PREFS:
+                break
+            jp_key = fold(row["jp"])
+            if jp_key in target_tp_jps:
+                stats["skipped_term_prefs"] += 1
+                continue
+            cloned = copy.deepcopy(row)
+            cloned["id"] = _new_id(
+                "tp", f"{target}|{row['jp']}|{row['prefer']}", seen_tp_ids
+            )
+            cloned["profile"] = target
+            cloned["updated_at"] = now
+            store["term_prefs"].append(cloned)
+            seen_tp_ids.add(cloned["id"])
+            target_tp_jps.add(jp_key)
+            stats["copied_term_prefs"] += 1
+
+    def _label() -> str:
+        cex, ctp = stats["copied_examples"], stats["copied_term_prefs"]
+        if cex and ctp:
+            return f"批量复制到分组（{cex} 条样本 / {ctp} 条词偏好）"
+        if ctp and not cex:
+            return f"批量复制术语偏好（{ctp} 条）"
+        return f"批量复制到分组（{cex} 条）"
+
+    store = _mutate(path, apply, label=_label)
+    return store, {
+        "copied": stats["copied_examples"] + stats["copied_term_prefs"],
+        "skipped": stats["skipped_examples"] + stats["skipped_term_prefs"],
+        **stats,
+    }
+
+
 # --------------------------------------------------------------------------- 撤销 / 重做
 
 
@@ -1828,6 +1982,8 @@ __all__ = [
     "move_examples",
     "move_examples_with_stats",
     "copy_examples",
+    "move_items_with_stats",
+    "copy_items_with_stats",
     "history_state",
     "undo_store",
     "redo_store",

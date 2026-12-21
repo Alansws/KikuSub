@@ -993,3 +993,59 @@ def test_banned_zh_partial_update_and_lint_rules(store: Path):
     assert (4, "long_line") in kinds
     assert lint["warning_count"] == 4
 
+
+def test_move_and_copy_items_with_stats_supports_term_prefs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    store = tmp_path / "style.json"
+    style.upsert_profile({"id": "p1", "name": "组1"}, path=store)
+    style.upsert_profile({"id": "p2", "name": "组2"}, path=store)
+    style.upsert_profile({"id": "target", "name": "目标组"}, path=store)
+
+    s1 = style.upsert_example({"profile": "p1", "jp": "おはよう", "good_zh": "早啊"}, path=store)
+    ex1 = next(r["id"] for r in s1["examples"] if r["jp"] == "おはよう")
+
+    s2 = style.upsert_term_pref({"profile": "p1", "jp": "雑魚", "prefer": "菜鸡"}, path=store)
+    tp1 = next(r["id"] for r in s2["term_prefs"] if r["profile"] == "p1")
+
+    s3 = style.upsert_term_pref({"profile": "p2", "jp": "雑魚", "prefer": "杂鱼"}, path=store)
+    tp2 = next(r["id"] for r in s3["term_prefs"] if r["profile"] == "p2")
+
+    s4 = style.upsert_term_pref({"profile": "p2", "jp": "先輩", "prefer": "学长"}, path=store)
+    tp3 = next(r["id"] for r in s4["term_prefs"] if r["profile"] == "p2" and r["jp"] == "先輩")
+
+    style.upsert_term_pref({"profile": "target", "jp": "先輩", "prefer": "前辈"}, path=store)
+
+    # move_items_with_stats: ex1 + tp1 移入 target；tp2 同批同 jp 去重跳过；tp3 目标已有同 jp 去重跳过
+    moved_store, mstats = style.move_items_with_stats([ex1, tp1, tp2, tp3], "target", path=store)
+    assert mstats == {
+        "moved": 2,
+        "skipped": 2,
+        "moved_examples": 1,
+        "moved_term_prefs": 1,
+        "skipped_examples": 0,
+        "skipped_term_prefs": 2,
+    }
+    target_tps = [r for r in moved_store["term_prefs"] if r["profile"] == "target"]
+    assert len(target_tps) == 2
+    assert {r["jp"] for r in target_tps} == {"雑魚", "先輩"}
+    assert style.history_state(store)["undo_label"] == "批量移入分组（1 条样本 / 1 条词偏好）"
+
+    # 单步撤销完整还原
+    reverted = style.undo_store(path=store)["store"]
+    assert len(reverted["term_prefs"]) == 4
+    assert any(r["id"] == tp2 and r["profile"] == "p2" for r in reverted["term_prefs"])
+
+    # copy_items_with_stats: 复制 ex1 + tp1 到 target，且验证 MAX_TERM_PREFS 上限守卫
+    copied_store, cstats = style.copy_items_with_stats([ex1, tp1], "target", path=store)
+    assert cstats["copied"] == 2
+    assert cstats["copied_examples"] == 1
+    assert cstats["copied_term_prefs"] == 1
+    assert any(r["id"] == tp1 and r["profile"] == "p1" for r in copied_store["term_prefs"])
+    assert any(r["jp"] == "雑魚" and r["profile"] == "target" for r in copied_store["term_prefs"])
+
+    # MAX_TERM_PREFS 上限守卫
+    s5 = style.upsert_term_pref({"profile": "p1", "jp": "上限词", "prefer": "上限译"}, path=store)
+    tp_cap = next(r["id"] for r in s5["term_prefs"] if r["jp"] == "上限词")
+    monkeypatch.setattr(style, "MAX_TERM_PREFS", len(s5["term_prefs"]))
+    _cap_store, cap_stats = style.copy_items_with_stats([tp_cap], "target", path=store)
+    assert cap_stats["copied_term_prefs"] == 0
+

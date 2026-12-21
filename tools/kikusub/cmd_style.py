@@ -336,7 +336,8 @@ def cmd_style(client: Client, args) -> dict:
             _json_out(payload)
         else:
             verb = "复制" if mode == "copy" else "移动"
-            print(f"已批量{verb} {len(ids)} 条风格样本 → {target}")
+            total = int(data.get("copied" if mode == "copy" else "moved", len(ids)))
+            print(f"已批量{verb} {total} 条风格条目 → {target}")
         return payload
 
     if action == "batch-pin":
@@ -518,8 +519,8 @@ def register_style_parser(sub, child: argparse.ArgumentParser, cmds: dict) -> No
     s_imp.add_argument("--profile", default="", help="可选：目标分组 ID")
     s_imp.set_defaults(func=cmds["cmd_style"])
 
-    s_bm = ssub.add_parser("batch-move", parents=[child], help="批量移动或复制风格样本到指定分组")
-    s_bm.add_argument("--ids", nargs="+", required=True, help="样本 ID 列表")
+    s_bm = ssub.add_parser("batch-move", parents=[child], help="批量移动或复制风格样本或术语偏好到指定分组")
+    s_bm.add_argument("--ids", nargs="+", required=True, help="样本或术语偏好 ID 列表（支持 sty_* 与 tp_* 混传）")
     s_bm.add_argument("--to", required=True, help="目标分组 ID")
     s_bm.add_argument("--copy", action="store_true", help="复制而非移动")
     s_bm.set_defaults(func=cmds["cmd_style"])
