@@ -172,11 +172,11 @@ def test_cli_project_list_parser_and_command(capsys) -> None:
     assert args.only_existing is True
     assert args.json is True
 
-    calls: list[tuple[str, dict | None]] = []
+    calls: list[str] = []
 
     class FakeClient:
-        def get(self, path: str, params=None) -> dict:
-            calls.append((path, params))
+        def get(self, path: str) -> dict:
+            calls.append(path)
             return {
                 "total": 1,
                 "count": 1,
@@ -200,7 +200,7 @@ def test_cli_project_list_parser_and_command(capsys) -> None:
             }
 
     res = cmd_project(FakeClient(), args)
-    assert calls == [("/api/projects", {"limit": 10, "query": "レベル", "only_existing": "true"})]
+    assert calls == ["/api/projects?limit=10&query=%E3%83%AC%E3%83%99%E3%83%AB&only_existing=true"]
     assert res["count"] == 1
     out = json.loads(capsys.readouterr().out)
     assert out["items"][0]["media_path"] == "/tmp/a.mp3"

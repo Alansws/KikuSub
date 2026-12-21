@@ -57,7 +57,8 @@ def cmd_project(client: Client, args) -> dict:
             params["query"] = query
         if bool(getattr(args, "only_existing", False)):
             params["only_existing"] = "true"
-        res = client.get("/api/projects", params=params)
+        qs = urllib.parse.urlencode(params)
+        res = client.get(f"/api/projects?{qs}")
         if args.json:
             _json_out(res)
             return res
