@@ -15,16 +15,17 @@
    * 组件自己读 store，不给父组件加行数（红线 11）。
    */
   import Icon from '../Icon.svelte';
-  import { app, play } from '../../lib/store.svelte';
+  import { app, jumpToCue, play, toast } from '../../lib/store.svelte';
   import {
     acceptAllReviewedFlags,
     currentFlagCount,
     disableFlagFilter,
+    enableFlagFilter,
     flagFilter,
     stepFlag,
     toggleFlagFilter,
   } from '../../lib/reviewFlags.svelte';
-  import { flaggedRows, reviewedFlagCount } from '../../lib/reviewFlags';
+  import { flagForCue, flaggedRows, flagStatusOf, reviewedFlagCount } from '../../lib/reviewFlags';
   import { flagPosition } from '../../lib/reviewFlagTable';
 
   const count = $derived(currentFlagCount());
@@ -33,6 +34,19 @@
   const position = $derived(flagPosition(rows, play.selected));
   /** 筛选态里的「第 k / N 条」；当前句不是疑难句时只显示总数。 */
   const posLabel = $derived(position >= 0 ? `${position + 1}/${count}` : `${count}`);
+
+  function handleAcceptClick() {
+    if (!flagFilter.only) {
+      if (!enableFlagFilter()) return;
+      const firstReviewedIdx = app.cues.findIndex(
+        (cue) => flagStatusOf(flagForCue(cue, app.uncertain)) === 'reviewed',
+      );
+      if (firstReviewedIdx >= 0) jumpToCue(firstReviewedIdx);
+      toast(`已筛选 ${reviewedCount} 条待验收疑难句，悬停绿旗核对后再点「确认销旗」`);
+      return;
+    }
+    void acceptAllReviewedFlags();
+  }
 </script>
 
 {#if count > 0}
@@ -87,13 +101,15 @@
       <button
         type="button"
         class="fg-accept"
-        onclick={() => void acceptAllReviewedFlags()}
-        title="一键验收并清除所有已复核（绿旗）疑难句（⌘Z 可撤回）"
-        aria-label="验收已复核疑难句"
+        onclick={handleAcceptClick}
+        title={flagFilter.only
+          ? '一键验收并清除所有已复核（绿旗）疑难句（⌘Z 可撤回）'
+          : '筛选并查看已复核（绿旗）的疑难句，核对后再确认销旗'}
+        aria-label={flagFilter.only ? '确认销旗已复核疑难句' : '筛选查看待验收疑难句'}
         data-flag-accept
       >
         <Icon name="check" size={10} />
-        <span>验收 {reviewedCount}</span>
+        <span>{flagFilter.only ? `确认销旗 ${reviewedCount}` : `待验收 ${reviewedCount}`}</span>
       </button>
     {/if}
   </div>

@@ -51,7 +51,7 @@ MAX_NOTE_LEN = 300
 MAX_AGENT_NOTE_LEN = 500
 FLAG_STATUSES = ("open", "reviewed", "needs_human")
 _STATUS_PRIORITY = {"needs_human": 2, "open": 1, "reviewed": 0}
-_DIFF_KEYS = ("ja_before", "ja_after", "zh_before", "zh_after")
+_DIFF_KEYS = ("ja_before", "ja_after", "zh_before", "zh_after", "time_before", "time_after")
 _UNSET = object()
 
 # 视觉上取「区分大小写」的稳定口径：同一句原文在两台机器上补出的 id 必须一致。

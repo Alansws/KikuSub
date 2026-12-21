@@ -407,6 +407,7 @@ def apply_uncertain_batch(
                 "edited_cue_ids": [],
                 "by_status": _by_status_counts(session.uncertain),
                 "uncertain": copy.deepcopy(session.uncertain),
+                "applied_summary": [],
             }
 
     with session.lock:
@@ -439,13 +440,39 @@ def apply_uncertain_batch(
             st = str(raw.get("status") or "reviewed").strip()
             if st not in FLAG_STATUSES:
                 raise HTTPException(status_code=422, detail=f"第 {idx + 1} 句状态无效：{st}")
-            resolved.append((idx, cid, dict(raw, _status=st)))
+
+            cue = cues[idx]
+            old_start = round(float(cue.start), 3)
+            old_end = round(float(cue.end), 3)
+            time_requested = raw.get("start") is not None or raw.get("end") is not None
+            new_start = round(float(raw["start"]), 3) if raw.get("start") is not None else old_start
+            new_end = round(float(raw["end"]), 3) if raw.get("end") is not None else old_end
+            if time_requested and (new_start < 0 or new_end <= new_start):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"第 {idx + 1} 句时间轴无效（start={new_start}, end={new_end}，要求 0 <= start < end）",
+                )
+
+            resolved.append(
+                (
+                    idx,
+                    cid,
+                    dict(
+                        raw,
+                        _status=st,
+                        _time_requested=time_requested,
+                        _new_start=new_start,
+                        _new_end=new_end,
+                    ),
+                )
+            )
 
         # 阶段 2：先建基线，再原子写回
         session._ensure_baseline()
         track = session.translations.get(lang)
         zh_touched = False
         edited_cue_ids: list[str] = []
+        applied_summary: list[dict] = []
         flags = copy.deepcopy(session.uncertain)
 
         for idx, cid, raw in resolved:
@@ -461,6 +488,7 @@ def apply_uncertain_batch(
             )
 
             diff_obj: dict[str, str] = {}
+            changed_fields: list[str] = []
             if ja_after is not None:
                 ja_new = str(ja_after)
                 if ja_new != ja_before:
@@ -468,6 +496,7 @@ def apply_uncertain_batch(
                     edited_cue_ids.append(cid)
                     diff_obj["ja_before"] = ja_before
                     diff_obj["ja_after"] = ja_new
+                    changed_fields.append("ja")
             cur_src = str(cue.text or "")
 
             if zh_after is not None:
@@ -488,6 +517,16 @@ def apply_uncertain_batch(
                 if zh_after != zh_before:
                     diff_obj["zh_before"] = zh_before
                     diff_obj["zh_after"] = zh_after
+                    changed_fields.append("zh")
+
+            old_start = round(float(cue.start), 3)
+            old_end = round(float(cue.end), 3)
+            if raw["_time_requested"] and (raw["_new_start"] != old_start or raw["_new_end"] != old_end):
+                cue.start = raw["_new_start"]
+                cue.end = raw["_new_end"]
+                diff_obj["time_before"] = f"{format_srt_timestamp(old_start)} --> {format_srt_timestamp(old_end)}"
+                diff_obj["time_after"] = f"{format_srt_timestamp(raw['_new_start'])} --> {format_srt_timestamp(raw['_new_end'])}"
+                changed_fields.append("time")
 
             agent_note = raw.get("agent_note")
             flags = update_flag_meta(
@@ -497,11 +536,20 @@ def apply_uncertain_batch(
                 agent_note="" if agent_note is None else str(agent_note),
                 diff=diff_obj or None,
             )
-            # 同步更新旗标上的文本锚点
+            # 同步更新旗标上的时间与文本锚点
             for f in flags:
                 if f.get("id") == cid:
+                    f["start"] = round(float(cue.start), 3)
+                    f["end"] = round(float(cue.end), 3)
                     f["text"] = cur_src[:200]
                     break
+
+            applied_summary.append({
+                "i": idx + 1,
+                "cue_id": cid,
+                "status": raw["_status"],
+                "changed_fields": changed_fields,
+            })
 
         session.uncertain = normalize_flags(flags)
         if zh_touched:
@@ -518,6 +566,7 @@ def apply_uncertain_batch(
             "edited_cue_ids": edited_cue_ids,
             "by_status": _by_status_counts(session.uncertain),
             "uncertain": copy.deepcopy(session.uncertain),
+            "applied_summary": applied_summary,
         }
 
 

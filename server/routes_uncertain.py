@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from core.review_flags import _UNSET
 
@@ -62,18 +62,24 @@ class UncertainExportClipsRequest(BaseModel):
 
 
 class UncertainApplyItem(BaseModel):
-    """原子批改中的单条修订。"""
+    """原子批改中的单条修订（禁止未知字段，防止 text/translation 被静默丢弃）。"""
+
+    model_config = ConfigDict(extra="forbid")
 
     cue_id: str | None = None
-    i: int | None = None
+    i: int | None = Field(default=None, ge=1)
     ja_after: str | None = None
     zh_after: str | None = None
+    start: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+    end: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
     status: Literal["open", "reviewed", "needs_human"] = "reviewed"
     agent_note: str = ""
 
 
 class UncertainApplyRequest(BaseModel):
     """全校验原子批改疑难句请求体。"""
+
+    model_config = ConfigDict(extra="forbid")
 
     items: list[UncertainApplyItem] = Field(default_factory=list)
     lang: str = "zh-Hans"
@@ -200,9 +206,10 @@ def export_uncertain_clips(
 def apply_uncertain(
     payload: UncertainApplyRequest,
     request: Request,
+    compact: bool = Query(default=False),
     session: Session = Depends(get_session),
 ) -> dict:
-    """全校验原子批改疑难句（原文 + 译文 + diff + 状态翻绿/红）。"""
+    """全校验原子批改疑难句（原文 + 译文 + 时间轴 + diff + 状态翻绿/红）。"""
     raw_items = [item.model_dump(exclude_unset=True) for item in payload.items]
     res = uncertain_ops.apply_uncertain_batch(
         session,
@@ -217,6 +224,15 @@ def apply_uncertain(
         session,
         (payload.label or "").strip()[:120] or f"Agent 复核疑难句：{res['applied']} 条",
     )
+    if compact:
+        return {
+            "applied": res["applied"],
+            "edited_cue_ids": res["edited_cue_ids"],
+            "by_status": res["by_status"],
+            "items": res["applied_summary"],
+            "can_undo": session.can_undo,
+            "undo_label": session.undo_label(),
+        }
     return {**_snapshot(session), **res}
 
 
