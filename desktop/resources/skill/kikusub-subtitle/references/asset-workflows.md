@@ -39,7 +39,7 @@ kikusub lexicon backfill-romaji --json
 ## 2. 双语字幕高频词块提炼 → 仿个人风格入库 + 原声切条
 
 1. **抽样学风格**：`kikusub lexicon export --out /tmp/lexicon.json --json`，抽读 10–20 张现有卡片，对齐字段粒度、`kind` 与标签规范。
-2. **提炼高频词块**：读取当前 `cues` 与平行译文轨，筛选有复用价值的日语词块 / 误听 / 专名，写入 `/tmp/new_cards.json`。
+2. **提炼高频词块**：用 `kikusub cues --with-translation --no-metrics --json` 一步双语直读，筛选有复用价值的日语词块 / 误听 / 专名，写入 `/tmp/new_cards.json`。
 3. **预览校验与去重**：
    ```bash
    kikusub lexicon add --file /tmp/new_cards.json --dry-run --json
@@ -49,7 +49,7 @@ kikusub lexicon backfill-romaji --json
    kikusub lexicon add --file /tmp/new_cards.json --json
    kikusub lexicon capture-clip --file /tmp/clips.json --json
    ```
-   `/tmp/clips.json` 示例：`[{"card_id": "<id>", "cue": 12, "example_index": 0}]` 或 `[{"card_id": "<id>", "start": 10.5, "end": 13.2}]`。
+   可直接从上一步 `lexicon add --file` 返回的 `added[].id`（敏感模式为 `added_ids[]`）构造 `/tmp/clips.json`（无需二次 `lexicon export`）：`[{"card_id": "<id>", "cue": 12, "example_index": 0}]` 或 `[{"card_id": "<id>", "start": 10.5, "end": 13.2}]`。
 
 ---
 
@@ -76,12 +76,13 @@ kikusub style status --profile <id|name|active> --json
 kikusub style add --file /tmp/single_or_array.json --profile p1 --json
 kikusub style update <sty_id> --good-zh "更自然的译文" --reason "口语化" --json
 kikusub style term-pref add --jp "お兄ちゃん" --prefer "哥哥" --profile p1 --json
+kikusub style term-pref add --file /tmp/term_prefs.json --profile p1 --json
 kikusub style import --file /tmp/rows.json --profile p1 --json
 kikusub style batch-move --ids <sty_...|tp_...> --to p2 [--copy] --json
 kikusub style batch-pin --ids <id...> [--unpin] --json
 ```
 
-> 注：`style status --profile` 同时过滤 `examples` 与 `term_prefs`；`style add --file` 自动兼容单条对象与批量数组；`style term-pref add` 默认仅回显精简 `item + stats + history`（传 `--full` 返回全表）。
+> 注：`style status --profile` 同时过滤 `examples` 与 `term_prefs`；`style add --file` 自动兼容单条对象与批量数组；`style term-pref add` 默认仅回显精简 `item + stats + history`（传 `--full` 返回全表），传 `--file` 时原子批量写入仅占 1 步历史且支持敏感模式（脱敏只回 `ids[]`）。
 
 ---
 

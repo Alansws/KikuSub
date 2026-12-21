@@ -252,27 +252,89 @@ def cmd_style(client: Client, args) -> dict:
     if action == "term-pref":
         tp_act = str(getattr(args, "term_pref_action", "") or "").strip()
         if tp_act == "add":
-            if sensitive:
-                raise CliError("敏感隔离模式下禁止通过命令行明文传入术语偏好")
-            body = {
-                "id": str(getattr(args, "id", "") or ""),
-                "profile": str(getattr(args, "profile", "default") or "default"),
-                "jp": str(args.jp),
-                "prefer": str(args.prefer),
-                "avoid": [a.strip() for a in (getattr(args, "avoid", None) or []) if a.strip()],
-            }
-            payload = client.post("/api/style-memory/term-prefs", body)
-            if sensitive:
-                out = _redact_style_store(payload)
-            elif getattr(args, "full", False):
-                out = payload
+            file_arg = str(getattr(args, "file", "") or "").strip()
+            if file_arg:
+                has_plain = (
+                    bool(str(getattr(args, "jp", "") or "").strip())
+                    or bool(str(getattr(args, "prefer", "") or "").strip())
+                    or bool(getattr(args, "avoid", None))
+                )
+                if sensitive and has_plain:
+                    raise CliError("敏感隔离模式下禁止通过命令行明文传入术语偏好，请仅使用 --file")
+                src_path = Path(file_arg).expanduser()
+                if not src_path.exists():
+                    raise CliError(f"术语偏好 JSON 文件不存在：{src_path}")
+                try:
+                    raw = json.loads(src_path.read_text("utf-8-sig"))
+                except ValueError as exc:
+                    raise CliError(f"不是合法的 JSON：{src_path}（{exc}）") from exc
+                if isinstance(raw, list):
+                    rows = raw
+                elif isinstance(raw, dict) and isinstance(raw.get("items"), list):
+                    rows = raw["items"]
+                elif isinstance(raw, dict) and isinstance(raw.get("term_prefs"), list):
+                    rows = raw["term_prefs"]
+                elif isinstance(raw, dict):
+                    rows = [raw]
+                else:
+                    raise CliError("术语偏好 JSON 必须是对象或数组")
+                if not rows:
+                    raise CliError("术语偏好 JSON 中没有可导入的条目")
+                payload = client.post(
+                    "/api/style-memory/term-prefs/batch",
+                    {
+                        "items": rows,
+                        "profile": str(getattr(args, "profile", "") or "").strip(),
+                    },
+                )
+                if sensitive:
+                    out = {
+                        "ok": bool(payload.get("ok", True)),
+                        "imported": payload.get("imported", 0),
+                        "skipped": payload.get("skipped", 0),
+                        "ids": [
+                            str(it.get("id") or "")
+                            for it in (payload.get("items") or [])
+                            if it.get("id")
+                        ],
+                        "stats": payload.get("stats") or {},
+                        "history": payload.get("history") or {},
+                        "mode": "sensitive",
+                        "redacted": True,
+                    }
+                else:
+                    out = {
+                        "ok": bool(payload.get("ok", True)),
+                        "imported": payload.get("imported", 0),
+                        "skipped": payload.get("skipped", 0),
+                        "items": payload.get("items") or [],
+                        "stats": payload.get("stats") or {},
+                        "history": payload.get("history") or {},
+                    }
             else:
-                out = {
-                    "ok": bool(payload.get("ok", True)),
-                    "item": payload.get("item"),
-                    "stats": payload.get("stats"),
-                    "history": payload.get("history"),
+                if sensitive:
+                    raise CliError("敏感隔离模式下禁止通过命令行明文传入术语偏好")
+                jp = str(getattr(args, "jp", "") or "").strip()
+                prefer = str(getattr(args, "prefer", "") or "").strip()
+                if not jp or not prefer:
+                    raise CliError("新增术语偏好必须提供 --jp 与 --prefer（或使用 --file 批量导入）")
+                body = {
+                    "id": str(getattr(args, "id", "") or ""),
+                    "profile": str(getattr(args, "profile", "") or "").strip() or "default",
+                    "jp": jp,
+                    "prefer": prefer,
+                    "avoid": [a.strip() for a in (getattr(args, "avoid", None) or []) if a.strip()],
                 }
+                payload = client.post("/api/style-memory/term-prefs", body)
+                if getattr(args, "full", False):
+                    out = payload
+                else:
+                    out = {
+                        "ok": bool(payload.get("ok", True)),
+                        "item": payload.get("item"),
+                        "stats": payload.get("stats"),
+                        "history": payload.get("history"),
+                    }
         elif tp_act == "delete":
             payload = client.delete(f"/api/style-memory/term-prefs/{args.pref_id}")
             out = _redact_style_store(payload) if sensitive else payload
@@ -605,11 +667,16 @@ def register_style_parser(sub, child: argparse.ArgumentParser, cmds: dict) -> No
     tp_p = ssub.add_parser("term-pref", parents=[child], help="管理术语风格偏好")
     tpsub = tp_p.add_subparsers(dest="term_pref_action", required=True)
     tp_add = tpsub.add_parser("add", parents=[child], help="新增或更新术语偏好")
-    tp_add.add_argument("--jp", required=True, help="日语原词")
-    tp_add.add_argument("--prefer", required=True, help="首选译法")
+    tp_add.add_argument("--jp", default="", help="日语原词")
+    tp_add.add_argument("--prefer", default="", help="首选译法")
     tp_add.add_argument("--avoid", action="append", default=[], help="避用译法（可重复）")
-    tp_add.add_argument("--profile", default="default", help="所属分组 ID")
+    tp_add.add_argument("--profile", default="", help="所属分组 ID（单条默认 default；--file 时作整批默认分组）")
     tp_add.add_argument("--id", default="", help="可选：偏好 ID")
+    tp_add.add_argument(
+        "--file",
+        default="",
+        help='批量导入术语偏好 JSON（支持单对象、数组或 {"items": [...]} / {"term_prefs": [...]}）',
+    )
     tp_add.add_argument("--full", action="store_true", help="返回完整术语偏好表而非精简条目")
     tp_add.set_defaults(func=cmds["cmd_style"])
     tp_del = tpsub.add_parser("delete", parents=[child], help="删除术语偏好")

@@ -1147,3 +1147,31 @@ def test_save_term_pref_returns_item(client: TestClient) -> None:
     assert body["item"]["prefer"] == "哥哥"
     assert len(body["term_prefs"]) == 1
 
+
+def test_save_term_prefs_batch_route_and_validation(client: TestClient) -> None:
+    res = client.post(
+        "/api/style-memory/term-prefs/batch",
+        headers=AUTH,
+        json={
+            "profile": "default",
+            "items": [
+                {"jp": "お兄ちゃん", "prefer": "哥哥", "avoid": ["欧尼酱"]},
+                {"jp": "雑魚", "prefer": "杂鱼"},
+                {"jp": "", "prefer": "跳过"},
+            ],
+        },
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["ok"] is True
+    assert body["imported"] == 2
+    assert body["skipped"] == 1
+    assert len(body["items"]) == 2
+
+    bad = client.post(
+        "/api/style-memory/term-prefs/batch",
+        headers=AUTH,
+        json={"items": [{"jp": "", "prefer": ""}]},
+    )
+    assert bad.status_code == 422
+

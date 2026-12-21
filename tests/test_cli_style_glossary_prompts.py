@@ -627,3 +627,81 @@ def test_style_add_batch_array_and_term_pref_compact(server, tmp_path, capsys):
     full_tp = json.loads(capsys.readouterr().out)
     assert len(full_tp["term_prefs"]) == 2
 
+
+def test_style_term_pref_add_file_standard_and_sensitive(server, tmp_path, capsys):
+    seen_batches: list[dict] = []
+    mode_state = {"mode": "standard", "sensitive": False}
+
+    def _batch(h, b):
+        seen_batches.append(b)
+        return (
+            200,
+            {
+                "ok": True,
+                "imported": len(b.get("items") or []),
+                "skipped": 0,
+                "items": [
+                    {"id": f"tp_{idx + 1}", "profile": b.get("profile") or "default", **row}
+                    for idx, row in enumerate(b.get("items") or [])
+                ],
+                "stats": {"term_prefs": len(b.get("items") or [])},
+                "history": {"can_undo": True},
+            },
+        )
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, dict(mode_state)),
+        ("POST", "/api/style-memory/term-prefs/batch"): _batch,
+    }
+    rt = _runtime(tmp_path, server)
+
+    arr_f = tmp_path / "tp_arr.json"
+    arr_f.write_text(json.dumps([{"jp": "先輩", "prefer": "前辈"}, {"jp": "雑魚", "prefer": "杂鱼"}]), "utf-8")
+    assert (
+        kikusub.main(
+            ["style", "term-pref", "add", "--file", str(arr_f), "--profile", "p1", "--json", "--runtime", str(rt)]
+        )
+        == 0
+    )
+    out_arr = json.loads(capsys.readouterr().out)
+    assert out_arr["imported"] == 2
+    assert len(out_arr["items"]) == 2
+    assert seen_batches[-1]["profile"] == "p1"
+
+    obj_f = tmp_path / "tp_obj.json"
+    obj_f.write_text(json.dumps({"term_prefs": [{"jp": "兄", "prefer": "哥哥"}]}), "utf-8")
+    assert kikusub.main(["style", "term-pref", "add", "--file", str(obj_f), "--json", "--runtime", str(rt)]) == 0
+    out_obj = json.loads(capsys.readouterr().out)
+    assert out_obj["imported"] == 1
+
+    single_f = tmp_path / "tp_single.json"
+    single_f.write_text(json.dumps({"jp": "妹", "prefer": "妹妹"}), "utf-8")
+    assert kikusub.main(["style", "term-pref", "add", "--file", str(single_f), "--json", "--runtime", str(rt)]) == 0
+    out_single = json.loads(capsys.readouterr().out)
+    assert out_single["imported"] == 1
+
+    # Sensitive mode: blocks plaintext args even with --file; --file alone returns redacted ids only
+    mode_state.update({"mode": "sensitive", "sensitive": True})
+    assert (
+        kikusub.main(
+            ["style", "term-pref", "add", "--file", str(arr_f), "--jp", "明文", "--runtime", str(rt)]
+        )
+        == 2
+    )
+    capsys.readouterr()
+
+    assert (
+        kikusub.main(
+            ["style", "term-pref", "add", "--file", str(arr_f), "--profile", "p1", "--json", "--runtime", str(rt)]
+        )
+        == 0
+    )
+    raw_sens = capsys.readouterr().out
+    sens_out = json.loads(raw_sens)
+    assert sens_out["redacted"] is True
+    assert sens_out["ids"] == ["tp_1", "tp_2"]
+    assert "items" not in sens_out
+    assert "先輩" not in raw_sens
+    assert "前辈" not in raw_sens
+

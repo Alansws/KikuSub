@@ -341,7 +341,12 @@ def test_parse_bulk_text_tab_separated(store: Path) -> None:
 
 def test_import_payload_counts_new_cards(store: Path) -> None:
     result = lexicon.import_payload("ギンギン\tkingking\nギンギン\tkingking\n")
-    assert result == {"imported": 1, "skipped": 0, "mode": "replace"}
+    assert result["imported"] == 1
+    assert result["skipped"] == 0
+    assert result["mode"] == "replace"
+    assert len(result["added"]) == 1
+    assert result["added"][0]["term"] == "ギンギン"
+    assert result["added"][0]["id"]
     assert lexicon.import_payload("ギンギン\tkingking\n")["imported"] == 0
 
 
@@ -608,3 +613,37 @@ def test_normalize_cards_dedupes_different_ids_with_same_term():
     ])
     assert len(cards) == 1
     assert cards[0].meaning == "second"
+
+
+def test_import_payload_returns_deduped_added_ids_in_merge_and_replace(store: Path):
+    lexicon.upsert_card({"term": "既存", "meaning": "已有"})
+
+    merged = lexicon.import_payload(
+        [
+            {"term": "既存", "meaning": "更新"},
+            {"term": "新詞A", "meaning": "甲"},
+            {"term": "新詞A", "meaning": "甲2"},
+            {"term": "新詞B", "meaning": "乙"},
+            {"term": "", "meaning": "空词"},
+        ],
+        mode="merge",
+    )
+    assert merged["imported"] == 2
+    assert merged["skipped"] == 1
+    assert merged["mode"] == "merge"
+    assert len(merged["added"]) == merged["imported"]
+    assert [row["term"] for row in merged["added"]] == ["新詞A", "新詞B"]
+    assert all(row["id"] for row in merged["added"])
+
+    replaced = lexicon.import_payload(
+        [
+            {"term": "新詞A", "meaning": "保留"},
+            {"term": "新詞C", "meaning": "丙"},
+        ],
+        mode="replace",
+    )
+    assert replaced["imported"] == 1
+    assert replaced["mode"] == "replace"
+    assert len(replaced["added"]) == replaced["imported"]
+    assert replaced["added"][0]["term"] == "新詞C"
+    assert replaced["added"][0]["id"]

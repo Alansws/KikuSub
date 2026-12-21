@@ -393,8 +393,28 @@ def _detect_divergence_clusters(
     return clusters
 
 
+def _load_translation_map(client: Client, lang_arg: str) -> tuple[str, list[str]]:
+    if not lang_arg:
+        return "", []
+    data = client.get("/api/translations") or {}
+    items = [it for it in (data.get("items") or []) if isinstance(it, dict)]
+    picked: dict | None = None
+    if lang_arg == "auto":
+        picked = next((it for it in items if str(it.get("lang") or "") == "zh-Hans"), None)
+        if picked is None:
+            picked = next((it for it in items if str(it.get("lang") or "").strip()), None)
+    else:
+        picked = next((it for it in items if str(it.get("lang") or "") == lang_arg), None)
+    if picked is None:
+        return "", []
+    resolved_lang = str(picked.get("lang") or "")
+    texts = [str(t or "") for t in (picked.get("texts") or [])]
+    return resolved_lang, texts
+
+
 def cmd_cues(client: Client, args) -> dict:
     sensitive = client.is_sensitive()
+    with_tr_arg = str(getattr(args, "with_translation", "") or "").strip()
     snapshot = client.get("/api/cues")
     cues = snapshot.get("cues") or []
     total = len(cues)
@@ -427,6 +447,7 @@ def cmd_cues(client: Client, args) -> dict:
     metric_payload = _cue_metrics(client, start, end, not args.no_metrics)
     metrics = metric_payload["items"]
     alt = _alt_rows(client) if args.with_b else {}
+    resolved_lang, tr_texts = _load_translation_map(client, with_tr_arg) if with_tr_arg else ("", [])
     items = []
     for cue in window:
         index = cue["i"]
@@ -455,6 +476,12 @@ def cmd_cues(client: Client, args) -> dict:
                 item["b_kind"] = (row or {}).get("kind")
             if (row or {}).get("b_flag"):
                 item["b_flag"] = row["b_flag"]
+        if with_tr_arg:
+            zh = tr_texts[index - 1] if 0 <= index - 1 < len(tr_texts) else ""
+            if sensitive:
+                item["translation_char_count"] = _redact_text_meta(zh)
+            else:
+                item["translation"] = zh
         items.append(item)
     payload: dict = {
         "total": total,
@@ -464,6 +491,8 @@ def cmd_cues(client: Client, args) -> dict:
         "vocals_cached": metric_payload["vocals_cached"],
         "items": items,
     }
+    if with_tr_arg:
+        payload["translation_lang"] = resolved_lang
     gaps: list[dict] = []
     divergence_clusters: list[dict] = []
     if args.with_b:
@@ -515,6 +544,8 @@ def cmd_cues(client: Client, args) -> dict:
     headers = ["#", "开始", "结束", "raw dBFS", "vocals dBFS", "文本"]
     if args.with_b:
         headers.insert(5, "B 版")
+    if with_tr_arg:
+        headers.append("译文")
     rows = []
     for item in items:
         row = [
@@ -537,8 +568,20 @@ def cmd_cues(client: Client, args) -> dict:
             row.append(f"[已脱敏 · {item.get('char_count', 0)}字]")
         else:
             row.append(item.get("text") or "")
+        if with_tr_arg:
+            if sensitive:
+                tr_cnt = item.get("translation_char_count") or 0
+                row.append(f"[已脱敏 · {tr_cnt}字]" if tr_cnt else "—")
+            else:
+                row.append(item.get("translation") or "—")
         rows.append(row)
-    print(table(headers, rows, max_widths=[6, 8, 8, 9, 11] + ([40] if args.with_b else []) + [60]))
+    print(
+        table(
+            headers,
+            rows,
+            max_widths=[6, 8, 8, 9, 11] + ([40] if args.with_b else []) + [60] + ([50] if with_tr_arg else []),
+        )
+    )
     tag = " · [敏感脱敏]" if sensitive else ""
     print(f"\n{total} 条 · 显示第 {start}–{end} 条 · 人声缓存 {'有' if payload['vocals_cached'] else '无'}{tag}")
     if args.with_b and truncated and next_from is not None:
@@ -1653,6 +1696,9 @@ def cmd_translate(client: Client, args) -> dict:
     if action == "list":
         data = client.get("/api/translations")
         raw_items = [it for it in (data.get("items") or []) if isinstance(it, dict)]
+        lang_filter = str(getattr(args, "lang", "") or "").strip()
+        if lang_filter:
+            raw_items = [it for it in raw_items if str(it.get("lang") or "") == lang_filter]
         include_initial = bool(getattr(args, "include_initial", False))
         spec = str(getattr(args, "indices", "") or "").strip()
         from_i = getattr(args, "start", None)
@@ -1671,7 +1717,7 @@ def cmd_translate(client: Client, args) -> dict:
             ]
             payload = {
                 "items": safe_items,
-                "count": data.get("count", len(safe_items)),
+                "count": len(safe_items),
                 "cue_count": data.get("cue_count", 0),
                 "mode": "sensitive",
                 "redacted": True,
@@ -1702,7 +1748,7 @@ def cmd_translate(client: Client, args) -> dict:
                         item["ai_initial"] = [ai_init[i - 1] if i - 1 < len(ai_init) else "" for i in picked]
                         item["ai_initial_base"] = [ai_base[i - 1] if i - 1 < len(ai_base) else "" for i in picked]
                 out_items.append(item)
-            payload = {**data, "items": out_items}
+            payload = {**data, "items": out_items, "count": len(out_items)}
 
         if args.json:
             _json_out(payload)
@@ -1854,14 +1900,25 @@ def cmd_alt(client: Client, args) -> dict:
     raise CliError(f"未知的 alt 子命令：{action}")
 
 
+def _format_bookmark_cli(bm: object, *, sensitive: bool) -> dict:
+    if not isinstance(bm, dict) or not bm:
+        return {}
+    out = dict(bm)
+    cue_idx = out.get("cue_index")
+    if isinstance(cue_idx, int) and not isinstance(cue_idx, bool) and cue_idx >= 0:
+        out["i"] = cue_idx + 1
+    if sensitive and "text" in out:
+        out.pop("text", None)
+        out["char_count"] = _redact_text_meta(bm.get("text"))
+    return out
+
+
 def cmd_bookmark(client: Client, args) -> dict:
     action = str(getattr(args, "bookmark_action", "") or "").strip()
     sensitive = client.is_sensitive()
     if action == "get":
         data = client.get("/api/bookmark")
-        bm = data.get("bookmark") or {}
-        if sensitive and isinstance(bm, dict) and "text" in bm:
-            bm = {**{k: v for k, v in bm.items() if k != "text"}, "char_count": _redact_text_meta(bm.get("text"))}
+        bm = _format_bookmark_cli(data.get("bookmark"), sensitive=sensitive)
         payload = {"bookmark": bm, **({"mode": "sensitive", "redacted": True} if sensitive else {})}
     elif action == "set":
         body: dict = {"label": str(getattr(args, "label", "") or "")}
@@ -1870,7 +1927,8 @@ def cmd_bookmark(client: Client, args) -> dict:
         if getattr(args, "cue_index", None) is not None:
             body["cue_index"] = _require_1based_index(int(args.cue_index), "字幕条号") - 1
         data = client.post("/api/bookmark", body)
-        payload = {"ok": True, "bookmark": data.get("bookmark"), **({"mode": "sensitive", "redacted": True} if sensitive else {})}
+        bm = _format_bookmark_cli(data.get("bookmark"), sensitive=sensitive)
+        payload = {"ok": True, "bookmark": bm, **({"mode": "sensitive", "redacted": True} if sensitive else {})}
     elif action == "clear":
         payload = client.delete("/api/bookmark")
     else:

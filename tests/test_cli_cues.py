@@ -1689,3 +1689,106 @@ def test_cues_with_b_detects_divergence_clusters_and_filters_resegmented(server,
     assert len(fb) == 1 and fb[0]["window_similarity"] == 0.25
 
 
+def test_cues_with_translation_translate_lang_and_bookmark_1based(server, tmp_path, capsys):
+    mode_state = {"mode": "standard", "sensitive": False}
+    bm_state: dict = {}
+
+    def _get_bm(h, b):
+        return (200, {"bookmark": dict(bm_state)})
+
+    def _post_bm(h, b):
+        bm_state.clear()
+        bm_state.update({"cue_index": b.get("cue_index", -1), "label": b.get("label", ""), "text": "秘密台词"})
+        return (200, {"ok": True, "bookmark": dict(bm_state)})
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, dict(mode_state)),
+        ("GET", "/api/cues"): lambda h, b: (
+            200,
+            {
+                "cues": [
+                    {"start": 0.0, "end": 1.0, "text": "おはよう"},
+                    {"start": 1.0, "end": 2.0, "text": "おやすみ"},
+                ]
+            },
+        ),
+        ("GET", "/api/translations"): lambda h, b: (
+            200,
+            {
+                "count": 2,
+                "cue_count": 2,
+                "items": [
+                    {"lang": "en", "texts": ["Good morning", "Good night"], "base": ["", ""], "stale_count": 0},
+                    {"lang": "zh-Hans", "texts": ["早安", "晚安"], "base": ["", ""], "stale_count": 1},
+                ],
+            },
+        ),
+        ("GET", "/api/bookmark"): _get_bm,
+        ("POST", "/api/bookmark"): _post_bm,
+    }
+    rt = _runtime(tmp_path, server)
+
+    # 1) cues --with-translation (auto picks zh-Hans) & explicit en
+    assert kikusub.main(["cues", "--from", "1", "--to", "2", "--with-translation", "--no-metrics", "--json", "--runtime", str(rt)]) == 0
+    out_auto = json.loads(capsys.readouterr().out)
+    assert out_auto["translation_lang"] == "zh-Hans"
+    assert [it["translation"] for it in out_auto["items"]] == ["早安", "晚安"]
+
+    assert kikusub.main(["cues", "--from", "1", "--to", "2", "--with-translation", "en", "--no-metrics", "--json", "--runtime", str(rt)]) == 0
+    out_en = json.loads(capsys.readouterr().out)
+    assert out_en["translation_lang"] == "en"
+    assert [it["translation"] for it in out_en["items"]] == ["Good morning", "Good night"]
+
+    assert kikusub.main(["cues", "--from", "1", "--to", "2", "--with-translation", "fr", "--no-metrics", "--json", "--runtime", str(rt)]) == 0
+    out_missing = json.loads(capsys.readouterr().out)
+    assert out_missing["translation_lang"] == ""
+    assert [it["translation"] for it in out_missing["items"]] == ["", ""]
+
+    # 2) translate list --lang
+    assert kikusub.main(["translate", "list", "--lang", "zh-Hans", "--from", "1", "--to", "1", "--json", "--runtime", str(rt)]) == 0
+    tr_zh = json.loads(capsys.readouterr().out)
+    assert tr_zh["count"] == 1
+    assert [it["lang"] for it in tr_zh["items"]] == ["zh-Hans"]
+    assert tr_zh["items"][0]["texts"] == ["早安"]
+
+    # 3) empty bookmark has no i; set/get returns cue_index: 9 & i: 10
+    assert kikusub.main(["bookmark", "get", "--json", "--runtime", str(rt)]) == 0
+    bm_empty = json.loads(capsys.readouterr().out)
+    assert bm_empty["bookmark"] == {}
+    assert "i" not in bm_empty["bookmark"]
+
+    assert kikusub.main(["bookmark", "set", "--cue-index", "10", "--label", "chk", "--json", "--runtime", str(rt)]) == 0
+    bm_set = json.loads(capsys.readouterr().out)
+    assert bm_set["bookmark"]["cue_index"] == 9
+    assert bm_set["bookmark"]["i"] == 10
+
+    assert kikusub.main(["bookmark", "get", "--json", "--runtime", str(rt)]) == 0
+    bm_get = json.loads(capsys.readouterr().out)
+    assert bm_get["bookmark"]["cue_index"] == 9
+    assert bm_get["bookmark"]["i"] == 10
+
+    # 4) Sensitive mode redaction
+    mode_state.update({"mode": "sensitive", "sensitive": True})
+    assert kikusub.main(["cues", "--from", "1", "--to", "2", "--with-translation", "--no-metrics", "--json", "--runtime", str(rt)]) == 0
+    raw_cues = capsys.readouterr().out
+    assert "早安" not in raw_cues
+    sens_cues = json.loads(raw_cues)
+    assert [it["translation_char_count"] for it in sens_cues["items"]] == [2, 2]
+    assert all("translation" not in it for it in sens_cues["items"])
+
+    assert kikusub.main(["translate", "list", "--lang", "zh-Hans", "--json", "--runtime", str(rt)]) == 0
+    sens_tr = json.loads(capsys.readouterr().out)
+    assert sens_tr["count"] == 1
+    assert sens_tr["redacted"] is True
+
+    assert kikusub.main(["bookmark", "set", "--cue-index", "10", "--label", "chk", "--json", "--runtime", str(rt)]) == 0
+    raw_bm = capsys.readouterr().out
+    assert "秘密台词" not in raw_bm
+    sens_bm = json.loads(raw_bm)
+    assert sens_bm["bookmark"]["cue_index"] == 9
+    assert sens_bm["bookmark"]["i"] == 10
+    assert sens_bm["bookmark"]["char_count"] == 4
+    assert "text" not in sens_bm["bookmark"]
+
+

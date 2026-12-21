@@ -1049,3 +1049,40 @@ def test_move_and_copy_items_with_stats_supports_term_prefs(tmp_path: Path, monk
     _cap_store, cap_stats = style.copy_items_with_stats([tp_cap], "target", path=store)
     assert cap_stats["copied_term_prefs"] == 0
 
+
+def test_upsert_term_prefs_batch_atomic_dedupe_and_undo(tmp_path: Path):
+    import pytest
+
+    store = tmp_path / "style.json"
+    style.upsert_profile({"id": "p1", "name": "组1"}, path=store)
+    style.upsert_term_pref({"profile": "p1", "jp": "先輩", "prefer": "前辈"}, path=store)
+
+    updated_store, saved_items, skipped = style.upsert_term_prefs_batch(
+        [
+            {"jp": "先輩", "prefer": "学长", "avoid": "先辈"},
+            {"jp": "先輩", "prefer": "师兄", "avoid": ["先辈", "前辈"]},
+            {"jp": "雑魚", "prefer": "杂鱼", "profile": "default"},
+            {"jp": "", "prefer": "无效"},
+            "bad-row",  # type: ignore[list-item]
+        ],
+        profile="p1",
+        path=store,
+    )
+    assert skipped == 2
+    assert len(saved_items) == 2
+    by_jp = {r["jp"]: r for r in saved_items}
+    assert by_jp["先輩"]["profile"] == "p1"
+    assert by_jp["先輩"]["prefer"] == "师兄"
+    assert by_jp["先輩"]["avoid"] == ["先辈", "前辈"]
+    assert by_jp["雑魚"]["profile"] == "default"
+    assert len(updated_store["term_prefs"]) == 2
+    assert style.history_state(store)["undo_label"] == "批量保存词偏好（2 条）"
+
+    # 单步撤销整体回滚到批前状态
+    reverted = style.undo_store(path=store)["store"]
+    assert len(reverted["term_prefs"]) == 1
+    assert reverted["term_prefs"][0]["prefer"] == "前辈"
+
+    with pytest.raises(ValueError):
+        style.upsert_term_prefs_batch([{"jp": "", "prefer": ""}], path=store)
+

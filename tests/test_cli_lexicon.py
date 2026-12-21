@@ -238,3 +238,29 @@ def test_lexicon_sensitive_mode_blocks_plaintext_and_redacts():
     nf = _run(["lexicon", "near-forms", "--json"], client)
     assert nf["redacted"] is True
     assert "items" not in nf
+
+
+def test_lexicon_add_file_returns_added_ids_and_redacts_in_sensitive(tmp_path: Path):
+    src = tmp_path / "cards.json"
+    src.write_text(
+        json.dumps([{"term": "手応え", "meaning": "手感"}, {"term": "我慢", "meaning": "忍耐"}], ensure_ascii=False),
+        encoding="utf-8",
+    )
+    resp = {
+        "imported": 2,
+        "skipped": 0,
+        "count": 5,
+        "added": [{"id": "c_101", "term": "手応え"}, {"id": "c_102", "term": "我慢"}],
+    }
+    std_client = _FakeClient(routes={("POST", "/api/lexicon/import"): resp})
+    std_out = _run(["lexicon", "add", "--file", str(src), "--json"], std_client)
+    assert std_out["added"] == [{"id": "c_101", "term": "手応え"}, {"id": "c_102", "term": "我慢"}]
+    assert "added_ids" not in std_out
+
+    sens_client = _FakeClient(sensitive=True, routes={("POST", "/api/lexicon/import"): resp})
+    sens_out = _run(["lexicon", "add", "--file", str(src), "--json"], sens_client)
+    assert sens_out["redacted"] is True
+    assert sens_out["added_ids"] == ["c_101", "c_102"]
+    assert "added" not in sens_out
+    assert "手応え" not in json.dumps(sens_out, ensure_ascii=False)
+    assert "我慢" not in json.dumps(sens_out, ensure_ascii=False)
