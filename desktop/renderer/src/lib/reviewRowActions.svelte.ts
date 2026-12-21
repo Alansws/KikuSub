@@ -14,10 +14,10 @@ import { toggleCurrentFlag } from './reviewFlags.svelte';
 import { exportCueAudioClip } from './audioClip.svelte';
 
 /** 切换某一行的疑难标记（人工「待回听 / 低把握」）；一次操作 = 一步 ⌘Z。 */
-export function toggleRowFlag(index: number): void {
+export function toggleRowFlag(index: number, anchor?: { x: number; y: number }): void {
   if (!app.cues[index]) return;
   play.selected = index;
-  void toggleCurrentFlag();
+  void toggleCurrentFlag(anchor);
 }
 
 /** 导出某一行的音频片段（任意一句都能导，不限疑难句）。 */

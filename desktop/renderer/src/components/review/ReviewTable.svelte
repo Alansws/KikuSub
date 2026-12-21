@@ -134,7 +134,7 @@
     rowaudition: (index: number) => void;
     rowretranscribe: (index: number) => void;
     /** 切换这一行的疑难标记（人工「待回听 / 低把握」）。 */
-    rowflag: (index: number) => void;
+    rowflag: (index: number, anchor?: { x: number; y: number }) => void;
     /** 导出这一行的音频片段（任意一句都能导，不限疑难句）。 */
     rowclip: (index: number) => void;
     onrows: (node: HTMLDivElement) => void;
@@ -543,7 +543,8 @@
               onclick={(e) => {
                 e.stopPropagation();
                 clearUncertainHover();
-                rowflag(i);
+                const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                rowflag(i, { x: rect.right - 220, y: rect.bottom + 6 });
               }}
               onmouseenter={(e) => {
                 if (flagged && flagObj && flagHasDetails) {

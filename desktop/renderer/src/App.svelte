@@ -86,6 +86,7 @@
   import FillerCleanSheet from './components/review/FillerCleanSheet.svelte';
   import MonitorSourcePanel from './components/review/MonitorSourcePanel.svelte';
   import LexiconCaptureSheet from './components/review/LexiconCaptureSheet.svelte';
+  import UncertainNotePopover from './components/review/UncertainNotePopover.svelte';
   import LexiconImportSheet from './components/review/LexiconImportSheet.svelte';
   import LexiconLookupPopover from './components/review/LexiconLookupPopover.svelte';
   import LexiconTagManager from './components/lexicon/LexiconTagManager.svelte';
@@ -94,7 +95,7 @@
   import StyleDistillSheet from './components/review/StyleDistillSheet.svelte';
   import StylePreviewSheet from './components/review/StylePreviewSheet.svelte';
   import { markBookmark, gotoBookmark } from './lib/reviewBookmark.svelte';
-  import { stepFlag, toggleCurrentFlag } from './lib/reviewFlags.svelte';
+  import { closeNotePopover, getNotePopover, stepFlag, toggleCurrentFlag } from './lib/reviewFlags.svelte';
   import { openMonitorPanel } from './lib/monitorPanel.svelte';
   import { refreshAltReview } from './lib/dualReview.svelte';
   import {
@@ -960,6 +961,12 @@
     // 「播放 / 暂停」先吃掉，组件自己的 keydown 永远收不到（2026-12-09 实测）。
     if (handleRescueKey(e)) return;
 
+    if (e.key === 'Escape' && getNotePopover()) {
+      e.preventDefault();
+      closeNotePopover();
+      return;
+    }
+
     if (stageFullscreen.active && e.key === 'Escape') {
       e.preventDefault();
       void exitStageFullscreen();
@@ -1361,6 +1368,7 @@
      ——Phase 1 的 FillerCleanSheet 就是这么被夹进 48px 标题栏的（实测顶部被裁）。
      速查浮层的定位锚点也在这里，`PopoverControl` 内部再 `portal` 到 body。 -->
 <LexiconCaptureSheet />
+<UncertainNotePopover />
 <LexiconTagManager bind:open={lexicon.tagManagerOpen} />
 <!-- 批量导入：从设置页第 5 页签搬出来的大块粘贴框。与上面两张同一条挂载口径——
      `Toolbar` 的 `backdrop-filter` 会给 `position: fixed` 的后代另造包含块。 -->

@@ -1,14 +1,16 @@
 <script lang="ts">
   /**
-   * 疑难句人工备注编辑浮层（portal 到 body + 视口夹紧）。
-   * 挂载在 ReviewContextMenu 的 `{#if menu}` 外部，关闭右键菜单时不被卸载。
+   * 疑难句人工备注轻量非模态浮层（portal 到 body + 视口夹紧）。
+   * 挂载在 App.svelte 根部，ReviewView 与 DualView 共用；
+   * 透明无暗底，点击空白 / 按 Esc / 点右上角 × 均可零负担跳过（保留黄旗）。
    */
   import { portal } from '../../lib/portal';
   import {
     closeNotePopover,
     getNotePopover,
-    saveFlagNote,
+    saveBatchFlagNotes,
   } from '../../lib/reviewFlags.svelte';
+  import Icon from '../Icon.svelte';
   import { MacButton } from '../ui';
 
   const pop = $derived(getNotePopover());
@@ -28,24 +30,50 @@
     }
   });
 
+  $effect(() => {
+    if (!pop || typeof window === 'undefined') return;
+    const onWinKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeNotePopover();
+      }
+    };
+    window.addEventListener('keydown', onWinKey, true);
+    return () => window.removeEventListener('keydown', onWinKey, true);
+  });
+
   const posStyle = $derived.by(() => {
     if (!pop) return '';
-    const maxX = typeof window !== 'undefined' ? Math.max(8, window.innerWidth - 308) : pop.x;
-    const maxY = typeof window !== 'undefined' ? Math.max(8, window.innerHeight - 190) : pop.y;
+    const maxX = typeof window !== 'undefined' ? Math.max(8, window.innerWidth - 312) : pop.x;
+    const maxY = typeof window !== 'undefined' ? Math.max(8, window.innerHeight - 200) : pop.y;
     const left = Math.max(8, Math.min(pop.x, maxX));
     const top = Math.max(8, Math.min(pop.y, maxY));
     return `left:${left}px;top:${top}px`;
   });
 
+  const titleText = $derived.by(() => {
+    if (!pop) return '';
+    if (pop.cueIds.length > 1) return `疑难备注（已选 ${pop.cueIds.length} 句）`;
+    const rowNum = (pop.indices[0] ?? 0) + 1;
+    return `疑难备注（第 ${rowNum} 句）`;
+  });
+
   async function submit() {
     if (!pop || saving) return;
+    if (pop.autoOpened && draft.trim() === '' && pop.note === '') {
+      closeNotePopover();
+      return;
+    }
     saving = true;
-    const ok = await saveFlagNote(pop.cueId, draft);
+    const ok = await saveBatchFlagNotes(pop.cueIds, draft);
     saving = false;
     if (ok) closeNotePopover();
   }
 
   function onKeyDown(e: KeyboardEvent) {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -72,10 +100,21 @@
     style={posStyle}
     use:portal
     role="dialog"
-    aria-label="编辑疑难备注"
+    aria-label={titleText}
     onpointerdown={(e) => e.stopPropagation()}
   >
-    <div class="unc-pop-title">疑难备注（第 {pop.index + 1} 句）</div>
+    <div class="unc-pop-head">
+      <div class="unc-pop-title">{titleText}</div>
+      <button
+        type="button"
+        class="unc-pop-close"
+        onclick={closeNotePopover}
+        aria-label="关闭"
+        title="暂不备注并关闭"
+      >
+        <Icon name="close" size={12} />
+      </button>
+    </div>
     <textarea
       bind:this={inputEl}
       bind:value={draft}
@@ -86,9 +125,7 @@
       onkeydown={onKeyDown}
     ></textarea>
     <div class="unc-pop-foot">
-      <MacButton variant="secondary" size="sm" onclick={closeNotePopover} disabled={saving}>
-        取消
-      </MacButton>
+      <span class="unc-pop-hint">Enter 保存 · 点空白处跳过</span>
       <MacButton variant="primary" size="sm" onclick={submit} disabled={saving}>
         保存
       </MacButton>
@@ -109,7 +146,7 @@
   .unc-pop {
     position: fixed;
     z-index: 311;
-    width: 296px;
+    width: 300px;
     padding: var(--sp-3);
     border-radius: var(--rad-sheet, 12px);
     background: var(--raise);
@@ -120,11 +157,35 @@
     flex-direction: column;
     gap: var(--sp-2);
   }
+  .unc-pop-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
   .unc-pop-title {
     font-size: var(--fs-body, 13px);
     font-weight: 600;
     color: var(--ink);
     line-height: 18px;
+  }
+  .unc-pop-close {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--rad-sm, 6px);
+    background: transparent;
+    color: var(--ink-3);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 120ms var(--ease), color 120ms var(--ease);
+  }
+  .unc-pop-close:hover {
+    background: var(--fill);
+    color: var(--ink);
   }
   .unc-pop-input {
     width: 100%;
@@ -150,5 +211,9 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-2);
+  }
+  .unc-pop-hint {
+    font-size: var(--fs-label, 11px);
+    color: var(--ink-3);
   }
 </style>

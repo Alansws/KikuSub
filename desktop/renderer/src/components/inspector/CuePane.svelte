@@ -418,7 +418,10 @@
         icon
         class="flag-toggle"
         active={currentIsFlagged()}
-        onclick={() => void toggleCurrentFlag()}
+        onclick={(e) => {
+          const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          void toggleCurrentFlag({ x: rect.right - 220, y: rect.bottom + 6 });
+        }}
         disabled={flagFilter.busy}
         title={flagTitle(currentIsFlagged())}
         ariaPressed={currentIsFlagged()}
