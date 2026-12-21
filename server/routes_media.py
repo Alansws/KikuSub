@@ -29,6 +29,7 @@ from core.review_flags import store_path as flags_store_path
 from core.sensitive import store_path as sensitive_store_path
 from core.subtitles import srt_to_cues
 from core.textio import write_text_atomic
+from core.workspace_history import history_path, milestones_path
 from core.workspace_snapshot import load_workspace, workspace_path
 from core.thumbnails import ThumbnailError, image_thumbnail_for, thumbnail_for
 
@@ -499,6 +500,14 @@ def _relink_media_files(old_p: Path, new_p: Path, output_dir: Path) -> list[str]
     ws_src = _find_keyed(output_dir, old_stem, old_key, ".workspace.json")
     if ws_src is not None:
         _copy_json_with_media_path(ws_src, workspace_path(output_dir, new_p, new_key), new_str, migrated)
+
+    ms_src = _find_keyed(output_dir, old_stem, old_key, ".milestones.json")
+    if ms_src is not None:
+        _copy_json_with_media_path(ms_src, milestones_path(output_dir, new_p, new_key), new_str, migrated)
+
+    hist_src = _find_keyed(output_dir, old_stem, old_key, ".history.json")
+    if hist_src is not None:
+        _copy_json_with_media_path(hist_src, history_path(output_dir, new_p, new_key), new_str, migrated)
 
     report_dst = report_v2.receipt_path(output_dir, new_p)
     report_src = _find_keyed(report_dst.parent, old_stem, old_key, ".report.json")

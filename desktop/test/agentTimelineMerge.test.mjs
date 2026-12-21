@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { mergeAgentTimeline } from '../renderer/src/lib/workspaceSyncHelpers.ts';
+import {
+  effectiveTimelineEntries,
+  hasActivePipelineStage,
+  mergeAgentTimeline,
+} from '../renderer/src/lib/workspaceSyncHelpers.ts';
 
 function row(id, overrides = {}) {
   return {
@@ -42,4 +46,27 @@ test('mergeAgentTimeline: 同 id 条目字段变化时返回新数组', () => {
   assert.notStrictEqual(next, base);
   assert.equal(next[1].label, '更新后文案');
   assert.equal(next[1].delta, '+1');
+});
+
+test('mergeAgentTimeline: undone / can_rollback / history_seq / milestone_id 变化时触发刷新', () => {
+  const base = [row(1, { history_seq: 10, pre_history_seq: 9, milestone_id: 'ms_1', undone: false, can_rollback: true })];
+  const flipped = mergeAgentTimeline(
+    base,
+    [row(1, { history_seq: 10, pre_history_seq: 9, milestone_id: 'ms_1', undone: true, can_rollback: false })],
+    80,
+  );
+  assert.notStrictEqual(flipped, base);
+  assert.equal(flipped[0].undone, true);
+  assert.equal(flipped[0].can_rollback, false);
+});
+
+test('effectiveTimelineEntries 与 hasActivePipelineStage 纯函数判定', () => {
+  const entries = [
+    row(1, { category: 'checkpoint', stage: '' }),
+    row(2, { category: 'edit', stage: '' }),
+  ];
+  assert.equal(effectiveTimelineEntries(entries).length, 1);
+  assert.equal(hasActivePipelineStage(entries, null), false);
+  assert.equal(hasActivePipelineStage(entries, { kind: 'local_polish' }), true);
+  assert.equal(hasActivePipelineStage([row(3, { stage: 'translate' })], null), true);
 });

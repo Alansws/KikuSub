@@ -117,7 +117,7 @@ def test_cues_replace_all_uncertain_alt_bookmark(server, tmp_path, capsys):
         ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
         ("GET", "/api/session"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
         ("GET", "/api/cues"): lambda h, b: (200, {"cues": [{"start": 0.0, "end": 1.0, "text": "foo bar"}]}),
-        ("POST", "/api/history/checkpoint"): lambda h, b: (200, {"ok": True}),
+        ("POST", "/api/cues/milestones"): lambda h, b: (200, {"item": {"id": "ms_1"}, "count": 1}),
         ("POST", "/api/cues/replace-all"): lambda h, b: (200, {"count": len(b["cues"])}),
         ("POST", "/api/cues/uncertain"): lambda h, b: (200, {"index": b["index"], "on": b["on"]}),
         ("POST", "/api/alt-review/replace-primary"): lambda h, b: (200, {"count": 1, "clear_alt": b["clear_alt"]}),

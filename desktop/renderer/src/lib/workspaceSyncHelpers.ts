@@ -137,8 +137,38 @@ function timelineEntryEqual(a: AgentTimelineEntry, b: AgentTimelineEntry): boole
     a.stage === b.stage &&
     a.category === b.category &&
     a.focus_index === b.focus_index &&
-    a.focus_time === b.focus_time
+    a.focus_time === b.focus_time &&
+    (a.history_seq ?? null) === (b.history_seq ?? null) &&
+    (a.pre_history_seq ?? null) === (b.pre_history_seq ?? null) &&
+    (a.milestone_id ?? '') === (b.milestone_id ?? '') &&
+    Boolean(a.undone) === Boolean(b.undone) &&
+    Boolean(a.can_rollback) === Boolean(b.can_rollback)
   );
+}
+
+const PIPELINE_STAGES = new Set([
+  'transcribe',
+  'scan',
+  'retry',
+  'polish',
+  'translate',
+  'export',
+]);
+
+/** 过滤旧版残留的静默检查点噪音条目。 */
+export function effectiveTimelineEntries(
+  entries: readonly AgentTimelineEntry[],
+): AgentTimelineEntry[] {
+  return entries.filter((entry) => entry.category !== 'checkpoint');
+}
+
+/** 仅当存在运行中流水线任务或时间线里确实出现过流水线阶段时，才渲染 6 阶段步进条。 */
+export function hasActivePipelineStage(
+  entries: readonly AgentTimelineEntry[],
+  activeTask: { kind?: string } | null | undefined,
+): boolean {
+  if (activeTask && activeTask.kind) return true;
+  return entries.some((entry) => Boolean(entry.stage && PIPELINE_STAGES.has(entry.stage)));
 }
 
 /**

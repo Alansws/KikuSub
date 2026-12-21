@@ -32,6 +32,7 @@ import { refreshAltReview } from './dualReview.svelte';
 import { loadGlossary } from './glossary.svelte';
 import { refreshHandoff } from './handoff.svelte';
 import { registerProjectResetHook } from './projectLifecycle.svelte';
+import { registerHistorySyncCallback } from './historyStore.svelte';
 import {
   app,
   applyCueSnapshot,
@@ -75,6 +76,10 @@ export const workspaceSync = $state({
   deferredRefresh: false,
   deferredDomains: [] as string[],
   lastSyncedAt: 0,
+  historyCursor: -1,
+  historySeq: 0,
+  historyLimit: 200,
+  milestoneCount: 0,
 });
 
 let timer: number | undefined;
@@ -264,9 +269,13 @@ export function resetWorkspaceSyncForSwitch(): void {
   workspaceSync.latestTraceHtml = '';
   workspaceSync.deferredRefresh = false;
   workspaceSync.deferredDomains = [];
+  workspaceSync.historyCursor = -1;
+  workspaceSync.historySeq = 0;
+  workspaceSync.milestoneCount = 0;
 }
 
 registerProjectResetHook(resetWorkspaceSyncForSwitch);
+registerHistorySyncCallback(() => pollWorkspaceOnce());
 
 async function applyStatus(status: WorkspaceStatus): Promise<void> {
   if (devOverride) return;
@@ -283,6 +292,10 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
   workspaceSync.activeScope = status.active_scope ?? null;
   workspaceSync.activeJob = status.active_job ?? null;
   workspaceSync.activeLocalBatch = status.active_local_batch ?? null;
+  if (typeof status.history_cursor === 'number') workspaceSync.historyCursor = status.history_cursor;
+  if (typeof status.history_seq === 'number') workspaceSync.historySeq = status.history_seq;
+  if (typeof status.history_limit === 'number') workspaceSync.historyLimit = status.history_limit;
+  if (typeof status.milestone_count === 'number') workspaceSync.milestoneCount = status.milestone_count;
   if (!isAgentTaskRunning()) {
     workspaceSync.cancelling = false;
   }

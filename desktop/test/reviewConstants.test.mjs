@@ -83,9 +83,9 @@ test('ReviewView 不再自己定义这组常量（唯一来源是 lib/reviewCons
   }
 });
 
-test('服务端 HISTORY_LIMIT 是 50（一步一条时间线，禁止按域拆栈）', () => {
+test('服务端 HISTORY_LIMIT 是 200（一步一条时间线，禁止按域拆栈）', () => {
   const sessions = fs.readFileSync(path.join(REPO, 'server', 'sessions.py'), 'utf8');
   const match = sessions.match(/^HISTORY_LIMIT\s*=\s*(\d+)/m);
   assert.ok(match, 'server/sessions.py 里找不到 HISTORY_LIMIT');
-  assert.equal(Number(match[1]), 50);
+  assert.equal(Number(match[1]), 200);
 });

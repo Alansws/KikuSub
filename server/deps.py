@@ -90,6 +90,7 @@ def note_actor_activity(
     replace_key: str = "",
     focus_index: int | None = None,
     focus_time: float | None = None,
+    milestone_id: str = "",
 ) -> dict | None:
     """仅当请求携带外部 Actor 请求头时记录活动态，不干扰前端自身操作。"""
     actor = request_actor(request)
@@ -98,6 +99,11 @@ def note_actor_activity(
     header_label = actor_label(request)
     effective_label = (label or header_label or "外部操作").strip()[:120]
     request.state.activity_noted = True
+    pre_seq = getattr(request.state, "pre_history_seq", None)
+    pre_rev = getattr(request.state, "pre_workspace_rev", None)
+    cur_seq = session.current_history_seq()
+    history_seq = cur_seq if (cur_seq and (pre_seq is None or cur_seq != pre_seq)) else None
+    effective_ms = milestone_id or session.consume_pending_auto_milestone(pre_rev)
     return session.note_activity(
         source=actor,
         label=effective_label,
@@ -109,6 +115,9 @@ def note_actor_activity(
         replace_key=replace_key,
         focus_index=focus_index,
         focus_time=focus_time,
+        history_seq=history_seq,
+        pre_history_seq=pre_seq,
+        milestone_id=effective_ms,
     )
 
 

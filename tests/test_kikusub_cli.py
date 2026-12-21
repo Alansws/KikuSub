@@ -243,23 +243,26 @@ def test_checkpoint_undo_redo_and_history(server, tmp_path, capsys):
 
 
 def test_auto_checkpoint_helper_respects_enabled_flag(server, tmp_path):
-    hit = {"count": 0}
+    hit = {"count": 0, "body": None}
 
     def post_cp(headers, body):
         _assert_auth(headers)
         hit["count"] += 1
-        return 200, {"count": 1, "can_undo": True, "can_redo": False}
+        hit["body"] = body
+        return 200, {"item": {"id": "ms_1", "title": body.get("title", "")}, "count": 1}
 
     _Handler.routes = {
         ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
-        ("POST", "/api/history/checkpoint"): post_cp,
+        ("POST", "/api/cues/milestones"): post_cp,
     }
     client = kikusub.connect(str(_runtime(tmp_path, server)))
     assert kikusub.auto_checkpoint(client, "不记录", enabled=False) is None
     assert hit["count"] == 0
     snap = kikusub.auto_checkpoint(client, "前置保护", enabled=True)
-    assert snap is not None and snap["can_undo"] is True
+    assert snap is not None and snap["item"]["id"] == "ms_1"
     assert hit["count"] == 1
+    assert hit["body"]["kind"] == "auto"
+    assert hit["body"]["silent_timeline"] is True
 
 
 def test_open_imports_binds_and_redacts_sensitive_bookmark(server, tmp_path, capsys):

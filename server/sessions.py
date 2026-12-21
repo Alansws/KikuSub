@@ -51,6 +51,19 @@ from core.sensitive import MODE_SENSITIVE, MODE_STANDARD, load_mode, normalize_m
 from core.i18n import is_punctuation_only_change, rebase_punctuation_base, remap_track
 from core.subtitles import SubtitleCue, join_cue_texts
 from core.textio import write_text_atomic
+from .session_history import (
+    COALESCE_SECONDS,
+    REQUEST_ACTOR,
+    HistorySeqExpiredError,
+    HistoryState,
+    apply_milestone_snapshot,
+    compute_timeline_snapshot,
+    history_items_payload,
+    jump_history_state,
+    load_persisted_history as _load_persisted_history,
+    record_history_state,
+    save_persisted_history as _save_persisted_history,
+)
 from .translation_track import (
     TRACK_UNDO_LIMIT,
     TranslationTrack,
@@ -62,13 +75,11 @@ from .translation_track import (
 
 log = logging.getLogger("kikusub.workspace")
 
-# 可回溯历史：最多保留 50 步**操作**（另加一条「起始状态」）。
-# 统一历史把字幕、译文、质检、导出设置与 AI 草稿都算进来，20 步会显得很短。
-HISTORY_LIMIT = 50
+# 可回溯历史：最多保留 200 步**操作**（另加一条「起始状态」）。
+# 统一历史把字幕、译文、质检、导出设置与 AI 草稿都算进来，200 步足够覆盖长篇精校。
+HISTORY_LIMIT = 200
 # 兼容旧名字：曾经叫 UNDO_LIMIT，语义相同。
 UNDO_LIMIT = HISTORY_LIMIT
-# 同一类连续调整（拖动字号滑杆 / 同一行 AI 建议反复改）在这个窗口内合并成一步。
-COALESCE_SECONDS = 1.2
 # 会话空闲多久回收（秒）。桌面端通常只有一个会话，这里防的是频繁开关窗口。
 SESSION_TTL_S = 12 * 3600
 # Agent 活动时间线环形队列容量（保留最近 80 条结构化动态，零正文）。
@@ -297,38 +308,6 @@ class AltReview:
 
 
 @dataclass
-class HistoryState:
-    """时间线上的一个**完整工作区状态**。
-
-    统一撤销的唯一真源：字幕、全部译文轨、质检队列、导出设置与 AI diff 草稿
-    都在这份快照里，所以一次 ⌘Z 不会只撤回其中一块。标签挂在「操作产生后的
-    状态」上：撤回时返回的就是这个标签，历史列表里用户看到的是「这一步做了什么」。
-
-    ``source`` 必须和字幕一起回滚：导入一份别的字幕后再 ⌘Z，右侧检查器要
-    恢复成「这次转写」，而不是继续把当前表当导入文件。
-
-    ``coalesce`` 是服务端合并连续调整用的键（例如 ``style.size``），不参与回滚。
-    """
-
-    cues: list[SubtitleCue]
-    label: str
-    at: float = field(default_factory=time.time)
-    source: dict = field(default_factory=dict)
-    translations: dict[str, TranslationTrack] = field(default_factory=dict)
-    qa_payload: str = ""
-    export_ui: dict = field(default_factory=dict)
-    ai_draft: dict = field(default_factory=dict)
-    # 章节 / 时刻点标记：和字幕同一条时间线，⌘Z 一次退掉「新建/改名/改时间/删除」。
-    chapters: list[ChapterMark] = field(default_factory=list)
-    # 校对断点（进度水位线）：同样进统一时间线，⌘Z 能退回上一个水位线。
-    bookmark: dict = field(default_factory=dict)
-    # 疑难句标记（人工「待回听 / 低把握」，按字幕稳定 id）：与 cues 同一条时间线，
-    # 一次 ⌘Z 同时退回字幕与标记，不会只退一半。
-    uncertain: list[dict] = field(default_factory=list)
-    coalesce: str = ""
-
-
-@dataclass
 class Session:
     id: str
     media_id: str | None = None
@@ -345,6 +324,10 @@ class Session:
     # 双栈只保留了「上一步」，没有可回溯的中间态可展示。
     history: list[HistoryState] = field(default_factory=list)
     history_cursor: int = -1
+    _history_seq: int = 0
+    _last_persisted_history_seq: int = -1
+    _last_persisted_history_cursor: int = -1
+    _pending_auto_milestone: tuple[str, int, float] | None = None
     updated_at: float = field(default_factory=time.time)
     # 转写任务在 worker 线程里回写结果，请求线程同时在读；一把会话锁避免
     # 「列表一半是旧结果一半是新结果」这种撕裂。
@@ -479,6 +462,9 @@ class Session:
         replace_key: str = "",
         focus_index: int | None = None,
         focus_time: float | None = None,
+        history_seq: int | None = None,
+        pre_history_seq: int | None = None,
+        milestone_id: str = "",
     ) -> dict:
         """记录外部 CLI / Agent 的有效操作，同步追加到环形时间线（零台词正文）。"""
         clean_label = " ".join(str(label or "").split()).strip()[:120] or "外部操作"
@@ -505,14 +491,28 @@ class Session:
                 "delta": clean_delta,
                 "focus_index": int(focus_index) if focus_index is not None else None,
                 "focus_time": round(float(focus_time), 3) if focus_time is not None else None,
+                "history_seq": int(history_seq) if history_seq is not None else None,
+                "pre_history_seq": int(pre_history_seq) if pre_history_seq is not None else None,
+                "milestone_id": str(milestone_id or ""),
             }
             stored = dict(public_item)
             if replace_key:
                 stored["_replace_key"] = str(replace_key)
-                if (
-                    self.agent_timeline
-                    and self.agent_timeline[-1].get("_replace_key") == stored["_replace_key"]
-                ):
+                prev = self.agent_timeline[-1] if self.agent_timeline else None
+                same_key = prev is not None and prev.get("_replace_key") == stored["_replace_key"]
+                distinct_step = prev is not None and (
+                    (
+                        prev.get("history_seq") is not None
+                        and stored.get("history_seq") is not None
+                        and prev.get("history_seq") != stored.get("history_seq")
+                    )
+                    or (
+                        bool(prev.get("milestone_id"))
+                        and bool(stored.get("milestone_id"))
+                        and prev.get("milestone_id") != stored.get("milestone_id")
+                    )
+                )
+                if same_key and not distinct_step:
                     self.agent_timeline[-1] = stored
                 else:
                     self.agent_timeline.append(stored)
@@ -528,14 +528,13 @@ class Session:
         limit: int = 30,
         since_id: int | None = None,
     ) -> list[dict]:
-        """返回最近 ``limit`` 条 Agent 活动记录（按 id 升序，去除内部键）。"""
-        cap = max(1, min(AGENT_TIMELINE_LIMIT, int(limit or 30)))
-        with self.lock:
-            rows = list(self.agent_timeline)
-        if since_id is not None:
-            rows = [r for r in rows if int(r.get("id") or 0) > int(since_id)]
-        rows = rows[-cap:]
-        return [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]
+        """返回最近 ``limit`` 条 Agent 活动记录（按 id 升序，去除内部键并实时计算可撤回状态）。"""
+        return compute_timeline_snapshot(
+            self,
+            limit=limit,
+            since_id=since_id,
+            timeline_limit=AGENT_TIMELINE_LIMIT,
+        )
 
     def get_active_scope(self) -> dict | None:
         with self.lock:
@@ -658,7 +657,47 @@ class Session:
 
     # -- 历史 ---------------------------------------------------------------
 
-    def _state(self, label: str, coalesce: str = "") -> HistoryState:
+    def _next_history_seq(self) -> int:
+        self._history_seq += 1
+        return self._history_seq
+
+    def current_history_seq(self) -> int:
+        with self.lock:
+            if 0 <= self.history_cursor < len(self.history):
+                return int(self.history[self.history_cursor].seq or 0)
+            return int(self._history_seq or 0)
+
+    def set_pending_auto_milestone(self, milestone_id: str, rev: int) -> None:
+        with self.lock:
+            self._pending_auto_milestone = (str(milestone_id), int(rev), time.time())
+
+    def clear_pending_auto_milestone(self) -> None:
+        with self.lock:
+            self._pending_auto_milestone = None
+
+    def consume_pending_auto_milestone(self, pre_rev: int | None) -> str:
+        with self.lock:
+            pending = self._pending_auto_milestone
+            self._pending_auto_milestone = None
+            if pending is None:
+                return ""
+            ms_id, p_rev, p_at = pending
+            if pre_rev is not None and int(pre_rev) != p_rev:
+                return ""
+            if time.time() - p_at > 60.0:
+                return ""
+            return ms_id
+
+    def _state(
+        self,
+        label: str,
+        coalesce: str = "",
+        *,
+        seq: int = 0,
+        actor: str = "user",
+        category: str = "",
+        milestone_id: str = "",
+    ) -> HistoryState:
         """把当前全部可编辑状态拍成一份快照。调用方必须已持有锁。"""
         return HistoryState(
             _copy(self.review_cues),
@@ -672,16 +711,22 @@ class Session:
             bookmark=copy.deepcopy(self.bookmark),
             uncertain=copy.deepcopy(self.uncertain),
             coalesce=coalesce,
+            seq=seq,
+            actor=actor,
+            category=category,
+            milestone_id=milestone_id,
         )
 
     def _ensure_baseline(self) -> None:
-        """第一次编辑前把当前内容记为「起始状态」。
-
-        不能在建会话时立刻记：那时还没有导入任何字幕，空基线没有意义；
-        等到第一次真正要改的时候记，才能保证 ⌘Z 能退回导入前的样子。
-        """
+        """第一次编辑前把当前内容记为「起始状态」。"""
         if not self.history:
-            self.history = [self._state("起始状态")]
+            self.history = [
+                self._state(
+                    "起始状态",
+                    seq=self._next_history_seq(),
+                    actor=REQUEST_ACTOR.get() or "user",
+                )
+            ]
             self.history_cursor = 0
 
     def record(self, label: str, coalesce: str = "") -> None:
@@ -689,43 +734,26 @@ class Session:
         self._record(label, coalesce=coalesce)
 
     def ensure_baseline(self) -> None:
-        """在**改动之前**先固定「起始状态」。
-
-        译文 / 质检 / 导出设置这类路径是「先改状态再 record」，如果不提前
-        建基线，第一次改动会被并进起始状态，⌘Z 就退不回去。
-        """
         with self.lock:
             self._ensure_baseline()
 
-    def _record(self, label: str, coalesce: str = "") -> None:
+    def _record(
+        self,
+        label: str,
+        coalesce: str = "",
+        *,
+        category: str = "",
+        milestone_id: str = "",
+    ) -> None:
         with self.lock:
-            self._ensure_baseline()
-            now = time.time()
-            text = (label or "编辑").strip()[:120] or "编辑"
-            # 同一类连续调整（滑杆 / 同一行 AI 建议）在窗口内合并成一步：
-            # 拖一次字号不应该塞进几十条历史。
-            if (
-                coalesce
-                and self.history_cursor > 0
-                and self.history_cursor == len(self.history) - 1
-            ):
-                top = self.history[-1]
-                if top.coalesce == coalesce and now - top.at <= COALESCE_SECONDS:
-                    merged = self._state(text, coalesce)
-                    merged.at = now
-                    self.history[-1] = merged
-                    self.updated_at = now
-                    return
-            # 从历史中间编辑：截断后面的分支，与普通编辑器语义一致
-            if self.history_cursor < len(self.history) - 1:
-                del self.history[self.history_cursor + 1 :]
-            self.history.append(self._state(text, coalesce))
-            self.history_cursor = len(self.history) - 1
-            overflow = len(self.history) - (HISTORY_LIMIT + 1)
-            if overflow > 0:
-                del self.history[:overflow]
-                self.history_cursor -= overflow
-            self.updated_at = now
+            record_history_state(
+                self,
+                label,
+                coalesce=coalesce,
+                category=category,
+                milestone_id=milestone_id,
+                history_limit=HISTORY_LIMIT,
+            )
 
     def _apply_state(self, state: HistoryState) -> None:
         """把一份快照写回会话；撤销 / 重做 / 跳转共用。"""
@@ -861,41 +889,24 @@ class Session:
             self._apply_state(state)
             return state.label
 
-    def jump_history(self, index: int) -> str | None:
-        """点历史里的任意一步：直接回到那个状态。
-
-        越界返回 None；不产生新的历史条目——跳转不是编辑，时间线保持原样。
-        """
+    def jump_history(self, index: int | None = None, *, seq: int | None = None) -> str | None:
+        """点历史里的任意一步：直接回到那个状态（支持下标或单调 seq）。"""
         with self.lock:
-            self._ensure_baseline()
-            if not 0 <= index < len(self.history):
-                return None
-            self.history_cursor = index
-            state = self.history[index]
-            self._apply_state(state)
-            return state.label
+            return jump_history_state(self, index=index, seq=seq)
 
     def history_items(self) -> list[dict]:
         with self.lock:
-            self._ensure_baseline()
-            items = []
-            for i, state in enumerate(self.history):
-                if i == self.history_cursor:
-                    status = "current"
-                elif i < self.history_cursor:
-                    status = "past"
-                else:
-                    status = "undone"
-                items.append(
-                    {
-                        "id": i,
-                        "label": state.label,
-                        "at": state.at,
-                        "state": status,
-                        "cue_count": len(state.cues),
-                    }
-                )
-            return items
+            return history_items_payload(self)
+
+    def restore_milestone(self, milestone: dict) -> None:
+        with self.lock:
+            apply_milestone_snapshot(self, milestone)
+
+    def save_persisted_history(self, output_dir: str | Path) -> bool:
+        return _save_persisted_history(self, output_dir)
+
+    def load_persisted_history(self, output_dir: str | Path) -> bool:
+        return _load_persisted_history(self, output_dir)
 
     # -- 变更（全部返回是否成功，越界不抛异常） ------------------------------
 
@@ -1202,7 +1213,7 @@ class Session:
             )
             self._rebuild_uncertain()
             rebased = self.rebase_translation_base()
-            self._record(label or f"修改第 {index + 1} 条")
+            self._record(label or f"修改第 {index + 1} 条", coalesce=f"cue:{self.review_cues[index].id}")
             if self.translations:
                 self.bump("cues", "translations")
             else:
@@ -1456,6 +1467,10 @@ class Session:
             self._last_anomaly_scan = None
             self.history = []
             self.history_cursor = -1
+            self._history_seq = 0
+            self._last_persisted_history_seq = -1
+            self._last_persisted_history_cursor = -1
+            self._pending_auto_milestone = None
             self.bump("cues", "translations", "qa", "chapters", "glossary", "alt")
 
     # -- 章节标记 -----------------------------------------------------------
@@ -1616,7 +1631,7 @@ class Session:
             self.ensure_baseline()
             self.bookmark = normalize_bookmark(data or {})
             text = (label or "设置校对断点").strip()[:120] or "设置校对断点"
-            self._record(text)
+            self._record(text, coalesce="bookmark" if self.bookmark else "")
             self._persist_bookmark()
             self.bump("cues")
             return copy.deepcopy(self.bookmark)
@@ -2024,6 +2039,9 @@ class SessionStore:
             try:
                 if persister.flush():
                     written += 1
+                out_dir = getattr(persister, "_output_dir", "") or getattr(persister, "output_dir", "")
+                if out_dir:
+                    session.save_persisted_history(out_dir)
             except Exception as exc:  # noqa: BLE001 - 保留日志：最后一次刷盘不能静默丢改动
                 log.warning("会话刷盘失败 | session=%s | %s", getattr(session, "id", "?"), exc)
             finally:
