@@ -15,14 +15,17 @@ description: >
 
 ## 0. 全局硬约束（MUST / NEVER）
 
-1. **附着探测（首步必做）**：所有解析命令一律加 `--json`。未启动时提示用户打开 KikuSub，禁止猜端口或扫磁盘。多文件串行且用户需在 GUI 自由切看时，先 `kikusub session new --json` 并 `export KIKUSUB_SESSION=<id>`；单片交互保持默认附着。
+1. **附着探测与切工程规范（首步必做）**：所有解析命令一律加 `--json`。未启动时提示用户打开 KikuSub，禁止猜端口或盲扫全盘。多文件串行且用户需在 GUI 自由切看时，先 `kikusub session new --json` 并 `export KIKUSUB_SESSION=<id>`；单片交互保持默认附着。用户要求切换到导入页里的另一部作品/另一轨时，**先执行 `kikusub project list [--query <关键词>] --only-existing --json` 取精确 `media_path` 再 `kikusub open "<media_path>" --json`**（仅当列表未收录且属同目录分轨时才查看当前工程所在目录，否则向用户确认路径）。
    ```bash
    command -v kikusub || ls -l ~/.local/bin/kikusub
    kikusub project --json && kikusub mode --json
+   # 切换到导入页中的其他工程：
+   kikusub project list --only-existing --json
+   kikusub open "<media_path>" --json
    ```
 2. **模式分流门禁（读正文/抽帧前必判）**：
-   - **Standard Mode**（默认，或用户明确要求「不开敏感模式」）：保持 `standard`，走 **§1 Standard Mode SOP**。
-   - **Sensitive Zero-Leak Mode**（成人/敏感/隐私，或用户提及敏感片/防封号/零泄露/本地模型）：**先执行 `kikusub mode sensitive --json`**，严格走 **§2 Sensitive Zero-Leak Mode SOP**。
+   - **Standard Mode（一律默认）**：**只要用户未显式要求敏感模式（且未提及「敏感模式 / 零泄露 / 防封号 / 本地模型」），无论作品标题或内容是否涉及成人/敏感题材，一律直接按 `standard` 模式走 §1 Standard Mode SOP**；严禁仅凭题材私自切入 `sensitive` 或反复停步询问。
+   - **Sensitive Zero-Leak Mode（仅显式触发）**：仅当用户明确要求敏感模式、防封号、零泄露或本地模型处理时，**先执行 `kikusub mode sensitive --json`**，严格走 **§2 Sensitive Zero-Leak Mode SOP**。
 3. **Standard 模式模型路由红线（最高优先级）**：
    - ❌ **Standard 模式严禁调用 `kikusub local-llm polish` / `local-llm translate`**（本地小模型仅限 Sensitive 隔离模式）。
    - ❌ 除非用户显式要求调软件内置云 API，否则**默认不调用 `kikusub ai run`**。
@@ -85,7 +88,7 @@ kikusub cues --with-b --from 1 --to 50 --json        # CLI 硬卡 50 条分片�
   kikusub glossary add "规范原文" "固定译名" --alias "错写1" --note "角色名" --json
   kikusub glossary scan --json && kikusub glossary apply --json
   ```
-- **非台本参考资料（简介 / README / 角色表等）**：用户随对话提供此类文件时，**严禁**当作官方台本执行 `script parse` / `script align`；须在首轮 `glossary` 建库前通读提取明确的角色名与专有设定词写入词表（同目录多轨/多集默认自动按 `series` 共享，跨目录同系列复用可走 `glossary global promote`），并在润色与翻译阶段作为上下文消歧依据，不脑补原声中未说出的台词。
+- **非台本参考资料与同目录附属文档（简介 / README / 角色表等）**：除用户随对话提供的参考文件外，**打开多轨音声/系列合集时须主动检查媒体同目录下是否存在 `read me.txt` / `README` / 作品简介 / 角色表等附属文本文档**。此类文件**严禁**当作官方台本执行 `script parse` / `script align`；须在首轮 `glossary` 建库前通读提取明确的角色名与专有设定词写入词表（同目录多轨/多集默认自动按 `series` 共享，跨目录同系列复用可走 `glossary global promote`），并在润色与翻译阶段作为上下文消歧依据，不脑补原声中未说出的台词。
 - **`lexicon`（跨片个人词库，是提示不是法条）**：`search`（给人翻找，多字段子串）与 `match`（喂提示词，只认 `term` 与 `wrong_forms`）是两个口径，从不做自动全局替换：
   ```bash
   kikusub lexicon add --term ギンギン --romaji gingin --meaning "硬邦邦的" --wrong "kingking" --json

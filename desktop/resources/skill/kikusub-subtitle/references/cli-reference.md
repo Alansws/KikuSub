@@ -14,7 +14,7 @@
 | 命令 | 常用参数 | 说明 | `sensitive` 模式行为 |
 | :--- | :--- | :--- | :--- |
 | `kikusub session` | `new [--json]` | 本地生成独立 CLI 会话 ID（`cli-<12位hex>`）并给出 `export KIKUSUB_SESSION=<id>` 提示，不强依赖 GUI 会话已存在 | 正常返回（零正文） |
-| `kikusub project` | `[reset --yes] [--json]` | 工程概览（媒体、条数、digest、模式、`active_scope`、提案）；`reset --yes` 清空当前工程草稿与任务状态（仅用户要求从零重置时使用） | 正常返回（零正文） |
+| `kikusub project` | `[status\|list\|reset --yes\|delete --yes] [--query Q] [--limit N] [--only-existing] [--path P] [--delete-exports] [--json]` | 工程概览（默认 `status`）；`list` 列出导入页已知工程（`media_path`/`name`/`exists`/`is_current`/`mode`/`cue_count`/`translations`/`chapter_count`，兼容 macOS NFD/NFC 关键词筛选）；`reset --yes` 清空草稿进度；`delete --yes` 彻底删派生文件 | 正常返回（物理零正文） |
 | `kikusub status` | `--json` | 工作区版本号、活跃任务（含 `active_job` / `active_local_batch` ETA 与速率）、`active_scope`、`agent_timeline`、`trace_html`、译文轨覆盖统计（`translations` 含 `missing`/`stale`）、`last_anomaly_scan` | 正常返回（零正文） |
 | `kikusub scope` | `{set --chapter C \| set --from T1 --to T2 [--label L] \| show \| clear}` | 锁定/查看/解除会话级活跃作用域；锁定后 `scan-gaps`/`qa`/`diff`/`cues`/`local-llm`/`handoff` 默认聚焦该章 | 正常返回（零正文） |
 | `kikusub job` | `{status [ID] \| wait [ID] [--timeout S] [--interval S] \| cancel [ID]}` | 查看、单路阻塞等待（stderr 实时输出速率与 ETA）或取消后台长任务（**严禁多路 `sleep` 轮询**） | 脱敏剥离 `cues`，零正文 |
