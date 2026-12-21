@@ -938,3 +938,28 @@ def test_edit_card_term_conflict_returns_409(tmp_path: Path, monkeypatch: pytest
     cards = client.get("/api/lexicon", headers=AUTH).json()["cards"]
     assert len(cards) == 2
     assert {c["term"] for c in cards} == {"食べる", "飲む"}
+
+
+def test_import_cards_route_forwards_added_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _make_client(tmp_path, monkeypatch)
+    _add(client, term="既存", meaning="旧")
+    res = client.post(
+        "/api/lexicon/import",
+        headers=AUTH,
+        json={
+            "mode": "merge",
+            "payload": {
+                "cards": [
+                    {"term": "既存", "meaning": "新"},
+                    {"term": "手応え", "meaning": "手感"},
+                    {"term": "手応え", "meaning": "重复"},
+                ]
+            },
+        },
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["imported"] == 1
+    assert len(body["added"]) == 1
+    assert body["added"][0]["term"] == "手応え"
+    assert body["added"][0]["id"]

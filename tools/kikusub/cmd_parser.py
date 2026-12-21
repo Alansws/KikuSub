@@ -155,6 +155,14 @@ def build_parser(
     cues.add_argument("--to-time", type=parse_timecode, default=None, help="按时间码筛选终点（秒或 MM:SS / HH:MM:SS）")
     cues.add_argument("--all", dest="all_scopes", action="store_true", help="忽略会话锁定作用域，查看全片全部字幕")
     cues.add_argument("--with-b", action="store_true", help="附带第二版文本")
+    cues.add_argument(
+        "--with-translation",
+        nargs="?",
+        const="auto",
+        default="",
+        metavar="LANG",
+        help="附带平行译文轨（可省略语种自动选用当前译文轨，或显式指定如 zh-Hans）",
+    )
     cues.add_argument("--no-metrics", action="store_true", help="不查 raw/vocals dBFS")
     cues.set_defaults(func=cmds["cmd_cues"])
 

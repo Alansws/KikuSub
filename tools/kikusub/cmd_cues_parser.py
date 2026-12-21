@@ -78,6 +78,7 @@ def register_cues_extra_parser(
     tr_ls.add_argument("--from", dest="start", type=int, default=None, help="起始 1-based 条号")
     tr_ls.add_argument("--to", dest="end", type=int, default=None, help="结束 1-based 条号")
     tr_ls.add_argument("--indices", default="", help="指定 1-based 条号切片（如 1,5,10-12）")
+    tr_ls.add_argument("--lang", default="", help="可选：仅显示指定语种译文轨（如 zh-Hans）")
     tr_ls.add_argument("--include-initial", action="store_true", help="包含 ai_initial 与 ai_initial_base 大数组")
     tr_ls.set_defaults(func=cmds["cmd_translate"])
     tr_ed = tsub.add_parser("edit", parents=[child], help="修改单句译文")

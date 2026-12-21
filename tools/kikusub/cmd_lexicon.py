@@ -230,15 +230,20 @@ def cmd_lexicon(client: Client, args) -> dict:
                 )
 
             result = client.post("/api/lexicon/import", {"payload": {"cards": cards}}, timeout=60)
-            payload = _redact_payload(
-                {
-                    "imported": result.get("imported", 0),
-                    "skipped": result.get("skipped", 0),
-                    "count": result.get("count", 0),
-                    "source": str(src),
-                },
-                sensitive=sensitive,
-            )
+            raw_added = [r for r in (result.get("added") or []) if isinstance(r, dict) and r.get("id")]
+            base_payload: dict = {
+                "imported": result.get("imported", 0),
+                "skipped": result.get("skipped", 0),
+                "count": result.get("count", 0),
+                "source": str(src),
+            }
+            if sensitive:
+                base_payload["added_ids"] = [str(r["id"]) for r in raw_added]
+            else:
+                base_payload["added"] = [
+                    {"id": str(r["id"]), "term": str(r.get("term") or "")} for r in raw_added
+                ]
+            payload = _redact_payload(base_payload, sensitive=sensitive)
             tag = " · [敏感脱敏]" if sensitive else ""
             return _emit(
                 payload,
