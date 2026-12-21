@@ -11,6 +11,7 @@ export interface MediaCoverResult {
   written: string[];
   skipped: string[];
   cover_path: string;
+  siblings_blocked?: string[];
 }
 
 type Req = <T>(path: string, init?: RequestInit) => Promise<T>;
@@ -48,23 +49,44 @@ const AUDIO_EXT = new Set([
   'wav', 'mp3', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'aiff', 'aif',
 ]);
 
+const GENERIC_ROOTS = new Set([
+  'downloads',
+  'desktop',
+  'documents',
+  'movies',
+  'music',
+  'pictures',
+  'volumes',
+  'tmp',
+  'temp',
+  '公共',
+  '下载',
+  '桌面',
+  '文稿',
+  '影片',
+]);
+
 export function audioSiblings(path: string, all: string[]): string[] {
-  const sep = path.includes('\\') ? '\\' : '/';
-  const dir = path.slice(0, path.lastIndexOf(sep));
-  const name = path.slice(path.lastIndexOf(sep) + 1);
+  const normPath = path.normalize('NFC');
+  const sep = normPath.includes('\\') ? '\\' : '/';
+  const dir = normPath.slice(0, normPath.lastIndexOf(sep));
+  const name = normPath.slice(normPath.lastIndexOf(sep) + 1);
   if (!dir || !name) return [];
+  const parentName = dir.slice(dir.lastIndexOf(sep) + 1).toLowerCase();
+  if (!parentName || GENERIC_ROOTS.has(parentName)) return [];
   const ext = (name.split('.').pop() || '').toLowerCase();
   if (!AUDIO_EXT.has(ext)) return [];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const other of all) {
-    if (other === path) continue;
-    if (other.slice(0, other.lastIndexOf(sep)) !== dir) continue;
-    const otherName = other.slice(other.lastIndexOf(sep) + 1);
+    const normOther = other.normalize('NFC');
+    if (normOther === normPath) continue;
+    if (normOther.slice(0, normOther.lastIndexOf(sep)) !== dir) continue;
+    const otherName = normOther.slice(normOther.lastIndexOf(sep) + 1);
     const otherExt = (otherName.split('.').pop() || '').toLowerCase();
     if (!AUDIO_EXT.has(otherExt)) continue;
-    if (seen.has(other)) continue;
-    seen.add(other);
+    if (seen.has(normOther)) continue;
+    seen.add(normOther);
     out.push(other);
   }
   return out.sort();

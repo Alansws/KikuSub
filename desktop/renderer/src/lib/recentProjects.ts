@@ -30,6 +30,8 @@ export interface RecentStatusItem {
   is_audio?: boolean;
   /** 已绑定的封面图绝对路径；没有时为空串。 */
   cover_path?: string;
+  /** 封面图摆放方式；没有封面时为空串。 */
+  cover_fit?: 'cover' | 'contain' | '';
   /** 是否已位于受管媒体资源库内。 */
   managed?: boolean;
 }

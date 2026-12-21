@@ -7,7 +7,7 @@
   import ImportModeDialog from '../components/ImportModeDialog.svelte';
   import ProjectPurgeDialog from '../components/ProjectPurgeDialog.svelte';
   import { Badge, EmptyState, InsetGroup, MacButton, SegmentedControl, type SegmentOption } from '../components/ui';
-  import { app, openMedia, relinkOfflineSession, setView, syncAfterProjectPurge, toast } from '../lib/store.svelte';
+  import { app, openMedia, refreshMedia, relinkOfflineSession, setView, syncAfterProjectPurge, toast } from '../lib/store.svelte';
   import { api, mediaThumbUrl } from '../lib/api';
   import { storageApi } from '../lib/storageApi';
   import { portal } from '../lib/portal';
@@ -486,7 +486,7 @@
         void setCoverFor(item, isCurrent);
         return;
       case 'apply-cover-siblings':
-        void applyCoverToSiblings(item);
+        void applyCoverToSiblings(item, isCurrent);
         return;
       case 'consolidate':
         void consolidate(item.path, isCurrent);
@@ -519,8 +519,15 @@
   }
 
   /** 把这一项**已绑定的封面**应用到同目录其它音频（同专辑多轨）。 */
-  async function applyCoverToSiblings(item: Recent) {
-    const existing = recentStatus[item.path]?.cover_path || '';
+  async function applyCoverToSiblings(item: Recent, isCurrent: boolean) {
+    const existing =
+      isCurrent && app.media?.monitor_visual === 'image'
+        ? app.media.monitor_path || ''
+        : recentStatus[item.path]?.cover_path || '';
+    const fit: 'cover' | 'contain' =
+      isCurrent && app.media?.monitor_visual === 'image'
+        ? (app.media.monitor_fit || 'cover')
+        : (recentStatus[item.path]?.cover_fit || 'cover');
     let cover = existing;
     if (!cover) {
       // 还没挂封面：先让用户选一张，再一次性铺给同目录所有音频。
@@ -528,19 +535,35 @@
       if (!picked) return;
       cover = picked;
     }
-    await bindCover([item.path], cover, true);
+    await bindCover([item.path], cover, true, fit);
   }
 
   /** 批量写封面指针 → 重探状态（缩略图靠 `cover_version` 换 URL）。 */
-  async function bindCover(paths: string[], coverPath: string, includeSiblings: boolean) {
+  async function bindCover(
+    paths: string[],
+    coverPath: string,
+    includeSiblings: boolean,
+    fit: 'cover' | 'contain' = 'cover',
+  ) {
     try {
       const res = await api.bindMediaCover({
         paths,
         cover_path: coverPath,
-        fit: 'cover',
+        fit,
         include_siblings: includeSiblings,
       });
       await refreshRecentStatus();
+      const currentNorm = app.media?.path?.normalize('NFC');
+      if (currentNorm && (res.written ?? []).some((p) => p.normalize('NFC') === currentNorm)) {
+        await refreshMedia();
+      }
+      if (includeSiblings && (res.siblings_blocked?.length ?? 0) > 0) {
+        toast(
+          '文件位于下载/桌面等通用目录，仅应用到当前音频（放入独立作品文件夹即可一键同步同目录）',
+          'warn',
+        );
+        return;
+      }
       const count = res.written?.length ?? 0;
       if (count === 0) {
         toast('封面没能写入，检查图片格式或文件权限', 'warn');
