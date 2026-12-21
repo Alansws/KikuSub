@@ -435,6 +435,42 @@ def cmd_export(client: Client, args) -> dict:
             raise CliError("当前会话没有绑定媒体，请先运行 `kikusub open <media_path>`")
         out_dir_raw = str(getattr(args, "out_dir", "") or "").strip()
         out_dir = str(Path(out_dir_raw).expanduser().resolve()) if out_dir_raw else ""
+        style_preset = str(getattr(args, "style_preset", "") or "").strip()
+        style_json_raw = str(getattr(args, "style_json", "") or "").strip()
+        style_payload: dict | None = None
+        if style_preset:
+            styles_res = client.get("/api/export/styles", timeout=15)
+            matched = None
+            for p in list(styles_res.get("presets") or []):
+                if not isinstance(p, dict):
+                    continue
+                if style_preset in (str(p.get("key") or ""), str(p.get("label") or "")):
+                    matched = p
+                    break
+            if matched is None:
+                avail = ", ".join(
+                    str(p.get("key") or "") for p in list(styles_res.get("presets") or []) if isinstance(p, dict)
+                )
+                raise CliError(f"未知字幕样式预设：{style_preset}（可选：{avail or '无'}）")
+            style_payload = dict(matched.get("style") or {"preset": matched.get("key")})
+        if style_json_raw:
+            import json as _json
+
+            if style_json_raw.startswith("@"):
+                src = Path(style_json_raw[1:]).expanduser()
+                if not src.exists():
+                    raise CliError(f"样式 JSON 文件不存在：{src}")
+                raw_text = src.read_text(encoding="utf-8-sig")
+            else:
+                raw_text = style_json_raw
+            try:
+                override = _json.loads(raw_text)
+            except ValueError as exc:
+                raise CliError(f"不是合法的 --style-json：{exc}") from exc
+            if not isinstance(override, dict):
+                raise CliError("--style-json 必须是 JSON 对象")
+            style_payload = {**(style_payload or {}), **override}
+
         body = {
             "media_id": media_id,
             "mode": str(getattr(args, "mode", "burn") or "burn"),
@@ -445,6 +481,7 @@ def cmd_export(client: Client, args) -> dict:
             "aspect": str(getattr(args, "aspect", "source") or "source"),
             "fit_mode": str(getattr(args, "fit_mode", "cover") or "cover"),
             "codec": str(getattr(args, "codec", "h264") or "h264"),
+            "audio_codec": str(getattr(args, "audio_codec", "auto") or "auto"),
             "color_space": str(getattr(args, "color_space", "auto") or "auto"),
             "performance": str(getattr(args, "performance", "balanced") or "balanced"),
             "export_srt": not bool(getattr(args, "no_srt", False)),
@@ -454,6 +491,8 @@ def cmd_export(client: Client, args) -> dict:
             "clip_label": str(getattr(args, "clip_label", "") or "").strip(),
             "out_dir": out_dir,
         }
+        if style_payload:
+            body["style"] = style_payload
         if bool(getattr(args, "plan_only", False)):
             res = client.post("/api/export/plan", body, timeout=60)
             payload = {"plan_only": True, **res}
@@ -529,6 +568,17 @@ def cmd_export(client: Client, args) -> dict:
             _json_out(payload)
         else:
             print(f"导出选项已获取（{len(payload)} 项）")
+        return payload
+
+    if action == "styles":
+        payload = client.get("/api/export/styles")
+        if args.json:
+            _json_out(payload)
+        else:
+            presets = list(payload.get("presets") or [])
+            print(f"内置字幕样式预设（{len(presets)} 套）：")
+            for p in presets:
+                print(f"  - {p.get('key')} ({p.get('label')}): {p.get('hint')}")
         return payload
 
     if action == "presets":

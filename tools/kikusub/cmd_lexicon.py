@@ -652,9 +652,18 @@ def _cmd_capture_clip(client: Client, args, *, sensitive: bool) -> dict:
     cues = list((client.get("/api/cues") or {}).get("cues") or []) if need_cues else []
 
     by_id: dict[str, dict] = {}
+    media_stem = ""
     if not no_bind:
         existing_cards = list((client.get("/api/lexicon") or {}).get("cards") or [])
         by_id = {str(c.get("id") or ""): c for c in existing_cards if isinstance(c, dict) and c.get("id")}
+        try:
+            sess = client.get("/api/session") or {}
+            m_info = sess.get("media") if isinstance(sess.get("media"), dict) else {}
+            raw_name = str(m_info.get("name") or m_info.get("path") or "").strip()
+            if raw_name:
+                media_stem = Path(raw_name).stem
+        except Exception:
+            media_stem = ""
 
     succeeded = 0
     failed: list[dict] = []
@@ -701,11 +710,28 @@ def _cmd_capture_clip(client: Client, args, *, sensitive: bool) -> dict:
                 failed.append({"index": idx, "card_id": card_id, "error": "切条成功但未找到对应卡片 id"})
                 continue
             examples = [dict(e) if isinstance(e, dict) else {} for e in (card.get("examples") or [])]
+            sec_i = max(0, int(start))
+            hms = f"{sec_i // 3600:02d}:{(sec_i % 3600) // 60:02d}:{sec_i % 60:02d}"
+            default_source = f"{media_stem} {hms}" if media_stem else ""
             if not examples:
-                examples = [{"jp": cue_text, "zh": "", "source": "", "audio_clip": audio_clip}]
+                examples = [{
+                    "jp": cue_text,
+                    "zh": "",
+                    "source": default_source,
+                    "cue_start": round(start, 3),
+                    "cue_end": round(end, 3),
+                    "audio_clip": audio_clip,
+                }]
             else:
                 target_idx = max(0, min(example_index, len(examples) - 1))
-                examples[target_idx]["audio_clip"] = audio_clip
+                ex = examples[target_idx]
+                ex["audio_clip"] = audio_clip
+                if not str(ex.get("source") or "").strip() and default_source:
+                    ex["source"] = default_source
+                if ex.get("cue_start") is None:
+                    ex["cue_start"] = round(start, 3)
+                if ex.get("cue_end") is None:
+                    ex["cue_end"] = round(end, 3)
             bind_updates[card_id] = {
                 "id": card_id,
                 "term": str(card.get("term") or ""),

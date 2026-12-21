@@ -1129,6 +1129,22 @@ def build_parser(
         default="balanced",
         help="CPU 控核性能档位（默认 balanced）",
     )
+    exp_vid.add_argument(
+        "--audio-codec",
+        choices=["auto", "aac192", "aac128", "none"],
+        default="auto",
+        help="音频编码（默认 auto 直通；可选 aac192/aac128/none）",
+    )
+    exp_vid.add_argument(
+        "--style-preset",
+        default="",
+        help="烧录字幕样式预设（见 `kikusub export styles`，如 fansub/anime-round/movie/clean）",
+    )
+    exp_vid.add_argument(
+        "--style-json",
+        default="",
+        help="字幕样式微调 JSON 字符串或 @文件路径（覆盖 --style-preset 同名字段）",
+    )
     exp_vid.add_argument("--chapter", default="", help="按章节名或 ID 导出片段成片")
     exp_vid.add_argument("--from", dest="start", type=parse_timecode, default=None, help="片段起始时间（秒或 MM:SS）")
     exp_vid.add_argument("--to", dest="end", type=parse_timecode, default=None, help="片段结束时间（秒或 MM:SS）")
@@ -1141,6 +1157,7 @@ def build_parser(
     exp_vid.set_defaults(func=cmds["cmd_export"])
 
     export_sub.add_parser("options", parents=[child], help="查看导出编码/分辨率选项").set_defaults(func=cmds["cmd_export"])
+    export_sub.add_parser("styles", parents=[child], help="查看内置字幕样式预设与本机可用字体").set_defaults(func=cmds["cmd_export"])
     exp_pre = export_sub.add_parser("presets", parents=[child], help="管理导出预设")
     epsub = exp_pre.add_subparsers(dest="presets_action", required=True)
     epsub.add_parser("list", parents=[child], help="列出导出预设").set_defaults(func=cmds["cmd_export"])

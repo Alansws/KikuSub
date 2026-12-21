@@ -34,7 +34,7 @@ description: >
    - 任何改条数操作（`delete` / `insert` / `merge` / `split` / `qa adopt`）后，**必须重新执行 `kikusub cues --json` 刷新条号**，严禁沿用旧索引执行 `edit` 或 `translate edit`。
 5. **范围与运行纪律**：
    - **章节锁与缺章停步**：只做单章时首步执行 `kikusub chapters list --json`；**若目标章节不存在或 `chapters` 为空，严禁自行新建覆盖全片的假章节或擅自改做全片，必须立刻停下来向用户确认目标章节/起止时间后再继续**；确认存在后执行 `kikusub scope set --chapter "<章名>" --json`，后续命令显式带 `--chapter`，转写用 `--apply replace_range`。
-   - **不越界**：未要求翻译不擅自翻译；未要求导出不执行 `export`。
+   - **不越界 + 导出前确认门禁**：未要求翻译不擅自翻译；未要求导出不执行 `export`。用户要求导出成片时，**封装方式（`burn/soft/copy`）与字幕轨（`both/target/source`）为两项硬必填项**——只要缺任一项（哪怕用户已答了另一项），**严禁靠历史习惯猜默认值直接开压**，必须先确认齐再执行（烧录样式可按需先跑 `kikusub export styles --json` 供选）。
    - **长任务禁 `timeout` / 多路 `sleep`**：macOS 无 GNU `timeout`，长任务用 CLI 自带 `--timeout` 或 `--async` + 单路 `kikusub job wait <job_id> --json`。
    - **诚实记录 + 规范时间码**：`handoff` 与汇报只写实际跑过的步骤；面向用户的时间一律用 `MM:SS`（超 1 小时用完整 `HH:MM:SS`，严禁输出总秒数或把 `02:21:48` 简写成 `2:21`）。
    - **开片防覆盖**：已有同片原片与草稿时，禁止 `open` 切去 `web_proxies/*_preview.mp4`。

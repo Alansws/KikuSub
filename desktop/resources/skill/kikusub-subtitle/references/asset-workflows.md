@@ -38,18 +38,18 @@ kikusub lexicon backfill-romaji --json
 
 ## 2. 双语字幕高频词块提炼 → 仿个人风格入库 + 原声切条
 
-1. **抽样学风格**：`kikusub lexicon export --out /tmp/lexicon.json --json`，抽读 10–20 张现有卡片，对齐字段粒度、`kind` 与标签规范。
-2. **提炼高频词块**：用 `kikusub cues --with-translation --no-metrics --json` 一步双语直读，筛选有复用价值的日语词块 / 误听 / 专名，写入 `/tmp/new_cards.json`。
+1. **抽样学风格**：`kikusub lexicon export --out /tmp/lexicon.json --json`，抽读 10–20 张现有卡片（**必须展开检查 `examples[]` 内部结构**），对齐字段粒度、`kind` 与标签规范。
+2. **提炼高频词块**：用 `kikusub cues --with-translation --no-metrics --json` 一步双语直读，筛选有复用价值的日语词块 / 误听 / 专名，写入 `/tmp/new_cards.json`。从当前影片提炼的卡片，`examples[0]` **必须填齐 `source`（`<片名无扩展名> HH:MM:SS`，决定 GUI 影片分组）、`cue_start`、`cue_end`**，禁止留空导致卡片孤立在「全部影片」中。
 3. **预览校验与去重**：
    ```bash
    kikusub lexicon add --file /tmp/new_cards.json --dry-run --json
    ```
-4. **实写并批量切原声（自动无损回写 `examples[].audio_clip`）**：
+4. **实写并强制批量切原声（两步绑定，缺一不可）**：
    ```bash
    kikusub lexicon add --file /tmp/new_cards.json --json
    kikusub lexicon capture-clip --file /tmp/clips.json --json
    ```
-   可直接从上一步 `lexicon add --file` 返回的 `added[].id`（敏感模式为 `added_ids[]`）构造 `/tmp/clips.json`（无需二次 `lexicon export`）：`[{"card_id": "<id>", "cue": 12, "example_index": 0}]` 或 `[{"card_id": "<id>", "start": 10.5, "end": 13.2}]`。
+   `lexicon add` 完成后**必须紧跟 `capture-clip`**，直接从 `added[].id`（敏感模式为 `added_ids[]`）构造 `/tmp/clips.json`（`[{"card_id": "<id>", "cue": 12, "example_index": 0}]` 或 `[{"card_id": "<id>", "start": 10.5, "end": 13.2}]`），无损回写 `examples[].audio_clip`（若 `source`/`cue_start`/`cue_end` 缺失，CLI 亦会自动按当前媒体补齐）。
 
 ---
 
@@ -113,4 +113,4 @@ kikusub style candidates --profile "<id>" --json
 - 日语原文发生实质修改，或经历了 `split` / `merge` 的句子，会被自动跳过并计入 `skipped_source_changed`（不污染 `with_ai` / `pass_rate`）。
 - 仅修改标点 / 空白的句子仍保留有效初译候选。
 - **纪律**：不要强行把被跳过的旧 AI 初译手工塞进风格校准库的 `bad_zh`。
-- **写入前必问分组（硬门禁）**：完成候选筛选与风格提炼后、执行任何写盘命令（`style import` / `style add` / `style term-pref add`）前，**必须先停下来向用户展示提炼结果并确认目标分组**——写入已有哪个分组，还是新建一个专属分组（确认组名与是否激活）；用户确认后再执行 `kikusub backup create --domain style` 并落盘。
+- **写入前必先展示清单并确认（硬门禁）**：完成候选筛选与风格提炼后、执行任何写盘命令（`style import` / `style add` / `style term-pref add`）前，**必须先停下来向用户展示拟新增的样本与术语偏好清单并确认目标分组**（即使对方已提前指定分组名，仍须先过目清单确认取舍，除非用户明确授权「直接写入无需过目」）；用户确认后再执行 `kikusub backup create --domain style` 并落盘。
