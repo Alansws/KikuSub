@@ -11,8 +11,11 @@
    * 全部视觉严格走 app.css 设计令牌，不写主题分支、不主动抢焦点。
    */
   import Icon from './Icon.svelte';
+  import { MacButton } from './ui';
   import type { AgentCategory, AgentTimelineEntry } from '../lib/api';
   import { handoff, openHandoffPanel, refreshHandoff } from '../lib/handoff.svelte';
+  import { openHistoryPanel, rollbackAgentEntry } from '../lib/historyStore.svelte';
+  import { effectiveTimelineEntries, hasActivePipelineStage } from '../lib/workspaceSyncHelpers';
   import {
     agentTaskLabel,
     cancelActiveAgentTask,
@@ -98,8 +101,11 @@
     });
   });
 
+  const effectiveTimeline = $derived(effectiveTimelineEntries(workspaceSync.timeline));
+  const showPipelineStepper = $derived(hasActivePipelineStage(effectiveTimeline, activeTask));
+
   const reversedTimeline = $derived.by(() => {
-    const list = workspaceSync.timeline;
+    const list = effectiveTimeline;
     const out: AgentTimelineEntry[] = [];
     for (let i = list.length - 1; i >= 0; i -= 1) {
       out.push(list[i]);
@@ -234,17 +240,23 @@
       </div>
     {/if}
 
-    <div class="ad-stepper" aria-label="流程阶段">
-      {#each stageStates as st, i (st.key)}
-        {#if i > 0}
-          <span class="ad-step-arrow" aria-hidden="true">›</span>
-        {/if}
-        <span class="ad-step" class:done={st.state === 'done'} class:current={st.state === 'current'} class:running={st.state === 'running'}>
-          <i class="ad-step-dot" aria-hidden="true"></i>
-          {st.label}
-        </span>
-      {/each}
-    </div>
+    {#if showPipelineStepper}
+      <div class="ad-stepper" aria-label="流程阶段">
+        {#each stageStates as st, i (st.key)}
+          {#if i > 0}
+            <span class="ad-step-arrow" aria-hidden="true">›</span>
+          {/if}
+          <span class="ad-step" class:done={st.state === 'done'} class:current={st.state === 'current'} class:running={st.state === 'running'}>
+            <i class="ad-step-dot" aria-hidden="true"></i>
+            {st.label}
+          </span>
+        {/each}
+      </div>
+    {:else if reversedTimeline.length > 0}
+      <div class="ad-summary-strip">
+        最近已完成 {reversedTimeline.length} 项操作 · 可直接回退
+      </div>
+    {/if}
 
     {#if activeTask}
       <section class="ad-task" aria-label="运行中任务">
@@ -320,7 +332,12 @@
     <section class="ad-timeline-wrap" aria-label="实时操作时间线">
       <div class="ad-sec-head">
         <span>最近操作（{reversedTimeline.length}）</span>
-        <span class="ad-sec-hint">可按 ⌘Z 逐步撤回</span>
+        <button
+          class="ad-sec-link"
+          onclick={() => void openHistoryPanel({ tab: 'timeline', filter: 'agent' })}
+        >
+          查看全部历史 ›
+        </button>
       </div>
       {#if reversedTimeline.length === 0}
         <div class="ad-empty">尚无外部 Agent 操作记录</div>
@@ -328,7 +345,7 @@
         <ul class="ad-timeline">
           {#each reversedTimeline as item (item.id)}
             {@const clickable = item.focus_index !== null || item.focus_time !== null}
-            <li class="ad-row">
+            <li class="ad-row" class:undone={Boolean(item.undone)}>
               {#if clickable}
                 <button
                   class="ad-row-btn"
@@ -352,6 +369,18 @@
                   {/if}
                 </div>
               {/if}
+              {#if item.undone}
+                <span class="ad-undone-badge">已撤回</span>
+              {:else if item.can_rollback}
+                <MacButton
+                  variant="secondary"
+                  size="sm"
+                  onclick={() => void rollbackAgentEntry(item)}
+                  title="回退到此操作之前"
+                >
+                  撤回
+                </MacButton>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -359,20 +388,32 @@
     </section>
 
     <footer class="ad-foot">
-      <button
-        class="ad-foot-btn"
-        onclick={openLatestTraceHtml}
-        disabled={!workspaceSync.latestTraceHtml}
-        title={workspaceSync.latestTraceHtml ? `在浏览器打开 ${workspaceSync.latestTraceHtml}` : '本会话尚无本地模型留痕记录'}
-      >
-        <Icon name="report" size={12} />
-        打开本地模型回放页
-      </button>
+      {#if workspaceSync.latestTraceHtml}
+        <button
+          class="ad-foot-btn"
+          onclick={openLatestTraceHtml}
+          title={`在浏览器打开 ${workspaceSync.latestTraceHtml}`}
+        >
+          <Icon name="report" size={12} />
+          打开本地模型回放页
+        </button>
+      {/if}
       <button class="ad-foot-btn" onclick={handleJumpHandoff} title="切换到核对台人耳交接清单">
         <Icon name="listcheck" size={12} />
         跳到人耳交接
         {#if handoff.pending > 0}
           <b class="ad-foot-badge">{handoff.pending}</b>
+        {/if}
+      </button>
+      <button
+        class="ad-foot-btn"
+        onclick={() => void openHistoryPanel({ tab: 'milestones' })}
+        title="查看历史时间线与里程碑存档"
+      >
+        <Icon name="history" size={12} />
+        历史与存档
+        {#if workspaceSync.milestoneCount > 0}
+          <b class="ad-foot-badge neutral">{workspaceSync.milestoneCount}</b>
         {/if}
       </button>
     </footer>
@@ -711,10 +752,17 @@
   .ad-row {
     margin: 0;
     contain: layout style;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .ad-row.undone {
+    opacity: 0.55;
   }
   .ad-row-btn,
   .ad-row-static {
-    width: 100%;
+    flex: 1 1 auto;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -809,5 +857,53 @@
     font-weight: 600;
     display: grid;
     place-items: center;
+  }
+  .ad-foot-badge.neutral {
+    background: var(--fill);
+    color: var(--ink-2);
+  }
+  .ad-summary-strip {
+    padding: 5px var(--sp-2);
+    border-radius: var(--rad-control);
+    background: var(--fill);
+    color: var(--ink-2);
+    font-size: var(--fs-label);
+  }
+  .ad-sec-link {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--accent-text);
+    font: inherit;
+    font-size: var(--fs-label);
+    cursor: pointer;
+  }
+  .ad-sec-link:hover {
+    text-decoration: underline;
+  }
+  .ad-undone-badge {
+    flex: 0 0 auto;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    padding: 0 5px;
+  }
+  .ad-rollback-btn {
+    flex: 0 0 auto;
+    appearance: none;
+    border: 1px solid var(--btn-line);
+    background: var(--btn-bg);
+    color: var(--ink-2);
+    height: 22px;
+    padding: 0 7px;
+    border-radius: var(--rad-xs);
+    font: inherit;
+    font-size: var(--fs-label);
+    cursor: pointer;
+  }
+  .ad-rollback-btn:hover {
+    background: var(--btn-bg-hover);
+    color: var(--ink);
+    border-color: var(--btn-line-hover);
   }
 </style>

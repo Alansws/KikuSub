@@ -224,15 +224,22 @@ export interface FillersPayload {
 
 export interface CueHistoryItem {
   id: number;
+  seq?: number;
   label: string;
   at: number;
   state: 'past' | 'current' | 'undone';
   cue_count: number;
+  actor?: string;
+  category?: string;
+  milestone_id?: string;
+  is_milestone?: boolean;
 }
 
 export interface CueHistory {
   items: CueHistoryItem[];
   cursor: number;
+  cursor_seq?: number;
+  limit?: number;
   can_undo: boolean;
   can_redo: boolean;
   undo_label: string;

@@ -249,6 +249,11 @@ export interface AgentTimelineEntry {
   delta: string;
   focus_index: number | null;
   focus_time: number | null;
+  history_seq?: number | null;
+  pre_history_seq?: number | null;
+  milestone_id?: string;
+  undone?: boolean;
+  can_rollback?: boolean;
 }
 
 export interface ActiveScope {
@@ -308,6 +313,10 @@ export interface WorkspaceStatus {
   can_redo: boolean;
   undo_label: string;
   redo_label: string;
+  history_cursor?: number;
+  history_seq?: number;
+  history_limit?: number;
+  milestone_count?: number;
   mode: 'standard' | 'sensitive';
   sensitive: boolean;
   active_job: ActiveJobTelemetry | null;

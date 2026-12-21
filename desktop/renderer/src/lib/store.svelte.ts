@@ -11,7 +11,6 @@ import {
   setEndpoint,
   type AppSettings,
   type Cue,
-  type CueHistoryItem,
   type CueSnapshot,
   type EngineInfo,
   type ExportResult,
@@ -78,6 +77,15 @@ import {
   schedulePlayheadSync,
   syncAfterProjectPurge,
 } from './projectLifecycle.svelte';
+import {
+  cueHistory,
+  jumpCueHistory,
+  loadCueHistory,
+  registerHistoryBridge,
+  resetHistoryForDisconnect,
+  toggleCueHistory,
+} from './historyStore.svelte';
+export { cueHistory, jumpCueHistory, loadCueHistory, toggleCueHistory };
 export { syncAfterProjectPurge };
 export {
   exporter,
@@ -408,61 +416,6 @@ export function jumpToCue(index: number, opts: { seek?: boolean } = {}) {
   play.selectNonce += 1;
 }
 
-
-/** 50 步可回溯历史列表（工具栏下拉用）。 */
-export const cueHistory = $state({
-  open: false,
-  items: [] as CueHistoryItem[],
-  cursor: -1,
-  loading: false,
-  error: '',
-});
-
-export async function loadCueHistory() {
-  if (!app.connected) return;
-  cueHistory.loading = true;
-  cueHistory.error = '';
-  try {
-    const data = await api.getCueHistory();
-    cueHistory.items = data.items;
-    cueHistory.cursor = data.cursor;
-    app.canUndo = data.can_undo;
-    app.canRedo = data.can_redo;
-    app.undoLabel = data.undo_label;
-    app.redoLabel = data.redo_label;
-    app.undoAt = data.undo_at;
-    app.redoAt = data.redo_at;
-  } catch (err) {
-    cueHistory.error = (err as Error).message;
-  } finally {
-    cueHistory.loading = false;
-  }
-}
-
-export async function toggleCueHistory(open?: boolean) {
-  const next = open ?? !cueHistory.open;
-  cueHistory.open = next;
-  if (next) await loadCueHistory();
-}
-
-/** 点历史里的任意一步，直接回到那个状态。 */
-export async function jumpCueHistory(index: number) {
-  resetExportCoalesce();
-  try {
-    const data = await api.jumpCueHistory(index);
-    applyCueSnapshot(data, { applyClientState: true });
-    await loadTranslations();
-    // 历史里可能从「导入字幕」跳回「转写结果」：质检队列的可用性跟着来源变。
-    await refreshQa();
-    scheduleDraftSave();
-    play.selected = clampSelectedIndex(play.selected, app.cues.length);
-    // 时间线里条数可能变了：强制表格滚到当前选中行，别让它停在旧位置
-    play.selectNonce += 1;
-    toast(`已回到：${data.label}`);
-  } catch (err) {
-    toast((err as Error).message, 'error');
-  }
-}
 
 /**
  * 查找与替换的界面状态。匹配计算放在 ReviewView（它要按原文渲染高亮），
@@ -808,9 +761,7 @@ export function markSidecarDown() {
   app.canRedo = false;
   app.undoLabel = '';
   app.redoLabel = '';
-  cueHistory.items = [];
-  cueHistory.cursor = -1;
-  cueHistory.open = false;
+  resetHistoryForDisconnect();
   findState.open = false;
   findState.query = '';
   findState.replacement = '';
@@ -2135,6 +2086,18 @@ registerExportBridge({
   applyHistoryMeta,
   watchJob,
   toast: (...args) => toast(...(args as [string, 'info' | 'warn' | 'error' | undefined, any])),
+});
+registerHistoryBridge({
+  app,
+  play,
+  setView: (v) => setView(v as any),
+  applyCueSnapshot,
+  loadTranslations,
+  refreshQa,
+  scheduleDraftSave,
+  resetExportCoalesce,
+  clampSelectedIndex,
+  toast: (...args) => toast(...(args as [string, 'info' | 'warn' | 'error' | undefined])),
 });
 registerProjectLifecycleBridge({
   app, play, qa, cueHistory, reviewDraft,

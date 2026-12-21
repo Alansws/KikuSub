@@ -18,6 +18,7 @@
   import { qaView } from '../lib/qaView.svelte';
   import { dismissedSetFor, mediaDismissKey } from '../lib/timelineQaDismiss.svelte';
   import {
+    effectiveTimelineEntries,
     isQaButtonActive,
     jobActionTitle,
     jobTargetView,
@@ -114,20 +115,21 @@
       const etaPart = eta ? ` · 剩 ~${eta}` : '';
       return `${scopePrefix}${name}${batchPart}${pctPart}${etaPart}`;
     }
-    const count = workspaceSync.timeline.length;
+    const effective = effectiveTimelineEntries(workspaceSync.timeline);
+    const count = effective.length;
     if (count > 1) {
       const scopeSuffix = workspaceSync.activeScope?.label
         ? ` · ${workspaceSync.activeScope.label}`
         : '';
       return `Agent：已完成 ${count} 项操作${scopeSuffix}`;
     }
-    if (count === 1 && workspaceSync.activity) {
-      return `Agent：${workspaceSync.activity.label}`;
+    if (count === 1) {
+      return `Agent：${effective[0].label}`;
     }
     if (workspaceSync.activeScope?.label) {
       return `Agent：锁定 ${workspaceSync.activeScope.label}`;
     }
-    return workspaceSync.activity ? `Agent：${workspaceSync.activity.label}` : 'Agent 动态';
+    return 'Agent 动态';
   });
 
   const capsuleTitle = $derived.by(() => {
@@ -135,7 +137,7 @@
       return `${activeTask.stage || capsuleText}（点击展开 Agent 监视抽屉）`;
     }
     if (workspaceSync.activity) {
-      return `最近操作：${workspaceSync.activity.label}（点击展开 Agent 监视抽屉，可按 ⌘Z 撤回）`;
+      return `最近操作：${workspaceSync.activity.label}（点击展开 Agent 监视抽屉）`;
     }
     return '点击展开 Agent 监视抽屉';
   });
@@ -213,9 +215,6 @@
     >
       <i class="act-dot" class:live={agentRunning} aria-hidden="true"></i>
       <span class="act-text">{capsuleText}</span>
-      {#if !activeTask && workspaceSync.activity}
-        <span class="act-undo">⌘Z</span>
-      {/if}
       {#if activeTask}
         <span
           class="act-progress"

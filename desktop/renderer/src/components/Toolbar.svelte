@@ -18,18 +18,14 @@
    * 换位置」的分支。
    */
   import Icon from './Icon.svelte';
+  import HistoryPopover from './HistoryPopover.svelte';
   import SidebarToggle from './SidebarToggle.svelte';
-  import { MacButton, PopoverControl } from './ui';
+  import { MacButton } from './ui';
   import {
     app,
-    cueHistory,
-    jumpCueHistory,
-    loadCueHistory,
     redo,
-    toggleCueHistory,
     undo,
   } from '../lib/store.svelte';
-  import { loadChapters } from '../lib/chapters.svelte';
   import { lexicon, redoLexicon, undoLexicon } from '../lib/lexicon.svelte';
   import { redoStyleMemory, styleMemory, undoStyleMemory } from '../lib/styleMemory.svelte';
   import { formatBytes, formatDuration } from '../lib/time';
@@ -149,10 +145,6 @@
     else if (inStyle) void redoStyleMemory();
     else redo();
   }
-  const cueSteps = $derived(Math.max(0, cueHistory.cursor));
-  const historyRows = $derived(
-    cueHistory.items.map((item) => ({ item, index: item.id })).reverse(),
-  );
 </script>
 
 <header class="titlebar">
@@ -203,82 +195,7 @@
          （「还没有可回溯的操作」），而服务端其实记满了 50 步。必须 `bind:open`，
          并且触发器回调要走 store 的 `toggleCueHistory()`，否则打开时不会拉取。 -->
     {#if !inLexicon && !inStyle}
-      <PopoverControl
-        bind:open={cueHistory.open}
-        align="right"
-        width={310}
-        variant="menu"
-        panelClass="hist-panel"
-        ariaLabel="撤销与重做历史"
-        onclose={() => toggleCueHistory(false)}
-      >
-        {#snippet trigger({ open: isHistOpen })}
-          <MacButton
-            variant="ghost"
-            size="sm"
-            icon
-            active={isHistOpen}
-            ariaPressed={isHistOpen}
-            onclick={() => toggleCueHistory()}
-            title="撤销 / 重做历史（所有操作共用一条时间线，可点任意一步跳回）"
-            ariaLabel="撤销历史"
-          >
-            <Icon name="history" size={14} />
-          </MacButton>
-        {/snippet}
-
-        {#snippet children()}
-          <div class="hist-panel-inner" role="dialog" aria-label="撤销与重做历史">
-            <div class="hist-head">
-              <span>撤销 / 重做历史</span>
-              <span class="hist-sub">全部操作 {cueSteps}/50</span>
-            </div>
-            <div class="hist-list">
-              <!-- 空态分三种，绝不混为一谈：读取中 / 读取失败（可重试）/ 真的没有历史。
-                   2026-12-11 的 bug 就是「请求根本没发」被显示成「还没有可回溯的操作」，
-                   把服务端 37 步说成 0 步，所以错误必须显式暴露出来。 -->
-              {#if cueHistory.error}
-                <div class="hist-empty hist-error">
-                  <span>读取历史失败：{cueHistory.error}</span>
-                  <button class="hist-retry" onclick={() => void loadCueHistory()}>重试</button>
-                </div>
-              {:else if !cueHistory.items.length}
-                <div class="hist-empty">
-                  {cueHistory.loading ? '正在读取历史…' : '还没有可回溯的操作'}
-                </div>
-              {/if}
-              {#each historyRows as row (row.index)}
-                <button
-                  class="hist-item"
-                  class:current={row.item.state === 'current'}
-                  class:undone={row.item.state === 'undone'}
-                  onclick={() => {
-                    void jumpCueHistory(row.item.id).then(() => loadChapters(true));
-                  }}
-                  title={row.item.state === 'current'
-                    ? '当前状态'
-                    : row.item.state === 'undone'
-                      ? '点击重做到这一步'
-                      : '点击回到这一步'}
-                >
-                  <span class="hist-icon">
-                    {#if row.item.state === 'current'}
-                      <Icon name="check" size={10} />
-                    {:else if row.item.state === 'undone'}
-                      <Icon name="redo" size={10} />
-                    {:else}
-                      <Icon name="undo" size={10} />
-                    {/if}
-                  </span>
-                  <span class="hist-label">{row.item.label}</span>
-                  <span class="hist-time">{clock(row.item.at)}</span>
-                </button>
-              {/each}
-            </div>
-            <div class="hist-foot">点任意一步回到该状态；⌘Z 撤回最近一次操作</div>
-          </div>
-        {/snippet}
-      </PopoverControl>
+      <HistoryPopover />
     {/if}
 
     <MacButton
@@ -407,129 +324,6 @@
     height: 16px;
     background: var(--line);
     flex: 0 0 1px;
-  }
-
-  /* 位置 / 层级 / 外框由 `PopoverControl` 给；这里只排内容。 */
-  .hist-panel-inner {
-    width: 310px;
-    max-width: 100%;
-    max-height: min(420px, 64vh);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    -webkit-app-region: no-drag;
-  }
-  .hist-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--sp-2);
-    padding: 10px var(--sp-3) var(--sp-2);
-    font-size: 12.5px;
-    font-weight: 600;
-    border-bottom: 1px solid var(--line);
-  }
-  .hist-sub {
-    font-size: 11px;
-    font-weight: 400;
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-  }
-  .hist-list {
-    overflow-y: auto;
-    padding: var(--sp-1);
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-  .hist-item {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: var(--ink);
-    font: inherit;
-    width: 100%;
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 5px 7px;
-    border-radius: 4px;
-    text-align: left;
-    cursor: pointer;
-  }
-  .hist-item:hover {
-    background: var(--row-hover);
-  }
-  .hist-item.current {
-    background: var(--accent-soft);
-    cursor: default;
-  }
-  .hist-item.current .hist-label {
-    color: var(--accent-text);
-    font-weight: 600;
-  }
-  .hist-item.undone {
-    opacity: 0.55;
-  }
-  .hist-icon {
-    width: 16px;
-    flex: 0 0 16px;
-    display: grid;
-    place-items: center;
-    color: var(--ink-3);
-  }
-  .hist-item.current .hist-icon {
-    color: var(--accent);
-  }
-  .hist-label {
-    flex: 1;
-    min-width: 0;
-    font-size: 12.5px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .hist-time {
-    flex: 0 0 auto;
-    font-size: 11px;
-    color: var(--ink-3);
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
-  }
-  .hist-empty {
-    padding: 18px var(--sp-3);
-    text-align: center;
-    font-size: 12.5px;
-    color: var(--ink-3);
-  }
-  /* 读取失败：文案要能换行（带服务端 detail），重试按钮贴着它 */
-  .hist-error {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--sp-2);
-    color: var(--danger);
-    overflow-wrap: anywhere;
-  }
-  .hist-retry {
-    appearance: none;
-    border: 1px solid var(--line);
-    background: transparent;
-    color: var(--ink);
-    font: inherit;
-    font-size: 11.5px;
-    padding: 3px 10px;
-    border-radius: 6px;
-    cursor: pointer;
-  }
-  .hist-retry:hover {
-    background: var(--row-hover);
-  }
-  .hist-foot {
-    padding: var(--sp-2) var(--sp-3) 9px;
-    border-top: 1px solid var(--line);
-    font-size: 11px;
-    color: var(--ink-3);
   }
 
   /* 窄窗：保住面包屑与全局工具组。 */
