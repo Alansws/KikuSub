@@ -83,7 +83,7 @@ const EVAL = String.raw`
       );
 
     const before = {
-      zoom: text(document.querySelector('.zoom-x')),
+      zoom: document.querySelector('[data-zoom]')?.dataset.zoom ?? '',
       playTime: text(document.querySelector('.tp-time')),
       selected: text(document.querySelector('.row-sel .c-idx')),
       track: picked(),
@@ -162,7 +162,7 @@ const EVAL = String.raw`
     await sleep(700);
     const afterReturn = {
       track: picked(),
-      zoom: text(document.querySelector('.zoom-x')),
+      zoom: document.querySelector('[data-zoom]')?.dataset.zoom ?? '',
       playTime: text(document.querySelector('.tp-time')),
     };
 

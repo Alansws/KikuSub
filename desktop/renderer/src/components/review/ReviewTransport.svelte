@@ -15,6 +15,7 @@
   import ChapterDraftBar from '../ChapterDraftBar.svelte';
   import SelectionBar from '../SelectionBar.svelte';
   import AudioRescueBar from './AudioRescueBar.svelte';
+  import ResplitBar from './ResplitBar.svelte';
   import ReviewPlaybackModes from './ReviewPlaybackModes.svelte';
   import ReviewRateControl from './ReviewRateControl.svelte';
   import { MacButton } from '../ui';
@@ -40,6 +41,7 @@
     onTrackUp,
     onZoomAt,
     onZoomSlider,
+    onFocus,
     onFit,
     onToggleFollow,
     onDelete,
@@ -69,6 +71,7 @@
     onTrackUp: (e: PointerEvent) => void;
     onZoomAt: (time: number, factor: number) => void;
     onZoomSlider: (e: Event) => void;
+    onFocus: () => void;
     onFit: () => void;
     onToggleFollow: () => void;
     onDelete: () => void;
@@ -79,6 +82,8 @@
     onClearLane: () => void;
     onClearSelection: () => void;
   } = $props();
+
+  const zoomLabel = $derived(`${zoomX >= 10 ? Math.round(zoomX) : zoomX.toFixed(1)}×`);
 </script>
 
 <div class="transport">
@@ -127,18 +132,15 @@
   <!-- 缩放 / 全景 / 聚焦 / 跟随（2026-11-24 Phase 2：与播放行合并成一条 34px）。
        润色 / 导出在顶栏，代理与原文 / 译文轨的导入删除在「⋯」里。 -->
   <div class="tl-sep" aria-hidden="true"></div>
-  <!-- 第二组：波形缩放 / 适配（与左侧播放倍速用图标区分：缩放=放大镜，倍速=仪表盘）。 -->
-  <div class="zoom-group" role="group" aria-label="波形缩放与适配">
-    <span class="zoom-ico" title="波形缩放倍率（不是播放倍速）" aria-hidden="true">
-      <Icon name="search" size={11} />
-    </span>
+  <!-- 第二组：波形缩放 / 聚焦 / 适配。 -->
+  <div class="zoom-group" role="group" aria-label="波形缩放与适配" data-zoom={zoomLabel}>
     <MacButton
       variant="ghost"
       size="sm"
       icon
       class="zbtn"
       onclick={() => onZoomAt(time, 1.5)}
-      title="缩小波形"
+      title={`缩小波形（当前 ${zoomLabel}）`}
       ariaLabel="缩小波形"
     >
       <Icon name="minus" size={12} />
@@ -152,7 +154,7 @@
       value={sliderValue}
       style="--zoom-pct:{sliderValue}%"
       oninput={onZoomSlider}
-      title="波形缩放"
+      title={`波形缩放（当前 ${zoomLabel}）`}
       aria-label="波形缩放"
     />
     <MacButton
@@ -161,14 +163,31 @@
       icon
       class="zbtn"
       onclick={() => onZoomAt(time, 1 / 1.5)}
-      title="放大波形（滚轮 / 捏合同效）"
+      title={`放大波形（当前 ${zoomLabel}）`}
       ariaLabel="放大波形"
     >
       <Icon name="plus" size={12} />
     </MacButton>
-    <span class="zoom-x" title="波形缩放倍率（不是播放倍速）">{zoomX >= 10 ? Math.round(zoomX) : zoomX.toFixed(1)}×</span>
+    <MacButton
+      variant="ghost"
+      size="sm"
+      class="mini-text tp-focus"
+      onclick={onFocus}
+      title={focusTitle || '居中聚焦播放头'}
+      ariaLabel="居中聚焦播放头"
+    >
+      <Icon name="target" size={11} /> 聚焦
+    </MacButton>
   </div>
-  <MacButton variant="ghost" size="sm" class="mini-text" onclick={onFit} title="显示全片">全景</MacButton>
+  <MacButton
+    variant="ghost"
+    size="sm"
+    class="mini-text"
+    onclick={onFit}
+    title="全片适应 / 回到上次缩放（⇧Z）"
+  >
+    全景
+  </MacButton>
   <div class="tl-sep" aria-hidden="true"></div>
   <!-- 第三组：跟随 / 精听与吸附 / 选区与章节上下文。 -->
   <!--
@@ -194,6 +213,7 @@
   <ChapterDraftBar />
 
   <AudioRescueBar />
+  <ResplitBar />
 
   <SelectionBar
     {selection}
@@ -329,12 +349,6 @@
     gap: var(--sp-1);
     flex: 0 0 auto;
   }
-  .zoom-ico {
-    display: inline-flex;
-    align-items: center;
-    color: var(--ink-3);
-    margin-right: 1px;
-  }
   .transport :global(.zbtn) {
     flex: 0 0 20px;
     width: 20px;
@@ -370,15 +384,6 @@
   }
   .zoom-slider:hover::-webkit-slider-thumb {
     box-shadow: 0 0 0 3px var(--accent-soft);
-  }
-  .zoom-x {
-    font-size: var(--fs-mono);
-    line-height: 16px;
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-    min-width: 32px;
-    text-align: right;
-    font-family: var(--font-mono);
   }
   .transport :global(.mini-text) {
     flex: 0 0 auto;

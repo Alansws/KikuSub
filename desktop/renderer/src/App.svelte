@@ -44,6 +44,7 @@
   import { prepareBeforeProjectSwitch, schedulePlayheadSync } from './lib/projectLifecycle.svelte';
   // 这两个动作直接来自各自的 lib 模块：store 再导出会与 lib 成环（S9）
   import { insertCueAt } from './lib/cueInsert.svelte';
+  import { handleResplitKey } from './lib/cueResplit.svelte';
   import { clearOriginalTrack, removeTranslationTrack } from './lib/trackRemoval.svelte';
   import {
     app,
@@ -150,6 +151,7 @@
     api_deleteSelected: () => void;
     api_findStep: (d: number) => void;
     api_toggleFit: () => void;
+    api_resplitAtPlayhead: () => void;
     api_clearSelection: () => boolean;
   } | undefined = $state();
   let dragging = $state(false);
@@ -768,6 +770,9 @@
       case 'review.splitAtPlayhead':
         void splitSelectedAtPlayhead();
         return;
+      case 'review.resplitAtPlayhead':
+        if (app.view === 'review') review?.api_resplitAtPlayhead();
+        return;
       case 'review.auditionCue':
         auditionSelectedCue();
         return;
@@ -913,6 +918,7 @@
     'review.chapterEnd',
     'review.addChapterPoint',
     'review.splitAtPlayhead',
+    'review.resplitAtPlayhead',
     'review.markBookmark',
     'review.gotoBookmark',
     'review.auditionCue',
@@ -1091,6 +1097,8 @@
     if (app.view === 'review' && arrowNav && !nativeArrowConsumer) {
       e.preventDefault();
     }
+
+    if (handleResplitKey(e, () => review?.api_play())) return;
 
     // 章节草稿激活且未在输入框打字时：Enter 直接保存章节（优先于默认 Enter 删除当前字幕）。
     if (

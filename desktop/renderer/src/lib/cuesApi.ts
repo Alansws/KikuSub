@@ -129,6 +129,14 @@ export interface ReviewBookmark {
 }
 
 /** 服务端返回的字幕快照。`undo_label` / `redo_label` 用于按钮提示与历史列表。 */
+export interface ResplitCuesBody {
+  indices: number[];
+  at: number;
+  left_text: string;
+  right_text: string;
+  translations?: Record<string, [string, string]>;
+}
+
 export interface CueSnapshot {
   cues: Cue[];
   count: number;
@@ -470,6 +478,12 @@ export function cuesApi(req: CuesReq) {
     req<CueSnapshot & { index: number }>('/api/cues/merge', {
       method: 'POST',
       body: JSON.stringify({ indices }),
+    }),
+
+  resplitCues: (body: ResplitCuesBody) =>
+    req<CueSnapshot & { index: number }>('/api/cues/resplit', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
 
   undo: () => req<CueSnapshot & { undone?: string }>('/api/cues/undo', { method: 'POST' }),

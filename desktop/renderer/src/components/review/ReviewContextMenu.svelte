@@ -25,6 +25,7 @@
   import { isCueFlagged } from '../../lib/reviewFlags';
   import { openLexiconCapture } from '../../lib/lexicon.svelte';
   import { openStyleCapture } from '../../lib/styleMemory.svelte';
+  import { resplitPlanFor, triggerResplitAtPlayhead } from '../../lib/cueResplit.svelte';
 
   interface ContextMenuState {
     x: number;
@@ -83,6 +84,17 @@
   /** 整片疑难句总数：0 条时「只看疑难句」没有意义，菜单里就不放这一条。 */
   const flagTotal = $derived(currentFlagCount());
   const clipRunning = $derived(clipBusy.index >= 0);
+  const resplitPlan = $derived(menu ? resplitPlanFor(laneSelection, selection) : { ok: false as const, reason: '' });
+
+  function resplitHere() {
+    const lane = [...laneSelection];
+    const sel = selection ? { ...selection } : null;
+    menu = null;
+    void triggerResplitAtPlayhead(lane, sel, () => {
+      laneSelection = [];
+      selection = null;
+    });
+  }
 
   function splitHere() {
     const m = menu;
@@ -271,6 +283,13 @@
         <Icon name="merge" size={12} />
         <span class="ctx-label">合并这 {menu.merge.length} 句字幕</span>
       </button>
+      {#if resplitPlan.ok}
+        <button class="ctx-item" onclick={resplitHere} role="menuitem">
+          <Icon name="split" size={12} />
+          <span class="ctx-label">在播放头重断为两句</span>
+          <span class="ctx-hint">⇧W</span>
+        </button>
+      {/if}
       <div class="ctx-sep"></div>
     {:else if menu.mergeBlocked}
       <!-- ⌘ 多选不连续：合并会把中间没选的行一起吞掉，服务端也会 422。

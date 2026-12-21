@@ -238,6 +238,58 @@ export function keysInRange(cues: Cue[], start: number, end: number): string[] {
   return [...keys];
 }
 
+/**
+ * 带重叠容差的时间选区块键（避免拖拽框选擦边 1px 误选邻句）。
+ *
+ * 仅当重叠时长 `ov >= minOverlapSec`（默认 80ms）、或占该句时长比例 `>= minRatio`
+ * （默认 15%）、或该句被选区完全包含时才纳入结果。
+ */
+export function keysInRangeTolerant(
+  cues: readonly Cue[],
+  start: number,
+  end: number,
+  opts: { minRatio?: number; minOverlapSec?: number } = {},
+): string[] {
+  const minRatio = opts.minRatio ?? 0.15;
+  const minOverlapSec = opts.minOverlapSec ?? 0.08;
+  const keys = new Set<string>();
+  for (const cue of cues) {
+    const key = laneKey(cue);
+    if (keys.has(key)) continue;
+    const ov = Math.min(cue.end, end) - Math.max(cue.start, start);
+    if (ov <= 0) continue;
+    const dur = Math.max(cue.end - cue.start, 0.001);
+    const contained = cue.start >= start && cue.end <= end;
+    if (ov >= minOverlapSec || ov / dur >= minRatio || contained) {
+      keys.add(key);
+    }
+  }
+  return [...keys];
+}
+
+/**
+ * 更新 ⇧ 连选锚点：多选期间（laneCount > 1）锁定锚点；
+ * 单选态下仅当命中有效下标（>= 0）时刷新，防止空隙点击把锚点洗成 -1。
+ */
+export function nextRangeAnchor(
+  currentAnchor: number,
+  laneCount: number,
+  nextSelected: number,
+): number {
+  if (laneCount > 1) return currentAnchor;
+  return nextSelected >= 0 ? nextSelected : currentAnchor;
+}
+
+/** 根据已选块键计算连续时间选区（仅 ≥2 块且连续时返回区间，否则 null）。 */
+export function selectionForLaneKeys(
+  cues: readonly Cue[],
+  keys: readonly string[],
+): { start: number; end: number } | null {
+  const indices = indicesForLaneKeys(cues, keys);
+  if (indices.length < 2 || !isContiguous(indices)) return null;
+  return { start: cues[indices[0]].start, end: cues[indices[indices.length - 1]].end };
+}
+
 export interface CueDragSpec {
   start: number;
   end: number;

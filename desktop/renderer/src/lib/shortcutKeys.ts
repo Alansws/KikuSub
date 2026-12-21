@@ -366,6 +366,14 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
     note: '复用右键切割；⌘Z 可撤回',
   },
   {
+    id: 'review.resplitAtPlayhead',
+    label: '在播放头重断选区为两句',
+    group: '字幕与时间轴编辑',
+    scope: 'review',
+    def: 'shift+w',
+    note: '选中 ≥2 条连续字幕且播放头在选区内时可用；⌘Z 可撤回',
+  },
+  {
     id: 'review.chapterStart',
     label: '章节：把播放头设为起点',
     group: '字幕与时间轴编辑',

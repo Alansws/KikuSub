@@ -109,7 +109,7 @@ const EVAL = String.raw`
       waveRect: { w: Math.round(dbgRect.width), h: Math.round(dbgRect.height), left: Math.round(dbgRect.left), top: Math.round(dbgRect.top) },
       wrapRect: (() => { const r = wave().getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height) }; })(),
       canvasTag: canvas().tagName,
-      duration: document.querySelector('.zoom-x')?.textContent,
+      duration: document.querySelector('[data-zoom]')?.dataset.zoom ?? '',
     };
     // 播放头此时在 ~0.5s（接近左缘），从 45% 拖到 55% 不会被 8px 播放头热区截走
     await dragWave(0.45, 0.55);

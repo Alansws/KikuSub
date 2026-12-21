@@ -61,6 +61,7 @@
   import { isTypingTarget } from '../lib/typing';
   import { flushCueDraftForCanvas } from '../lib/cueDraftCommit';
   import { clearDeleteAnchor, markCueDeleted, registerCueDelete, takeDeleteAnchor } from '../lib/reviewDelete';
+  import { triggerResplitAtPlayhead } from '../lib/cueResplit.svelte';
   import { takeCanvasFocus } from '../lib/reviewFocus';
   import { videoGateState } from '../lib/videoFallback';
   import { useBlankFrameWatch } from '../lib/blankFrameWatch.svelte';
@@ -75,10 +76,12 @@
     cueRange,
     deleteTargets,
     indicesForLaneKeys,
-    keysInRange,
+    keysInRangeTolerant,
     laneKey,
     mergeTargetsFor,
+    nextRangeAnchor,
     rangeSelection,
+    selectionForLaneKeys,
     stepIndexAfterDelete,
     stepSelection,
     waveHitZone,
@@ -383,6 +386,7 @@
     snapGuide = null;
     untrack(() => resetRate(false));
     selection = null;
+    rangeAnchor = -1;
     peaks = [];
     peaksFrom = 0;
     peaksSpan = 0;
@@ -811,6 +815,7 @@
       /* ignore */
     }
     scrub.end();
+    rangeAnchor = nextRangeAnchor(rangeAnchor, laneSelection.length, cueIndexAtTime(app.cues, play.time));
   }
 
   function wavePoint(e: PointerEvent) {
@@ -828,14 +833,12 @@
     const cue = app.cues[i];
     if (!cue) return;
     const anchor = app.cues[play.selected];
-    const step = stepSelection(laneSelection, anchor ? laneKey(anchor) : '', laneKey(cue));
+    const step = stepSelection(laneSelection.length > 1 ? laneSelection : [], anchor ? laneKey(anchor) : '', laneKey(cue));
     laneSelection = step.keys;
     const first = step.kept ? i : indicesForLaneKeys(app.cues, step.keys)[0];
     const target = first >= 0 ? first : i;
-    rangeAnchor = i;
-    clearDeleteAnchor(); play.selected = target;
-    // 播放头也要过去：否则「按播放头同步当前行」的 effect 会把当前行抢回上一句。
-    seek(app.cues[target].start + 0.02);
+    clearDeleteAnchor(); play.selected = target; rangeAnchor = target;
+    selection = selectionForLaneKeys(app.cues, laneSelection);
     drawScheduler.schedule();
   }
 
@@ -1116,15 +1119,11 @@
       return;
     }
     if (!selection) return;
-    if (dragMode === 'resize-l') {
-      selection = { start: Math.min(t, selection.end - 0.05), end: selection.end };
-      if (laneSelection.length > 1) laneSelection = keysInRange(app.cues, selection.start, selection.end);
-      dragMoved = true;
-      return;
-    }
-    if (dragMode === 'resize-r') {
-      selection = { start: selection.start, end: Math.max(t, selection.start + 0.05) };
-      if (laneSelection.length > 1) laneSelection = keysInRange(app.cues, selection.start, selection.end);
+    if (dragMode === 'resize-l' || dragMode === 'resize-r') {
+      selection = dragMode === 'resize-l'
+        ? { start: Math.min(t, selection.end - 0.05), end: selection.end }
+        : { start: selection.start, end: Math.max(t, selection.start + 0.05) };
+      laneSelection = keysInRangeTolerant(app.cues, selection.start, selection.end);
       dragMoved = true;
       return;
     }
@@ -1213,6 +1212,7 @@
       dragMode = 'none';
       scrub.end();
       scrubPan.reset();
+      rangeAnchor = nextRangeAnchor(rangeAnchor, laneSelection.length, cueIndexAtTime(app.cues, play.time));
       return;
     }
     if (mode === 'pan') {
@@ -1229,18 +1229,19 @@
       dragMode = 'none';
       selection = null;
       seek(dragAnchor);
+      rangeAnchor = nextRangeAnchor(rangeAnchor, laneSelection.length, cueIndexAtTime(app.cues, dragAnchor));
       return;
     }
     dragMode = 'none';
-    if (mode === 'select') {
-      if (!selection || !dragMoved || selection.end - selection.start < 0.08) {
-        // 单击：跳转并清掉选区
+    if (mode === 'select' || mode === 'resize-l' || mode === 'resize-r') {
+      if (mode === 'select' && (!selection || !dragMoved || selection.end - selection.start < 0.08)) {
         const t = selection ? selection.start : dragAnchor;
-        selection = null;
-        seek(t);
-      } else {
-        const hit = cueIndexAtTime(app.cues, selection.start);
-        play.selected = hit >= 0 ? hit : play.selected;
+        selection = null; seek(t);
+        rangeAnchor = nextRangeAnchor(rangeAnchor, laneSelection.length, cueIndexAtTime(app.cues, t));
+      } else if (selection) {
+        if (mode === 'select') laneSelection = keysInRangeTolerant(app.cues, selection.start, selection.end);
+        const hit = laneSelection.length ? indicesForLaneKeys(app.cues, laneSelection) : [];
+        if (hit.length) { play.selected = hit[0]; rangeAnchor = hit[0]; }
       }
     }
   }
@@ -1273,10 +1274,6 @@
   }
 
   const sliderValue = $derived(spanToSlider(viewSpan, duration, MIN_SPAN));
-
-  function fit() {
-    setView(0, duration || viewSpan);
-  }
 
   /** 聚焦统一用同一个 span：duration / 69。媒体还没就绪时才退回 2–12 秒。 */
   const focusSpan = () => focusTimelineSpan(duration, viewSpan, MIN_SPAN, FOCUS_ZOOM);
@@ -1404,7 +1401,7 @@
       revealRow(first);
       return;
     }
-    if (!selectedInBlock && play.selected !== first) { clearDeleteAnchor(); play.selected = first; }
+    if (!selectedInBlock && play.selected !== first) { clearDeleteAnchor(); play.selected = first; rangeAnchor = nextRangeAnchor(rangeAnchor, laneSelection.length, first); }
     revealRow(selectedInBlock ? play.selected : first);
   });
 
@@ -1491,6 +1488,7 @@
   export function api_clearSelection(): boolean {
     if (!selection) return false;
     selection = null;
+    rangeAnchor = play.selected;
     return true;
   }
   export function api_focus() {
@@ -1504,6 +1502,10 @@
     setView(next.view.start, next.view.span);
   }
 
+  /** 供 App 的「在播放头重断为两句」快捷键调用。 */
+  export function api_resplitAtPlayhead() {
+    void triggerResplitAtPlayhead(laneSelection, selection, () => { laneSelection = []; selection = null; });
+  }
   /** 供 App 的「查找：上一处 / 下一处」快捷键调用。 */
   export function api_findStep(delta: number) {
     if (!findState.open) return;
@@ -1573,15 +1575,16 @@
     onTrackUp={onTrackPointerUp}
     onZoomAt={zoomAt}
     onZoomSlider={zoomSliderInput}
-    onFit={fit}
+    onFocus={focusPlayhead}
+    onFit={api_toggleFit}
     onToggleFollow={toggleFollow}
     onDelete={deleteSelectedNow}
     onTranscribe={transcribeSelection}
     onFocusSelection={focusSelection}
     onSendSelection={sendSelectionToTranscribe}
     onSeekSelection={() => selection && seekTo(selection.start, { stopAt: selection.end, play: true })}
-    onClearLane={() => (laneSelection = [])}
-    onClearSelection={() => (selection = null)}
+    onClearLane={() => { laneSelection = []; rangeAnchor = play.selected; }}
+    onClearSelection={() => { selection = null; rangeAnchor = play.selected; }}
   />
 
   <div class="timeline">
@@ -1617,11 +1620,6 @@
       }}
       onwheel={onWaveWheel}
       oncontextmenu={onWaveContextMenu}
-      ondblclick={(e) => {
-        const t = timeAt(e.clientX);
-        const span = Math.max(1.5, Math.min(10, viewSpan / 5 || 5));
-        setView(t - span / 2, span);
-      }}
       onseekmark={(id) => seekToMark(id)}
       onview={(start) => setView(start, viewSpan)}
       onselectionresize={(edge, e) => {
