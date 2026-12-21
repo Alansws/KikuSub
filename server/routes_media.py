@@ -307,15 +307,20 @@ def recent_status(payload: RecentStatusRequest, request: Request) -> dict:
         cover_version = ""
         has_cover = False
         cover_path = ""
+        cover_fit = ""
         meta = proxy.read_monitor_meta(source, output_dir) if exists else None
         if meta is not None and meta["visual"] == "image":
-            has_cover = True
-            cover_path = str(meta["source"])
             try:
                 stat = meta["source"].stat()
+                has_cover = True
+                cover_path = str(meta["source"])
                 cover_version = f"{stat.st_size}-{stat.st_mtime_ns}"
+                cover_fit = str(meta.get("fit") or "cover")
             except OSError:
                 has_cover = False
+                cover_path = ""
+                cover_version = ""
+                cover_fit = ""
 
         items[raw_str] = {
             "exists": exists,
@@ -333,6 +338,7 @@ def recent_status(payload: RecentStatusRequest, request: Request) -> dict:
             "is_audio": source.suffix.lower() in AUDIO_SUFFIXES,
             "managed": media_library.is_managed_media(source, lib_dir),
             "cover_path": cover_path,
+            "cover_fit": cover_fit,
         }
     return {"items": items}
 
@@ -360,6 +366,7 @@ def bind_media_cover(payload: MediaCoverRequest, request: Request) -> dict:
     fit = payload.fit or "cover"
     written: list[str] = []
     skipped: list[str] = []
+    siblings_blocked: list[str] = []
     targets: list[Path] = []
     for raw in payload.paths[:200]:
         raw_str = str(raw or "").strip()
@@ -372,13 +379,23 @@ def bind_media_cover(payload: MediaCoverRequest, request: Request) -> dict:
         targets.append(media)
         if not payload.include_siblings:
             continue
+        if media.suffix.lower() not in AUDIO_SUFFIXES:
+            continue
+        try:
+            resolved_parent = media.resolve().parent
+        except OSError:
+            resolved_parent = media.parent
+        if proxy.is_generic_media_dir(resolved_parent):
+            siblings_blocked.append(raw_str)
+            continue
         # 同专辑多轨：把同目录里**其它音频**一起写掉（视频不参与——误改视频工程的
         # 封面会让核对台画面变成一张图，用户会以为软件坏了）。
+        self_key = proxy.normalized_media_key(media)
         try:
             siblings = sorted(
                 item for item in media.parent.iterdir()
                 if item.is_file()
-                and item != media
+                and proxy.normalized_media_key(item) != self_key
                 and item.suffix.lower() in AUDIO_SUFFIXES
             )
         except OSError:
@@ -386,17 +403,24 @@ def bind_media_cover(payload: MediaCoverRequest, request: Request) -> dict:
         targets.extend(siblings)
     seen: set[str] = set()
     for media in targets:
-        key = str(media)
-        if key in seen:
+        dedup_key = proxy.normalized_media_key(media)
+        if dedup_key in seen:
             continue
-        seen.add(key)
+        seen.add(dedup_key)
+        key = str(media)
         try:
             proxy.write_monitor_source(media, cover, output_dir, visual="image", fit=fit)
             written.append(key)
         except (OSError, ValueError) as exc:
             log.info("写封面指针失败 | %s | %s", key, exc)
             skipped.append(key)
-    return {"ok": True, "written": written, "skipped": skipped, "cover_path": str(cover)}
+    return {
+        "ok": True,
+        "written": written,
+        "skipped": skipped,
+        "cover_path": str(cover),
+        "siblings_blocked": siblings_blocked,
+    }
 
 
 def _relink_media_files(old_p: Path, new_p: Path, output_dir: Path) -> list[str]:
