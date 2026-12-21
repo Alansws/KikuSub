@@ -179,6 +179,7 @@ def test_run_dual_merges_missed_when_b_cues_empty(tmp_path, monkeypatch):
         _finish=lambda j, status, error="": setattr(j, "status", status),
     )
     req_a = SimpleNamespace(
+        media_id="m1",
         engine_key="qwen",
         media_path=str(media_path),
         export_dir=tmp_path,

@@ -120,7 +120,7 @@
   .fg {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--sp-1);
     flex: 0 0 auto;
   }
   .fg-group {

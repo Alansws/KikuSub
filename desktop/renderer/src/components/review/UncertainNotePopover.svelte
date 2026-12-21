@@ -11,7 +11,7 @@
     saveBatchFlagNotes,
   } from '../../lib/reviewFlags.svelte';
   import Icon from '../Icon.svelte';
-  import { MacButton } from '../ui';
+  import { IconButton, MacButton } from '../ui';
 
   const pop = $derived(getNotePopover());
 
@@ -105,15 +105,9 @@
   >
     <div class="unc-pop-head">
       <div class="unc-pop-title">{titleText}</div>
-      <button
-        type="button"
-        class="unc-pop-close"
-        onclick={closeNotePopover}
-        aria-label="关闭"
-        title="暂不备注并关闭"
-      >
+      <IconButton label="关闭" hint="暂不备注并关闭" onclick={closeNotePopover}>
         <Icon name="close" size={12} />
-      </button>
+      </IconButton>
     </div>
     <textarea
       bind:this={inputEl}
@@ -168,24 +162,6 @@
     font-weight: 600;
     color: var(--ink);
     line-height: 18px;
-  }
-  .unc-pop-close {
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--rad-sm, 6px);
-    background: transparent;
-    color: var(--ink-3);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    transition: background 120ms var(--ease), color 120ms var(--ease);
-  }
-  .unc-pop-close:hover {
-    background: var(--fill);
-    color: var(--ink);
   }
   .unc-pop-input {
     width: 100%;

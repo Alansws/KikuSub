@@ -571,13 +571,13 @@ def test_proxy_progress_writes_eta_and_exposes_in_status(make_client, tmp_path, 
     client = make_client()
     media_id = _import_media(client, tmp_path)
     created = client.post(
-        "/api/jobs", headers=AUTH, json={"media_id": media_id, "kind": "proxy"}
+        "/api/jobs", headers=AUTH_SESSION, json={"media_id": media_id, "kind": "proxy"}
     )
     assert created.status_code == 201, created.text
     job_id = created.json()["id"]
     assert started.wait(5)
     try:
-        snap = client.get(f"/api/jobs/{job_id}", headers=AUTH).json()
+        snap = client.get(f"/api/jobs/{job_id}", headers=AUTH_SESSION).json()
         assert snap["eta_s"] == 84.5
         status = client.get("/api/workspace/status", headers=AUTH_SESSION).json()
         assert status["active_job"]["eta_s"] == 84.5

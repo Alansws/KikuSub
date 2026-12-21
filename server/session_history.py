@@ -31,7 +31,7 @@ from core.workspace_history import (
 )
 from core.workspace_snapshot import build_snapshot
 
-from .translation_track import TranslationTrack, _copy_tracks
+from .translation_track import TranslationTrack
 
 if TYPE_CHECKING:
     from .sessions import Session

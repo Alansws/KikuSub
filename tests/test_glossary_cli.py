@@ -6,7 +6,7 @@ import argparse
 import json
 from pathlib import Path
 
-from tools.kikusub import cmd_ai, cmd_parser
+from tools.kikusub import cmd_ai
 
 
 class _MemoryGlossaryClient:

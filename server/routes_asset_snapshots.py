@@ -23,6 +23,7 @@ from core import prompts as prompt_store
 from core import translation_style as style_store
 from core import translation_style_history as style_history
 
+from .payloads import _output_dir
 from .security import require_token
 
 log = logging.getLogger("kikusub.server")
@@ -41,13 +42,6 @@ class AssetSnapshotCreateRequest(BaseModel):
 
 def _settings_path(request: Request) -> Path:
     return Path(getattr(request.app.state, "settings_path", core_paths.SETTINGS_PATH))
-
-
-def _output_dir(request: Request) -> Path:
-    cfg = getattr(request.app.state, "config", None)
-    if cfg is not None and getattr(cfg, "output_dir", None):
-        return Path(cfg.output_dir)
-    return core_paths.OUTPUT_DIR
 
 
 def _root_for(request: Request) -> Path:

@@ -52,9 +52,7 @@ from core.i18n import is_punctuation_only_change, rebase_punctuation_base, remap
 from core.subtitles import SubtitleCue, join_cue_texts
 from core.textio import write_text_atomic
 from .session_history import (
-    COALESCE_SECONDS,
     REQUEST_ACTOR,
-    HistorySeqExpiredError,
     HistoryState,
     apply_milestone_snapshot,
     compute_timeline_snapshot,
@@ -67,10 +65,8 @@ from .session_history import (
 from .translation_track import (
     TRACK_UNDO_LIMIT,
     TranslationTrack,
-    _align_ai_initial,
     _align_ai_initial_pair,
     _copy_tracks,
-    is_ai_initial_source_valid,
 )
 
 log = logging.getLogger("kikusub.workspace")

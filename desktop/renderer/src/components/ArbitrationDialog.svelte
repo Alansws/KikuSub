@@ -544,7 +544,7 @@
         rows="2"
         maxlength={MAX_HINT_CHARS}
         value={draft}
-        placeholder="补充空耳 / 罗马音线索或继续追问…（⌘↩ 发送）"
+        placeholder="补充空耳 / 罗马音线索或继续追问（⌘↩ 发送）"
         oninput={onInput}
         onkeydown={onKeydown}
         disabled={stale}
