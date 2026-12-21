@@ -307,9 +307,13 @@
               variant="ghost"
               size="sm"
               class="tag-expand-btn"
+              ariaExpanded={tagsExpanded}
               onclick={() => (tagsExpanded = !tagsExpanded)}
             >
-              {tagsExpanded ? '收起标签' : `展开全部 +${hiddenTagCount}`}
+              {tagsExpanded ? '收起' : `展开 +${hiddenTagCount}`}
+              <span class="expand-chevron" class:open={tagsExpanded}>
+                <Icon name="chevron-down" size={10} />
+              </span>
             </MacButton>
           {/if}
         </div>
@@ -463,10 +467,29 @@
     align-items: center;
     gap: 6px;
   }
-  :global(.tag-expand-btn) {
+  .tag-rail :global(.ui-btn.tag-expand-btn) {
     height: var(--sp-6);
-    padding: 0 var(--sp-2);
-    font-size: var(--fs-label);
+    padding: 0 10px;
+    gap: var(--sp-1);
+    border-radius: var(--rad-pill);
+    border: 1px dashed var(--btn-line);
+    background: transparent;
     color: var(--ink-3);
+    font-size: var(--fs-label);
+    font-weight: 500;
+  }
+  .tag-rail :global(.ui-btn.tag-expand-btn:hover:not(:disabled)) {
+    background: var(--fill);
+    border-color: var(--btn-line-hover);
+    border-style: solid;
+    color: var(--ink);
+  }
+  .expand-chevron {
+    display: inline-flex;
+    align-items: center;
+    transition: transform var(--dur-fast) var(--ease);
+  }
+  .expand-chevron.open {
+    transform: rotate(180deg);
   }
 </style>

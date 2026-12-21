@@ -34,6 +34,9 @@ test('剥媒体后缀（时间码先剥、后缀后剥）', () => {
     ['TRACK1 开始执行强制舔耳之刑.wav 00:02:49', 'TRACK1 开始执行强制舔耳之刑'],
     ['dmow-132.MKV', 'dmow-132'],
     ['track1.flac', 'track1'],
+    ['1.命乞い色仕掛けと搾精フェラチオ.mp3 #107', '1.命乞い色仕掛けと搾精フェラチオ'],
+    ['TRACK1.wav #8 00:02:49', 'TRACK1'],
+    ['TRACK1 00:02:49 #8', 'TRACK1'],
   ];
   for (const [raw, expected] of cases) assert.equal(filmName(raw), expected, raw);
 });
@@ -46,9 +49,10 @@ test('没有时间码与后缀时原样返回（只去首尾空白）', () => {
   assert.equal(filmName(undefined), '');
 });
 
-test('只有时间码的串不剥（剥完会变成空串，反而丢信息）', () => {
-  // 与后端 `core/lexicon_ops.film_name` 行为一致：`_FILM_TAIL` 要求时间码前有空白。
+test('只有时间码或孤立句号的串不剥（剥完会变成空串，反而丢信息）', () => {
+  // 与后端 `core/lexicon_ops.film_name` 行为一致：`_FILM_TAIL` 要求时间码或 #N 前有空白。
   assert.equal(filmName('00:10:17'), '00:10:17');
+  assert.equal(filmName('#107'), '#107');
 });
 
 test('词库 48 种原始来源归一成 3 部片（本机真实样本）', () => {

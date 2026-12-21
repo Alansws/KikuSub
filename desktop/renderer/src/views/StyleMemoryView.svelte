@@ -11,17 +11,14 @@
   import StyleDetailDrawer from '../components/style/StyleDetailDrawer.svelte';
   import StyleHeader from '../components/style/StyleHeader.svelte';
   import StyleImportModal from '../components/style/StyleImportModal.svelte';
+  import StyleProfileModal from '../components/style/StyleProfileModal.svelte';
   import StyleRuleList from '../components/style/StyleRuleList.svelte';
-  import { confirmSheet } from '../lib/confirmSheet.svelte';
   import { hasBlockingModalOpen } from '../lib/modalGuard.svelte';
   import {
     activeExamples,
     closeStyleDrawer,
-    createStyleProfile,
     loadStyleMemory,
     openStyleDrawer,
-    removeStyleProfile,
-    renameStyleProfile,
     setActiveStyleProfile,
     setStyleFilter,
     setStyleQuery,
@@ -39,13 +36,10 @@
   } from '../lib/styleList';
   import { filmName } from '../lib/filmName';
 
-  let newProfileOpen = $state(false);
-  let newProfileName = $state('');
-  let profileSaving = $state(false);
-  let newProfileEl = $state<HTMLInputElement | null>(null);
-  let renamingProfileId = $state('');
-  let renamingName = $state('');
-  let renamingEl = $state<HTMLInputElement | null>(null);
+  let profileModalOpen = $state(false);
+  let profileModalMode = $state<'create' | 'edit'>('create');
+  let editingProfileId = $state('');
+  let editingProfileName = $state('');
   let sourceFilter = $state('');
 
   const allActive = $derived(activeExamples());
@@ -55,6 +49,9 @@
     sourceFilter
       ? allVisible.filter((row) => filmName(row.source) === sourceFilter)
       : allVisible,
+  );
+  const hasActiveFilter = $derived(
+    Boolean(styleMemory.query.trim() || styleMemory.filter !== 'all' || sourceFilter),
   );
   const profiles = $derived(styleMemory.profiles);
   const countByProfile = $derived.by(() => {
@@ -81,79 +78,36 @@
     void loadStyleMemory(true);
   });
 
+  $effect(() => {
+    void styleMemory.active;
+    sourceFilter = '';
+  });
+
   function stepDrawer(delta: -1 | 1) {
     if (drawerIndex < 0) return;
     const next = examples[drawerIndex + delta];
     if (next) openStyleDrawer(next);
   }
 
-  async function startRenameProfile(id: string, currentName: string) {
+  function openCreateProfileModal() {
+    profileModalMode = 'create';
+    editingProfileId = '';
+    editingProfileName = '';
+    profileModalOpen = true;
+  }
+
+  function openEditProfileModal(id: string, name: string) {
     if (id === 'default') return;
-    renamingProfileId = id;
-    renamingName = currentName;
-    await Promise.resolve();
-    renamingEl?.focus();
-    renamingEl?.select();
-  }
-
-  async function commitRenameProfile() {
-    const id = renamingProfileId;
-    const next = renamingName;
-    if (!id) return;
-    renamingProfileId = '';
-    renamingName = '';
-    await renameStyleProfile(id, next);
-  }
-
-  function cancelRenameProfile() {
-    renamingProfileId = '';
-    renamingName = '';
-  }
-
-  async function toggleProfileMenu() {
-    newProfileOpen = true;
-    newProfileName = '';
-    await Promise.resolve();
-    newProfileEl?.focus();
-  }
-
-  async function commitProfile() {
-    if (profileSaving || !newProfileOpen) return;
-    const name = newProfileName.trim();
-    if (!name) {
-      cancelProfile();
-      return;
-    }
-    profileSaving = true;
-    newProfileOpen = false;
-    newProfileName = '';
-    try {
-      await createStyleProfile(name);
-    } finally {
-      profileSaving = false;
-    }
-  }
-
-  function cancelProfile() {
-    newProfileName = '';
-    newProfileOpen = false;
-  }
-
-  async function confirmDeleteProfile() {
-    if (styleMemory.active === 'default') return;
-    const ok = await confirmSheet({
-      title: '删除这个风格分组？',
-      message: '分组里的样本不会删除，会归到「通用默认」。',
-      confirmLabel: '删除分组',
-      destructive: true,
-    });
-    if (ok) await removeStyleProfile(styleMemory.active);
+    profileModalMode = 'edit';
+    editingProfileId = id;
+    editingProfileName = name;
+    profileModalOpen = true;
   }
 </script>
 
 <svelte:window
   onkeydown={(e) => {
-    if (e.isComposing || hasBlockingModalOpen() || newProfileOpen || Boolean(renamingProfileId)) return;
+    if (e.isComposing || hasBlockingModalOpen()) return;
     if (e.key === 'Escape') {
       if (styleMemory.drawerId) {
         e.preventDefault();
@@ -185,40 +139,23 @@
   <StyleHeader />
 
   <div class="profile-bar">
-    <div class="profile-rail" role="tablist" aria-label="风格分组">
-      {#each profiles as profile (profile.id)}
-        {@const isActive = styleMemory.active === profile.id}
-        {#if renamingProfileId === profile.id}
-          <input
-            bind:this={renamingEl}
-            class="profile-new"
-            bind:value={renamingName}
-            aria-label="重命名分组"
-            onkeydown={(e) => {
-              if (e.key === 'Enter' && !e.isComposing) {
-                e.preventDefault();
-                void commitRenameProfile();
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                cancelRenameProfile();
-              }
-            }}
-            onblur={() => void commitRenameProfile()}
-          />
-        {:else}
+    <div class="profile-rail-wrap">
+      <div class="profile-rail" role="tablist" aria-label="风格分组">
+        {#each profiles as profile (profile.id)}
+          {@const isActive = styleMemory.active === profile.id}
           <div class="profile-pill" class:active={isActive}>
             <button
               type="button"
               role="tab"
               aria-selected={isActive}
               class="profile-tab"
-              title={profile.id !== 'default' && isActive ? '双击重命名分组' : profile.name}
+              title={profile.id !== 'default' && isActive ? '双击编辑分组' : profile.name}
               onclick={() => {
                 setActiveStyleProfile(profile.id);
                 sourceFilter = '';
               }}
               ondblclick={() => {
-                if (profile.id !== 'default') void startRenameProfile(profile.id, profile.name);
+                if (profile.id !== 'default') openEditProfileModal(profile.id, profile.name);
               }}
             >
               <span class="profile-name">{profile.name}</span>
@@ -228,44 +165,27 @@
               <button
                 type="button"
                 class="profile-edit"
-                title="重命名当前分组"
-                aria-label="重命名当前分组"
-                onclick={() => void startRenameProfile(profile.id, profile.name)}
+                title="编辑分组"
+                aria-label="编辑分组"
+                onclick={() => openEditProfileModal(profile.id, profile.name)}
               >
                 <Icon name="pencil" size={10} />
               </button>
             {/if}
           </div>
-        {/if}
-      {/each}
+        {/each}
+      </div>
     </div>
-    {#if newProfileOpen}
-      <input
-        bind:this={newProfileEl}
-        class="profile-new"
-        bind:value={newProfileName}
-        placeholder="新分组名（如：成人互动）"
-        onkeydown={(e) => {
-          if (e.key === 'Enter' && !e.isComposing) {
-            e.preventDefault();
-            void commitProfile();
-          } else if (e.key === 'Escape') {
-            e.preventDefault();
-            cancelProfile();
-          }
-        }}
-        onblur={() => void commitProfile()}
-      />
-    {:else}
-      <button type="button" class="profile-add" title="新建风格分组" onclick={() => void toggleProfileMenu()}>
-        + 新建分组
-      </button>
-    {/if}
-    {#if styleMemory.active !== 'default'}
-      <button type="button" class="profile-del" title="删除当前分组" onclick={() => void confirmDeleteProfile()}>
-        删除分组
-      </button>
-    {/if}
+    <button
+      type="button"
+      class="profile-add-btn"
+      title="新建分组"
+      aria-label="新建分组"
+      data-sty-profile-add
+      onclick={openCreateProfileModal}
+    >
+      <Icon name="plus" size={11} />
+    </button>
   </div>
 
   <section class="tools" aria-label="筛选与排序">
@@ -336,7 +256,9 @@
       <Icon name="listcheck" size={13} />
       多选
     </MacButton>
-    <span class="count">{examples.length} / {allActive.length}</span>
+    {#if hasActiveFilter}
+      <span class="count">显示 {examples.length} / {allActive.length}</span>
+    {/if}
   </section>
 
   <StyleBulkBar />
@@ -361,6 +283,13 @@
 </main>
 
 <StyleImportModal />
+<StyleProfileModal
+  bind:open={profileModalOpen}
+  mode={profileModalMode}
+  profileId={editingProfileId}
+  initialName={editingProfileName}
+  sampleCount={countByProfile[editingProfileId] ?? 0}
+/>
 
 <style>
   .sty-page {
@@ -379,19 +308,42 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+  .profile-rail-wrap {
+    position: relative;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+  .profile-rail-wrap::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: var(--sp-4);
+    pointer-events: none;
+    background: linear-gradient(to right, transparent, var(--canvas));
   }
   .profile-rail {
     display: flex;
     align-items: center;
     gap: var(--sp-1);
     overflow-x: auto;
+    overflow-y: hidden;
     max-width: 100%;
-    padding: 2px 0;
+    padding: 2px var(--sp-4) 2px 0;
+    scrollbar-width: none;
+  }
+  .profile-rail::-webkit-scrollbar {
+    display: none;
   }
   .profile-pill {
     display: inline-flex;
     align-items: center;
+    height: 26px;
+    box-sizing: border-box;
     border-radius: var(--rad-pill);
     background: var(--raise);
     border: 1px solid var(--btn-line);
@@ -416,7 +368,8 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 3px var(--sp-2);
+    height: 100%;
+    padding: 0 var(--sp-2);
     font: inherit;
     font-size: 11.5px;
     color: var(--ink-2);
@@ -455,37 +408,28 @@
     opacity: 1;
     background: color-mix(in srgb, var(--accent-ui) 16%, transparent);
   }
-  .profile-add,
-  .profile-del {
+  .profile-add-btn {
     appearance: none;
-    border: 0;
+    height: 26px;
+    width: 26px;
+    border-radius: var(--rad-pill);
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    border: 1px dashed var(--btn-line);
     background: transparent;
-    font: inherit;
-    font-size: 11px;
     color: var(--ink-3);
-    padding: 2px var(--sp-1);
     cursor: default;
+    transition:
+      background var(--dur-fast) var(--ease),
+      border-color var(--dur-fast) var(--ease),
+      color var(--dur-fast) var(--ease);
   }
-  .profile-add:hover,
-  .profile-del:hover {
+  .profile-add-btn:hover {
+    background: var(--fill);
+    border-color: var(--btn-line-hover);
+    border-style: solid;
     color: var(--ink);
-  }
-  .profile-del {
-    color: var(--danger);
-    opacity: 0.8;
-  }
-  .profile-new {
-    width: 170px;
-    height: 24px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--rad-control);
-    border: 1px solid var(--accent-ui);
-    background: var(--input-bg);
-    box-shadow: 0 0 0 3px var(--accent-soft);
-    font: inherit;
-    font-size: 11.5px;
-    color: var(--ink);
-    outline: none;
   }
   .tools {
     display: flex;
@@ -552,10 +496,14 @@
     font-size: 11px;
     color: var(--ink-3);
   }
+  .sort :global(.sty-source),
   .sort :global(.sty-sort) {
     height: 26px;
     font-size: 11.5px;
     color: var(--ink-2);
+  }
+  .sort :global(.sty-source) {
+    max-width: 180px;
   }
   .count {
     margin-left: auto;
