@@ -30,6 +30,11 @@ function defaultTargetDir({ home }) {
   return path.join(home, '.agents', 'skills', SKILL_DIR_NAME);
 }
 
+/** 忽略 macOS/Windows 系统元数据杂项（如 Finder 自动生成的 `.DS_Store` / `._*`），防止误报「需更新」。 */
+function isIgnoredOsJunk(name) {
+  return name === '.DS_Store' || name.startsWith('._') || name === 'Thumbs.db';
+}
+
 /** 递归列出目录下的文件（相对路径，正斜杠）。 */
 function listFiles(dir, prefix = '') {
   let out = [];
@@ -40,6 +45,7 @@ function listFiles(dir, prefix = '') {
     return out;
   }
   for (const entry of entries) {
+    if (isIgnoredOsJunk(entry.name)) continue;
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (entry.isDirectory()) out = out.concat(listFiles(path.join(dir, entry.name), rel));
     else out.push(rel);
@@ -103,7 +109,10 @@ function install({ sourceDir, targetDir, paths = {} }) {
 
   fs.rmSync(targetDir, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(targetDir), { recursive: true });
-  fs.cpSync(sourceDir, targetDir, { recursive: true });
+  fs.cpSync(sourceDir, targetDir, {
+    recursive: true,
+    filter: (src) => !isIgnoredOsJunk(path.basename(src)),
+  });
 
   const payload = {
     version: 1,

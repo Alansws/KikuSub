@@ -285,3 +285,23 @@ test('digest 文档里的自测向量是对的', () => {
     .digest('hex');
   assert.ok(doc.includes(expected), `digest.md 里的固定值过期了，应为 ${expected}`);
 });
+
+test('忽略源目录与目标目录中的 .DS_Store / ._* 系统元数据文件，不误报需更新', () => {
+  const root = tmpdir();
+  const srcDir = path.join(root, 'src-skill');
+  const targetDir = path.join(root, 'skills', 'kikusub-subtitle');
+  fs.cpSync(SOURCE, srcDir, { recursive: true });
+  fs.writeFileSync(path.join(srcDir, '.DS_Store'), 'x'.repeat(6148));
+  fs.writeFileSync(path.join(srcDir, 'references', '._digest.md'), 'appledouble');
+
+  const st1 = install({ sourceDir: srcDir, targetDir, paths: {} });
+  assert.equal(st1.upToDate, true);
+  assert.equal(fs.existsSync(path.join(targetDir, '.DS_Store')), false);
+  assert.equal(fs.existsSync(path.join(targetDir, 'references', '._digest.md')), false);
+
+  // 模拟 Finder 打开目标目录后新生成了不同大小的 .DS_Store
+  fs.writeFileSync(path.join(targetDir, '.DS_Store'), 'y'.repeat(8196));
+  const st2 = status({ sourceDir: srcDir, targetDir });
+  assert.equal(st2.installed, true);
+  assert.equal(st2.upToDate, true);
+});

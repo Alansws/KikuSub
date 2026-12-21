@@ -19,9 +19,7 @@ description: >
    ```bash
    command -v kikusub || ls -l ~/.local/bin/kikusub
    kikusub project --json && kikusub mode --json
-   # 切换到导入页中的其他工程：
-   kikusub project list --only-existing --json
-   kikusub open "<media_path>" --json
+   kikusub project list --only-existing --json  # 切导入页工程取精确 media_path 后再 kikusub open
    ```
 2. **模式分流门禁（读正文/抽帧前必判）**：
    - **Standard Mode（一律默认）**：**只要用户未显式要求敏感模式（且未提及「敏感模式 / 零泄露 / 防封号 / 本地模型」），无论作品标题或内容是否涉及成人/敏感题材，一律直接按 `standard` 模式走 §1 Standard Mode SOP**；严禁仅凭题材私自切入 `sensitive` 或反复停步询问。
