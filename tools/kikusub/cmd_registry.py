@@ -21,6 +21,7 @@ try:
     from tools.kikusub import cmd_style as _cmd_style_mod
     from tools.kikusub import cmd_system as _cmd_system_mod
     from tools.kikusub import cmd_ui as _cmd_ui_mod
+    from tools.kikusub import cmd_uncertain as _cmd_uncertain_mod
 except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻结态回退同级导入
     import cmd_ai as _cmd_ai_mod  # type: ignore[no-redef]
     import cmd_ai_cloud as _cmd_ai_cloud_mod  # type: ignore[no-redef]
@@ -36,10 +37,12 @@ except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻�
     import cmd_style as _cmd_style_mod  # type: ignore[no-redef]
     import cmd_system as _cmd_system_mod  # type: ignore[no-redef]
     import cmd_ui as _cmd_ui_mod  # type: ignore[no-redef]
+    import cmd_uncertain as _cmd_uncertain_mod  # type: ignore[no-redef]
 
 
 CMD_MODULES = (
     _cmd_cues_mod,
+    _cmd_uncertain_mod,
     _cmd_ai_mod,
     _cmd_export_mod,
     _cmd_diag_mod,

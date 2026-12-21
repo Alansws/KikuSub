@@ -567,6 +567,8 @@ def cmd_export(client: Client, args) -> dict:
             "end": float(args.end),
             "pad": float(getattr(args, "pad", 0.5)),
             "overwrite": bool(getattr(args, "overwrite", False)),
+            "split_lr": bool(getattr(args, "split_lr", False)),
+            "normalize": bool(getattr(args, "normalize", False)),
         }
         out_arg = str(getattr(args, "out", "") or "").strip()
         if out_arg:

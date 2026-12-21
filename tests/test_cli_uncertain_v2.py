@@ -1,0 +1,265 @@
+"""疑难句工作流 v2（后端 + CLI）与 translate 瘦身/Bug 修复全链路单测（2026-12-20）。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from core import audio_clip  # noqa: E402
+from core.sensitive import MODE_SENSITIVE  # noqa: E402
+from server.app import create_app  # noqa: E402
+from server.config import ServerConfig  # noqa: E402
+from tools.kikusub import kikusub  # noqa: E402
+
+TOKEN = "u-v2-token"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+CLI_AUTH = {"Authorization": f"Bearer {TOKEN}", "X-Kikusub-Actor": "cli"}
+
+
+class _TestClientBridge:
+    """把 TestClient 包装成 CLI Client 兼容接口，直接跑真实 FastAPI 路由。"""
+
+    def __init__(self, tc: TestClient) -> None:
+        self._tc = tc
+        self.command = ""
+
+    def is_sensitive(self) -> bool:
+        resp = self._tc.get("/api/session/mode", headers=CLI_AUTH)
+        return bool(resp.json().get("sensitive"))
+
+    def get(self, path: str, *, raw: bool = False, timeout: float = 30.0):
+        resp = self._tc.get(path, headers=CLI_AUTH)
+        if resp.status_code >= 400:
+            raise kikusub.CliError(resp.json().get("detail", resp.text), code=1)
+        return resp.content if raw else resp.json()
+
+    def post(self, path: str, body: dict | None = None, *, actor_label: str = "", timeout: float = 30.0):
+        resp = self._tc.post(path, json=body or {}, headers=CLI_AUTH)
+        if resp.status_code >= 400:
+            raise kikusub.CliError(resp.json().get("detail", resp.text), code=1)
+        return resp.json()
+
+    def patch(self, path: str, body: dict | None = None, *, timeout: float = 30.0):
+        resp = self._tc.patch(path, json=body or {}, headers=CLI_AUTH)
+        if resp.status_code >= 400:
+            raise kikusub.CliError(resp.json().get("detail", resp.text), code=1)
+        return resp.json()
+
+    def put(self, path: str, body: dict | None = None, *, timeout: float = 30.0):
+        resp = self._tc.put(path, json=body or {}, headers=CLI_AUTH)
+        if resp.status_code >= 400:
+            raise kikusub.CliError(resp.json().get("detail", resp.text), code=1)
+        return resp.json()
+
+    def delete(self, path: str, *, timeout: float = 30.0):
+        resp = self._tc.delete(path, headers=CLI_AUTH)
+        if resp.status_code >= 400:
+            raise kikusub.CliError(resp.json().get("detail", resp.text), code=1)
+        return resp.json()
+
+
+def _setup_app(tmp_path: Path):
+    app = create_app(
+        ServerConfig(token=TOKEN, output_dir=tmp_path, settings_path=tmp_path / "settings.json")
+    )
+    tc = TestClient(app)
+    media = tmp_path / "ep.mkv"
+    media.write_bytes(b"fake-video")
+    mid = tc.post("/api/media", headers=AUTH, json={"path": str(media)}).json()["id"]
+    app.state.media.get(mid).duration = 60.0
+    tc.post("/api/session/bind", headers=AUTH, json={"media_id": mid})
+    cues_res = tc.post(
+        "/api/cues",
+        headers=AUTH,
+        json={
+            "cues": [
+                {"start": 0.0, "end": 1.0, "text": "前文"},
+                {"start": 1.2, "end": 2.4, "text": "聞き取れない"},
+                {"start": 3.0, "end": 4.2, "text": "もう一つ"},
+                {"start": 5.0, "end": 6.0, "text": "後文"},
+            ],
+            "label": "初始化",
+        },
+    ).json()
+    from server.translation_track import TranslationTrack
+
+    sid = tc.get("/api/session", headers=AUTH).json()["id"]
+    sess = app.state.sessions.get(sid)
+    sess.translations["zh-Hans"] = TranslationTrack(
+        lang="zh-Hans",
+        texts=["前文译", "听不清译", "另一个译", "后文译"],
+        base=["前文", "聞き取れない", "もう一つ", "後文"],
+    )
+    return app, tc, media, cues_res["cues"]
+
+
+def _run_cli(monkeypatch, tc: TestClient, argv: list[str]) -> int:
+    bridge = _TestClientBridge(tc)
+    monkeypatch.setattr(kikusub, "connect", lambda *_a, **_kw: bridge)
+    return kikusub.main(argv)
+
+
+def test_uncertain_list_mark_note_apply_undo_and_accept_reviewed(tmp_path, monkeypatch, capsys):
+    _app, tc, media, cues = _setup_app(tmp_path)
+    tc.post("/api/glossary", headers=AUTH, json={"entries": [{"src": "桜", "dst": "樱", "note": "人名"}]})
+
+    # mark & note
+    assert _run_cli(monkeypatch, tc, ["uncertain", "mark", "2", "--on", "--note", "帮听第二字", "--json"]) == 0
+    capsys.readouterr()
+    assert _run_cli(monkeypatch, tc, ["uncertain", "mark", "3", "--on", "--json"]) == 0
+    capsys.readouterr()
+    assert _run_cli(monkeypatch, tc, ["uncertain", "note", "3", "--text", "原文没错看译文", "--json"]) == 0
+    capsys.readouterr()
+
+    # list with context + rules
+    assert _run_cli(
+        monkeypatch,
+        tc,
+        ["uncertain", "list", "--status", "open", "--with-context", "1", "--include-rules", "--json"],
+    ) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert listed["count"] == 2
+    assert listed["by_status"] == {"open": 2, "reviewed": 0, "needs_human": 0}
+    assert len(listed["items"]) == 2
+    assert listed["items"][0]["note"] == "帮听第二字"
+    assert listed["items"][0]["context_before"][0]["text"] == "前文"
+    assert listed["glossary"][0]["src"] == "桜"
+    assert "style_rules" in listed
+
+    # apply: 第 1 句未打旗应整批原子回滚 422
+    bad_file = tmp_path / "bad.json"
+    bad_file.write_text(
+        json.dumps([
+            {"i": 2, "ja_after": "聞き取れる", "status": "reviewed", "agent_note": "ok"},
+            {"i": 1, "ja_after": "非法", "status": "reviewed"},
+        ]),
+        encoding="utf-8",
+    )
+    assert _run_cli(monkeypatch, tc, ["uncertain", "apply", "--file", str(bad_file), "--json"]) == 1
+    capsys.readouterr()
+    # 原子性：第 2 句没被改写
+    cur_cues = tc.get("/api/cues", headers=AUTH).json()["cues"]
+    assert cur_cues[1]["text"] == "聞き取れない"
+
+    # apply: 合法批量更新（第 2 句改原文+同文译文清 stale；第 3 句标 needs_human）
+    good_file = tmp_path / "good.json"
+    good_file.write_text(
+        json.dumps({
+            "items": [
+                {
+                    "cue_id": cues[1]["id"],
+                    "ja_after": "聞き取れた",
+                    "zh_after": "听不清译",
+                    "status": "reviewed",
+                    "agent_note": "已重听确认",
+                },
+                {
+                    "i": 3,
+                    "status": "needs_human",
+                    "agent_note": "两可，请人工拍板",
+                },
+            ]
+        }),
+        encoding="utf-8",
+    )
+    assert _run_cli(monkeypatch, tc, ["uncertain", "apply", "--file", str(good_file), "--json"]) == 0
+    applied = json.loads(capsys.readouterr().out)
+    assert applied["applied"] == 2
+    assert applied["by_status"] == {"open": 0, "reviewed": 1, "needs_human": 1}
+    # 同文本 zh_after 强制刷新 base，stale 为空
+    tr = tc.get("/api/translations", headers=AUTH).json()["items"][0]
+    assert tr["stale"] == []
+
+    # clear --only-reviewed：只清绿旗，保留红旗
+    assert _run_cli(monkeypatch, tc, ["uncertain", "clear", "--only-reviewed", "--json"]) == 0
+    cleared = json.loads(capsys.readouterr().out)
+    assert cleared["removed"] == 1
+    assert cleared["remaining"] == 1
+
+    # 两次 undo：先退回 clear，再一步退回整批 apply
+    assert tc.post("/api/cues/undo", headers=AUTH).status_code == 200
+    assert tc.post("/api/cues/undo", headers=AUTH).status_code == 200
+    restored = tc.get("/api/cues", headers=AUTH).json()["cues"]
+    assert restored[1]["text"] == "聞き取れない"
+
+
+def test_uncertain_sensitive_redaction_and_export_clips(tmp_path, monkeypatch, capsys):
+    app, tc, media, _cues = _setup_app(tmp_path)
+    tc.post("/api/glossary", headers=AUTH, json={"entries": [{"src": "秘密詞", "dst": "秘密词", "note": "保密"}]})
+
+    # 空旗时 export-clips 正常空返
+    assert _run_cli(monkeypatch, tc, ["uncertain", "export-clips", "--out", str(tmp_path / "clips"), "--json"]) == 0
+    empty_res = json.loads(capsys.readouterr().out)
+    assert empty_res == {"clips": [], "count": 0, "window_count": 0}
+
+    # 打两条旗并 mock ffmpeg 导出 L/R WAV
+    tc.post("/api/cues/uncertain", headers=AUTH, json={"index": 1, "on": True})
+    monkeypatch.setattr(audio_clip, "probe_audio_stream", lambda _p: True)
+    monkeypatch.setattr(audio_clip, "probe_audio_channels", lambda _p: 2)
+
+    def fake_run(cmd, **_kwargs):
+        Path(cmd[-1]).write_bytes(b"RIFF" + b"\x00" * 64)
+        return type("Proc", (), {"returncode": 0, "stderr": ""})()
+
+    monkeypatch.setattr(audio_clip, "run_command", fake_run)
+    assert _run_cli(monkeypatch, tc, ["uncertain", "export-clips", "--out", str(tmp_path / "clips"), "--json"]) == 0
+    clip_res = json.loads(capsys.readouterr().out)
+    assert clip_res["count"] == 1 and clip_res["window_count"] == 1
+    assert len(clip_res["clips"][0]["files"]) == 2
+    assert all(Path(p).is_file() for p in clip_res["clips"][0]["files"])
+
+    # export audio-clip --split-lr --normalize
+    assert _run_cli(
+        monkeypatch,
+        tc,
+        ["export", "audio-clip", "--from", "0", "--to", "1", "--split-lr", "--normalize", "--out", str(tmp_path / "single.wav"), "--json"],
+    ) == 0
+    single_res = json.loads(capsys.readouterr().out)
+    assert len(single_res["files"]) == 2
+
+    # 切到敏感模式：list 零正文/零词表泄露，export-clips 与 CLI audio-clip 硬拒 403
+    tc.post("/api/session/mode", headers=AUTH, json={"mode": MODE_SENSITIVE})
+    assert _run_cli(monkeypatch, tc, ["uncertain", "list", "--include-rules", "--json"]) == 0
+    sec_out = capsys.readouterr().out
+    assert "聞き取れない" not in sec_out
+    assert "秘密詞" not in sec_out
+    sec_data = json.loads(sec_out)
+    assert sec_data["redacted"] is True
+    assert sec_data["count"] == 1
+    assert "glossary" not in sec_data and "style_rules" not in sec_data
+    assert sec_data["glossary_count"] == 1
+
+    assert tc.post("/api/cues/uncertain/export-clips", headers=CLI_AUTH, json={"out_dir": str(tmp_path / "c2")}).status_code == 403
+    assert tc.post("/api/audio-clip", headers=CLI_AUTH, json={"start": 0, "end": 1}).status_code == 403
+    # GUI 本地导出（无 X-Kikusub-Actor: cli）仍被允许
+    assert tc.post("/api/audio-clip", headers=AUTH, json={"start": 0, "end": 1}).status_code == 200
+
+
+def test_translate_list_slice_compact_edit_and_same_text_clears_stale(tmp_path, monkeypatch, capsys):
+    _app, tc, _media, _cues = _setup_app(tmp_path)
+
+    # translate list 切片 & 默认剥离 ai_initial
+    assert _run_cli(monkeypatch, tc, ["translate", "list", "--indices", "2,4", "--json"]) == 0
+    tr_list = json.loads(capsys.readouterr().out)
+    item = tr_list["items"][0]
+    assert item["indices"] == [2, 4]
+    assert item["texts"] == ["听不清译", "后文译"]
+    assert "ai_initial" not in item
+
+    # 原文改了导致第 2 句 stale
+    tc.patch("/api/cues/1", headers=AUTH, json={"text": "聞き取れない改"})
+    stale_tr = tc.get("/api/translations", headers=AUTH).json()["items"][0]
+    assert stale_tr["stale"] == [1]
+
+    # translate edit 提交相同译文，不仅返回精简 JSON，且刷新 base 清 stale
+    assert _run_cli(monkeypatch, tc, ["translate", "edit", "2", "--lang", "zh-Hans", "--text", "听不清译", "--json"]) == 0
+    ed = json.loads(capsys.readouterr().out)
+    assert ed["index_1based"] == 2
+    assert ed["stale_count"] == 0
+    assert "texts" not in ed

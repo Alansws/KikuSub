@@ -50,19 +50,6 @@ _CMD_MODULES = _cmd_registry.CMD_MODULES
 _cmd_rescue_mod = _cmd_registry._cmd_rescue_mod
 
 
-def cmd_listen(client: Client, args) -> dict:
-    return _cmd_rescue_mod.run_listen(
-        client,
-        args,
-        cli_error=CliError,
-        default_engine=_cli_common._default_engine,
-        poll_job=_cli_common._poll_job,
-        redact_text_meta=_cli_common._redact_text_meta,
-        tc=_cli_common._tc,
-        json_out=_cli_common._json_out,
-    )
-
-
 def cmd_rescue(client: Client, args) -> dict:
     return _cmd_rescue_mod.run_rescue(
         client,
@@ -79,7 +66,6 @@ def cmd_rescue(client: Client, args) -> dict:
 
 def _collect_commands() -> dict[str, object]:
     cmds: dict[str, object] = {
-        "cmd_listen": cmd_listen,
         "cmd_rescue": cmd_rescue,
     }
     for mod in _CMD_MODULES:

@@ -562,32 +562,6 @@ def cmd_cue(client: Client, args) -> dict:
     sensitive = client.is_sensitive()
     index = int(args.index)
     raw_payload = client.get(f"/api/evidence/cues/{index}?with_b={'1' if args.with_b else '0'}")
-    evidence: dict = {}
-    if args.evidence:
-        folder = Path(args.evidence).expanduser() / f"cue-{index:04d}"
-        folder.mkdir(parents=True, exist_ok=True)
-        if sensitive:
-            evidence["frame_blocked"] = True
-            evidence["frame_hint"] = (
-                "敏感隔离模式（sensitive）下禁止导出画面帧，"
-                f"请改用：kikusub local-llm vision --from {raw_payload.get('start', 0)} --to {raw_payload.get('end', 0)}"
-            )
-        else:
-            frame = client.get(f"/api/evidence/cues/{index}/frame", raw=True, timeout=90)
-            (folder / "frame.jpg").write_bytes(frame)
-            evidence["frame"] = str(folder / "frame.jpg")
-        audio = client.get(f"/api/evidence/cues/{index}/audio?track=original", raw=True, timeout=90)
-        (folder / "audio-original.wav").write_bytes(audio)
-        evidence["audio"] = str(folder / "audio-original.wav")
-        if raw_payload.get("vocals_cached"):
-            try:
-                vocals = client.get(
-                    f"/api/evidence/cues/{index}/audio?track=vocals", raw=True, timeout=90
-                )
-                (folder / "audio-vocals.wav").write_bytes(vocals)
-                evidence["vocals"] = str(folder / "audio-vocals.wav")
-            except CliError as exc:
-                evidence["vocals_error"] = str(exc)
 
     if sensitive:
         b_raw = raw_payload.get("b")
@@ -607,12 +581,11 @@ def cmd_cue(client: Client, args) -> dict:
             "vocals_dbfs": raw_payload.get("vocals_dbfs"),
             "vocals_cached": raw_payload.get("vocals_cached"),
             "b": b_safe,
-            "evidence": evidence,
             "mode": "sensitive",
             "redacted": True,
         }
     else:
-        payload = {**raw_payload, "evidence": evidence}
+        payload = dict(raw_payload)
 
     if args.json:
         _json_out(payload)
@@ -636,8 +609,6 @@ def cmd_cue(client: Client, args) -> dict:
         f"vocals {_db(payload.get('vocals_dbfs'))} dBFS"
         + ("" if payload.get("vocals_cached") else "（未缓存分离人声）")
     )
-    if evidence:
-        print("证据    " + "  ".join(f"{key}={value}" for key, value in evidence.items()))
     return payload
 
 
@@ -699,36 +670,6 @@ def cmd_edit(client: Client, args) -> dict:
     print(f"已更新  第 {index} 条（共 {payload['count']} 条 · 可用 kikusub undo 撤回）")
     if payload.get("hint"):
         print(f"提醒    {payload['hint']}")
-    return payload
-
-
-def cmd_retime(client: Client, args) -> dict:
-    index = _require_1based_index(args.index)
-    if args.start is None and args.end is None:
-        raise CliError("retime 至少需要提供 --start 或 --end 之一")
-    sensitive = client.is_sensitive()
-    body: dict = {}
-    if args.start is not None:
-        body["start"] = float(args.start)
-    if args.end is not None:
-        body["end"] = float(args.end)
-    body["label"] = str(getattr(args, "label", "") or "").strip()[:120] or f"调整第 {index} 条时间"
-    snap = client.patch(f"/api/cues/{index - 1}", body)
-    cues = snap.get("cues") or []
-    updated = cues[index - 1] if 0 <= index - 1 < len(cues) else None
-    payload = _edit_summary(
-        snap,
-        sensitive=sensitive,
-        index=index,
-        start=updated.get("start") if updated else args.start,
-        end=updated.get("end") if updated else args.end,
-    )
-    if args.json:
-        _json_out(payload)
-        return payload
-    print(
-        f"已调时  第 {index} 条  {_tc(float(payload['start'] or 0))} → {_tc(float(payload['end'] or 0))}"
-    )
     return payload
 
 
@@ -1687,40 +1628,6 @@ def cmd_replace_all(client: Client, args) -> dict:
     return payload
 
 
-def cmd_uncertain(client: Client, args) -> dict:
-    action = str(getattr(args, "uncertain_action", "") or "").strip()
-    sensitive = client.is_sensitive()
-    if action == "list":
-        data = client.get("/api/cues/uncertain")
-        payload = {"count": len(data.get("cue_ids") or data.get("items") or []), "cue_ids": data.get("cue_ids") or [], "mode": "sensitive", "redacted": True} if sensitive else data
-        if args.json:
-            _json_out(payload)
-        else:
-            print(f"疑难句标记：共 {len(data.get('cue_ids') or data.get('items') or [])} 条")
-        return payload
-    if action == "mark":
-        idx_1 = _require_1based_index(int(args.index), "字幕条号")
-        on_val = None
-        if getattr(args, "off", False):
-            on_val = False
-        elif getattr(args, "on", False):
-            on_val = True
-        payload = client.post("/api/cues/uncertain", {"index": idx_1 - 1, "on": on_val, "label": str(getattr(args, "label", "") or "")})
-        if args.json:
-            _json_out(payload)
-        else:
-            print(f"已更新第 {idx_1} 句疑难标记")
-        return payload
-    if action == "clear":
-        payload = client.put("/api/cues/uncertain", {"cue_ids": [], "label": "清空疑难标记"})
-        if args.json:
-            _json_out(payload)
-        else:
-            print("已清空全部疑难标记")
-        return payload
-    raise CliError(f"未知的 uncertain 子命令：{action}")
-
-
 def cmd_draft(client: Client, args) -> dict:
     action = str(getattr(args, "draft_action", "") or "").strip()
     if action == "status":
@@ -1745,18 +1652,63 @@ def cmd_translate(client: Client, args) -> dict:
 
     if action == "list":
         data = client.get("/api/translations")
+        raw_items = [it for it in (data.get("items") or []) if isinstance(it, dict)]
+        include_initial = bool(getattr(args, "include_initial", False))
+        spec = str(getattr(args, "indices", "") or "").strip()
+        from_i = getattr(args, "start", None)
+        to_i = getattr(args, "end", None)
+        explicit_indices = _parse_indices_spec(spec) if spec else None
+
         if sensitive:
-            tracks = {
-                k: {"count": len(v.get("texts") or []) if isinstance(v, dict) else 0}
-                for k, v in (data.get("tracks") or {}).items()
+            safe_items = [
+                {
+                    "lang": it.get("lang"),
+                    "count": len(it.get("texts") or []),
+                    "stale_count": it.get("stale_count", 0),
+                    "redacted": True,
+                }
+                for it in raw_items
+            ]
+            payload = {
+                "items": safe_items,
+                "count": data.get("count", len(safe_items)),
+                "cue_count": data.get("cue_count", 0),
+                "mode": "sensitive",
+                "redacted": True,
             }
-            payload = {"tracks": tracks, "active_lang": data.get("active_lang"), "mode": "sensitive", "redacted": True}
         else:
-            payload = data
+            out_items = []
+            for it in raw_items:
+                item = dict(it)
+                if not include_initial:
+                    item.pop("ai_initial", None)
+                    item.pop("ai_initial_base", None)
+                texts = list(item.get("texts") or [])
+                base = list(item.get("base") or [])
+                if explicit_indices is not None or from_i is not None or to_i is not None:
+                    n = len(texts)
+                    if explicit_indices is not None:
+                        picked = [i for i in explicit_indices if 1 <= i <= n]
+                    else:
+                        s_i = max(1, int(from_i or 1))
+                        e_i = min(n, int(to_i or n))
+                        picked = list(range(s_i, e_i + 1)) if s_i <= e_i else []
+                    item["indices"] = picked
+                    item["texts"] = [texts[i - 1] for i in picked]
+                    item["base"] = [base[i - 1] if i - 1 < len(base) else "" for i in picked]
+                    if include_initial:
+                        ai_init = list(item.get("ai_initial") or [])
+                        ai_base = list(item.get("ai_initial_base") or [])
+                        item["ai_initial"] = [ai_init[i - 1] if i - 1 < len(ai_init) else "" for i in picked]
+                        item["ai_initial_base"] = [ai_base[i - 1] if i - 1 < len(ai_base) else "" for i in picked]
+                out_items.append(item)
+            payload = {**data, "items": out_items}
+
         if args.json:
             _json_out(payload)
         else:
-            print(f"译文轨：{list((data.get('tracks') or {}).keys())}")
+            langs = [str(it.get("lang") or "") for it in raw_items]
+            print(f"译文轨：{langs}")
         return payload
 
     if action == "edit":
@@ -1764,7 +1716,7 @@ def cmd_translate(client: Client, args) -> dict:
             raise CliError("敏感隔离模式下禁止通过命令行明文传入译文")
         idx_1 = _require_1based_index(int(args.index), "字幕条号")
         lang = urllib.parse.quote(str(args.lang), safe="")
-        payload = client.patch(f"/api/translations/{lang}/{idx_1 - 1}", {"text": str(args.text)})
+        payload = client.patch(f"/api/translations/{lang}/{idx_1 - 1}?compact=1", {"text": str(args.text)})
         if args.json:
             _json_out(payload)
         else:
@@ -1806,7 +1758,10 @@ def cmd_translate(client: Client, args) -> dict:
             raise CliError("请提供 --file 或 --find / --replace")
         pattern = re.compile(find_str) if getattr(args, "regex", False) else None
         all_tr = client.get("/api/translations")
-        track = (all_tr.get("tracks") or {}).get(lang_raw) or {}
+        track = next(
+            (it for it in (all_tr.get("items") or []) if isinstance(it, dict) and it.get("lang") == lang_raw),
+            {},
+        )
         texts = list(track.get("texts") or [])
         matched = 0
         updated = []

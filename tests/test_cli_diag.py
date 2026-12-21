@@ -130,7 +130,6 @@ def test_probe_exports_grid_and_audio_in_standard_mode(server, tmp_path, capsys)
             "--frames",
             "4",
             "--grid",
-            "--audio",
             "--out",
             str(out_dir),
             "--json",
@@ -143,8 +142,6 @@ def test_probe_exports_grid_and_audio_in_standard_mode(server, tmp_path, capsys)
     assert out["cue_indices"] == [3]
     assert out["exports"]["grid_layout"] == "2x2"
     assert Path(out["exports"]["grid"]).read_bytes().startswith(b"\xff\xd8")
-    assert Path(out["exports"]["audio"]).read_bytes() == b"RIFFfakewavdata"
-    assert Path(out["exports"]["vocals"]).read_bytes() == b"RIFFfakewavdata"
 
 
 def test_probe_skips_frames_for_audio_only_media(server, tmp_path, capsys):
@@ -392,8 +389,8 @@ def test_sensitive_mode_redacts_all_readonly_commands_zero_leak(server, tmp_path
     assert kikusub.main(["cues", "--with-b", "--runtime", str(path)]) == 0
     _assert_zero_leak(capsys.readouterr().out)
 
-    # 2) cue --with-b --evidence（JSON 与 文本，绝不下载/写入 frame.jpg）
-    assert kikusub.main(["cue", "1", "--with-b", "--evidence", str(ev_dir), "--json", "--runtime", str(path)]) == 0
+    # 2) cue --with-b（JSON 与 文本，绝不下载/写入 frame.jpg）
+    assert kikusub.main(["cue", "1", "--with-b", "--json", "--runtime", str(path)]) == 0
     out_cue_json = capsys.readouterr().out
     _assert_zero_leak(out_cue_json)
     cue_data = json.loads(out_cue_json)
@@ -402,10 +399,9 @@ def test_sensitive_mode_redacts_all_readonly_commands_zero_leak(server, tmp_path
     assert cue_data["b"]["char_count"] == len(secret_b1)
     assert "text" not in cue_data
     assert "text" not in cue_data["b"]
-    assert cue_data["evidence"]["frame_blocked"] is True
     assert not (ev_dir / "cue-0001" / "frame.jpg").exists()
 
-    assert kikusub.main(["cue", "1", "--with-b", "--evidence", str(ev_dir), "--runtime", str(path)]) == 0
+    assert kikusub.main(["cue", "1", "--with-b", "--runtime", str(path)]) == 0
     _assert_zero_leak(capsys.readouterr().out)
 
     # 3) diff（JSON 与 表格）
@@ -446,16 +442,6 @@ def test_sensitive_mode_redacts_all_readonly_commands_zero_leak(server, tmp_path
 
     assert kikusub.main(["probe", "--from", "0", "--to", "3.5", "--runtime", str(path)]) == 0
     _assert_zero_leak(capsys.readouterr().out)
-
-    # 6) listen 同样脱敏
-    assert kikusub.main(["listen", "1", "--engine", "qwen", "--json", "--runtime", str(path)]) == 0
-    out_listen_json = capsys.readouterr().out
-    _assert_zero_leak(out_listen_json)
-    listen_data = json.loads(out_listen_json)
-    assert listen_data["redacted"] is True
-    assert listen_data["listen"]["char_count"] == len(secret_listen)
-    assert "text" not in listen_data["cue"]
-    assert "text" not in listen_data["listen"]
 
     # 确认全程从未请求过服务端抽帧接口
     assert frame_hits["cue_frame"] == 0

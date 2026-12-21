@@ -52,55 +52,6 @@ def test_cues_merges_metrics_and_b(server, tmp_path, capsys):
     assert out["vocals_cached"] is True
 
 
-def test_listen_prints_current_and_result(server, tmp_path, capsys):
-    state = {"posted": None, "polls": 0}
-
-    def post_job(headers, body):
-        _assert_auth(headers)
-        state["posted"] = body
-        return 201, {"id": "job-1", "status": "running"}
-
-    def get_job(headers, body):
-        state["polls"] += 1
-        if state["polls"] < 2:
-            return 200, {"status": "running", "stage": "正在用 Qwen 复核…"}
-        return (
-            200,
-            {
-                "status": "done",
-                "result": {
-                    "engine": "qwen",
-                    "engine_name": "Qwen3-ASR",
-                    "separate": True,
-                    "elapsed": 12.5,
-                    "texts": [{"index": 0, "text": "おはようございます"}],
-                },
-            },
-        )
-
-    _Handler.routes = {
-        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
-        ("GET", "/api/session"): lambda h, b: (
-            200,
-            {"media": {"id": "m1"}, "review_source": {"engine": "AnimeWhisper"}},
-        ),
-        ("GET", "/api/cues"): lambda h, b: (200, _cues()),
-        ("POST", "/api/jobs"): post_job,
-        ("GET", "/api/jobs/job-1"): get_job,
-    }
-    path = _runtime(tmp_path, server)
-    code = kikusub.main(
-        ["listen", "1", "--engine", "qwen", "--separate", "--json", "--runtime", str(path)]
-    )
-    assert code == 0
-    out = json.loads(capsys.readouterr().out)
-    assert out["cue"]["text"] == "おはよう"
-    assert out["listen"]["text"] == "おはようございます"
-    assert out["listen"]["separate"] is True
-    assert state["posted"]["separate_vocals"] is True
-    assert state["posted"]["ranges"][0]["index"] == 0
-
-
 def test_diff_filters_and_sorts_by_similarity(server, tmp_path, capsys):
     rows = [
         {"kind": "same", "a_indices": [0], "b_indices": [0], "start": 1.0, "end": 2.0, "ratio": 1.0, "a_text": "同じ", "b_text": "同じ"},
@@ -400,11 +351,6 @@ def test_edit_retime_merge_split_delete_insert_cli(server, tmp_path, capsys):
     assert out["index"] == 2
     assert out["cue"]["text"] == "今日は晴れだ"
     assert calls[-1] == ("PATCH", "/api/cues/1", {"text": "今日は晴れだ", "start": 2.1, "end": 3.2})
-
-    assert kikusub.main(["retime", "2", "--start", "2.2", "--json", "--runtime", str(path)]) == 0
-    capsys.readouterr()
-    assert calls[-1][0] == "PATCH"
-    assert calls[-1][2]["start"] == 2.2
 
     assert kikusub.main(["merge", "1", "2", "--json", "--runtime", str(path)]) == 0
     out = json.loads(capsys.readouterr().out)

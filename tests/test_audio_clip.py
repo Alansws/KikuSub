@@ -311,3 +311,42 @@ def test_rescue_filename_falls_back_to_default_label():
     assert rescue_filename("片名", 0, 1, "").startswith("片名 - 候选 ")
     # 片名里的路径分隔符同样被替换
     assert "/" not in rescue_filename("a/b", 0, 1, "原始")
+
+
+def test_extract_wav_variants_split_lr_and_mono_with_normalize(tmp_path: Path, monkeypatch):
+    from core import audio_clip
+
+    src = tmp_path / "ep.mkv"
+    src.write_bytes(b"fake-media")
+    clip = audio_clip.ClipRange(start=1.0, end=2.5, pad=0.0)
+    calls: list[list[str]] = []
+
+    monkeypatch.setattr(audio_clip, "probe_audio_stream", lambda _p: True)
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        part = Path(cmd[-1])
+        part.write_bytes(b"RIFF" + b"\x00" * 64)
+        return type("Proc", (), {"returncode": 0, "stderr": ""})()
+
+    monkeypatch.setattr(audio_clip, "run_command", fake_run)
+
+    # 立体声：产出 _L.wav 与 _R.wav 并附带 dynaudnorm
+    monkeypatch.setattr(audio_clip, "probe_audio_channels", lambda _p: 2)
+    out_stereo = audio_clip.extract_wav_variants(
+        src, clip, tmp_path / "out", "seg", split_lr=True, normalize=True
+    )
+    assert [p.name for p in out_stereo] == ["seg_L.wav", "seg_R.wav"]
+    assert all(p.is_file() for p in out_stereo)
+    assert "pan=mono|c0=c0,dynaudnorm=" in " ".join(calls[0])
+    assert "pan=mono|c0=c1,dynaudnorm=" in " ".join(calls[1])
+
+    # 单声道：产出 _M.wav
+    calls.clear()
+    monkeypatch.setattr(audio_clip, "probe_audio_channels", lambda _p: 1)
+    out_mono = audio_clip.extract_wav_variants(
+        src, clip, tmp_path / "out", "seg_m", split_lr=True, normalize=False
+    )
+    assert [p.name for p in out_mono] == ["seg_m_M.wav"]
+    assert "pan=mono|c0=c0" in " ".join(calls[0])
+    assert "dynaudnorm=" not in " ".join(calls[0])

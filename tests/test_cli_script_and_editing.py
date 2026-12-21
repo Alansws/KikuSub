@@ -96,7 +96,7 @@ def test_translate_edit_replace_and_sensitive_guard(server, tmp_path, capsys):
         ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
         ("GET", "/api/session"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
         ("PATCH", "/api/translations/zh-Hans/1"): lambda h, b: (200, {"ok": True, "text": b["text"]}),
-        ("GET", "/api/translations"): lambda h, b: (200, {"tracks": {"zh-Hans": {"texts": ["你好呀", "再见呀"]}}}),
+        ("GET", "/api/translations"): lambda h, b: (200, {"items": [{"lang": "zh-Hans", "texts": ["你好呀", "再见呀"]}], "count": 1, "cue_count": 2}),
         ("POST", "/api/translations/zh-Hans/replace"): lambda h, b: (seen_replace.append(b), (200, {"count": 2}))[1],
     }
     rt = _runtime(tmp_path, server)
