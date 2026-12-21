@@ -37,7 +37,6 @@ from core.review_bookmark import (
     save_bookmark,
 )
 from core.review_flags import (
-    UncertainFlag,
     assign_missing_ids,
     load_uncertain,
     save_uncertain,
@@ -47,7 +46,6 @@ from core.review_flags import (
     normalize_flags,
     rebuild_flags,
     split_flag,
-    toggle_flag,
 )
 from core.sensitive import MODE_SENSITIVE, MODE_STANDARD, load_mode, normalize_mode, save_mode
 from core.i18n import is_punctuation_only_change, rebase_punctuation_base, remap_track
@@ -1710,30 +1708,10 @@ class Session:
         label: str = "",
         record: bool = True,
     ) -> list[dict]:
-        """按 id 列表整组替换疑难标记（渲染层一次改多条时用）。"""
-        with self.lock:
-            wanted = {str(cue_id or "") for cue_id in cue_ids}
-            wanted.discard("")
-            by_id = {cue.id: cue for cue in self.review_cues}
-            kept: list[dict] = []
-            now = time.time()
-            for cue_id in wanted:
-                cue = by_id.get(cue_id)
-                if cue is None:
-                    continue
-                kept.append(UncertainFlag(
-                    id=cue.id, start=cue.start, end=cue.end, text=cue.text, at=now,
-                ).to_dict())
-            if record:
-                self.ensure_baseline()
-            self.uncertain = normalize_flags(kept)
-            self._persist_uncertain()
-            if record:
-                self._record((label or "更新疑难句标记").strip()[:120])
-                self.bump("cues")
-            else:
-                self.updated_at = time.time()
-            return copy.deepcopy(self.uncertain)
+        """按 id 列表整组替换疑难标记（主体在 ``server/uncertain_ops.py``）。"""
+        from . import uncertain_ops
+
+        return uncertain_ops.set_uncertain(self, cue_ids, label=label, record=record)
 
     def toggle_uncertain(
         self,
@@ -1741,26 +1719,15 @@ class Session:
         *,
         on: bool | None = None,
         label: str = "",
+        note: str | None = None,
+        status: str | None = None,
     ) -> list[dict] | None:
-        """切换某一句的疑难标记；越界返回 ``None``。
+        """切换某一句的疑难标记（主体在 ``server/uncertain_ops.py``）。"""
+        from . import uncertain_ops
 
-        这是「标记句 + 一步历史」的最小单位：标记与字幕共用同一条 50 步时间线，
-        ⌘Z 一次就能撤回，不需要单独一条撤销栈。
-        """
-        with self.lock:
-            if not 0 <= index < len(self.review_cues):
-                return None
-            cue = self.review_cues[index]
-            self.ensure_baseline()
-            was = cue.id in {item.get("id") for item in self.uncertain}
-            self.uncertain = toggle_flag(self.uncertain, cue, on=on, at=time.time())
-            now = cue.id in {item.get("id") for item in self.uncertain}
-            verb = "标记为疑难句" if now else "取消疑难标记"
-            default_label = f"{verb}：第 {index + 1} 句" if was != now else "刷新疑难标记"
-            self._record((label or default_label).strip()[:120])
-            self._persist_uncertain()
-            self.bump("cues")
-            return copy.deepcopy(self.uncertain)
+        return uncertain_ops.toggle_uncertain(
+            self, index, on=on, label=label, note=note, status=status
+        )
 
     def uncertain_state(self) -> list[dict]:
         with self.lock:
@@ -1961,7 +1928,9 @@ class Session:
             if track is None or not 0 <= index < len(track.texts):
                 return False
             text = str(text or "")
-            if track.texts[index] == text:
+            cur_src = self.review_cues[index].text if 0 <= index < len(self.review_cues) else ""
+            cur_base = track.base[index] if index < len(track.base) else ""
+            if track.texts[index] == text and cur_base == cur_src:
                 return True
             self._ensure_baseline()
             stack = self.translation_undo.setdefault(lang, [])

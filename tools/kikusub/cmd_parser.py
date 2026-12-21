@@ -158,10 +158,9 @@ def build_parser(
     cues.add_argument("--no-metrics", action="store_true", help="不查 raw/vocals dBFS")
     cues.set_defaults(func=cmds["cmd_cues"])
 
-    cue = sub.add_parser("cue", parents=[child], help="单句详情 + 图片/音频证据导出")
+    cue = sub.add_parser("cue", parents=[child], help="单句详情 + 电平证据")
     cue.add_argument("index", type=int)
     cue.add_argument("--with-b", action="store_true", help="附带第二版文本")
-    cue.add_argument("--evidence", default="", help="导出目录（生成 frame.jpg / audio-original.wav）")
     cue.set_defaults(func=cmds["cmd_cue"])
 
     qa = sub.add_parser("qa", parents=[child], help="质检待核队列与时间轴自检（查看 / 批量采纳 / 同步 / 标记 / 时间轴体检）")
@@ -212,14 +211,13 @@ def build_parser(
     scan_gaps.add_argument("--sort", choices=["score", "time"], default="score", help="排序方式")
     scan_gaps.set_defaults(func=cmds["cmd_scan_gaps"])
 
-    probe = sub.add_parser("probe", parents=[child], help="任意时间窗波形/电平/多帧网格图/音频探查")
+    probe = sub.add_parser("probe", parents=[child], help="任意时间窗波形/电平/多帧网格图探查")
     probe.add_argument("--from", dest="start", type=parse_timecode, required=True, help="区间起始时间（秒或 MM:SS）")
     probe.add_argument("--to", dest="end", type=parse_timecode, required=True, help="区间结束时间（秒或 MM:SS）")
     probe.add_argument("--step", type=float, default=0.25, help="分段 RMS 步长（秒，默认 0.25）")
     probe.add_argument("--frames", type=int, default=0, help="均匀抽取帧数（如 4）")
     probe.add_argument("--grid", action="store_true", help="将抽帧拼成一张带时间戳水印的接触网格图")
     probe.add_argument("--max-width", type=int, default=960, help="网格图或单帧最大宽度（默认 960）")
-    probe.add_argument("--audio", action="store_true", help="导出区间 WAV 音频切片")
     probe.add_argument("--out", default="", help="导出文件目录（缺省落盘至临时目录）")
     probe.set_defaults(func=cmds["cmd_probe"])
 
@@ -250,17 +248,6 @@ def build_parser(
     diff.add_argument("--all", action="store_true", help="包含一致行（same）")
     diff.add_argument("--limit", type=int, default=0, help="最多显示条数（0 = 全部）")
     diff.set_defaults(func=cmds["cmd_diff"])
-
-    listen = sub.add_parser("listen", parents=[child], help="用另一个引擎只读重听一句")
-    listen.add_argument("index", type=int)
-    listen.add_argument(
-        "--engine",
-        default="",
-        help="引擎 key（默认挑一个与主稿不同的可复核引擎；详见 kikusub project --json 的 engines）",
-    )
-    listen.add_argument("--separate", action="store_true", help="先分离人声，只听分离轨")
-    listen.add_argument("--timeout", type=float, default=job_timeout, help="等待秒数")
-    listen.set_defaults(func=cmds["cmd_listen"])
 
     retry = sub.add_parser("retry", parents=[child], help="任意区间可调参试探/写回重识")
     retry.add_argument("--from", dest="start", type=parse_timecode, required=True, help="区间起始时间（秒或 MM:SS）")
@@ -341,13 +328,6 @@ def build_parser(
     edit_p.add_argument("--end", type=parse_timecode, default=None, help="新结束时间（秒或 MM:SS）")
     edit_p.add_argument("--label", default="", help="历史操作说明")
     edit_p.set_defaults(func=cmds["cmd_edit"])
-
-    retime_p = sub.add_parser("retime", parents=[child], help="调整单条字幕的起止时间（1 起）")
-    retime_p.add_argument("index", type=int, help="字幕条号（1 起）")
-    retime_p.add_argument("--start", type=parse_timecode, default=None, help="新起始时间（秒或 MM:SS）")
-    retime_p.add_argument("--end", type=parse_timecode, default=None, help="新结束时间（秒或 MM:SS）")
-    retime_p.add_argument("--label", default="", help="历史操作说明")
-    retime_p.set_defaults(func=cmds["cmd_retime"])
 
     merge_p = sub.add_parser("merge", parents=[child], help="合并连续多条字幕（1 起，一步可撤回）")
     merge_p.add_argument("indices", type=int, nargs="+", help="连续条号（如：12 13）")
@@ -1175,6 +1155,8 @@ def build_parser(
     exp_ac.add_argument("--plan-only", action="store_true", help="仅规划不写盘")
     exp_ac.add_argument("--out", default="", help="输出 WAV 文件路径")
     exp_ac.add_argument("--overwrite", action="store_true", help="允许覆盖同名文件")
+    exp_ac.add_argument("--split-lr", action="store_true", help="拆分为左右单声道 WAV（单声道退化为 _M.wav）")
+    exp_ac.add_argument("--normalize", action="store_true", help="应用弱人声动态归一化（dynaudnorm）")
     exp_ac.set_defaults(func=cmds["cmd_export"])
 
     # ---- ui（Agent 语义遥控与原生截屏）----

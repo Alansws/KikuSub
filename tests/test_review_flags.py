@@ -584,3 +584,114 @@ def test_set_uncertain_clear_as_first_action_is_undoable(tmp_path):
     assert [item["id"] for item in session.uncertain] == ["c1", "c2", "c3"]
     saved = review_flags.load_uncertain(tmp_path, media_path)
     assert [item["id"] for item in saved] == ["c1", "c2", "c3"]
+
+
+# ---------------------------------------------------------------------------
+# v2 元数据、全路径保活与聚窗（2026-12-20）
+# ---------------------------------------------------------------------------
+
+
+def test_v2_flag_roundtrip_and_legacy_compat():
+    legacy = [{"id": "c1", "start": 1.0, "end": 2.0, "text": "旧句", "at": 5.0}]
+    norm = normalize_flags(legacy)
+    assert norm == [
+        {
+            "id": "c1",
+            "start": 1.0,
+            "end": 2.0,
+            "text": "旧句",
+            "at": 5.0,
+            "note": "",
+            "status": "open",
+            "agent_note": "",
+            "diff": None,
+        }
+    ]
+    rich = [
+        {
+            "id": "c2",
+            "start": 2.0,
+            "end": 3.0,
+            "text": "新句",
+            "at": 6.0,
+            "note": "  帮看漏词  ",
+            "status": "reviewed",
+            "agent_note": "已补全",
+            "diff": {"ja_before": "a", "ja_after": "ab"},
+        },
+        {
+            "id": "c3",
+            "start": 4.0,
+            "end": 5.0,
+            "text": "非法状态",
+            "status": "bogus",
+            "diff": {},
+        },
+    ]
+    out = normalize_flags(rich)
+    assert out[0]["note"] == "帮看漏词"
+    assert out[0]["status"] == "reviewed"
+    assert out[0]["agent_note"] == "已补全"
+    assert out[0]["diff"] == {"ja_before": "a", "ja_after": "ab"}
+    assert out[1]["status"] == "open"
+    assert out[1]["diff"] is None
+
+
+def test_v2_meta_preserved_across_toggle_split_merge_resplit_rebuild():
+    a = SubtitleCue(start=0.0, end=2.0, text="A", id="ca")
+    b = SubtitleCue(start=2.0, end=4.0, text="B", id="cb")
+    flags = toggle_flag([], a, at=1.0, note="人工备注", status="needs_human")
+    flags = review_flags.update_flag_meta(
+        flags,
+        "ca",
+        agent_note="复核说明",
+        diff={"ja_before": "A0", "ja_after": "A"},
+    )
+    # toggle_flag 刷新锚点时不丢元数据
+    a.text = "A2"
+    refreshed = toggle_flag(flags, a, on=True)
+    assert refreshed[0]["note"] == "人工备注"
+    assert refreshed[0]["status"] == "needs_human"
+    assert refreshed[0]["agent_note"] == "复核说明"
+    assert refreshed[0]["diff"] == {"ja_before": "A0", "ja_after": "A"}
+
+    # split_flag 两半继承
+    right = SubtitleCue(start=1.0, end=2.0, text="A2右", id="ca_r")
+    split_out = split_flag(refreshed, a, right, at=2.0)
+    assert len(split_out) == 2
+    assert all(item["note"] == "人工备注" and item["status"] == "needs_human" for item in split_out)
+
+    # merge_flags 按优先级继承并拼接去重备注
+    flags_b = toggle_flag(refreshed, b, at=2.0, note="第二条备注", status="reviewed")
+    merged = SubtitleCue(start=0.0, end=4.0, text="A2B", id="cm")
+    merged_out = merge_flags(flags_b, [a, b], merged, at=3.0)
+    assert len(merged_out) == 1
+    assert merged_out[0]["status"] == "needs_human"
+    assert merged_out[0]["note"] == "人工备注；第二条备注"
+
+    # resplit_flags 继承
+    left_c = SubtitleCue(start=0.0, end=2.0, text="L", id="cl")
+    right_c = SubtitleCue(start=2.0, end=4.0, text="R", id="cr")
+    resplit_out = review_flags.resplit_flags(flags_b, [a], [b], [], left_c, right_c, at=4.0)
+    by_id = {item["id"]: item for item in resplit_out}
+    assert by_id["cl"]["status"] == "needs_human" and by_id["cl"]["note"] == "人工备注"
+    assert by_id["cr"]["status"] == "reviewed" and by_id["cr"]["note"] == "第二条备注"
+
+    # rebuild_flags 保留元数据
+    rebuilt = rebuild_flags(refreshed, [SubtitleCue(start=10.0, end=12.0, text="A2", id="ca")])
+    assert len(rebuilt) == 1
+    assert rebuilt[0]["note"] == "人工备注"
+    assert rebuilt[0]["status"] == "needs_human"
+    assert rebuilt[0]["agent_note"] == "复核说明"
+
+
+def test_cluster_flag_windows_pads_clamps_and_merges():
+    items = [
+        {"id": "c1", "i": 1, "start": 0.2, "end": 1.0},
+        {"id": "c2", "i": 2, "start": 2.0, "end": 3.0},
+        {"id": "c3", "i": 3, "start": 20.0, "end": 21.0},
+    ]
+    windows = review_flags.cluster_flag_windows(items, pad=0.5, merge_gap=2.0, max_window=15.0, duration=21.2)
+    assert len(windows) == 2
+    assert windows[0] == {"start": 0.0, "end": 3.5, "cue_ids": ["c1", "c2"], "indices": [1, 2]}
+    assert windows[1] == {"start": 19.5, "end": 21.2, "cue_ids": ["c3"], "indices": [3]}

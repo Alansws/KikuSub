@@ -22,11 +22,13 @@ from core.audio_clip import (
     clamp_pad,
     clip_filename,
     extract_wav,
+    extract_wav_variants,
     plan_clip_range,
     unique_target,
 )
+from core.sensitive import MODE_SENSITIVE
 
-from .deps import get_session, note_actor_activity
+from .deps import get_session, note_actor_activity, request_actor
 from .payloads import _info_or_400
 from .security import require_token
 from .sessions import Session
@@ -57,6 +59,9 @@ class AudioClipRequest(BaseModel):
     cue_index: int = -1
     # 同名文件已存在时自动编号（默认 true）。用户明确要覆盖才传 false。
     overwrite: bool = False
+    # 可选拆左右声道（L/R 或 M）及弱人声归一化。
+    split_lr: bool = False
+    normalize: bool = False
 
 
 def _media_for(request: Request, session: Session, media_id: str):
@@ -122,6 +127,8 @@ def export_audio_clip(
     session: Session = Depends(get_session),
 ) -> dict:
     """抽一条字幕的无损 PCM WAV 片段并落盘。"""
+    if request_actor(request) == "cli" and getattr(session, "mode", "standard") == MODE_SENSITIVE:
+        raise HTTPException(status_code=403, detail="敏感模式下禁止通过 CLI 导出音频片段")
     info = _media_for(request, session, payload.media_id)
     try:
         clip = plan_clip_range(payload.start, payload.end, info.duration, pad=payload.pad)
@@ -155,13 +162,27 @@ def export_audio_clip(
             name = f"{name}.wav"
         requested = Path(directory).expanduser() / Path(name).name
 
-    target = requested if payload.overwrite else unique_target(requested)
+    use_variants = bool(payload.split_lr or payload.normalize)
     try:
-        written = extract_wav(info.path, target, clip)
+        if use_variants:
+            written_list = extract_wav_variants(
+                info.path,
+                clip,
+                requested.parent,
+                requested.stem,
+                split_lr=payload.split_lr,
+                normalize=payload.normalize,
+                overwrite=payload.overwrite,
+            )
+            written = written_list[0]
+        else:
+            target = requested if payload.overwrite else unique_target(requested)
+            written = extract_wav(info.path, target, clip)
+            written_list = [written]
     except AudioClipError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except OSError as exc:  # pragma: no cover - 磁盘满 / 权限在外层兜底
-        log.warning("音频片段落盘失败 | %s", target, exc_info=True)
+        log.warning("音频片段落盘失败 | %s", requested, exc_info=True)
         raise HTTPException(status_code=500, detail=f"保存音频片段失败：{exc}") from exc
 
     label = f"导出音频片段：第 {index + 1} 句" if index >= 0 else "导出音频片段"
@@ -172,6 +193,7 @@ def export_audio_clip(
         size = 0
     return {
         "path": str(written),
+        "files": [str(p) for p in written_list],
         "filename": written.name,
         "size": size,
         "start": clip.start,

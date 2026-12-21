@@ -408,7 +408,9 @@ def _apply_payload(
     if isinstance(payload.get("bookmark"), dict) and payload["bookmark"]:
         session.bookmark = dict(payload["bookmark"])
     if isinstance(payload.get("uncertain"), list) and payload["uncertain"]:
-        session.uncertain = list(payload["uncertain"])
+        from core.review_flags import normalize_flags
+
+        session.uncertain = normalize_flags(payload["uncertain"])
     session.bump("cues", "translations")
     return {
         "restored": True,

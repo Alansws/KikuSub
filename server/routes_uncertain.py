@@ -1,0 +1,253 @@
+"""疑难句标记与协同工作流路由（v2，2026-12-20）。
+
+注意路由顺序：静态路径（``export-clips`` / ``apply`` / ``accept-reviewed``）
+必须定义在 ``PATCH /api/cues/uncertain/{cue_id}`` 之前；且本 router 必须在
+``server/app.py`` 中早于 ``cues_router`` 挂载，防止 ``/api/cues/{index}`` 抢占。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+
+from core.review_flags import _UNSET
+
+from . import uncertain_ops
+from .deps import get_session, note_actor_activity
+from .payloads import _info_or_400, _snapshot, mark_garble_edited
+from .security import require_token
+from .sessions import Session
+
+router = APIRouter(tags=["uncertain"], dependencies=[Depends(require_token)])
+
+
+class UncertainRequest(BaseModel):
+    """切换某一句的疑难标记。``on`` 省略 = 切换；``cue_id`` 优先于 ``index``。"""
+
+    index: int = -1
+    cue_id: str = ""
+    on: bool | None = None
+    note: str | None = None
+    status: str | None = None
+    label: str = ""
+
+
+class UncertainSetRequest(BaseModel):
+    """整组替换（例如「清除筛选里的全部标记」）。"""
+
+    cue_ids: list[str] = Field(default_factory=list)
+    label: str = ""
+
+
+class UncertainPatchRequest(BaseModel):
+    """局部更新疑难句备注或状态。"""
+
+    note: str | None = None
+    status: Literal["open", "reviewed", "needs_human"] | None = None
+    agent_note: str | None = None
+    label: str = ""
+
+
+class UncertainExportClipsRequest(BaseModel):
+    """批量聚窗切出疑难句归一化 L/R WAV。"""
+
+    out_dir: str = ""
+    status: str = "open"
+    pad: float = Field(default=0.5, ge=0.0, le=5.0)
+    merge_gap: float = Field(default=2.0, ge=0.0, le=10.0)
+    max_window: float = Field(default=15.0, ge=1.0, le=60.0)
+
+
+class UncertainApplyItem(BaseModel):
+    """原子批改中的单条修订。"""
+
+    cue_id: str | None = None
+    i: int | None = None
+    ja_after: str | None = None
+    zh_after: str | None = None
+    status: Literal["open", "reviewed", "needs_human"] = "reviewed"
+    agent_note: str = ""
+
+
+class UncertainApplyRequest(BaseModel):
+    """全校验原子批改疑难句请求体。"""
+
+    items: list[UncertainApplyItem] = Field(default_factory=list)
+    lang: str = "zh-Hans"
+    label: str = ""
+
+
+def _index_for_cue_id(session: Session, cue_id: str) -> int:
+    if not cue_id:
+        return -1
+    for index, cue in enumerate(session.review_cues):
+        if cue.id == cue_id:
+            return index
+    return -1
+
+
+@router.get("/api/cues/uncertain")
+def list_uncertain(
+    request: Request,
+    status: str = Query(default="all"),
+    with_context: int = Query(default=0, ge=0, le=10),
+    include_rules: bool = Query(default=False),
+    chapter: str = Query(default=""),
+    from_i: int | None = Query(default=None, alias="from", ge=1),
+    to_i: int | None = Query(default=None, alias="to", ge=1),
+    session: Session = Depends(get_session),
+) -> dict:
+    """疑难句富列表（向后兼容 ``uncertain`` + ``count``，敏感模式自动硬脱敏）。"""
+    media_path = ""
+    bound = str(getattr(session, "media_id", "") or "")
+    if bound:
+        try:
+            media_path = str(_info_or_400(request, bound).path)
+        except HTTPException:
+            media_path = ""
+    return uncertain_ops.enrich_uncertain_list(
+        session,
+        status=status,
+        with_context=with_context,
+        include_rules=include_rules,
+        chapter=chapter,
+        from_i=from_i,
+        to_i=to_i,
+        output_dir=request.app.state.config.output_dir,
+        media_path=media_path,
+    )
+
+
+@router.post("/api/cues/uncertain")
+def toggle_uncertain(
+    payload: UncertainRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """标记 / 取消标记一条字幕的「待回听」状态。"""
+    index = payload.index
+    if payload.cue_id:
+        index = _index_for_cue_id(session, payload.cue_id)
+    if not 0 <= index < len(session.review_cues):
+        raise HTTPException(status_code=404, detail="这句字幕不在当前表里")
+    flags = uncertain_ops.toggle_uncertain(
+        session,
+        index,
+        on=payload.on,
+        label=payload.label,
+        note=payload.note,
+        status=payload.status,
+    )
+    if flags is None:
+        raise HTTPException(status_code=404, detail="这句字幕不在当前表里")
+    cue = session.review_cues[index]
+    flagged = any(item.get("id") == cue.id for item in flags)
+    note_actor_activity(
+        request,
+        session,
+        ("标记疑难句" if flagged else "取消疑难标记") + f"：第 {index + 1} 句",
+        focus_index=index,
+        focus_time=cue.start,
+    )
+    return {**_snapshot(session), "flagged": flagged, "index": index}
+
+
+@router.put("/api/cues/uncertain")
+def set_uncertain(
+    payload: UncertainSetRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """按 id 列表整组替换疑难标记（一次历史）。"""
+    label = (payload.label or "").strip()[:120] or "更新疑难句标记"
+    flags = uncertain_ops.set_uncertain(session, payload.cue_ids, label=label)
+    note_actor_activity(request, session, label)
+    return {**_snapshot(session), "count": len(flags)}
+
+
+@router.post("/api/cues/uncertain/export-clips")
+def export_uncertain_clips(
+    payload: UncertainExportClipsRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """聚窗批量切出疑难句的归一化 L/R WAV（敏感模式 403）。"""
+    bound = str(getattr(session, "media_id", "") or "")
+    if not bound:
+        raise HTTPException(status_code=409, detail="还没有导入媒体，无法导出音频片段")
+    info = _info_or_400(request, bound)
+    if not Path(str(info.path)).is_file():
+        raise HTTPException(status_code=404, detail=f"媒体文件已经不在了：{info.path}")
+    out_dir = str(payload.out_dir or "").strip() or str(
+        Path(request.app.state.config.output_dir) / "clips"
+    )
+    return uncertain_ops.export_uncertain_clips(
+        session,
+        info.path,
+        info.duration,
+        out_dir=out_dir,
+        status=payload.status,
+        pad=payload.pad,
+        merge_gap=payload.merge_gap,
+        max_window=payload.max_window,
+    )
+
+
+@router.post("/api/cues/uncertain/apply")
+def apply_uncertain(
+    payload: UncertainApplyRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """全校验原子批改疑难句（原文 + 译文 + diff + 状态翻绿/红）。"""
+    raw_items = [item.model_dump(exclude_unset=True) for item in payload.items]
+    res = uncertain_ops.apply_uncertain_batch(
+        session,
+        raw_items,
+        lang=payload.lang,
+        label=payload.label,
+    )
+    if res["edited_cue_ids"]:
+        mark_garble_edited(request, session, res["edited_cue_ids"])
+    note_actor_activity(
+        request,
+        session,
+        (payload.label or "").strip()[:120] or f"Agent 复核疑难句：{res['applied']} 条",
+    )
+    return {**_snapshot(session), **res}
+
+
+@router.post("/api/cues/uncertain/accept-reviewed")
+def accept_reviewed(
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """一键验收所有已复核（绿旗）疑难句。"""
+    res = uncertain_ops.accept_reviewed_flags(session)
+    if res["removed"] > 0:
+        note_actor_activity(request, session, f"验收已复核疑难句：{res['removed']} 条")
+    return {**_snapshot(session), **res}
+
+
+@router.patch("/api/cues/uncertain/{cue_id}")
+def patch_uncertain(
+    cue_id: str,
+    payload: UncertainPatchRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """局部更新疑难句备注或状态。"""
+    fields = payload.model_fields_set
+    flags = uncertain_ops.patch_uncertain_flag(
+        session,
+        cue_id,
+        note=payload.note if "note" in fields else _UNSET,
+        status=payload.status if "status" in fields else _UNSET,
+        agent_note=payload.agent_note if "agent_note" in fields else _UNSET,
+        label=payload.label,
+    )
+    note_actor_activity(request, session, (payload.label or "").strip()[:120] or "更新疑难句备注")
+    return {**_snapshot(session), "uncertain": flags}

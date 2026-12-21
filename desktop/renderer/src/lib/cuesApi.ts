@@ -93,12 +93,25 @@ export interface Cue {
  * 它不是模型置信度，也不覆盖字幕文本——只是用户自己的回顾待办。`id` 是主身份，
  * 后三项是锚点快照（整表被外部替换、id 全换掉时的兜底匹配依据）。
  */
+export type UncertainStatus = 'open' | 'reviewed' | 'needs_human';
+
+export interface UncertainDiff {
+  ja_before?: string;
+  ja_after?: string;
+  zh_before?: string;
+  zh_after?: string;
+}
+
 export interface UncertainFlag {
   id: string;
   start: number;
   end: number;
   text: string;
   at: number;
+  note?: string;
+  status?: UncertainStatus;
+  agent_note?: string;
+  diff?: UncertainDiff | null;
 }
 
 /** 当前核对表的来源。kind=transcription 才能引用该次转写的报告与质检。 */
@@ -521,6 +534,29 @@ export function cuesApi(req: CuesReq) {
 
   getUncertain: () =>
     req<{ uncertain: UncertainFlag[]; count: number }>('/api/cues/uncertain'),
+
+  /** 局部更新疑难句备注或状态（一次操作 = 一步 ⌘Z）。 */
+  patchUncertain: (
+    cueId: string,
+    body: { note?: string; status?: UncertainStatus; agent_note?: string; label?: string },
+  ) =>
+    req<CueSnapshot & { uncertain: UncertainFlag[] }>(
+      `/api/cues/uncertain/${encodeURIComponent(cueId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      },
+    ),
+
+  /** 一键验收所有已复核（reviewed）疑难句。 */
+  acceptReviewedUncertain: () =>
+    req<CueSnapshot & { removed: number; remaining: number }>(
+      '/api/cues/uncertain/accept-reviewed',
+      {
+        method: 'POST',
+        body: '{}',
+      },
+    ),
 
   // ---- 音频片段导出 ----
   /** 只算不抽：拿夹好的范围与建议文件名，给原生保存对话框填默认值。 */

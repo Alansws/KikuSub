@@ -17,16 +17,18 @@
   import Icon from '../Icon.svelte';
   import { app, play } from '../../lib/store.svelte';
   import {
+    acceptAllReviewedFlags,
     currentFlagCount,
     disableFlagFilter,
     flagFilter,
     stepFlag,
     toggleFlagFilter,
   } from '../../lib/reviewFlags.svelte';
-  import { flaggedRows } from '../../lib/reviewFlags';
+  import { flaggedRows, reviewedFlagCount } from '../../lib/reviewFlags';
   import { flagPosition } from '../../lib/reviewFlagTable';
 
   const count = $derived(currentFlagCount());
+  const reviewedCount = $derived(reviewedFlagCount(app.cues, app.uncertain));
   const rows = $derived(flaggedRows(app.cues, app.uncertain));
   const position = $derived(flagPosition(rows, play.selected));
   /** 筛选态里的「第 k / N 条」；当前句不是疑难句时只显示总数。 */
@@ -50,6 +52,19 @@
       <Icon name="flag" size={10} />
       <span class="fg-num">{posLabel}</span>
     </button>
+    {#if reviewedCount > 0}
+      <button
+        type="button"
+        class="fg-accept"
+        onclick={() => void acceptAllReviewedFlags()}
+        title="一键验收并清除所有已复核（绿旗）疑难句（⌘Z 可撤回）"
+        aria-label="验收已复核疑难句"
+        data-flag-accept
+      >
+        <Icon name="check" size={10} />
+        <span>验收 {reviewedCount}</span>
+      </button>
+    {/if}
     {#if flagFilter.only}
       <button
         type="button"
@@ -148,5 +163,31 @@
   .fg-step:hover {
     background: var(--fill);
     color: var(--ink);
+  }
+  .fg-accept {
+    appearance: none;
+    height: 18px;
+    padding: 0 6px;
+    margin-left: 2px;
+    border: 1px solid color-mix(in srgb, var(--success) 32%, transparent);
+    border-radius: var(--rad-pill);
+    background: var(--success-soft);
+    color: var(--success);
+    font: inherit;
+    font-size: var(--fs-label);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition:
+      background var(--dur-fast) var(--ease),
+      border-color var(--dur-fast) var(--ease);
+  }
+  .fg-accept:hover {
+    background: color-mix(in srgb, var(--success) 20%, transparent);
+    border-color: color-mix(in srgb, var(--success) 50%, transparent);
   }
 </style>

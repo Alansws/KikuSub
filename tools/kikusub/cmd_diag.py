@@ -849,7 +849,7 @@ def cmd_probe(client: Client, args) -> dict:
         }
 
     exports: dict = {}
-    need_files = (frame_count > 0) or bool(args.audio)
+    need_files = frame_count > 0
     if need_files:
         if args.out:
             folder = Path(args.out).expanduser()
@@ -890,28 +890,6 @@ def cmd_probe(client: Client, args) -> dict:
                     out_file.write_bytes(base64.b64decode(frame.get("jpeg_base64") or ""))
                     saved.append({"i": idx, "at": frame.get("at"), "path": str(out_file)})
                 exports["frames"] = saved
-
-        if args.audio:
-            a_query = urllib.parse.urlencode(
-                {"from": f"{s0:.3f}", "to": f"{s1:.3f}", "track": "original"}
-            )
-            wav_bytes = client.get(f"/api/evidence/range/audio?{a_query}", raw=True, timeout=90)
-            audio_path = folder / "audio-original.wav"
-            audio_path.write_bytes(wav_bytes)
-            exports["audio"] = str(audio_path)
-            if metrics.get("vocals_cached"):
-                try:
-                    v_query = urllib.parse.urlencode(
-                        {"from": f"{s0:.3f}", "to": f"{s1:.3f}", "track": "vocals"}
-                    )
-                    voc_bytes = client.get(
-                        f"/api/evidence/range/audio?{v_query}", raw=True, timeout=90
-                    )
-                    voc_path = folder / "audio-vocals.wav"
-                    voc_path.write_bytes(voc_bytes)
-                    exports["vocals"] = str(voc_path)
-                except CliError as exc:
-                    exports["vocals_error"] = str(exc)
 
     probe_rng = _range_with_tc(
         float(metrics.get("from", s0)),
