@@ -191,7 +191,7 @@ const EVAL = String.raw`
      * 想验证「终点变大了」就必须拖出 ≥1s，所以拖拽距离按秒换算，不写死像素。
      */
     const pxFor = (seconds) => {
-      const zoom = Number((document.querySelector('.zoom-x')?.textContent || '1').replace('×', '')) || 1;
+      const zoom = Number((document.querySelector('[data-zoom]')?.dataset.zoom || '1').replace('×', '')) || 1;
       const span = ${DURATION} / zoom;
       const r = rect();
       return (seconds / span) * r.width;

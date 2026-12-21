@@ -158,7 +158,8 @@ const EVAL = String.raw`
       out.rateText = text(transport?.querySelector('.tp-rate'));
       out.rateTitle = transport?.querySelector('.tp-rate')?.getAttribute('title') || '';
       out.zoomHasIcon = Boolean(transport?.querySelector('.zoom-ico svg'));
-      out.zoomTitle = transport?.querySelector('.zoom-x')?.getAttribute('title') || '';
+      out.zoomTitle = transport?.querySelector('.zoom-slider')?.getAttribute('title') || '';
+      out.zoomData = transport?.querySelector('[data-zoom]')?.getAttribute('data-zoom') || '';
       out.transportSeps = transport?.querySelectorAll('.tl-sep').length ?? 0;
 
       // 5. 字幕表：条号 + 开始时间合并双行；行内操作 24px + Tooltip
@@ -373,19 +374,21 @@ check(
   { expand: r.assistantExpand, collapse: r.assistantCollapseTextBtns, foot: r.assistantFoot },
 );
 check(
-  '走带条去掉重复「聚焦」、保留「全景」，倍速/缩放用图标区分',
-  r.transportFocusBtn === 0 &&
+  '走带条「聚焦」回归、保留双向「全景」，移除放大镜图标并在缩放滑杆 title 保留倍率',
+  r.transportFocusBtn === 1 &&
     r.transportFitBtn === 1 &&
     r.rateHasIcon === true &&
-    r.zoomHasIcon === true &&
+    r.zoomHasIcon === false &&
     (r.rateTitle || '').includes('倍速') &&
     (r.zoomTitle || '').includes('缩放') &&
+    Boolean(r.zoomData) &&
     (r.transportSeps ?? 0) >= 2,
   {
     focus: r.transportFocusBtn,
     fit: r.transportFitBtn,
     rateIcon: r.rateHasIcon,
     zoomIcon: r.zoomHasIcon,
+    zoomData: r.zoomData,
     seps: r.transportSeps,
   },
 );

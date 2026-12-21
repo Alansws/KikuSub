@@ -63,7 +63,7 @@ const EVAL = String.raw`
 
     const wave = () => document.querySelector('.wave-wrap');
     const sliderValue = () => document.querySelector('.zoom-slider')?.value ?? '';
-    const zoomText = () => document.querySelector('.zoom-x')?.textContent.trim() ?? '';
+    const zoomText = () => document.querySelector('[data-zoom]')?.dataset.zoom?.trim() ?? '';
     const timeText = () => document.querySelector('.tp-time')?.textContent.trim() ?? '';
     const timeValue = () => {
       const parts = timeText().split(':').map(Number);
