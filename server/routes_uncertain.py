@@ -61,6 +61,19 @@ class UncertainExportClipsRequest(BaseModel):
     max_window: float = Field(default=15.0, ge=1.0, le=60.0)
 
 
+class UncertainSplitSegment(BaseModel):
+    """原地拆句后的单段（禁止未知字段）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start: float = Field(ge=0.0, allow_inf_nan=False)
+    end: float = Field(ge=0.0, allow_inf_nan=False)
+    ja_after: str
+    zh_after: str | None = None
+    status: Literal["open", "reviewed", "needs_human"] | None = None
+    agent_note: str | None = None
+
+
 class UncertainApplyItem(BaseModel):
     """原子批改中的单条修订（禁止未知字段，防止 text/translation 被静默丢弃）。"""
 
@@ -74,6 +87,7 @@ class UncertainApplyItem(BaseModel):
     end: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
     status: Literal["open", "reviewed", "needs_human"] = "reviewed"
     agent_note: str = ""
+    splits: list[UncertainSplitSegment] | None = None
 
 
 class UncertainApplyRequest(BaseModel):

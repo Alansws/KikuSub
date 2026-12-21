@@ -740,9 +740,11 @@ def batch_move(
     if not wanted:
         raise HTTPException(status_code=422, detail="没有选中任何样本")
     if payload.mode == "copy":
-        store, copied, skipped = style_store.copy_examples(wanted, target)
+        store, st = style_store.copy_items_with_stats(wanted, target)
+        copied = int(st["copied"])
+        skipped = int(st["skipped"])
         note_actor_activity(
-            request, session, f"风格样本批量复制到分组（{copied} 条）", category="edit"
+            request, session, f"风格条目批量复制到分组（{copied} 条）", category="edit"
         )
         return {
             "ok": True,
@@ -750,13 +752,21 @@ def batch_move(
             "moved": 0,
             "copied": copied,
             "skipped": skipped,
+            "moved_examples": 0,
+            "moved_term_prefs": 0,
+            "copied_examples": int(st["copied_examples"]),
+            "copied_term_prefs": int(st["copied_term_prefs"]),
+            "skipped_examples": int(st["skipped_examples"]),
+            "skipped_term_prefs": int(st["skipped_term_prefs"]),
             "profile": target,
             "stats": _derive(store),
             "history": _history(),
         }
-    store, moved, skipped = style_store.move_examples_with_stats(wanted, target)
+    store, st = style_store.move_items_with_stats(wanted, target)
+    moved = int(st["moved"])
+    skipped = int(st["skipped"])
     note_actor_activity(
-        request, session, f"风格样本批量移入分组（{moved} 条）", category="edit"
+        request, session, f"风格条目批量移入分组（{moved} 条）", category="edit"
     )
     return {
         "ok": True,
@@ -764,6 +774,12 @@ def batch_move(
         "moved": moved,
         "copied": 0,
         "skipped": skipped,
+        "moved_examples": int(st["moved_examples"]),
+        "moved_term_prefs": int(st["moved_term_prefs"]),
+        "copied_examples": 0,
+        "copied_term_prefs": 0,
+        "skipped_examples": int(st["skipped_examples"]),
+        "skipped_term_prefs": int(st["skipped_term_prefs"]),
         "profile": target,
         "stats": _derive(store),
         "history": _history(),
