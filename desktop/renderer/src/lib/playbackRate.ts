@@ -27,8 +27,8 @@ export const MAX_RATE = 4;
 export const KEY_STEP = 0.1;
 /** 键盘粗调（`⇧1` / `⇧3`）。 */
 export const COARSE_STEP = 0.5;
-/** 浮层里的预设胶囊；`1×` 在正中，两边各四档。 */
-export const PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4] as const;
+/** 浮层单行分段快选的 5 个核心锚点；其余任意细粒度走对数滑杆或 ±0.1 微调。 */
+export const PRESETS = [0.5, 1, 1.5, 2, 4] as const;
 
 /** 两位小数归整：既清掉浮点误差，也保证 `speedLabel` 不会印出 `1.1000000000000001`。 */
 function round2(value: number): number {

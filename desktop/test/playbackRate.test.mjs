@@ -72,7 +72,8 @@ test('对数刻度：1× 恰在滑杆正中，2× 恰在 75%', () => {
 
 test('预设胶囊全部在区间内，且含 1×', () => {
   assert.ok(PRESETS.includes(1));
-  assert.equal(PRESETS.length, 9);
+  assert.equal(PRESETS.length, 5);
+  assert.deepEqual([...PRESETS], [0.5, 1, 1.5, 2, 4]);
   for (const rate of PRESETS) {
     assert.ok(rate >= MIN_RATE && rate <= MAX_RATE, `${rate} 越界`);
   }
