@@ -24,11 +24,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
 from .export_progress import ProgressTracker
+from .glossary import GENERIC_ROOTS
 from .paths import OUTPUT_DIR, ffmpeg_bin, ffprobe_bin
 from .procutil import (
     SPAWN_LOCK,
@@ -215,28 +217,41 @@ def get_existing_proxy(media_path: Path, output_dir: Path | None = None) -> Path
     return legacy[0] if legacy else None
 
 
-def monitor_path(media_path: Path, output_dir: Path | None = None) -> Path:
+def _normalize_path_str(raw: str, form: str = "NFC") -> str:
+    return unicodedata.normalize(form, raw)
+
+
+def _resolved_media_key(media_path: Path, *, form: str = "NFC") -> str:
+    path = Path(media_path)
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path.absolute()
+    return _normalize_path_str(resolved.as_posix(), form)
+
+
+def normalized_media_key(media_path: Path) -> str:
+    """返回 NFC 归一化后的绝对路径键，供跨模块去重与同轨比对。"""
+    return _resolved_media_key(media_path, form="NFC")
+
+
+def monitor_path(
+    media_path: Path,
+    output_dir: Path | None = None,
+    *,
+    _norm: str = "NFC",
+) -> Path:
     """用户指定监看文件的指针路径。
 
     文件名带片源路径指纹 + 体积：同名的 `EP01.mkv` 放在两个目录里不会互相覆盖，
     片源被替换后旧指针也不会被当成同一部片（与 `proxy_paths` 的体积字段同口径）。
     """
     media_path = Path(media_path)
-    try:
-        resolved = media_path.resolve()
-    except OSError:
-        resolved = media_path.absolute()
-    digest = hashlib.sha1(resolved.as_posix().encode("utf-8")).hexdigest()[:10]
+    key = _resolved_media_key(media_path, form=_norm)
+    digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:10]
+    stem = _normalize_path_str(media_path.stem, _norm)
     base = Path(output_dir) if output_dir else OUTPUT_DIR
-    return base / MONITOR_DIR / f"{media_path.stem}.{digest}.monitor.json"
-
-
-def _resolved_media_key(media_path: Path) -> str:
-    path = Path(media_path)
-    try:
-        return path.resolve().as_posix()
-    except OSError:
-        return path.absolute().as_posix()
+    return base / MONITOR_DIR / f"{stem}.{digest}.monitor.json"
 
 
 # 能当「监看画面」的图片后缀。**只记指针、不解码校验**：浏览器会兜底，
@@ -302,7 +317,65 @@ def write_monitor_source(
         ensure_ascii=False,
     )
     write_text_atomic(marker, payload)
+    legacy_nfd = monitor_path(media_path, output_dir, _norm="NFD")
+    if legacy_nfd != marker and legacy_nfd.exists():
+        try:
+            legacy_nfd.unlink()
+        except OSError:
+            pass
     return marker
+
+
+def _read_monitor_meta_entry(
+    media_path: Path,
+    output_dir: Path | None = None,
+) -> tuple[dict, Path, float] | None:
+    """读取监看指针及元信息 `(meta_dict, marker_path, stamp)`。"""
+    nfc_marker = monitor_path(media_path, output_dir, _norm="NFC")
+    nfd_marker = monitor_path(media_path, output_dir, _norm="NFD")
+    candidates = [nfc_marker] if nfd_marker == nfc_marker else [nfc_marker, nfd_marker]
+    expected_key = _resolved_media_key(media_path, form="NFC")
+
+    for marker in candidates:
+        try:
+            data = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        stored_key = _normalize_path_str(str(data.get("media_path") or ""), "NFC")
+        if stored_key != expected_key:
+            continue
+        raw = str(data.get("source") or "")
+        if not raw:
+            continue
+        source = Path(raw)
+        try:
+            if not source.is_file():
+                nfc_source = Path(_normalize_path_str(raw, "NFC"))
+                if not nfc_source.is_file():
+                    continue
+                source = nfc_source
+        except OSError:
+            continue
+        # v1 指针没有这两个字段：按后缀推断 / 用默认值，升级后不丢用户的选择。
+        visual = str(data.get("visual") or "")
+        if visual not in ("video", "image"):
+            visual = _visual_for(source)
+        fit = str(data.get("fit") or "")
+        if fit not in MONITOR_FITS:
+            fit = "contain"
+        try:
+            stamp = float(data.get("at") or 0.0)
+        except (TypeError, ValueError):
+            stamp = 0.0
+        if stamp <= 0.0:
+            try:
+                stamp = marker.stat().st_mtime
+            except OSError:
+                stamp = 0.0
+        return ({"source": source, "visual": visual, "fit": fit}, marker, stamp)
+    return None
 
 
 def read_monitor_meta(
@@ -316,32 +389,8 @@ def read_monitor_meta(
     失效时**不删除任何东西**：用户的文件本来就不归我们管，清掉指针也只会让
     「文件临时在移动硬盘上」这种情况永久丢失选择。
     """
-    marker = monitor_path(media_path, output_dir)
-    try:
-        data = json.loads(marker.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    if str(data.get("media_path") or "") != _resolved_media_key(media_path):
-        return None
-    raw = str(data.get("source") or "")
-    if not raw:
-        return None
-    source = Path(raw)
-    try:
-        if not source.is_file():
-            return None
-    except OSError:
-        return None
-    # v1 指针没有这两个字段：按后缀推断 / 用默认值，升级后不丢用户的选择。
-    visual = str(data.get("visual") or "")
-    if visual not in ("video", "image"):
-        visual = _visual_for(source)
-    fit = str(data.get("fit") or "")
-    if fit not in MONITOR_FITS:
-        fit = "contain"
-    return {"source": source, "visual": visual, "fit": fit}
+    entry = _read_monitor_meta_entry(media_path, output_dir)
+    return entry[0] if entry is not None else None
 
 
 def read_monitor_source(
@@ -362,15 +411,76 @@ def clear_monitor_source(media_path: Path, output_dir: Path | None = None) -> bo
 
     只删这个 JSON：`web_proxies/` 的缓存与用户的原片 / 外部视频都不动。
     """
-    marker = monitor_path(media_path, output_dir)
+    markers = list(
+        dict.fromkeys(
+            [
+                monitor_path(media_path, output_dir, _norm="NFC"),
+                monitor_path(media_path, output_dir, _norm="NFD"),
+            ]
+        )
+    )
+    removed = False
+    for marker in markers:
+        try:
+            marker.unlink()
+            removed = True
+        except FileNotFoundError:
+            continue
+        except OSError:
+            log.warning("监看指针删除失败 | %s", marker, exc_info=True)
+    return removed
+
+
+def is_generic_media_dir(folder: Path) -> bool:
+    """判断父目录是否为通用大根目录（Downloads / Desktop 等），避免跨作品串图。"""
+    name = _normalize_path_str(folder.name, "NFC").lower()
+    return (not name) or (name in GENERIC_ROOTS)
+
+
+def find_sibling_cover_meta(
+    media_path: Path,
+    output_dir: Path | None = None,
+    *,
+    audio_suffixes: Sequence[str] | set[str],
+) -> dict | None:
+    """在非通用目录中查找同目录最新绑定的纯音频封面指针。"""
+    path = Path(media_path)
     try:
-        marker.unlink()
-        return True
-    except FileNotFoundError:
-        return False
+        resolved = path.resolve()
     except OSError:
-        log.warning("监看指针删除失败 | %s", marker, exc_info=True)
-        return False
+        resolved = path.absolute()
+    if is_generic_media_dir(resolved.parent):
+        return None
+    self_key = _resolved_media_key(resolved, form="NFC")
+    try:
+        items = list(resolved.parent.iterdir())
+    except OSError:
+        return None
+
+    candidates: list[tuple[int, float, dict]] = []
+    for item in items:
+        if not item.is_file():
+            continue
+        if _resolved_media_key(item, form="NFC") == self_key:
+            continue
+        if item.suffix.lower() not in audio_suffixes:
+            continue
+        entry = _read_monitor_meta_entry(item, output_dir)
+        if entry is None:
+            continue
+        meta, marker_path, stamp = entry
+        if meta["visual"] != "image":
+            continue
+        try:
+            mtime_ns = marker_path.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = 0
+        candidates.append((mtime_ns, stamp, meta))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    return candidates[0][2]
 
 
 def build_streaming_cmd(media_path: Path, dest: Path) -> tuple[list[str], str, str]:

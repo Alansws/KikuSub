@@ -50,3 +50,20 @@ test('baseName 取文件名', () => {
   assert.equal(baseName('/a/WAV/TRACK2.wav'), 'TRACK2.wav');
   assert.equal(baseName('TRACK2.wav'), 'TRACK2.wav');
 });
+
+test('混合 NFD / NFC 日语路径在 audioSiblings 下正确识别兄弟、去重且保留原串', () => {
+  const nfdTarget = `/a/WAV/${'2.レベルドレイン.wav'.normalize('NFD')}`;
+  const nfcTarget = `/a/WAV/${'2.レベルドレイン.wav'.normalize('NFC')}`;
+  const nfdSib = `/a/WAV/${'3.ぱふぱふ.mp3'.normalize('NFD')}`;
+  const nfcSib = `/a/WAV/${'3.ぱふぱふ.mp3'.normalize('NFC')}`;
+  const otherNfc = `/a/WAV/${'4.オナサポ.wav'.normalize('NFC')}`;
+
+  const result = audioSiblings(nfdTarget, [nfcTarget, nfdSib, nfcSib, otherNfc]);
+  assert.deepEqual(result, [nfdSib, otherNfc].sort());
+});
+
+test('Downloads / Desktop / 下载 等通用目录下的音频返回空数组', () => {
+  assert.deepEqual(audioSiblings('/Users/u/Downloads/1.wav', ['/Users/u/Downloads/2.wav']), []);
+  assert.deepEqual(audioSiblings('/Users/u/Desktop/1.wav', ['/Users/u/Desktop/2.wav']), []);
+  assert.deepEqual(audioSiblings('/Users/u/下载/1.wav', ['/Users/u/下载/2.wav']), []);
+});

@@ -286,6 +286,27 @@ class MediaStore:
                 size=path.stat().st_size,
             )
             self._probe(info)
+            if (
+                not info.has_video
+                and info.path.suffix.lower() not in VIDEO_SUFFIXES
+                and proxy.read_monitor_meta(info.path, self._output_dir) is None
+            ):
+                sibling = proxy.find_sibling_cover_meta(
+                    info.path,
+                    self._output_dir,
+                    audio_suffixes=MEDIA_SUFFIXES - VIDEO_SUFFIXES,
+                )
+                if sibling is not None:
+                    try:
+                        proxy.write_monitor_source(
+                            info.path,
+                            sibling["source"],
+                            self._output_dir,
+                            visual="image",
+                            fit=sibling["fit"],
+                        )
+                    except (OSError, ValueError) as exc:
+                        log.info("同目录封面自动继承失败 | %s | %s", info.path, exc)
             self._refresh_proxy(info)
             self._items[media_id] = info
             return info

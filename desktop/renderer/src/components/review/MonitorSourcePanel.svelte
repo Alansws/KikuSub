@@ -78,6 +78,37 @@
 
   /** 纯音频（没有视频轨）：隐藏「压制代理 / 强制原片」，把封面图提到前面。 */
   const audioOnly = $derived(Boolean(media && !media.has_video));
+  let applyingSiblings = $state(false);
+
+  async function applyCoverToSiblings() {
+    if (!media?.monitor_path || applyingSiblings) return;
+    applyingSiblings = true;
+    try {
+      const res = await api.bindMediaCover({
+        paths: [media.path],
+        cover_path: media.monitor_path,
+        fit: media.monitor_fit ?? 'cover',
+        include_siblings: true,
+      });
+      if ((res.siblings_blocked?.length ?? 0) > 0) {
+        toast(
+          '文件位于下载/桌面等通用目录，请先归入独立作品子目录后再应用到同目录',
+          'warn',
+        );
+        return;
+      }
+      const count = res.written?.length ?? 0;
+      if (count > 1) {
+        toast(`已将此封面应用到同目录共 ${count} 条音频`, 'info');
+      } else {
+        toast('同目录没有其它音频文件', 'info');
+      }
+    } catch (err) {
+      toast(`应用到同目录失败：${(err as Error).message}`, 'error');
+    } finally {
+      applyingSiblings = false;
+    }
+  }
 
   /** 已压好缓存代理但用户显式固定回原片（自动模式下的「强制使用原片」选中态）。 */
   const forceSelected = $derived(
@@ -336,6 +367,18 @@
                   size="sm"
                   onchange={(value) => void setMonitorFit(value as 'contain' | 'cover')}
                 />
+                {#if audioOnly && media.monitor_path}
+                  <span class="ms-fit-push">
+                    <MacButton
+                      variant="secondary"
+                      size="sm"
+                      disabled={applyingSiblings}
+                      onclick={() => void applyCoverToSiblings()}
+                    >
+                      应用到同目录音频
+                    </MacButton>
+                  </span>
+                {/if}
               </div>
             {/if}
           </div>
@@ -625,6 +668,9 @@
     align-items: center;
     gap: var(--sp-2);
     padding: var(--sp-2) 0 0 23px;
+  }
+  .ms-fit-push {
+    margin-left: auto;
   }
 
   .ms-foot {
