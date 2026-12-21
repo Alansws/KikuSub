@@ -28,7 +28,11 @@ from core.review_flags import (
 )
 from core.sensitive import MODE_SENSITIVE
 from core.subtitles import SubtitleCue, format_srt_timestamp
-from core.translation_style import load_store as load_style_store
+from core.translation_style import (
+    load_store as load_style_store,
+    profiles_in_scope,
+    select_for_batch,
+)
 
 from .translation_track import TranslationTrack
 
@@ -215,6 +219,91 @@ def patch_uncertain_flag(
         return copy.deepcopy(session.uncertain)
 
 
+def batch_update_uncertain(
+    session,
+    cue_ids: Sequence[str],
+    *,
+    on: bool = True,
+    note: Any = _UNSET,
+    status: Any = _UNSET,
+    label: str = "",
+) -> dict:
+    """原子批量标记、取消标记或更新疑难句备注（整批仅占 1 步历史）。"""
+    with session.lock:
+        by_id = {cue.id: cue for cue in session.review_cues}
+        valid_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_id in cue_ids or ():
+            cid = str(raw_id or "").strip()
+            if cid and cid in by_id and cid not in seen:
+                seen.add(cid)
+                valid_ids.append(cid)
+        if not valid_ids:
+            raise HTTPException(status_code=422, detail="没有有效的字幕条目")
+
+        valid_set = set(valid_ids)
+        if on:
+            if status is not _UNSET and str(status or "").strip() not in FLAG_STATUSES:
+                raise HTTPException(status_code=422, detail=f"无效的疑难句状态：{status}")
+            now = time.time()
+            existing_by_id = {str(item.get("id") or ""): item for item in session.uncertain}
+            next_flags = [
+                copy.deepcopy(item)
+                for item in session.uncertain
+                if str(item.get("id") or "") not in valid_set
+            ]
+            for cid in valid_ids:
+                cue = by_id[cid]
+                prev = existing_by_id.get(cid)
+                if prev is None:
+                    next_flags.append(
+                        UncertainFlag(
+                            id=cue.id,
+                            start=cue.start,
+                            end=cue.end,
+                            text=cue.text,
+                            at=now,
+                            note="" if note is _UNSET else str(note or ""),
+                            status="open" if status is _UNSET else str(status or "open").strip(),
+                        ).to_dict()
+                    )
+                else:
+                    updated_item = copy.deepcopy(prev)
+                    if note is not _UNSET:
+                        updated_item["note"] = str(note or "")
+                    if status is not _UNSET:
+                        updated_item["status"] = str(status or "open").strip()
+                    next_flags.append(updated_item)
+        else:
+            next_flags = [
+                copy.deepcopy(item)
+                for item in session.uncertain
+                if str(item.get("id") or "") not in valid_set
+            ]
+
+        normalized = normalize_flags(next_flags)
+        if normalized != session.uncertain:
+            session._ensure_baseline()
+            session.uncertain = normalized
+            default_label = (
+                f"批量标记 {len(valid_ids)} 句为疑难句"
+                if on
+                else f"批量取消 {len(valid_ids)} 句疑难标记"
+            )
+            coalesce = f"uncertain:batch:{','.join(sorted(valid_ids))}" if on else ""
+            session._record((label or default_label).strip()[:120], coalesce=coalesce)
+            session._persist_uncertain()
+            session.bump("cues")
+
+        return {
+            "updated": len(valid_ids),
+            "flagged": bool(on),
+            "cue_ids": valid_ids,
+            "count": len(session.uncertain),
+            "uncertain": copy.deepcopy(session.uncertain),
+        }
+
+
 def accept_reviewed_flags(session, *, label: str = "验收已复核疑难句") -> dict:
     """一键清除所有 ``status == 'reviewed'`` 的绿旗，保留黄旗与红旗。"""
     with session.lock:
@@ -240,7 +329,7 @@ def accept_reviewed_flags(session, *, label: str = "验收已复核疑难句") -
         }
 
 
-def _active_style_summary() -> dict:
+def _active_style_summary(cue_texts: Sequence[str] = ()) -> dict:
     store = load_style_store()
     active_id = str(store.get("active_profile") or "default")
     profiles = store.get("profiles") or []
@@ -248,11 +337,50 @@ def _active_style_summary() -> dict:
     if profile is None and profiles:
         profile = profiles[0]
     if not isinstance(profile, dict):
-        return {"profile_name": "", "banned_zh": [], "rules": ""}
+        return {
+            "profile_id": active_id,
+            "profile_name": "",
+            "banned_zh": [],
+            "forbid_mid_ellipsis": False,
+            "rules": "",
+            "term_prefs": [],
+            "examples": [],
+        }
+    resolved_id = str(profile.get("id") or active_id)
+    scope = profiles_in_scope(store, resolved_id)
+    term_prefs = [
+        {
+            "jp": str(row.get("jp") or ""),
+            "prefer": str(row.get("prefer") or ""),
+            "avoid": list(row.get("avoid") or []),
+        }
+        for row in (store.get("term_prefs") or [])
+        if row.get("profile") in scope
+    ]
+    selection = select_for_batch(
+        list(cue_texts),
+        profile=resolved_id,
+        max_total=8,
+        max_chars=1200,
+    )
+    examples = [
+        {
+            "jp": str(ex.get("jp") or ""),
+            "bad_zh": str(ex.get("bad_zh") or ""),
+            "good_zh": str(ex.get("good_zh") or ""),
+            "reason": str(ex.get("reason") or ""),
+            "pinned": bool(ex.get("pinned", False)),
+        }
+        for ex in (selection.get("examples") or [])
+    ]
     return {
+        "profile_id": resolved_id,
         "profile_name": str(profile.get("name") or ""),
         "banned_zh": list(profile.get("banned_zh") or []),
-        "rules": str(profile.get("rules") or profile.get("notes") or "")[:800],
+        "forbid_mid_ellipsis": bool(profile.get("forbid_mid_ellipsis", False)),
+        "rules": str(profile.get("rules") or profile.get("notes") or profile.get("description") or "")[:800],
+        "term_prefs": term_prefs,
+        "examples": examples,
     }
 
 
@@ -395,7 +523,8 @@ def enrich_uncertain_list(
                 for e in entities
                 if e.canonical
             ]
-            out["style_rules"] = _active_style_summary()
+            cue_texts = [str(row.get("text") or "") for row in items]
+            out["style_rules"] = _active_style_summary(cue_texts)
     return out
 
 

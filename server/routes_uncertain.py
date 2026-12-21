@@ -51,6 +51,16 @@ class UncertainPatchRequest(BaseModel):
     label: str = ""
 
 
+class UncertainBatchRequest(BaseModel):
+    """批量标记 / 取消标记 / 统一备注疑难句（整批占 1 步撤销历史）。"""
+
+    cue_ids: list[str] = Field(min_length=1, max_length=500)
+    on: bool = True
+    note: str | None = None
+    status: Literal["open", "reviewed", "needs_human"] | None = None
+    label: str = ""
+
+
 class UncertainExportClipsRequest(BaseModel):
     """批量聚窗切出疑难句归一化 L/R WAV。"""
 
@@ -259,6 +269,35 @@ def accept_reviewed(
     res = uncertain_ops.accept_reviewed_flags(session)
     if res["removed"] > 0:
         note_actor_activity(request, session, f"验收已复核疑难句：{res['removed']} 条")
+    return {**_snapshot(session), **res}
+
+
+@router.post("/api/cues/uncertain/batch")
+def batch_uncertain(
+    payload: UncertainBatchRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """批量标记、取消标记或更新疑难句备注（整批占 1 步撤销历史）。"""
+    fields = payload.model_fields_set
+    res = uncertain_ops.batch_update_uncertain(
+        session,
+        payload.cue_ids,
+        on=payload.on,
+        note=payload.note if "note" in fields else _UNSET,
+        status=payload.status if "status" in fields else _UNSET,
+        label=payload.label,
+    )
+    default_msg = (
+        f"批量标记 {res['updated']} 句为疑难句"
+        if payload.on
+        else f"批量取消 {res['updated']} 句疑难标记"
+    )
+    note_actor_activity(
+        request,
+        session,
+        (payload.label or "").strip()[:120] or default_msg,
+    )
     return {**_snapshot(session), **res}
 
 

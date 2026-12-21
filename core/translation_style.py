@@ -732,7 +732,12 @@ def set_example_pinned(
     return _mutate(path, apply, label="置顶样本" if pinned else "取消置顶")
 
 
-def upsert_term_pref(raw: dict, *, path: str | Path | None = None) -> dict:
+def upsert_term_pref_with_item(
+    raw: dict, *, path: str | Path | None = None
+) -> tuple[dict, dict]:
+    """保存一条词偏好，并直接返回本次落盘的那一行。"""
+    outcome: dict[str, Any] = {"saved": {}}
+
     def apply(store: dict) -> None:
         jp = _clip(raw.get("jp"), 80)
         prefer = _clip(raw.get("prefer"), MAX_ZH)
@@ -744,14 +749,20 @@ def upsert_term_pref(raw: dict, *, path: str | Path | None = None) -> dict:
         avoid = [
             _clip(item, MAX_ZH) for item in (raw.get("avoid") or []) if _clip(item, MAX_ZH)
         ]
+        raw_id = _clip(raw.get("id"), 64)
         at = next(
-            (
-                i
-                for i, row in enumerate(store["term_prefs"])
-                if row["profile"] == profile and fold(row["jp"]) == fold(jp)
-            ),
+            (i for i, row in enumerate(store["term_prefs"]) if raw_id and row["id"] == raw_id),
             -1,
         )
+        if at < 0:
+            at = next(
+                (
+                    i
+                    for i, row in enumerate(store["term_prefs"])
+                    if row["profile"] == profile and fold(row["jp"]) == fold(jp)
+                ),
+                -1,
+            )
         payload = {
             "profile": profile,
             "jp": jp,
@@ -761,13 +772,86 @@ def upsert_term_pref(raw: dict, *, path: str | Path | None = None) -> dict:
         }
         if at >= 0:
             store["term_prefs"][at] = {**store["term_prefs"][at], **payload}
+            outcome["saved"] = store["term_prefs"][at]
         else:
-            payload["id"] = _new_id(
+            payload["id"] = raw_id or _new_id(
                 "tp", f"{jp}|{prefer}", {row["id"] for row in store["term_prefs"]}
             )
             store["term_prefs"].append(payload)
+            outcome["saved"] = store["term_prefs"][-1]
 
-    return _mutate(path, apply, label="保存词偏好")
+    store = _mutate(path, apply, label="保存词偏好")
+    saved = outcome["saved"]
+    saved_id = saved.get("id")
+    actual = next((row for row in store["term_prefs"] if row["id"] == saved_id), None)
+    if actual is None:
+        actual = next(
+            (
+                row
+                for row in store["term_prefs"]
+                if row.get("profile") == saved.get("profile")
+                and fold(row.get("jp", "")) == fold(saved.get("jp", ""))
+            ),
+            saved,
+        )
+    return store, actual
+
+
+def upsert_term_pref(raw: dict, *, path: str | Path | None = None) -> dict:
+    store, _ = upsert_term_pref_with_item(raw, path=path)
+    return store
+
+
+def patch_example(
+    example_id: str,
+    patch: dict,
+    *,
+    path: str | Path | None = None,
+) -> tuple[dict, dict]:
+    """原地局部更新单条风格样本；找不到抛 KeyError，校验或去重冲突抛 ValueError。"""
+    eid = _clip(example_id, 64)
+    allowed = {"profile", "jp", "bad_zh", "good_zh", "reason", "terms", "source", "pinned"}
+    outcome: dict[str, Any] = {"updated": {}}
+
+    def apply(store: dict) -> None:
+        at = next((i for i, row in enumerate(store["examples"]) if row["id"] == eid), -1)
+        if at < 0:
+            raise KeyError(eid)
+        current = dict(store["examples"][at])
+        for key in allowed:
+            if key in patch:
+                current[key] = patch[key]
+        if "profile" in patch:
+            target_profile = _clip(patch.get("profile") or "default", 40) or "default"
+            if target_profile not in {p["id"] for p in store["profiles"]}:
+                raise ValueError(f"未找到风格分组：{patch.get('profile')}")
+            current["profile"] = target_profile
+        item = StyleExample.from_mapping(current)
+        if not item.jp or not item.good_zh:
+            raise ValueError("原文与理想译文都不能为空")
+        key = (item.profile, fold(item.jp), fold(item.good_zh))
+        conflict = next(
+            (
+                row
+                for row in store["examples"]
+                if row["id"] != eid
+                and (row.get("profile", "default"), fold(row.get("jp", "")), fold(row.get("good_zh", "")))
+                == key
+            ),
+            None,
+        )
+        if conflict is not None:
+            raise ValueError("该分组下已存在相同原文与理想译文的风格样本")
+        item.id = eid
+        item.created_at = store["examples"][at].get("created_at") or time.time()
+        item.used_count = int(store["examples"][at].get("used_count") or 0)
+        item.updated_at = time.time()
+        store["examples"][at] = item.to_dict()
+        outcome["updated"] = store["examples"][at]
+
+    store = _mutate(path, apply, label="更新风格样本")
+    actual = next((row for row in store["examples"] if row["id"] == eid), outcome["updated"])
+    return store, actual
 
 
 def delete_term_pref(pref_id: str, *, path: str | Path | None = None) -> dict:
@@ -1972,10 +2056,12 @@ __all__ = [
     "set_active_profile",
     "upsert_example",
     "upsert_example_with_item",
+    "patch_example",
     "bump_used",
     "delete_example",
     "set_example_pinned",
     "upsert_term_pref",
+    "upsert_term_pref_with_item",
     "delete_term_pref",
     "delete_examples",
     "set_examples_pinned",
