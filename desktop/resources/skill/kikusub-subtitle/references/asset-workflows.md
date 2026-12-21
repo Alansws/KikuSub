@@ -69,11 +69,11 @@ kikusub prompts create --name "<V3名>" --category translate --file /tmp/v3.txt 
 kikusub prompts select <template_id> --category translate --json
 ```
 
-风格库批量整理辅助命令：
+风格库批量整理辅助命令（`batch-move` 同时支持 `sty_*` 风格样本与 `tp_*` 术语偏好一次性混传移动/复制）：
 
 ```bash
 kikusub style import --file /tmp/rows.json --profile p1 --json
-kikusub style batch-move --ids <id...> --to p2 [--copy] --json
+kikusub style batch-move --ids <sty_...|tp_...> --to p2 [--copy] --json
 kikusub style batch-pin --ids <id...> [--unpin] --json
 ```
 
@@ -106,3 +106,4 @@ kikusub style candidates --profile "<id>" --json
 - 日语原文发生实质修改，或经历了 `split` / `merge` 的句子，会被自动跳过并计入 `skipped_source_changed`（不污染 `with_ai` / `pass_rate`）。
 - 仅修改标点 / 空白的句子仍保留有效初译候选。
 - **纪律**：不要强行把被跳过的旧 AI 初译手工塞进风格校准库的 `bad_zh`。
+- **写入前必问分组（硬门禁）**：完成候选筛选与风格提炼后、执行任何写盘命令（`style import` / `style add` / `style term-pref add`）前，**必须先停下来向用户展示提炼结果并确认目标分组**——写入已有哪个分组，还是新建一个专属分组（确认组名与是否激活）；用户确认后再执行 `kikusub backup create --domain style` 并落盘。
