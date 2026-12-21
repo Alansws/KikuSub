@@ -181,7 +181,7 @@ def _session_diag_snapshot(session) -> dict:
 
 
 _AUX_METADATA_GET_PATHS = frozenset(
-    {"/api/chapters", "/api/settings", "/api/presets", "/api/engines", "/api/projects/recent"}
+    {"/api/chapters", "/api/settings", "/api/presets", "/api/engines", "/api/projects", "/api/projects/recent"}
 )
 _HEAVY_CLI_CMDS = frozenset({"transcribe", "retry", "export", "local-llm", "clean-punct"})
 _ASSET_DOMAINS = frozenset({"lexicon", "style", "prompts", "glossary_global"})

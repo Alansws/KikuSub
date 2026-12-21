@@ -19,15 +19,25 @@
 from __future__ import annotations
 
 import logging
+import time
+import unicodedata
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 
-from core import media_library, project_purge, settings as settings_store, storage
+from core import (
+    media_library,
+    project_purge,
+    sensitive as sensitive_store,
+    settings as settings_store,
+    storage,
+    workspace_snapshot,
+)
 
 from .deps import settings_path
+from .media import MEDIA_SUFFIXES, VIDEO_SUFFIXES
 from .routes_ai_local import active_local_batch
 from .errors import ApiError
 from .payloads import _output_dir
@@ -37,6 +47,7 @@ from .workspace import WorkspacePersister
 log = logging.getLogger("kikusub.server")
 
 router = APIRouter(dependencies=[Depends(require_token)])
+_AUDIO_SUFFIXES = MEDIA_SUFFIXES - VIDEO_SUFFIXES
 
 #: 会读 `outputs/.cache/audio` 的任务类型：这些在跑时不许清音频缓存。
 AUDIO_KINDS = {"transcribe", "dual", "compare", "rescue"}
@@ -264,3 +275,154 @@ def purge_project_route(payload: ProjectPurgeRequest, request: Request) -> dict:
         target_path,
     )
     return {"ok": True, **result, "affected_sessions": len(matched_sessions)}
+
+
+def _nfc_lower(text: str) -> str:
+    return unicodedata.normalize("NFC", str(text or "")).lower()
+
+
+def _caller_session(request: Request):
+    sessions = getattr(request.app.state, "sessions", None)
+    if sessions is None:
+        return None
+    sid = (request.headers.get("x-kikusub-session") or "").strip()
+    if sid:
+        return sessions.peek(sid)
+    runtime = getattr(request.app.state, "runtime", None)
+    runtime_sid = str(getattr(runtime, "_session_id", "") or "").strip() if runtime is not None else ""
+    if runtime_sid:
+        sess = sessions.peek(runtime_sid)
+        if sess is not None:
+            return sess
+    for sess in sessions.all():
+        if str(getattr(sess, "media_path", "") or "").strip():
+            return sess
+    return None
+
+
+@router.get("/api/projects")
+def list_projects_route(
+    request: Request,
+    query: str = Query(default="", description="按文件名或路径模糊筛选（兼容 macOS NFD/NFC）"),
+    limit: int = Query(default=50, ge=1, le=500, description="最多返回条数"),
+    only_existing: bool = Query(default=False, description="仅返回磁盘上原媒体文件仍存在的工程"),
+) -> dict:
+    """列出输出目录中有工作区记录及当前活跃会话中的工程清单（物理零正文，全模式可用）。"""
+    output_dir = _output_dir(request)
+    caller_sess = _caller_session(request)
+    current_path = str(getattr(caller_sess, "media_path", "") or "").strip() if caller_sess is not None else ""
+    current_norm = _norm_path(current_path) if current_path else ""
+
+    by_norm: dict[str, dict] = {}
+
+    if output_dir.is_dir():
+        for ws_file in output_dir.glob("*.workspace.json"):
+            if not ws_file.is_file():
+                continue
+            snap = workspace_snapshot.load_workspace(ws_file)
+            if not isinstance(snap, dict):
+                continue
+            media_path = str(snap.get("media_path") or "").strip()
+            if not media_path:
+                continue
+            norm = _norm_path(media_path)
+            try:
+                mtime = ws_file.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            saved_at = float(snap.get("saved_at") or 0.0) or mtime
+            prev = by_norm.get(norm)
+            if prev is not None and float(prev.get("saved_at") or 0.0) >= saved_at:
+                continue
+
+            source = Path(media_path).expanduser()
+            exists = source.is_file()
+            cues = snap.get("cues") or []
+            translations_raw = snap.get("translations") or {}
+            translations: dict[str, int] = {}
+            if isinstance(translations_raw, dict):
+                for lang, tr in translations_raw.items():
+                    if not isinstance(tr, dict):
+                        continue
+                    texts = tr.get("texts") or []
+                    translations[str(lang)] = sum(1 for t in texts if str(t or "").strip())
+
+            mode = str(snap.get("mode") or "standard").strip() or "standard"
+            try:
+                saved_mode = sensitive_store.load_mode(output_dir, source)
+                if isinstance(saved_mode, dict) and saved_mode.get("exists") and saved_mode.get("mode"):
+                    mode = str(saved_mode["mode"])
+            except Exception:
+                pass
+
+            chapters = snap.get("chapters") or []
+            by_norm[norm] = {
+                "media_path": media_path,
+                "name": source.name,
+                "dir": str(source.parent),
+                "exists": exists,
+                "is_audio": source.suffix.lower() in _AUDIO_SUFFIXES,
+                "is_current": bool(current_norm and norm == current_norm),
+                "mode": mode,
+                "cue_count": len(cues),
+                "translations": translations,
+                "translation_langs": sorted(translations.keys()),
+                "chapter_count": len(chapters) if isinstance(chapters, list) else 0,
+                "saved_at": saved_at,
+            }
+
+    # 用活跃会话的内存状态覆盖/补充，确保刚打开尚未首次落盘或刚编辑的工程立即可见且条数最新。
+    sessions_store = getattr(request.app.state, "sessions", None)
+    if sessions_store is not None:
+        for sess in sessions_store.all():
+            mp = str(getattr(sess, "media_path", "") or "").strip()
+            if not mp:
+                continue
+            norm = _norm_path(mp)
+            source = Path(mp).expanduser()
+            with sess.lock:
+                cue_count = len(getattr(sess, "review_cues", ()) or ())
+                tr_map: dict[str, int] = {}
+                for lang, tr in (getattr(sess, "translations", None) or {}).items():
+                    texts = getattr(tr, "texts", None) or ()
+                    tr_map[str(lang)] = sum(1 for t in texts if str(t or "").strip())
+                sess_mode = str(getattr(sess, "mode", "standard") or "standard")
+                chapters = getattr(sess, "chapters", None) or ()
+                chapter_count = len(chapters)
+            existing = by_norm.get(norm)
+            saved_at = max(float(existing.get("saved_at") or 0.0), time.time()) if existing else time.time()
+            by_norm[norm] = {
+                "media_path": mp,
+                "name": source.name,
+                "dir": str(source.parent),
+                "exists": source.is_file(),
+                "is_audio": source.suffix.lower() in _AUDIO_SUFFIXES,
+                "is_current": bool(current_norm and norm == current_norm),
+                "mode": sess_mode,
+                "cue_count": cue_count,
+                "translations": tr_map,
+                "translation_langs": sorted(tr_map.keys()),
+                "chapter_count": chapter_count,
+                "saved_at": saved_at,
+            }
+
+    q_norm = _nfc_lower(query.strip())
+    items = list(by_norm.values())
+    if only_existing:
+        items = [it for it in items if it.get("exists")]
+    if q_norm:
+        items = [
+            it
+            for it in items
+            if q_norm in _nfc_lower(it.get("name", "")) or q_norm in _nfc_lower(it.get("media_path", ""))
+        ]
+
+    items.sort(key=lambda it: (float(it.get("saved_at") or 0.0), 1 if it.get("is_current") else 0), reverse=True)
+    total = len(items)
+    sliced = items[:limit]
+    return {
+        "total": total,
+        "count": len(sliced),
+        "current_media_path": current_path,
+        "items": sliced,
+    }
