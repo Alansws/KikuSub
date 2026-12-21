@@ -16,13 +16,14 @@ from pydantic import BaseModel
 from core import ai_trace
 from core.audit import load_audit_payload
 from core.sensitive import MODE_SENSITIVE, normalize_mode
+from core.workspace_history import count_milestones
 
 from .deps import get_session, note_actor_activity, resolve_scope
 from .routes_ai_local import active_local_batch
 from .payloads import _media_stem
 from .security import require_token
 from . import workspace as workspace_store
-from .sessions import Session, media_cache_key
+from .sessions import HISTORY_LIMIT, Session, media_cache_key
 
 log = logging.getLogger(__name__)
 
@@ -232,6 +233,11 @@ def workspace_status(
         if isinstance(last_anom, dict)
         else None
     )
+    ms_count = (
+        count_milestones(request.app.state.config.output_dir, session.media_path, session.media_key)
+        if session.media_path and session.media_key
+        else 0
+    )
     return {
         "session_id": session.id,
         "media_id": session.media_id,
@@ -244,6 +250,10 @@ def workspace_status(
         "can_redo": session.can_redo,
         "undo_label": session.undo_label(),
         "redo_label": session.redo_label(),
+        "history_cursor": session.history_cursor,
+        "history_seq": session.current_history_seq(),
+        "history_limit": HISTORY_LIMIT,
+        "milestone_count": ms_count,
         "mode": session.mode,
         "sensitive": session.mode == MODE_SENSITIVE,
         "translations": translations_summary,
@@ -384,6 +394,11 @@ def bind_media(payload: BindRequest, request: Request, session: Session = Depend
     from .workspace import WorkspacePersister, load_for_session
 
     output_dir = request.app.state.config.output_dir
+    if changed and previous_media_path:
+        try:
+            session.save_persisted_history(output_dir)
+        except Exception:  # noqa: BLE001
+            log.debug("换片前刷盘历史尾段失败", exc_info=True)
     previous = getattr(session, "persister", None)
     if previous is not None and getattr(previous, "_session", None) is session:
         session.persister = None
@@ -446,6 +461,10 @@ def bind_media(payload: BindRequest, request: Request, session: Session = Depend
     session.media_key = media_cache_key(session.media_path)
     session.persister = WorkspacePersister(session, output_dir)
     workspace = load_for_session(session, output_dir)
+    try:
+        session.load_persisted_history(output_dir)
+    except Exception:  # noqa: BLE001
+        log.debug("恢复历史尾段失败", exc_info=True)
     if workspace.get("restored"):
         log.info(
             "工作区已恢复 | source=%s | cues=%d | tracks=%s",
@@ -513,6 +532,11 @@ def flush_workspace(
         }
 
     saved = workspace_store.save_now(session, output_dir or ".") if output_dir else {"ok": False}
+    if output_dir:
+        try:
+            session.save_persisted_history(output_dir)
+        except Exception:  # noqa: BLE001
+            log.debug("退出刷盘历史尾段失败", exc_info=True)
     flushed = 1 if saved.get("ok") else 0
     if stop and sessions_mgr is not None:
         flushed = max(flushed, sessions_mgr.flush_all(stop=True))

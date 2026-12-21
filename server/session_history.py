@@ -1,0 +1,618 @@
+"""会话历史栈引擎与里程碑协作（从 `server/sessions.py` 抽离以控制文件体积）。
+
+包含：
+- `REQUEST_ACTOR` ContextVar（并发安全的请求来源上下文）
+- `HistoryState`（带单调 `seq` / `actor` / `category` / `milestone_id`）
+- 历史栈记录、合并窗口、非破坏性 `branch_backup` 自动存档
+- 按 `index` 或 `seq` 跳转、`history_items` 序列化、Agent 时间线实时状态计算
+- 跨重启 `.history.json` 尾段落盘与 `.workspace.json` 内容摘要对账
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import logging
+import time
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from core.chapters import ChapterMark
+from core.review_flags import normalize_flags
+from core.subtitles import SubtitleCue
+from core.workspace_history import (
+    create_milestone,
+    latest_branch_backup,
+    load_history_tail,
+    save_history_tail,
+)
+from core.workspace_snapshot import build_snapshot
+
+from .translation_track import TranslationTrack, _copy_tracks
+
+if TYPE_CHECKING:
+    from .sessions import Session
+
+log = logging.getLogger("kikusub.workspace")
+
+REQUEST_ACTOR: ContextVar[str] = ContextVar("kikusub_request_actor", default="user")
+
+COALESCE_SECONDS = 1.2
+EDIT_COALESCE_SECONDS = 3.0
+BOOKMARK_COALESCE_SECONDS = 2.5
+
+
+class HistorySeqExpiredError(Exception):
+    """请求跳转的 `seq` 已滚出历史窗口或位于已被截断的旧分支。"""
+
+
+def _copy_cues(cues: list[SubtitleCue]) -> list[SubtitleCue]:
+    return [
+        SubtitleCue(
+            start=c.start,
+            end=c.end,
+            text=c.text,
+            id=c.id,
+            confidence=copy.deepcopy(c.confidence) if c.confidence is not None else None,
+        )
+        for c in cues
+    ]
+
+
+def _copy_chapters(marks: list[ChapterMark]) -> list[ChapterMark]:
+    return [
+        ChapterMark(start=m.start, end=m.end, title=m.title, id=m.id)
+        for m in marks
+    ]
+
+
+@dataclass
+class HistoryState:
+    """时间线上的一个完整工作区状态。"""
+
+    cues: list[SubtitleCue]
+    label: str
+    at: float = field(default_factory=time.time)
+    source: dict = field(default_factory=dict)
+    translations: dict[str, TranslationTrack] = field(default_factory=dict)
+    qa_payload: str = ""
+    export_ui: dict = field(default_factory=dict)
+    ai_draft: dict = field(default_factory=dict)
+    chapters: list[ChapterMark] = field(default_factory=list)
+    bookmark: dict = field(default_factory=dict)
+    uncertain: list[dict] = field(default_factory=list)
+    coalesce: str = ""
+    seq: int = 0
+    actor: str = "user"
+    category: str = ""
+    milestone_id: str = ""
+
+
+def coalesce_window(coalesce: str) -> float:
+    if not coalesce:
+        return COALESCE_SECONDS
+    if coalesce == "bookmark":
+        return BOOKMARK_COALESCE_SECONDS
+    if coalesce.startswith(("cue:", "edit:", "uncertain:", "tr:", "patch_cue:", "cue_")):
+        return EDIT_COALESCE_SECONDS
+    return COALESCE_SECONDS
+
+
+def _state_digest(
+    *,
+    cues: list[SubtitleCue],
+    translations: dict[str, TranslationTrack],
+    uncertain: list[dict],
+    chapters: list[ChapterMark],
+) -> str:
+    payload = {
+        "cues": [
+            {
+                "id": c.id,
+                "start": round(float(c.start), 3),
+                "end": round(float(c.end), 3),
+                "text": c.text,
+            }
+            for c in cues
+        ],
+        "translations": {
+            lang: list(track.texts)
+            for lang, track in sorted((translations or {}).items())
+        },
+        "uncertain": [
+            {
+                "id": u.get("id", ""),
+                "status": u.get("status", ""),
+                "note": u.get("note", ""),
+                "agent_note": u.get("agent_note", ""),
+            }
+            for u in (uncertain or [])
+        ],
+        "chapters": [
+            {
+                "id": m.id,
+                "start": round(float(m.start), 3),
+                "end": round(float(m.end), 3) if m.end is not None else None,
+                "title": m.title,
+            }
+            for m in (chapters or [])
+        ],
+    }
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def serialize_history_state(state: HistoryState) -> dict[str, Any]:
+    return {
+        "seq": int(state.seq),
+        "label": state.label,
+        "at": float(state.at),
+        "actor": state.actor or "user",
+        "category": state.category or "",
+        "milestone_id": state.milestone_id or "",
+        "coalesce": state.coalesce or "",
+        "source": dict(state.source or {}),
+        "qa_payload": state.qa_payload or "",
+        "export_ui": copy.deepcopy(state.export_ui or {}),
+        "ai_draft": copy.deepcopy(state.ai_draft or {}),
+        "bookmark": copy.deepcopy(state.bookmark or {}),
+        "uncertain": copy.deepcopy(state.uncertain or []),
+        "cues": [
+            {
+                "id": c.id,
+                "start": float(c.start),
+                "end": float(c.end),
+                "text": c.text,
+                "confidence": copy.deepcopy(c.confidence) if c.confidence is not None else None,
+            }
+            for c in state.cues
+        ],
+        "translations": {
+            lang: track.to_dict() for lang, track in (state.translations or {}).items()
+        },
+        "chapters": [
+            {"id": m.id, "start": float(m.start), "end": m.end, "title": m.title}
+            for m in (state.chapters or [])
+        ],
+    }
+
+
+def deserialize_history_state(data: dict[str, Any]) -> HistoryState:
+    cues: list[SubtitleCue] = []
+    for raw in data.get("cues") or []:
+        if not isinstance(raw, dict):
+            continue
+        cues.append(
+            SubtitleCue(
+                start=float(raw.get("start") or 0.0),
+                end=float(raw.get("end") or 0.0),
+                text=str(raw.get("text") or ""),
+                id=str(raw.get("id") or ""),
+                confidence=raw.get("confidence") if isinstance(raw.get("confidence"), dict) else None,
+            )
+        )
+    translations: dict[str, TranslationTrack] = {}
+    for lang, raw_track in (data.get("translations") or {}).items():
+        if isinstance(raw_track, dict):
+            translations[str(lang)] = TranslationTrack.from_dict(raw_track, str(lang))
+    chapters: list[ChapterMark] = []
+    for raw_m in data.get("chapters") or []:
+        if not isinstance(raw_m, dict):
+            continue
+        chapters.append(
+            ChapterMark(
+                start=float(raw_m.get("start") or 0.0),
+                end=float(raw_m["end"]) if raw_m.get("end") is not None else None,
+                title=str(raw_m.get("title") or ""),
+                id=str(raw_m.get("id") or ""),
+            )
+        )
+    return HistoryState(
+        cues=cues,
+        label=str(data.get("label") or "编辑"),
+        at=float(data.get("at") or time.time()),
+        source=dict(data.get("source") or {}),
+        translations=translations,
+        qa_payload=str(data.get("qa_payload") or ""),
+        export_ui=dict(data.get("export_ui") or {}),
+        ai_draft=dict(data.get("ai_draft") or {}),
+        chapters=chapters,
+        bookmark=dict(data.get("bookmark") or {}),
+        uncertain=normalize_flags(data.get("uncertain") or []),
+        coalesce=str(data.get("coalesce") or ""),
+        seq=int(data.get("seq") or 0),
+        actor=str(data.get("actor") or "user"),
+        category=str(data.get("category") or ""),
+        milestone_id=str(data.get("milestone_id") or ""),
+    )
+
+
+def build_milestone_snapshot_from_session(session: Session) -> dict[str, Any]:
+    snap = build_snapshot(
+        cues=session.review_cues,
+        translations={lang: tr.to_dict() for lang, tr in (session.translations or {}).items()},
+        media_path=session.media_path,
+        media_key=session.media_key,
+        review_source=session.review_source,
+        track_pref=session.track_pref,
+        playhead=session.playhead,
+        mode=session.mode,
+        chapters=session.chapters,
+        bookmark=session.bookmark,
+        uncertain=session.uncertain,
+        export_ui=session.export_ui,
+        ai_draft=session.ai_draft,
+    )
+    snap["qa_payload"] = session.qa_payload or ""
+    return snap
+
+
+def build_milestone_snapshot_from_state(session: Session, state: HistoryState) -> dict[str, Any]:
+    snap = build_snapshot(
+        cues=state.cues,
+        translations={lang: tr.to_dict() for lang, tr in (state.translations or {}).items()},
+        media_path=session.media_path,
+        media_key=session.media_key,
+        review_source=state.source,
+        track_pref=session.track_pref,
+        playhead=session.playhead,
+        mode=session.mode,
+        chapters=state.chapters,
+        bookmark=state.bookmark,
+        uncertain=state.uncertain,
+        export_ui=state.export_ui,
+        ai_draft=state.ai_draft,
+    )
+    snap["qa_payload"] = state.qa_payload or ""
+    return snap
+
+
+def milestone_summary(
+    *,
+    cue_count: int,
+    translations: dict[str, Any],
+    mode: str = "standard",
+) -> str:
+    langs = sorted(k for k in (translations or {}) if k)
+    if langs:
+        return f"{cue_count} 条 · 含 {', '.join(langs[:2])}"
+    return f"{cue_count} 条字幕"
+
+
+def _resolve_output_dir(session: Session) -> str:
+    persister = getattr(session, "persister", None)
+    if persister is not None:
+        out = getattr(persister, "_output_dir", "") or getattr(persister, "output_dir", "")
+        if out:
+            return str(out)
+    for attr in ("chapters_dir", "bookmark_dir", "uncertain_dir", "mode_dir"):
+        val = getattr(session, attr, "")
+        if val:
+            return str(val)
+    return ""
+
+
+def _save_branch_backup_if_needed(session: Session, tip: HistoryState) -> None:
+    output_dir = _resolve_output_dir(session)
+    if not (output_dir and session.media_path and session.media_key):
+        return
+    digest = _state_digest(
+        cues=tip.cues,
+        translations=tip.translations,
+        uncertain=tip.uncertain,
+        chapters=tip.chapters,
+    )
+    try:
+        latest = latest_branch_backup(output_dir, session.media_path, session.media_key)
+        if latest is not None:
+            if tip.seq > 0 and int(latest.get("source_seq") or 0) == tip.seq:
+                return
+            if latest.get("summary") and latest.get("summary") == f"{len(tip.cues)} 条 · #{digest[:8]}":
+                return
+        title = f"回退前自动存档 · {tip.label}"[:80]
+        create_milestone(
+            output_dir,
+            session.media_path,
+            session.media_key,
+            title=title,
+            kind="auto",
+            actor="system",
+            category="branch_backup",
+            summary=f"{len(tip.cues)} 条 · #{digest[:8]}",
+            source_seq=tip.seq,
+            snapshot=build_milestone_snapshot_from_state(session, tip),
+        )
+    except Exception as exc:  # noqa: BLE001 - 分支备份失败不能阻断正常编辑
+        log.debug("自动分支存档失败 | %s", exc)
+
+
+def record_history_state(
+    session: Session,
+    label: str,
+    *,
+    coalesce: str = "",
+    category: str = "",
+    milestone_id: str = "",
+    actor: str | None = None,
+    history_limit: int = 200,
+) -> HistoryState:
+    session._ensure_baseline()
+    now = time.time()
+    text = (label or "编辑").strip()[:120] or "编辑"
+    eff_actor = actor or REQUEST_ACTOR.get() or "user"
+    window = coalesce_window(coalesce)
+
+    if (
+        coalesce
+        and session.history_cursor > 0
+        and session.history_cursor == len(session.history) - 1
+    ):
+        top = session.history[-1]
+        if top.coalesce == coalesce and now - top.at <= window:
+            merged = session._state(
+                text,
+                coalesce,
+                seq=top.seq or session._next_history_seq(),
+                actor=eff_actor,
+                category=category or top.category,
+                milestone_id=milestone_id or top.milestone_id,
+            )
+            merged.at = now
+            session.history[-1] = merged
+            session.updated_at = now
+            return merged
+
+    if session.history_cursor < len(session.history) - 1:
+        tip = session.history[-1]
+        _save_branch_backup_if_needed(session, tip)
+        del session.history[session.history_cursor + 1 :]
+
+    new_state = session._state(
+        text,
+        coalesce,
+        seq=session._next_history_seq(),
+        actor=eff_actor,
+        category=category,
+        milestone_id=milestone_id,
+    )
+    session.history.append(new_state)
+    session.history_cursor = len(session.history) - 1
+    overflow = len(session.history) - (history_limit + 1)
+    if overflow > 0:
+        del session.history[:overflow]
+        session.history_cursor -= overflow
+    session.updated_at = now
+    return new_state
+
+
+def jump_history_state(
+    session: Session,
+    *,
+    index: int | None = None,
+    seq: int | None = None,
+) -> str | None:
+    session._ensure_baseline()
+    target_idx: int | None = None
+    if seq is not None:
+        for i, state in enumerate(session.history):
+            if state.seq == seq:
+                target_idx = i
+                break
+        if target_idx is None:
+            raise HistorySeqExpiredError(f"历史步骤 seq={seq} 已过期或不在当前分支")
+    elif index is not None:
+        if not 0 <= index < len(session.history):
+            return None
+        target_idx = index
+    else:
+        return None
+
+    session.history_cursor = target_idx
+    state = session.history[target_idx]
+    session._apply_state(state)
+    return state.label
+
+
+def history_items_payload(session: Session) -> list[dict[str, Any]]:
+    session._ensure_baseline()
+    items: list[dict[str, Any]] = []
+    for i, state in enumerate(session.history):
+        if i == session.history_cursor:
+            status = "current"
+        elif i < session.history_cursor:
+            status = "past"
+        else:
+            status = "undone"
+        items.append(
+            {
+                "id": i,
+                "seq": int(state.seq),
+                "label": state.label,
+                "at": state.at,
+                "state": status,
+                "cue_count": len(state.cues),
+                "actor": state.actor or "user",
+                "category": state.category or "",
+                "milestone_id": state.milestone_id or "",
+                "is_milestone": bool(state.milestone_id),
+            }
+        )
+    return items
+
+
+def apply_milestone_snapshot(
+    session: Session,
+    milestone: dict[str, Any],
+) -> None:
+    snap = milestone.get("snapshot") or {}
+    cues: list[SubtitleCue] = []
+    for raw in snap.get("cues") or []:
+        if not isinstance(raw, dict):
+            continue
+        cues.append(
+            SubtitleCue(
+                start=float(raw.get("start") or 0.0),
+                end=float(raw.get("end") or 0.0),
+                text=str(raw.get("text") or ""),
+                id=str(raw.get("id") or ""),
+                confidence=raw.get("confidence") if isinstance(raw.get("confidence"), dict) else None,
+            )
+        )
+    translations: dict[str, TranslationTrack] = {}
+    for lang, raw_tr in (snap.get("translations") or {}).items():
+        if isinstance(raw_tr, dict):
+            translations[str(lang)] = TranslationTrack.from_dict(raw_tr, str(lang))
+    chapters: list[ChapterMark] = []
+    for raw_m in snap.get("chapters") or []:
+        if not isinstance(raw_m, dict):
+            continue
+        chapters.append(
+            ChapterMark(
+                start=float(raw_m.get("start") or 0.0),
+                end=float(raw_m["end"]) if raw_m.get("end") is not None else None,
+                title=str(raw_m.get("title") or ""),
+                id=str(raw_m.get("id") or ""),
+            )
+        )
+    state = HistoryState(
+        cues=cues,
+        label=f"恢复存档：{milestone.get('title') or '里程碑'}"[:120],
+        source=dict(snap.get("review_source") or snap.get("source") or {}),
+        translations=translations,
+        qa_payload=str(snap.get("qa_payload") or ""),
+        export_ui=copy.deepcopy(snap.get("export_ui") or {}),
+        ai_draft=copy.deepcopy(snap.get("ai_draft") or {}),
+        chapters=chapters,
+        bookmark=copy.deepcopy(snap.get("bookmark") or {}),
+        uncertain=normalize_flags(snap.get("uncertain") or []),
+    )
+    session._ensure_baseline()
+    session._apply_state(state)
+    record_history_state(
+        session,
+        state.label,
+        category="milestone_restore",
+        milestone_id=str(milestone.get("id") or ""),
+        actor=REQUEST_ACTOR.get() or "user",
+    )
+
+
+def compute_timeline_snapshot(
+    session: Session,
+    *,
+    limit: int = 30,
+    since_id: int | None = None,
+    timeline_limit: int = 80,
+) -> list[dict[str, Any]]:
+    cap = max(1, min(timeline_limit, int(limit or 30)))
+    with session.lock:
+        rows = list(session.agent_timeline)
+        active_seqs = {
+            int(s.seq)
+            for s in session.history[: session.history_cursor + 1]
+            if int(s.seq) > 0
+        }
+    if since_id is not None:
+        rows = [r for r in rows if int(r.get("id") or 0) > int(since_id)]
+    rows = rows[-cap:]
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        cleaned = {k: v for k, v in r.items() if not k.startswith("_")}
+        h_seq = cleaned.get("history_seq")
+        pre_seq = cleaned.get("pre_history_seq")
+        ms_id = str(cleaned.get("milestone_id") or "")
+        undone = h_seq is not None and int(h_seq) not in active_seqs
+        can_rollback = (not undone) and (
+            (pre_seq is not None and int(pre_seq) in active_seqs) or bool(ms_id)
+        )
+        cleaned["undone"] = undone
+        cleaned["can_rollback"] = can_rollback
+        out.append(cleaned)
+    return out
+
+
+def save_persisted_history(session: Session, output_dir: str | Path) -> bool:
+    if not (output_dir and session.media_path and session.media_key):
+        return False
+    with session.lock:
+        if not session.history:
+            return False
+        cur_seq = session.current_history_seq()
+        if (
+            cur_seq == session._last_persisted_history_seq
+            and session.history_cursor == session._last_persisted_history_cursor
+        ):
+            return False
+        serialized = [serialize_history_state(s) for s in session.history]
+        next_seq = int(session._history_seq)
+        cursor = int(session.history_cursor)
+        media_path = session.media_path
+        media_key = session.media_key
+    tail_len = min(len(serialized), 30)
+    offset = len(serialized) - tail_len
+    tail_cursor = max(0, cursor - offset)
+    save_history_tail(
+        output_dir,
+        media_path,
+        media_key,
+        next_seq=next_seq,
+        cursor=tail_cursor,
+        items=serialized,
+    )
+    with session.lock:
+        session._last_persisted_history_seq = cur_seq
+        session._last_persisted_history_cursor = cursor
+    return True
+
+
+def load_persisted_history(session: Session, output_dir: str | Path) -> bool:
+    if not (output_dir and session.media_path and session.media_key):
+        return False
+    doc = load_history_tail(output_dir, session.media_path, session.media_key)
+    if doc is None or not doc.get("items"):
+        return False
+    items = [deserialize_history_state(raw) for raw in doc["items"]]
+    if not items:
+        return False
+    cursor = max(0, min(int(doc.get("cursor", len(items) - 1)), len(items) - 1))
+    with session.lock:
+        session._history_seq = max(session._history_seq, int(doc.get("next_seq") or 0))
+        for st in items:
+            if st.seq <= 0:
+                st.seq = session._next_history_seq()
+            else:
+                session._history_seq = max(session._history_seq, st.seq)
+
+        live_digest = _state_digest(
+            cues=session.review_cues,
+            translations=session.translations,
+            uncertain=session.uncertain,
+            chapters=session.chapters,
+        )
+        cur_state = items[cursor]
+        cursor_digest = _state_digest(
+            cues=cur_state.cues,
+            translations=cur_state.translations,
+            uncertain=cur_state.uncertain,
+            chapters=cur_state.chapters,
+        )
+        if live_digest != cursor_digest:
+            # 工作区比 .history.json 更新（如异常退出）：保留恢复的历史链，并追加当前实时状态
+            items = items[: cursor + 1]
+            live_state = session._state(
+                "恢复上次自动保存",
+                seq=session._next_history_seq(),
+                actor="system",
+                category="autosave_reconcile",
+            )
+            items.append(live_state)
+            cursor = len(items) - 1
+
+        session.history = items
+        session.history_cursor = cursor
+        session._last_persisted_history_seq = session.current_history_seq()
+        session._last_persisted_history_cursor = cursor
+    return True

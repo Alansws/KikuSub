@@ -165,7 +165,10 @@ def toggle_uncertain(
         now = cue.id in {item.get("id") for item in session.uncertain}
         verb = "标记为疑难句" if now else "取消疑难标记"
         default_label = f"{verb}：第 {index + 1} 句" if was != now else "刷新疑难标记"
-        session._record((label or default_label).strip()[:120])
+        session._record(
+            (label or default_label).strip()[:120],
+            coalesce=f"uncertain:{cue.id}" if was == now else "",
+        )
         session._persist_uncertain()
         session.bump("cues")
         return copy.deepcopy(session.uncertain)
@@ -202,7 +205,10 @@ def patch_uncertain_flag(
 
         session._ensure_baseline()
         session.uncertain = updated
-        session._record((label or "更新疑难句备注").strip()[:120])
+        session._record(
+            (label or "更新疑难句备注").strip()[:120],
+            coalesce=f"uncertain:{target_id}",
+        )
         session._persist_uncertain()
         session.bump("cues")
         return copy.deepcopy(session.uncertain)

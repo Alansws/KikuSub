@@ -47,6 +47,7 @@ from .routes_cue_resplit import router as cue_resplit_router
 from .routes_export import router as export_router
 from .routes_filler import router as filler_router
 from .routes_glossary import router as glossary_router
+from .routes_history import router as history_router
 from .routes_handoff import router as handoff_router
 from .routes_jobs import router as jobs_router
 from .routes_lexicon import router as lexicon_router
@@ -70,6 +71,7 @@ from .routes_structure import router as structure_router
 from .routes_translations import router as translations_router
 from .routes_tts import router as tts_router
 from .security import require_token
+from .session_history import REQUEST_ACTOR
 from .sessions import SessionStore
 from .ws_workspace import WorkspaceEventHub, router as ws_workspace_router
 from .routes_ui_bridge import UiBridge, router as ui_bridge_router
@@ -388,6 +390,13 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             if pre_session is not None
             else None
         )
+        pre_history_seq = (
+            pre_session.current_history_seq()
+            if pre_session is not None
+            else None
+        )
+        request.state.pre_workspace_rev = rev_before
+        request.state.pre_history_seq = pre_history_seq
         path = request.url.path
         req_json = None
         if actor_hdr == "cli" or path.startswith("/api/"):
@@ -404,12 +413,15 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 except Exception:  # noqa: BLE001
                     req_json = None
         started = time.perf_counter()
+        actor_token = REQUEST_ACTOR.set("agent" if actor_hdr else "user")
         try:
             response = await call_next(request)
         except Exception:
             # 统一由下面的 exception_handler 记录堆栈，这里只把 req id 带过去，
             # 避免同一个异常打两遍。
             raise
+        finally:
+            REQUEST_ACTOR.reset(actor_token)
         elapsed = (time.perf_counter() - started) * 1000
         response.headers["X-Request-Id"] = req_id
         explicit_op = str(getattr(request.state, "diag_op", "") or "")
@@ -512,7 +524,21 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                         label=fallback_label,
                         path=path,
                         replace_key=f"{actor}:{request.method}:{path}",
+                        history_seq=(
+                            bound_session.current_history_seq()
+                            if bound_session.current_history_seq()
+                            and (pre_history_seq is None or bound_session.current_history_seq() != pre_history_seq)
+                            else None
+                        ),
+                        pre_history_seq=pre_history_seq,
+                        milestone_id=bound_session.consume_pending_auto_milestone(rev_before),
                     )
+        elif (
+            actor_hdr
+            and response.status_code >= 400
+            and getattr(request.state, "session", pre_session) is not None
+        ):
+            getattr(request.state, "session", pre_session).clear_pending_auto_milestone()
         if 200 <= response.status_code < 300:
             asset_domain = _asset_domain_for_mutation(request.method, path)
             if asset_domain is not None:
@@ -599,6 +625,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         )
 
     app.include_router(media_router)
+    app.include_router(history_router)
     app.include_router(uncertain_router)
     app.include_router(cues_router)
     app.include_router(cue_resplit_router)

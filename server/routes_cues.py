@@ -57,7 +57,8 @@ from .payloads import (
     mark_garble_edited, mark_garble_rescued_range, sync_qa_after_range,
 )
 from .security import require_token
-from .sessions import Session, TranslationTrack
+from .session_history import HistorySeqExpiredError
+from .sessions import HISTORY_LIMIT, Session, TranslationTrack
 from . import workspace as workspace_store
 
 router = APIRouter(tags=["cues"], dependencies=[Depends(require_token)])
@@ -122,7 +123,8 @@ class DeleteManyRequest(BaseModel):
 
 
 class HistoryJumpRequest(BaseModel):
-    index: int
+    index: int | None = None
+    seq: int | None = None
 
 
 class CheckpointRequest(BaseModel):
@@ -1014,6 +1016,8 @@ def cue_history(session: Session = Depends(get_session)) -> dict:
     return {
         "items": session.history_items(),
         "cursor": session.history_cursor,
+        "cursor_seq": session.current_history_seq(),
+        "limit": HISTORY_LIMIT,
         "can_undo": session.can_undo,
         "can_redo": session.can_redo,
         "undo_label": session.undo_label(),
@@ -1028,11 +1032,21 @@ def cue_history_jump(
     payload: HistoryJumpRequest,
     session: Session = Depends(get_session),
 ) -> dict:
-    """点历史里的任意一步：直接回到那个状态（后面的步骤仍可重做）。"""
-    label = session.jump_history(payload.index)
+    """点历史里的任意一步：直接回到那个状态（支持 index 或单调 seq）。"""
+    if payload.index is None and payload.seq is None:
+        raise HTTPException(status_code=422, detail="index 与 seq 不能同时为空")
+    try:
+        label = session.jump_history(payload.index, seq=payload.seq)
+    except HistorySeqExpiredError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if label is None:
         raise HTTPException(status_code=422, detail=f"历史位置 {payload.index} 不存在")
-    return {**_snapshot(session, include_client_state=True), "label": label, "index": payload.index}
+    return {
+        **_snapshot(session, include_client_state=True),
+        "label": label,
+        "index": session.history_cursor,
+        "seq": session.current_history_seq(),
+    }
 
 
 @router.post("/api/cues/merge")

@@ -30,6 +30,7 @@ from core.handoff import store_path as handoff_store_path
 from core.review_bookmark import store_path as bookmark_store_path
 from core.review_flags import store_path as flags_store_path
 from core.sensitive import store_path as sensitive_store_path
+from core.workspace_history import history_path, milestones_path
 from core.workspace_snapshot import workspace_path
 
 PurgeMode = Literal["reset", "delete"]
@@ -153,20 +154,25 @@ def plan_project_purge(
     if not out_dir.is_dir():
         return groups
 
-    # 1. 工作区快照（.workspace.json / .bak）与第二版参考稿（.autosave_draft.alt.json）
-    ws_exact = workspace_path(out_dir, media_p, key)
-    ws_matches = _collect_json_matches(out_dir, stems, key, ".workspace.json", match_paths)
-    if ws_exact.is_file() and ws_exact not in ws_matches:
-        ws_matches.append(ws_exact)
-    for ws in ws_matches:
-        groups["workspace"].append(ws)
-        bak = ws.with_name(f"{ws.name}.bak")
-        if bak.is_file():
-            groups["workspace"].append(bak)
-    # 孤立的 .workspace.json.bak（主文件已删但备份还在）
-    ws_bak_exact = ws_exact.with_name(f"{ws_exact.name}.bak")
-    if ws_bak_exact.is_file() and ws_bak_exact not in groups["workspace"]:
-        groups["workspace"].append(ws_bak_exact)
+    # 1. 工作区快照（.workspace.json / .bak）、里程碑与近期历史（.milestones.json / .history.json）与第二版参考稿
+    for path_fn, suffix in (
+        (workspace_path, ".workspace.json"),
+        (milestones_path, ".milestones.json"),
+        (history_path, ".history.json"),
+    ):
+        exact = path_fn(out_dir, media_p, key)
+        matches = _collect_json_matches(out_dir, stems, key, suffix, match_paths)
+        if exact.is_file() and exact not in matches:
+            matches.append(exact)
+        for item in matches:
+            if item not in groups["workspace"]:
+                groups["workspace"].append(item)
+            bak = item.with_name(f"{item.name}.bak")
+            if bak.is_file() and bak not in groups["workspace"]:
+                groups["workspace"].append(bak)
+        orphan_bak = exact.with_name(f"{exact.name}.bak")
+        if orphan_bak.is_file() and orphan_bak not in groups["workspace"]:
+            groups["workspace"].append(orphan_bak)
 
     groups["workspace"].extend(
         _collect_json_matches(out_dir, stems, key, ".autosave_draft.alt.json", match_paths)
