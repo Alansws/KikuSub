@@ -135,3 +135,45 @@ def test_lexicon_merge_and_anki_push(server, tmp_path, capsys):
 
     assert kikusub.main(["anki", "push", "--deck", "Japanese", "--all", "--json", "--runtime", str(rt)]) == 0
     assert json.loads(capsys.readouterr().out)["added"] == 2
+
+
+def test_ai_run_parses_indices_and_passes_style_profile(server, tmp_path, capsys, monkeypatch):
+    seen_jobs = []
+
+    def _handle_jobs(h, b):
+        seen_jobs.append(b)
+        return (200, {"id": "job-tr-2", "status": "running"})
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("POST", "/api/ai/jobs"): _handle_jobs,
+    }
+    rt = _runtime(tmp_path, server)
+    monkeypatch.setenv("KIKUSUB_AI_KEY", "sk-env-test-key")
+
+    assert (
+        kikusub.main(
+            [
+                "ai",
+                "run",
+                "--kind",
+                "translate",
+                "--lang",
+                "zh-Hans",
+                "--indices",
+                "1,3,5",
+                "--style-profile",
+                "auto",
+                "--async",
+                "--json",
+                "--runtime",
+                str(rt),
+            ]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["job_id"] == "job-tr-2"
+    assert seen_jobs[0]["indices"] == [1, 3, 5]
+    assert seen_jobs[0]["style_profile"] == "auto"

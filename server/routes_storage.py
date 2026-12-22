@@ -322,6 +322,8 @@ def purge_project_route(payload: ProjectPurgeRequest, request: Request) -> dict:
             reg.remove(target_pid)
         if sessions_store is not None and hasattr(sessions_store, "drop"):
             sessions_store.drop(target_pid)
+        if sessions_store is not None and getattr(sessions_store, "active_project_id", "") == target_pid:
+            sessions_store.active_project_id = ""
         runtime = getattr(request.app.state, "runtime", None)
         if runtime is not None and getattr(runtime, "active_project_id", "") == target_pid:
             runtime.note_active_project("")

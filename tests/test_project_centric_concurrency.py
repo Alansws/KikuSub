@@ -431,3 +431,63 @@ def test_scenario_7_dual_slot_cross_project_parallel_and_guards(tmp_path: Path) 
                 app.state.jobs._finish(rec_b, "done")
             if rec_a2 is not None:
                 app.state.jobs._finish(rec_a2, "done")
+
+
+def test_workspace_persister_concurrent_flush_no_tear(tmp_path: Path) -> None:
+    """并发修改 session.review_cues/translations 与 persister.flush()，零异常且 cues/translations 长度一致。"""
+    import threading
+    from core.subtitles import SubtitleCue
+    from server.sessions import Session, TranslationTrack
+    from server.workspace import WorkspacePersister
+
+    out = tmp_path / "outputs"
+    pdir = out / "projects" / "prj_conc"
+    pdir.mkdir(parents=True, exist_ok=True)
+    media = _make_media(tmp_path / "conc.wav", b"conc-bytes")
+
+    sess = Session(id="prj_conc", project_id="prj_conc", project_dir=str(pdir), media_path=str(media), media_key="k1")
+    persister = WorkspacePersister(sess, out)
+    sess.persister = persister
+
+    errors: list[Exception] = []
+    stop_flag = threading.Event()
+
+    def writer() -> None:
+        try:
+            for i in range(60):
+                n = (i % 5) + 1
+                cues = [SubtitleCue(start=float(j), end=float(j + 1), text=f"cue-{i}-{j}") for j in range(n)]
+                with sess.lock:
+                    sess.review_cues = cues
+                    sess.translations["zh-CN"] = TranslationTrack(
+                        lang="zh-CN",
+                        texts=[f"tr-{i}-{j}" for j in range(n)],
+                        base=[f"cue-{i}-{j}" for j in range(n)],
+                    )
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            stop_flag.set()
+
+    def flusher() -> None:
+        try:
+            while not stop_flag.is_set():
+                persister.flush()
+                ws_file = pdir / "workspace.json"
+                if ws_file.is_file():
+                    data = json.loads(ws_file.read_text(encoding="utf-8"))
+                    cues_len = len(data.get("cues") or [])
+                    for tr in (data.get("translations") or {}).values():
+                        assert len(tr.get("texts") or []) == cues_len
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    t1 = threading.Thread(target=writer)
+    t2 = threading.Thread(target=flusher)
+    t1.start()
+    t2.start()
+    t1.join(timeout=10.0)
+    t2.join(timeout=10.0)
+    assert not errors
+    assert persister.last_error == ""
+    persister.stop(flush=False)

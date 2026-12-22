@@ -45,7 +45,8 @@ export interface AiJobRequest {
   mode?: string;
   from_index?: number;
   to_index?: number | null;
-  indices?: number[] | null;
+  indices?: number[] | string | null;
+  style_profile?: string;
 }
 
 export interface AiTestRequest {

@@ -194,9 +194,11 @@ class ProjectStore:
                 again.updated_at = time.time()
                 return again, {"reused": True, "project_id": entry.project_id, "source": "memory"}
             self._projects[entry.project_id] = session
+        protected = set(busy_project_ids or ())
+        protected.add(entry.project_id)
         self.evict_idle_if_needed(
             active_project_id=active_project_id or entry.project_id,
-            busy_project_ids=busy_project_ids,
+            busy_project_ids=protected,
         )
         report["reused"] = False
         report["project_id"] = entry.project_id
@@ -295,6 +297,8 @@ class ProjectStore:
     def drop(self, key: str) -> None:
         with self._lock:
             session = self._projects.pop(key, None) or self._ephemeral.pop(key, None)
+            if self.active_project_id == key:
+                self.active_project_id = ""
             stale_maps = [sid for sid, pid in self.legacy_session_to_project.items() if pid == key or sid == key]
             for sid in stale_maps:
                 self.legacy_session_to_project.pop(sid, None)
@@ -312,6 +316,8 @@ class ProjectStore:
             busy.add(active_project_id)
 
         with self._lock:
+            if self.active_project_id:
+                busy.add(self.active_project_id)
             if len(self._projects) <= self._max_loaded:
                 return []
             candidates = [
@@ -327,8 +333,10 @@ class ProjectStore:
         for pid in to_evict:
             with self._lock:
                 sess = self._projects.get(pid)
-                if sess is None or pid in busy:
+                if sess is None or pid in busy or pid == self.active_project_id:
                     continue
+                before_rev = sess.workspace_revision
+                before_updated = sess.updated_at
             persister = getattr(sess, "persister", None)
             if persister is not None:
                 try:
@@ -336,9 +344,19 @@ class ProjectStore:
                     sess.save_persisted_history(self._output_dir)
                 except Exception as exc:  # noqa: BLE001
                     log.warning("LRU 淘汰前刷盘失败 | project=%s | %s", pid, exc)
-                finally:
-                    persister.stop(flush=False)
+            should_stop = False
             with self._lock:
-                self._projects.pop(pid, None)
-            evicted.append(pid)
+                if (
+                    self._projects.get(pid) is sess
+                    and pid not in busy
+                    and pid != self.active_project_id
+                    and sess.workspace_revision == before_rev
+                    and sess.updated_at == before_updated
+                ):
+                    self._projects.pop(pid, None)
+                    should_stop = True
+            if should_stop:
+                if persister is not None:
+                    persister.stop(flush=False)
+                evicted.append(pid)
         return evicted

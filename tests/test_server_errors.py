@@ -96,3 +96,14 @@ def test_legacy_http_exception_is_unchanged(client: TestClient):
     assert resp.status_code == 401
     body = resp.json()
     assert set(body) == {"detail"}
+
+
+def test_nonexistent_project_header_returns_404_not_500(client: TestClient):
+    resp = client.get(
+        "/api/session",
+        headers={**AUTH, "X-Kikusub-Project": "prj_nonexistent"},
+    )
+    assert resp.status_code == 404
+    body = resp.json()
+    assert body["code"] == "PROJECT_NOT_FOUND"
+    assert isinstance(body["detail"], str) and body["detail"]
