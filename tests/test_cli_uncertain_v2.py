@@ -886,6 +886,9 @@ def test_uncertain_list_context_windows_sparse_dense_empty_and_sensitive(
         == 0
     )
     open_res = json.loads(capsys.readouterr().out)
+    assert open_res["count"] == 2
+    assert open_res["by_status"] == {"open": 2, "reviewed": 1, "needs_human": 0}
+    assert "uncertain" not in open_res
     assert [it["i"] for it in open_res["items"]] == [4, 25]
     assert open_res["context_windows"][0]["flagged_indices"] == [4]
     cues_w1 = {c["i"]: c for c in open_res["context_windows"][0]["cues"]}
@@ -918,3 +921,177 @@ def test_uncertain_list_context_windows_sparse_dense_empty_and_sensitive(
     assert "context_windows" not in cli_sens
     assert all("window_index" not in it and "text" not in it for it in cli_sens["items"])
     assert "台詞" not in json.dumps(cli_sens, ensure_ascii=False)
+
+
+def test_uncertain_list_status_filter_excludes_other_statuses_and_omits_redundant_key(
+    tmp_path, monkeypatch, capsys
+):
+    _app, tc, _media, _ = _setup_app(tmp_path)
+    cues_payload = [
+        {"start": float(k), "end": float(k) + 0.8, "text": f"セリフ{k + 1}"}
+        for k in range(5)
+    ]
+    cues = tc.post("/api/cues", headers=AUTH, json={"cues": cues_payload, "label": "5条"}).json()["cues"]
+    assert (
+        tc.post(
+            "/api/cues/uncertain/batch",
+            headers=AUTH,
+            json={"cue_ids": [cues[0]["id"], cues[1]["id"], cues[3]["id"]], "on": True},
+        ).status_code
+        == 200
+    )
+    assert (
+        tc.post(
+            "/api/cues/uncertain",
+            headers=AUTH,
+            json={"index": 1, "on": True, "status": "reviewed"},
+        ).status_code
+        == 200
+    )
+
+    # 1. HTTP GET ?status=open: count == 2, uncertain[] 与 items[] 均不含 reviewed, by_status 全量
+    http_open = tc.get("/api/cues/uncertain?status=open", headers=AUTH).json()
+    assert http_open["count"] == 2
+    assert len(http_open["items"]) == 2
+    assert len(http_open["uncertain"]) == 2
+    assert all(u.get("status") == "open" for u in http_open["uncertain"])
+    assert all(it.get("status") == "open" for it in http_open["items"])
+    assert http_open["by_status"] == {"open": 2, "reviewed": 1, "needs_human": 0}
+
+    # 2. CLI uncertain list --status open --json（不带 --with-context）：省略冗余 uncertain 键
+    assert _run_cli(monkeypatch, tc, ["uncertain", "list", "--status", "open", "--json"]) == 0
+    cli_open = json.loads(capsys.readouterr().out)
+    assert "uncertain" not in cli_open
+    assert cli_open["count"] == 2
+    assert len(cli_open["items"]) == 2
+
+    # 3. 非 status 筛选（--from 2 --to 2）：count == 1, by_status 保持全量，CLI 省略 uncertain 键
+    http_range = tc.get("/api/cues/uncertain?from=2&to=2", headers=AUTH).json()
+    assert http_range["count"] == 1
+    assert len(http_range["items"]) == 1
+    assert len(http_range["uncertain"]) == 1
+    assert http_range["by_status"] == {"open": 2, "reviewed": 1, "needs_human": 0}
+
+    assert _run_cli(monkeypatch, tc, ["uncertain", "list", "--from", "2", "--to", "2", "--json"]) == 0
+    cli_range = json.loads(capsys.readouterr().out)
+    assert "uncertain" not in cli_range
+    assert cli_range["count"] == 1
+    assert len(cli_range["items"]) == 1
+
+    # 4. 敏感模式下 ?status=open：redacted is True, count == 2, len(uncertain) == 2 且零正文泄露
+    tc.post("/api/session/mode", headers=AUTH, json={"mode": MODE_SENSITIVE})
+    http_sens_open = tc.get("/api/cues/uncertain?status=open", headers=AUTH).json()
+    assert http_sens_open["redacted"] is True
+    assert http_sens_open["count"] == 2
+    assert len(http_sens_open["uncertain"]) == 2
+    assert "セリフ" not in json.dumps(http_sens_open, ensure_ascii=False)
+
+
+def test_uncertain_export_clips_smart_channels_auto_and_override(
+    tmp_path, monkeypatch, capsys
+):
+    from core import audio_clip
+
+    _app, tc, _media, _ = _setup_app(tmp_path)
+    cues = tc.post(
+        "/api/cues",
+        headers=AUTH,
+        json={"cues": [{"start": 1.0, "end": 2.5, "text": "テスト"}], "label": "1条"},
+    ).json()["cues"]
+    assert (
+        tc.post(
+            "/api/cues/uncertain",
+            headers=AUTH,
+            json={"index": 0, "on": True, "status": "open"},
+        ).status_code
+        == 200
+    )
+
+    monkeypatch.setattr(audio_clip, "probe_audio_stream", lambda _p: True)
+    monkeypatch.setattr(audio_clip, "probe_audio_channels", lambda _p: 2)
+
+    def fake_run(cmd, **_kwargs):
+        part = Path(cmd[-1])
+        part.write_bytes(b"RIFF" + b"\x00" * 64)
+        return type("Proc", (), {"returncode": 0, "stderr": ""})()
+
+    monkeypatch.setattr(audio_clip, "run_command", fake_run)
+
+    # 1. 居中 -> 默认 auto 仅导出 1 个 _M.wav 且 channel_mode == "mono"
+    monkeypatch.setattr(
+        audio_clip,
+        "probe_clip_stereo_divergence",
+        lambda *_a, **_kw: audio_clip.StereoAnalysis(
+            needs_split=False, corr=0.80, db_diff=1.0, panned_ratio=0.0, reason="centered"
+        ),
+    )
+    out1 = tmp_path / "clips_auto_mono"
+    assert (
+        _run_cli(
+            monkeypatch,
+            tc,
+            ["uncertain", "export-clips", "--out", str(out1), "--json"],
+        )
+        == 0
+    )
+    res1 = json.loads(capsys.readouterr().out)
+    assert res1["clips"][0]["channel_mode"] == "mono"
+    assert len(res1["clips"][0]["files"]) == 1
+    assert res1["clips"][0]["files"][0].endswith("_M.wav")
+
+    # 2. --channels lr 强制导出 2 个 _L/_R.wav 且不调用探针
+    def _must_not_probe(*_a, **_kw):
+        raise AssertionError("probe_clip_stereo_divergence should not be called on explicit override")
+
+    monkeypatch.setattr(audio_clip, "probe_clip_stereo_divergence", _must_not_probe)
+    out2 = tmp_path / "clips_force_lr"
+    assert (
+        _run_cli(
+            monkeypatch,
+            tc,
+            ["uncertain", "export-clips", "--out", str(out2), "--channels", "lr", "--json"],
+        )
+        == 0
+    )
+    res2 = json.loads(capsys.readouterr().out)
+    assert res2["clips"][0]["channel_mode"] == "lr"
+    assert len(res2["clips"][0]["files"]) == 2
+    assert res2["clips"][0]["files"][0].endswith("_L.wav")
+    assert res2["clips"][0]["files"][1].endswith("_R.wav")
+
+    # 3. 偏耳 -> 默认 auto 导出 2 个 _L/_R.wav 且 channel_mode == "lr"
+    monkeypatch.setattr(
+        audio_clip,
+        "probe_clip_stereo_divergence",
+        lambda *_a, **_kw: audio_clip.StereoAnalysis(
+            needs_split=True, corr=0.15, db_diff=9.0, panned_ratio=0.8, reason="level_imbalance"
+        ),
+    )
+    out3 = tmp_path / "clips_auto_lr"
+    assert (
+        _run_cli(
+            monkeypatch,
+            tc,
+            ["uncertain", "export-clips", "--out", str(out3), "--json"],
+        )
+        == 0
+    )
+    res3 = json.loads(capsys.readouterr().out)
+    assert res3["clips"][0]["channel_mode"] == "lr"
+    assert len(res3["clips"][0]["files"]) == 2
+
+    # 4. --channels mono 强制覆盖导出 1 个 _M.wav 且不调用探针
+    monkeypatch.setattr(audio_clip, "probe_clip_stereo_divergence", _must_not_probe)
+    out4 = tmp_path / "clips_force_mono"
+    assert (
+        _run_cli(
+            monkeypatch,
+            tc,
+            ["uncertain", "export-clips", "--out", str(out4), "--channels", "mono", "--json"],
+        )
+        == 0
+    )
+    res4 = json.loads(capsys.readouterr().out)
+    assert res4["clips"][0]["channel_mode"] == "mono"
+    assert len(res4["clips"][0]["files"]) == 1
+    assert res4["clips"][0]["files"][0].endswith("_M.wav")

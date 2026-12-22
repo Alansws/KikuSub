@@ -350,3 +350,164 @@ def test_extract_wav_variants_split_lr_and_mono_with_normalize(tmp_path: Path, m
     assert [p.name for p in out_mono] == ["seg_m_M.wav"]
     assert "pan=mono|c0=c0" in " ".join(calls[0])
     assert "dynaudnorm=" not in " ".join(calls[0])
+
+
+def test_analyze_stereo_divergence_modes():
+    import numpy as np
+    from core.audio_clip import analyze_stereo_divergence
+
+    sr = 16000
+    t = np.linspace(0, 2.0, sr * 2, endpoint=False, dtype=np.float32)
+
+    # 1. 居中相同 L == R
+    sig = 0.25 * np.sin(2 * np.pi * 440.0 * t)
+    centered = np.stack([sig, sig], axis=1)
+    res_centered = analyze_stereo_divergence(centered, sr)
+    assert res_centered.needs_split is False
+    assert res_centered.reason == "centered"
+    assert res_centered.corr > 0.99
+    assert res_centered.db_diff < 0.01
+
+    # 2. 模拟 KU100 轻微相位/电平差（corr ≈ 0.70, db_diff ≈ 2.5 dB）
+    rng = np.random.default_rng(42)
+    base = 0.2 * rng.standard_normal(sr * 2).astype(np.float32)
+    indep = 0.2 * rng.standard_normal(sr * 2).astype(np.float32)
+    ku_l = base
+    ku_r = 0.75 * (0.7 * base + 0.714 * indep)
+    res_ku = analyze_stereo_divergence(np.stack([ku_l, ku_r], axis=1), sr)
+    assert 0.55 <= res_ku.corr <= 0.85
+    assert 1.5 <= res_ku.db_diff <= 4.0
+    assert res_ku.needs_split is False
+    assert res_ku.reason == "centered"
+
+    # 3. 单耳偏置（db_diff >= 6 dB）
+    ear_whisper = np.stack([sig, 0.1 * sig], axis=1)
+    res_imbalance = analyze_stereo_divergence(ear_whisper, sr)
+    assert res_imbalance.needs_split is True
+    assert res_imbalance.reason == "level_imbalance"
+    assert res_imbalance.db_diff >= 6.0
+
+    # 4. 前半纯左耳（R=0）后半纯右耳（L=0）：块内不触发 ZeroDivisionError 且命中 block_panning
+    half = sr
+    pan_l = np.concatenate([sig[:half], np.zeros(half, dtype=np.float32)])
+    pan_r = np.concatenate([np.zeros(half, dtype=np.float32), sig[:half]])
+    res_pan = analyze_stereo_divergence(np.stack([pan_l, pan_r], axis=1), sr)
+    assert res_pan.needs_split is True
+    assert res_pan.reason == "block_panning"
+    assert res_pan.panned_ratio >= 0.20
+
+    # 5. 双人独立低相关（corr < 0.45）
+    s1 = 0.2 * rng.standard_normal(sr * 2).astype(np.float32)
+    s2 = 0.2 * rng.standard_normal(sr * 2).astype(np.float32)
+    res_low_corr = analyze_stereo_divergence(np.stack([s1, s2], axis=1), sr)
+    assert res_low_corr.needs_split is True
+    assert res_low_corr.reason == "low_correlation"
+    assert res_low_corr.corr < 0.45
+
+    # 6. 全静音与单声道数组
+    res_silence = analyze_stereo_divergence(np.zeros((sr, 2), dtype=np.float32), sr)
+    assert res_silence.needs_split is False
+    assert res_silence.reason == "silence"
+
+    res_mono_1d = analyze_stereo_divergence(np.zeros((sr,), dtype=np.float32), sr)
+    assert res_mono_1d.needs_split is False
+    assert res_mono_1d.reason == "mono_input"
+
+    res_mono_2d = analyze_stereo_divergence(np.zeros((sr, 1), dtype=np.float32), sr)
+    assert res_mono_2d.needs_split is False
+    assert res_mono_2d.reason == "mono_input"
+
+
+def test_extract_wav_variants_channel_mode_auto_mono_lr_and_fallback(tmp_path: Path, monkeypatch):
+    import pytest
+    from core import audio_clip
+
+    src = tmp_path / "ep.mkv"
+    src.write_bytes(b"fake-media")
+    clip = audio_clip.ClipRange(start=1.0, end=2.5, pad=0.0)
+    calls: list[list[str]] = []
+
+    monkeypatch.setattr(audio_clip, "probe_audio_stream", lambda _p: True)
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        part = Path(cmd[-1])
+        part.write_bytes(b"RIFF" + b"\x00" * 64)
+        return type("Proc", (), {"returncode": 0, "stderr": ""})()
+
+    monkeypatch.setattr(audio_clip, "run_command", fake_run)
+
+    # 1. channel_mode="auto" + 居中立体声 -> 仅产出 1 个 _M.wav 且含 0.5*c0+0.5*c1
+    monkeypatch.setattr(audio_clip, "probe_audio_channels", lambda _p: 2)
+    monkeypatch.setattr(
+        audio_clip,
+        "probe_clip_stereo_divergence",
+        lambda *_a, **_kw: audio_clip.StereoAnalysis(
+            needs_split=False, corr=0.85, db_diff=0.5, panned_ratio=0.0, reason="centered"
+        ),
+    )
+    out_auto_m = audio_clip.extract_wav_variants(
+        src, clip, tmp_path / "out1", "seg", channel_mode="auto", normalize=True
+    )
+    assert [p.name for p in out_auto_m] == ["seg_M.wav"]
+    assert "pan=mono|c0=0.5*c0+0.5*c1" in " ".join(calls[-1])
+
+    # 2. channel_mode="auto" + 5.1 声道 + needs_split=False -> 走 aformat=channel_layouts=mono
+    calls.clear()
+    monkeypatch.setattr(audio_clip, "probe_audio_channels", lambda _p: 6)
+    out_auto_51 = audio_clip.extract_wav_variants(
+        src, clip, tmp_path / "out2", "seg51", channel_mode="auto", normalize=True
+    )
+    assert [p.name for p in out_auto_51] == ["seg51_M.wav"]
+    assert "aformat=channel_layouts=mono" in " ".join(calls[-1])
+
+    # 3. channel_mode="auto" + needs_split=True -> 产出 _L.wav + _R.wav
+    calls.clear()
+    monkeypatch.setattr(audio_clip, "probe_audio_channels", lambda _p: 2)
+    monkeypatch.setattr(
+        audio_clip,
+        "probe_clip_stereo_divergence",
+        lambda *_a, **_kw: audio_clip.StereoAnalysis(
+            needs_split=True, corr=0.15, db_diff=8.0, panned_ratio=0.5, reason="level_imbalance"
+        ),
+    )
+    out_auto_lr = audio_clip.extract_wav_variants(
+        src, clip, tmp_path / "out3", "seg_lr", channel_mode="auto", normalize=True
+    )
+    assert [p.name for p in out_auto_lr] == ["seg_lr_L.wav", "seg_lr_R.wav"]
+
+    # 4. channel_mode="mono" / "lr" 不调用探针
+    def _must_not_probe(*_a, **_kw):
+        raise AssertionError("probe_clip_stereo_divergence should not be called")
+
+    monkeypatch.setattr(audio_clip, "probe_clip_stereo_divergence", _must_not_probe)
+    out_force_m = audio_clip.extract_wav_variants(
+        src, clip, tmp_path / "out4", "force_m", channel_mode="mono", normalize=True
+    )
+    assert [p.name for p in out_force_m] == ["force_m_M.wav"]
+
+    out_force_lr = audio_clip.extract_wav_variants(
+        src, clip, tmp_path / "out5", "force_lr", channel_mode="lr", normalize=True
+    )
+    assert [p.name for p in out_force_lr] == ["force_lr_L.wav", "force_lr_R.wav"]
+
+    # 5. 假 WAV 触发 wave.Error -> probe_clip_stereo_divergence 安全回退 needs_split=True 产出 2 个文件
+    monkeypatch.undo()
+    monkeypatch.setattr(audio_clip, "probe_audio_stream", lambda _p: True)
+    monkeypatch.setattr(audio_clip, "probe_audio_channels", lambda _p: 2)
+    monkeypatch.setattr(audio_clip, "run_command", fake_run)
+    out_fallback = audio_clip.extract_wav_variants(
+        src, clip, tmp_path / "out6", "fb", channel_mode="auto", normalize=True
+    )
+    assert [p.name for p in out_fallback] == ["fb_L.wav", "fb_R.wav"]
+
+    # 6. 非法 channel_mode -> 入口即抛 AudioClipError（不调用 probe_audio_stream）
+    monkeypatch.setattr(
+        audio_clip,
+        "probe_audio_stream",
+        lambda _p: (_ for _ in ()).throw(AssertionError("should not probe stream")),
+    )
+    with pytest.raises(audio_clip.AudioClipError):
+        audio_clip.extract_wav_variants(
+            src, clip, tmp_path / "out7", "bad", channel_mode="quad"
+        )

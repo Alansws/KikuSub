@@ -49,9 +49,15 @@ def register_cues_extra_parser(
     u_nt.add_argument("--text", required=True, help="备注内容")
     u_nt.set_defaults(func=cmds["cmd_uncertain"])
 
-    u_ec = usub.add_parser("export-clips", parents=[child], help="聚窗批量切出疑难句归一化 L/R WAV")
+    u_ec = usub.add_parser("export-clips", parents=[child], help="聚窗批量切出疑难句归一化单/双声道 WAV")
     u_ec.add_argument("--out", required=True, help="导出目录")
     u_ec.add_argument("--status", default="open", help="筛选状态（默认 open）")
+    u_ec.add_argument(
+        "--channels",
+        choices=["auto", "lr", "mono"],
+        default="auto",
+        help="声道导出模式（默认 auto：居中单声道导 1 轨，偏耳/双耳拆 L,R）",
+    )
     u_ec.add_argument("--pad", type=float, default=0.5, help="前后留白秒数")
     u_ec.add_argument("--merge-gap", type=float, default=2.0, help="聚窗合并间隔秒数")
     u_ec.set_defaults(func=cmds["cmd_uncertain"])

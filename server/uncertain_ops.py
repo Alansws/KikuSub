@@ -443,11 +443,20 @@ def enrich_uncertain_list(
                 float(matched_ch.end) if matched_ch.end is not None else float("inf"),
             )
 
+    status_key = str(status or "all").strip()
+    is_filtered = bool(
+        (status_key and status_key != "all")
+        or ch_key
+        or from_i is not None
+        or to_i is not None
+    )
+
     ctx_n = max(0, min(10, int(with_context or 0)))
     items: list[dict] = []
+    matched_flags: list[dict] = []
     for flag in flags:
         st = str(flag.get("status") or "open")
-        if status and status != "all" and st != status:
+        if status_key and status_key != "all" and st != status_key:
             continue
         cid = str(flag.get("id") or "")
         idx = idx_by_id.get(cid, -1)
@@ -463,6 +472,7 @@ def enrich_uncertain_list(
             if not (ch_range[0] <= float(cue.start) <= ch_range[1]):
                 continue
 
+        matched_flags.append(flag)
         if is_sensitive:
             items.append({
                 "i": i_1,
@@ -492,10 +502,11 @@ def enrich_uncertain_list(
         }
         items.append(row)
 
+    out_flags = matched_flags if is_filtered else flags
     out: dict[str, Any] = {
         "project_id": str(getattr(session, "project_id", "") or getattr(session, "id", "") or "").strip(),
-        "uncertain": [_redact_flag(f) for f in flags] if is_sensitive else flags,
-        "count": len(flags),
+        "uncertain": [_redact_flag(f) for f in out_flags] if is_sensitive else out_flags,
+        "count": len(items) if is_filtered else len(flags),
         "by_status": by_status,
         "items": items,
     }
@@ -946,11 +957,12 @@ def export_uncertain_clips(
     *,
     out_dir: str | Path,
     status: str = "open",
+    channels: str = "auto",
     pad: float = 0.5,
     merge_gap: float = 2.0,
     max_window: float = 15.0,
 ) -> dict:
-    """聚窗批量切出疑难句的归一化 L/R 单声道 WAV（敏感模式 403 硬拒）。"""
+    """聚窗批量切出疑难句的归一化单/双声道 WAV（敏感模式 403 硬拒）。"""
     if getattr(session, "mode", "standard") == MODE_SENSITIVE:
         raise HTTPException(status_code=403, detail="敏感模式下禁止导出疑难句音频片段")
 
@@ -1001,6 +1013,7 @@ def export_uncertain_clips(
                 dest_dir,
                 stem,
                 split_lr=True,
+                channel_mode=channels,
                 normalize=True,
             )
         except AudioClipError as exc:
@@ -1012,6 +1025,7 @@ def export_uncertain_clips(
             "range_tc": f"{format_srt_timestamp(clip.start)} --> {format_srt_timestamp(clip.end)}",
             "indices": win["indices"],
             "cue_ids": win["cue_ids"],
+            "channel_mode": "lr" if len(files) == 2 else "mono",
             "files": [str(p) for p in files],
         })
 

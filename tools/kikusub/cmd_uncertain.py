@@ -39,7 +39,7 @@ def cmd_uncertain(client: Client, args) -> dict:
 
     if action == "list":
         params: dict[str, str] = {}
-        st = str(getattr(args, "status", "all") or "all")
+        st = str(getattr(args, "status", "all") or "all").strip()
         if st and st != "all":
             params["status"] = st
         ctx = int(getattr(args, "with_context", 0) or 0)
@@ -57,9 +57,10 @@ def cmd_uncertain(client: Client, args) -> dict:
         qs = f"?{urllib.parse.urlencode(params)}" if params else ""
         data = client.get(f"/api/cues/uncertain{qs}")
         if args.json:
+            has_filter = any(k in params for k in ("status", "chapter", "from", "to"))
             out = (
                 {k: v for k, v in data.items() if k != "uncertain"}
-                if (ctx > 0 and isinstance(data, dict) and "items" in data)
+                if ((ctx > 0 or has_filter) and isinstance(data, dict) and "items" in data)
                 else data
             )
             _json_out(out)
@@ -117,6 +118,7 @@ def cmd_uncertain(client: Client, args) -> dict:
         body = {
             "out_dir": out_dir,
             "status": str(getattr(args, "status", "open") or "open"),
+            "channels": str(getattr(args, "channels", "auto") or "auto"),
             "pad": float(getattr(args, "pad", 0.5)),
             "merge_gap": float(getattr(args, "merge_gap", 2.0)),
         }

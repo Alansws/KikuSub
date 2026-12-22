@@ -62,10 +62,11 @@ class UncertainBatchRequest(BaseModel):
 
 
 class UncertainExportClipsRequest(BaseModel):
-    """批量聚窗切出疑难句归一化 L/R WAV。"""
+    """批量聚窗切出疑难句归一化单/双声道 WAV。"""
 
     out_dir: str = ""
     status: str = "open"
+    channels: Literal["auto", "lr", "mono"] = "auto"
     pad: float = Field(default=0.5, ge=0.0, le=5.0)
     merge_gap: float = Field(default=2.0, ge=0.0, le=10.0)
     max_window: float = Field(default=15.0, ge=1.0, le=60.0)
@@ -224,6 +225,7 @@ def export_uncertain_clips(
         info.duration,
         out_dir=out_dir,
         status=payload.status,
+        channels=payload.channels,
         pad=payload.pad,
         merge_gap=payload.merge_gap,
         max_window=payload.max_window,
