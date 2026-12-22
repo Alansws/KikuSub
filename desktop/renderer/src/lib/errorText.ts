@@ -56,6 +56,7 @@ export const ERROR_TEXT: Record<string, string> = {
   PROPOSAL_INVALID: '提案格式不对',
   TRANSLATION_STALE: '译文轨已过期，重新对齐或翻译',
 
+  PROJECT_NOT_FOUND: '工程不存在或已被删除，请刷新工程列表',
   WORKSPACE_SAVE_FAILED: '工程保存失败，检查磁盘空间',
   SETTINGS_INVALID: '设置项不合法',
   TTS_MODEL_MISSING: '语音模型还没安装，到设置里下载',
