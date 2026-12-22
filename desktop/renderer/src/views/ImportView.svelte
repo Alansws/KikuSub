@@ -1202,7 +1202,7 @@
             }}
           >
             <Icon name="folder" size={13} />
-            <span class="ctx-label">移入作品文件夹…</span>
+            <span class="ctx-label">移入作品文件夹</span>
           </button>
         {/if}
       </div>
@@ -1240,7 +1240,7 @@
           }}
         >
           <Icon name="doc" size={13} />
-          <span class="ctx-label">重命名文件夹…</span>
+          <span class="ctx-label">重命名文件夹</span>
         </button>
         <button
           class="ctx-item"
@@ -1248,7 +1248,7 @@
           onclick={() => void openStylePicker(col)}
         >
           <Icon name="list" size={13} />
-          <span class="ctx-label">切换绑定风格分组…</span>
+          <span class="ctx-label">切换绑定风格分组</span>
         </button>
         <button
           class="ctx-item"
@@ -1256,7 +1256,7 @@
           onclick={() => void batchSetCollectionCover(col)}
         >
           <Icon name="film" size={13} />
-          <span class="ctx-label">批量给音频设封面…</span>
+          <span class="ctx-label">批量给音频设封面</span>
         </button>
         <div class="ctx-sep" role="separator"></div>
         <button
