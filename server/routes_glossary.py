@@ -183,7 +183,7 @@ def get_glossary(request: Request, session: Session = Depends(get_session)) -> d
     """读取当前作用域的专名词表（未导入媒体时读默认词表）。"""
     scope = _effective_scope(request, session, "")
     entries = glossary_store.load_entities(
-        _output_dir(request), session.media_path, scope=scope
+        _output_dir(request), session.media_path, scope=scope, project_dir=session.project_dir or None
     )
     return _payload(
         entries,
@@ -207,9 +207,13 @@ def save_glossary(
         if raw and ("canonical" in raw[0] or "aliases" in raw[0])
         else glossary_store.migrate_v1_entries(raw)
     )
-    glossary_store.save_entities(_output_dir(request), session.media_path, entities, scope=scope)
+    glossary_store.save_entities(
+        _output_dir(request), session.media_path, entities, scope=scope, project_dir=session.project_dir or None
+    )
     session.glossary_scope = scope
-    saved = glossary_store.load_entities(_output_dir(request), session.media_path, scope=scope)
+    saved = glossary_store.load_entities(
+        _output_dir(request), session.media_path, scope=scope, project_dir=session.project_dir or None
+    )
     session.bump("glossary")
     note_actor_activity(request, session, f"更新专名词表（{len(saved)} 条）")
     return _payload(
@@ -263,7 +267,10 @@ def scan_glossary(
     if not cues:
         return {"exact": [], "phonetic": [], "summary": {"cues": 0}}
     entities = glossary_store.load_entities(
-        _output_dir(request), session.media_path, scope=_effective_scope(request, session, "")
+        _output_dir(request),
+        session.media_path,
+        scope=_effective_scope(request, session, ""),
+        project_dir=session.project_dir or None,
     )
     if payload.entity_ids:
         wanted = {str(i) for i in payload.entity_ids}
@@ -299,7 +306,10 @@ def apply_glossary(
     if not cues:
         return {"ok": False, "detail": "当前没有字幕"}
     entities = glossary_store.load_entities(
-        _output_dir(request), session.media_path, scope=_effective_scope(request, session, "")
+        _output_dir(request),
+        session.media_path,
+        scope=_effective_scope(request, session, ""),
+        project_dir=session.project_dir or None,
     )
     track = _active_track(session)
     plan = glossary_scan.plan_apply(
@@ -424,7 +434,10 @@ def match_global_glossary(request: Request, session: Session = Depends(get_sessi
     if not global_entities:
         return {"matches": [], "count": 0}
     current = glossary_store.load_entities(
-        out_dir, session.media_path, scope=_effective_scope(request, session, "")
+        out_dir,
+        session.media_path,
+        scope=_effective_scope(request, session, ""),
+        project_dir=session.project_dir or None,
     )
     existing_canonicals = {e.canonical for e in current if e.canonical}
     matches = glossary_store.match_global_entities(
@@ -445,7 +458,10 @@ def build_glossary_extract_prompt(
     cues = session.review_cues
     alt = session.alt_review
     existing = glossary_store.load_entities(
-        _output_dir(request), session.media_path, scope=_effective_scope(request, session, "")
+        _output_dir(request),
+        session.media_path,
+        scope=_effective_scope(request, session, ""),
+        project_dir=session.project_dir or None,
     )
     return glossary_extract.build_extract_prompt(
         _cue_rows(cues),
@@ -463,7 +479,10 @@ def parse_glossary_extract_reply(
 ) -> dict:
     """宽容解析外部大模型返回的专名列表。"""
     existing = glossary_store.load_entities(
-        _output_dir(request), session.media_path, scope=_effective_scope(request, session, "")
+        _output_dir(request),
+        session.media_path,
+        scope=_effective_scope(request, session, ""),
+        project_dir=session.project_dir or None,
     )
     existing_canonicals = {e.canonical for e in existing if e.canonical}
     candidates = glossary_extract.parse_extract_reply(
@@ -494,7 +513,10 @@ def extract_glossary_via_api(
         return {"candidates": [], "count": 0}
     alt = session.alt_review
     existing = glossary_store.load_entities(
-        _output_dir(request), session.media_path, scope=_effective_scope(request, session, "")
+        _output_dir(request),
+        session.media_path,
+        scope=_effective_scope(request, session, ""),
+        project_dir=session.project_dir or None,
     )
     cfg = ai_client.AiConfig(
         base_url=base_url,

@@ -21,6 +21,7 @@ from __future__ import annotations
 import glob
 import json
 import re
+import shutil
 from pathlib import Path
 from typing import Literal
 
@@ -122,6 +123,7 @@ def plan_project_purge(
     *,
     mode: PurgeMode = "reset",
     delete_exports: bool = False,
+    project_dir: str | Path | None = None,
 ) -> dict[str, list[Path]]:
     """只读盘点：列出该工程将被删除的候选文件路径（按分类分组）。"""
     if mode not in ("reset", "delete"):
@@ -306,6 +308,26 @@ def plan_project_purge(
         except OSError:
             pass
 
+    # 6. project_dir 内部文件（当传入 project_dir 时纳入）
+    if project_dir:
+        pdir = Path(project_dir)
+        if pdir.is_dir() and _is_inside(pdir, out_dir):
+            if mode == "reset":
+                keep_names = {"project.json", "monitor.json", "mode.json"}
+                for item in pdir.iterdir():
+                    if item.name in keep_names:
+                        continue
+                    if item.is_file():
+                        groups["workspace"].append(item)
+                    elif item.is_dir() and item.name == "proposals":
+                        for sub in item.rglob("*"):
+                            if sub.is_file():
+                                groups["workspace"].append(sub)
+            elif mode == "delete":
+                for item in pdir.rglob("*"):
+                    if item.is_file():
+                        groups["workspace"].append(item)
+
     # 去重并做边界保护（绝不允许越出 output_dir）
     seen: set[Path] = set()
     cleaned: dict[str, list[Path]] = {}
@@ -329,6 +351,7 @@ def purge_project(
     *,
     mode: PurgeMode = "reset",
     delete_exports: bool = False,
+    project_dir: str | Path | None = None,
 ) -> dict:
     """执行工程重置或删除，返回清理明细与释放字节数。"""
     plan = plan_project_purge(
@@ -336,6 +359,7 @@ def purge_project(
         media_path,
         mode=mode,
         delete_exports=delete_exports,
+        project_dir=project_dir,
     )
     removed_files: list[str] = []
     removed_by_group: dict[str, int] = {}
@@ -345,6 +369,8 @@ def purge_project(
     for group_name, paths in plan.items():
         count = 0
         for p in paths:
+            if project_dir and group_name == "sidecars" and p.parent.name == "rescue":
+                continue
             try:
                 size = p.stat().st_size if p.is_file() else 0
                 p.unlink(missing_ok=True)
@@ -354,6 +380,15 @@ def purge_project(
             except OSError as exc:
                 errors.append(f"{p.name}: {exc}")
         removed_by_group[group_name] = count
+
+    if project_dir and mode == "delete":
+        pdir = Path(project_dir)
+        out_dir = Path(output_dir)
+        if pdir.is_dir() and _is_inside(pdir, out_dir):
+            try:
+                shutil.rmtree(pdir)
+            except OSError as exc:
+                errors.append(f"{pdir.name}: {exc}")
 
     return {
         "mode": mode,

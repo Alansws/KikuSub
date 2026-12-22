@@ -156,6 +156,14 @@ def _is_superseded_fragment(root: Path, sub_path: Path) -> bool:
                 return True
     except OSError:
         return False
+    try:
+        from core.project_registry import ProjectRegistry
+
+        for p_entry in ProjectRegistry(root).list_entries():
+            if Path(p_entry.media_name).stem == stem and p_entry.cue_count > 0:
+                return True
+    except Exception:
+        pass
     return False
 
 

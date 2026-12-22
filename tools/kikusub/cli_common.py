@@ -112,7 +112,7 @@ class Client:
     def __init__(self, runtime: dict, *, actor: str | None = None) -> None:
         self.port = int(runtime.get("port") or 0)
         self.token = str(runtime.get("token") or "")
-        self.session_id = str(runtime.get("session_id") or "")
+        self.project_id = str(runtime.get("active_project_id") or runtime.get("session_id") or "")
         self.pid = int(runtime.get("pid") or 0)
         self.version = str(runtime.get("api_version") or "")
         self.actor = str(actor or os.environ.get("KIKUSUB_ACTOR") or "cli").strip() or "cli"
@@ -134,8 +134,8 @@ class Client:
         data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
         request = urllib.request.Request(self.base + path, data=data, method=method)
         request.add_header("Authorization", f"Bearer {self.token}")
-        if self.session_id:
-            request.add_header("X-Kikusub-Session", self.session_id)
+        if self.project_id:
+            request.add_header("X-Kikusub-Project", self.project_id)
         if self.actor:
             request.add_header("X-Kikusub-Actor", self.actor)
         if self.command:
@@ -187,8 +187,8 @@ class Client:
         """返回 `(body_bytes, lowercased_headers)`，供抽帧等需要读响应头的只读接口使用。"""
         request = urllib.request.Request(self.base + path, method="GET")
         request.add_header("Authorization", f"Bearer {self.token}")
-        if self.session_id:
-            request.add_header("X-Kikusub-Session", self.session_id)
+        if self.project_id:
+            request.add_header("X-Kikusub-Project", self.project_id)
         if self.actor:
             request.add_header("X-Kikusub-Actor", self.actor)
         try:
@@ -253,8 +253,13 @@ def auto_checkpoint(client: Client, label: str, *, enabled: bool = True) -> dict
         return None
 
 
-def connect(explicit: str | None, *, session_id: str | None = None) -> Client:
-    override_sid = str(session_id if session_id is not None else os.environ.get("KIKUSUB_SESSION") or "").strip()
+def connect(
+    explicit: str | None,
+    *,
+    project_id: str | None = None,
+    require_project: bool = False,
+) -> Client:
+    override_pid = str(project_id if project_id is not None else os.environ.get("KIKUSUB_PROJECT") or "").strip()
     tried: list[str] = []
     for path in runtime_candidates(explicit):
         if not path.exists():
@@ -268,16 +273,16 @@ def connect(explicit: str | None, *, session_id: str | None = None) -> Client:
             tried.append(f"{path}（pid {pid} 已退出，是旧文件）")
             continue
         client = Client(data)
-        if override_sid:
-            client.session_id = override_sid
+        if override_pid:
+            client.project_id = override_pid
         try:
             client.get("/api/health", timeout=3)
         except CliError as exc:
             tried.append(f"{path}（{exc}）")
             continue
-        if not client.session_id:
+        if require_project and not client.project_id:
             raise CliError(
-                "KikuSub 正在运行，但界面还没建立会话。先把 KikuSub 窗口打开（或切到主界面）再试。",
+                "KikuSub 正在运行，但尚未打开任何工程。请先在界面打开影片，或运行 `kikusub open <路径>` / `kikusub project list`。",
                 EXIT_NOT_RUNNING,
             )
         return client

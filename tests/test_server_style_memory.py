@@ -934,7 +934,7 @@ def test_punct_only_source_edit_keeps_candidate_and_empty_base_safe(client: Test
     assert any(row["index"] == 1 for row in body["candidates"])
 
     # 空 ai_initial_base 遇纯标点句不得误填
-    session = next(iter(client.app.state.sessions._sessions.values()))
+    session = client.app.state.sessions.all()[0]
     track = session.translations["zh-Hans"]
     track.ai_initial_base[0] = ""
     session.review_cues[0] = session.review_cues[0].__class__(

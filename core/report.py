@@ -70,7 +70,14 @@ def _missed_spans_headline(spans: list[dict] | None) -> str:
     return f"共 {len(spans)} 处 / {total:.1f} 秒"
 
 
-def missed_json_path(media_path: Path, slice_tag: str = "") -> Path:
+def missed_json_path(
+    media_path: Path,
+    slice_tag: str = "",
+    *,
+    project_dir: str | Path | None = None,
+) -> Path:
+    if project_dir:
+        return Path(project_dir) / "missed.json"
     return OUTPUT_DIR / f"{Path(media_path).stem}{slice_tag}.missed.json"
 
 
@@ -310,9 +317,16 @@ def align_progress_note(stats: dict | None) -> str:
     return f"（逐字对齐 {aligned}/{total} 个语音段；其余 {rest} 段：{tail}）"
 
 
-def write_missed_report(media_path, slice_tag: str, engine_key_name: str, spans: list[dict] | None) -> Path | None:
+def write_missed_report(
+    media_path,
+    slice_tag: str,
+    engine_key_name: str,
+    spans: list[dict] | None,
+    *,
+    project_dir: str | Path | None = None,
+) -> Path | None:
     """落盘疑似漏句清单；无漏句时清掉同名旧文件，避免误导核对台提示。"""
-    path = missed_json_path(media_path, slice_tag)
+    path = missed_json_path(media_path, slice_tag, project_dir=project_dir)
     if not spans:
         try:
             path.unlink()
@@ -327,7 +341,7 @@ def write_missed_report(media_path, slice_tag: str, engine_key_name: str, spans:
         "spans": spans,
     }
     try:
-        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     except OSError:
         return None

@@ -61,6 +61,15 @@ __all__ = [
 class JobManager(JobManagerBase):
     """对外任务管理器门面：保留原有 `start_*` 与 `_run_*` 接口。"""
 
+    def _pmeta(self, session=None, media_path: Path | str | None = None, session_id: str = "", **extra) -> dict:
+        mp = str(extra.get("media_path") or (getattr(session, "media_path", "") if session is not None else "") or media_path or "")
+        pid = str(extra.get("project_id") or (getattr(session, "project_id", "") if session is not None else "") or (session_id if str(session_id).startswith("prj_") else ""))
+        return {
+            "project_id": pid,
+            "media_name": str(extra.get("media_name") or (Path(mp).name if mp else "")),
+            "media_path": mp,
+        }
+
     def start_transcribe(
         self,
         request,
@@ -83,7 +92,7 @@ class JobManager(JobManagerBase):
             eff_scope = str(session.active_scope.get("label") or "").strip()
         job = self._launch(
             "transcribe", str(request.media_path.name), session_id, loop,
-            scope_label=eff_scope, model=eng_label, silent_finish=silent_finish,
+            scope_label=eff_scope, model=eng_label, silent_finish=silent_finish, **self._pmeta(session, request.media_path),
         )
         self._spawn(
             self._run_transcribe,
@@ -120,7 +129,7 @@ class JobManager(JobManagerBase):
             eff_scope = str(session.active_scope.get("label") or "").strip()
         job = self._launch(
             "dual", f"{primary} → {secondary}", session_id, loop,
-            scope_label=eff_scope, model=f"{primary} → {secondary}", silent_finish=silent_finish,
+            scope_label=eff_scope, model=f"{primary} → {secondary}", silent_finish=silent_finish, **self._pmeta(session, primary_request.media_path),
         )
         self._spawn(self._run_dual, job, primary_request, secondary_request, session, apply, actor)
         return job
@@ -141,7 +150,7 @@ class JobManager(JobManagerBase):
         from core import engines as engine_registry
 
         name = engine_registry.get(engine_key).label
-        job = self._launch("compare", f"{name} × {len(windows)} 条", session_id, loop, silent_finish=True)
+        job = self._launch("compare", f"{name} × {len(windows)} 条", session_id, loop, silent_finish=True, **self._pmeta(None, media_path, session_id))
         self._spawn(
             self._run_compare,
             job,
@@ -163,7 +172,7 @@ class JobManager(JobManagerBase):
         loop: asyncio.AbstractEventLoop | None = None,
     ) -> JobRecord:
         """压制 480p 监看代理。"""
-        job = self._launch("proxy", Path(media_path).name, session_id, loop)
+        job = self._launch("proxy", Path(media_path).name, session_id, loop, **self._pmeta(None, media_path, session_id))
         self._spawn(self._run_proxy, job, Path(media_path), media_id)
         return job
 
@@ -203,6 +212,7 @@ class JobManager(JobManagerBase):
             loop,
             scope_label=str(scope_label or "").strip(),
             model=str(getattr(options, "codec", "") or "ffmpeg"),
+            **self._pmeta(session, media_path),
         )
         self._spawn(
             self._run_export,
@@ -235,7 +245,7 @@ class JobManager(JobManagerBase):
         loop: asyncio.AbstractEventLoop | None = None,
     ) -> JobRecord:
         """生成一份润色提案。"""
-        job = self._launch("ai-polish", "AI 润色", session_id, loop)
+        job = self._launch("ai-polish", "AI 润色", session_id, loop, **self._pmeta(session))
         self._spawn(
             self._run_ai_generation,
             job,
@@ -270,7 +280,7 @@ class JobManager(JobManagerBase):
         loop: asyncio.AbstractEventLoop | None = None,
     ) -> JobRecord:
         """生成一份翻译提案（只产提案，落轨由 /api/translations 负责）。"""
-        job = self._launch("ai-translate", "AI 翻译", session_id, loop)
+        job = self._launch("ai-translate", "AI 翻译", session_id, loop, **self._pmeta(session))
         self._spawn(
             self._run_ai_generation,
             job,
@@ -313,7 +323,7 @@ class JobManager(JobManagerBase):
         scope_label: str = "",
     ) -> JobRecord:
         """通用单槽任务：`fn(job, progress)` 在 worker 线程里执行并返回 result dict。"""
-        job = self._launch(kind, label, session_id, loop, scope_label=scope_label, model=model)
+        job = self._launch(kind, label, session_id, loop, scope_label=scope_label, model=model, **self._pmeta(None, None, session_id))
         self._spawn(self._run_custom_job, job, fn)
         return job
 

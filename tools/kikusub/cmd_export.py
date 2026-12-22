@@ -237,16 +237,40 @@ def cmd_job(client: Client, args) -> dict:
         else:
             active_res = client.get("/api/jobs", timeout=15)
             ws = client.get("/api/workspace/status", timeout=15)
-            active = active_res.get("active")
+            active = active_res.get("active") if isinstance(active_res, dict) else None
+            raw_slots = active_res.get("slots") if isinstance(active_res, dict) else None
+            safe_slots = (
+                {
+                    slot: ({k: v for k, v in rec.items() if k != "result"} if isinstance(rec, dict) else None)
+                    for slot, rec in raw_slots.items()
+                }
+                if isinstance(raw_slots, dict)
+                else {}
+            )
             payload = {
                 "active_job": {k: v for k, v in active.items() if k != "result"}
                 if isinstance(active, dict)
                 else None,
+                "slots": safe_slots,
                 "active_local_batch": ws.get("active_local_batch"),
                 "active_scope": ws.get("active_scope"),
             }
         if args.json:
             _json_out(payload)
+            return payload
+        slot_items = [
+            (slot_name, rec)
+            for slot_name, rec in (payload.get("slots") or {}).items()
+            if isinstance(rec, dict)
+        ]
+        if len(slot_items) > 1:
+            for slot_name, rec in slot_items:
+                proj = rec.get("media_name") or rec.get("project_id") or ""
+                proj_part = f"「{proj}」  ·  " if proj else ""
+                print(
+                    f"[{slot_name}] {proj_part}任务 {rec.get('id', '—')}  ·  {rec.get('kind', '—')}  ·  "
+                    f"{rec.get('status', '—')}  ·  {_format_job_progress_line(rec)}"
+                )
             return payload
         cur = payload.get("job") or payload.get("active_job") or payload.get("active_local_batch")
         if not cur:

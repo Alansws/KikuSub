@@ -50,6 +50,11 @@ except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻�
 
 def cmd_project(client: Client, args) -> dict:
     action = str(getattr(args, "project_action", "status") or "status").strip()
+    if action == "open":
+        if not str(getattr(args, "path", "") or "").strip():
+            args.path = str(getattr(args, "target", "") or "").strip()
+        return cmd_open(client, args)
+
     if action == "list":
         params: dict[str, object] = {"limit": int(getattr(args, "limit", 50) or 50)}
         query = str(getattr(args, "query", "") or "").strip()
@@ -74,39 +79,42 @@ def cmd_project(client: Client, args) -> dict:
             status_flag = "" if it.get("exists", True) else " [缺失]"
             rows.append([
                 f"{idx}{mark}",
+                str(it.get("project_id") or "-"),
                 f"{it.get('name') or ''}{status_flag}",
                 str(it.get("cue_count", 0)),
                 tr_str,
                 str(it.get("mode") or "standard"),
                 str(it.get("media_path") or ""),
             ])
-        print(table(["#", "文件名", "条数", "译文", "模式", "路径"], rows))
+        print(table(["#", "工程ID", "文件名", "条数", "译文", "模式", "路径"], rows))
         return res
 
-    if action in ("reset", "delete"):
+    if action in ("reset", "delete", "purge"):
+        purge_mode = str(getattr(args, "mode", "") or "reset") if action == "purge" else action
         if not bool(getattr(args, "yes", False)):
             raise CliError(
                 f"project {action} 会清空磁盘工程数据，请显式传入 --yes 确认（原媒体文件绝不会被删）。"
             )
-        target_path = str(getattr(args, "path", "") or "").strip()
+        target_path = str(getattr(args, "path", "") or getattr(args, "target", "") or "").strip()
         if target_path:
             target_path = str(Path(target_path).expanduser().resolve())
-        delete_exports = bool(getattr(args, "delete_exports", False)) and action == "delete"
-        res = client.post(
-            "/api/projects/purge",
-            {
-                "media_path": target_path,
-                "mode": action,
-                "delete_exports": delete_exports,
-            },
-        )
+        delete_exports = bool(getattr(args, "delete_exports", False)) and purge_mode == "delete"
+        body: dict[str, object] = {
+            "media_path": target_path,
+            "mode": purge_mode,
+            "delete_exports": delete_exports,
+        }
+        explicit_pid = str(getattr(args, "project", "") or "").strip()
+        if explicit_pid:
+            body["project_id"] = explicit_pid
+        res = client.post("/api/projects/purge", body)
         if args.json:
             _json_out(res)
             return res
-        verb = "已重置工程进度" if action == "reset" else "已删除工程数据"
+        verb = "已重置工程进度" if purge_mode == "reset" else "已删除工程数据"
         freed_kb = round(float(res.get("freed") or 0) / 1024, 1)
         print(
-            f"{verb}：{res.get('media_path') or '当前工程'} "
+            f"{verb}：{res.get('media_path') or res.get('project_id') or '当前工程'} "
             f"（清理 {res.get('removed', 0)} 个文件，释放 {freed_kb} KB；原媒体文件未动）"
         )
         return res
@@ -197,15 +205,15 @@ def cmd_project(client: Client, args) -> dict:
 
 
 def cmd_open(client: Client, args) -> dict:
-    raw_path = str(args.path or "").strip()
+    raw_path = str(getattr(args, "path", "") or "").strip()
     if not raw_path:
         raise CliError("请提供本地媒体文件路径")
     media_path = str(Path(raw_path).expanduser().resolve())
-    media = client.post("/api/media", {"path": media_path})
-    media_id = str(media.get("id") or "")
-    if not media_id:
-        raise CliError("服务端未返回媒体 id")
-    bound = client.post("/api/session/bind", {"media_id": media_id})
+    focus_gui = bool(getattr(args, "focus_gui", False))
+    bound = client.post("/api/projects/open", {"path": media_path, "focus_gui": focus_gui})
+    project_id = str(bound.get("project_id") or "")
+    if project_id:
+        client.project_id = project_id
     mode = str(bound.get("mode") or "standard")
     sensitive = bool(bound.get("sensitive")) or mode == "sensitive"
     client._sensitive_cache = sensitive
@@ -216,14 +224,19 @@ def cmd_open(client: Client, args) -> dict:
         bookmark_out = {k: v for k, v in bookmark_raw.items() if k != "text"}
         bookmark_out["char_count"] = _redact_text_meta(bookmark_raw.get("text"))
 
-    media_out = bound.get("media") or media
+    media_out = bound.get("media") or {"path": media_path, "name": Path(media_path).name}
+    ws_info = bound.get("workspace") if isinstance(bound.get("workspace"), dict) else {}
+    cue_count = int(ws_info.get("cues") or 0)
     payload: dict = {
+        "project_id": project_id,
         "media": media_out,
+        "cue_count": cue_count,
         "review_cleared": bool(bound.get("review_cleared")),
         "alt_review": bound.get("alt_review"),
         "bookmark": bookmark_out,
         "mode": mode,
         "sensitive": sensitive,
+        "env_hint": f"export KIKUSUB_PROJECT={project_id}" if project_id else "",
     }
     if sensitive:
         payload["redacted"] = True
@@ -234,11 +247,12 @@ def cmd_open(client: Client, args) -> dict:
 
     name = media_out.get("name") or Path(media_path).name
     dur = float(media_out.get("duration") or 0.0)
-    print(f"已打开  {name}  ·  {_tc(dur)}  ·  id {media_id}")
+    media_id = str(media_out.get("id") or "")
+    print(f"已打开  {name}  ·  {_tc(dur)}  ·  {project_id or media_id or '—'}  ·  字幕 {cue_count} 条")
     print(f"路径    {media_out.get('path') or media_path}")
     print(f"模式    {mode}" + ("（敏感零泄露隔离）" if sensitive else ""))
-    if payload["review_cleared"]:
-        print("状态    已切换影片并同步工作区（旧字幕已清空）")
+    if project_id:
+        print(f"锁定    export KIKUSUB_PROJECT={project_id}")
     alt = payload.get("alt_review")
     if isinstance(alt, dict) and (alt.get("has") or alt.get("count")):
         print(f"第二版  已恢复 {alt.get('count', 0)} 条（{alt.get('engine') or '—'}）")
@@ -871,16 +885,33 @@ def cmd_status(client: Client, args) -> dict:
         workspace = client.get("/api/workspace/status")
     except CliError:
         workspace = None
+    project_id = str((workspace or {}).get("project_id") or client.project_id or "")
+    active_pid = str((workspace or {}).get("active_project_id") or "")
+    gui_focused = bool(project_id and active_pid and project_id == active_pid)
+    active_job = (workspace or {}).get("active_job")
+    background_jobs = list((workspace or {}).get("background_jobs") or [])
     if workspace is not None:
-        payload = {**payload, "workspace": workspace}
+        payload = {
+            **payload,
+            "project_id": project_id,
+            "gui_focused": gui_focused,
+            "active_job": active_job,
+            "background_jobs": background_jobs,
+            "workspace": workspace,
+        }
     if args.json:
         _json_out(payload)
         return payload
     if workspace is not None:
+        focus_tag = "GUI 聚焦中" if gui_focused else f"后台作业中（GUI 当前: {active_pid or '未打开'}）"
         print(
-            f"工作区版本  r{workspace.get('workspace_revision', 0)}  ·  模式 {workspace.get('mode', 'standard')}"
-            f"  ·  字幕 {workspace.get('cue_count', 0)} 条"
+            f"工程 {project_id or '—'} ({focus_tag})  ·  版本 r{workspace.get('workspace_revision', 0)}"
+            f"  ·  模式 {workspace.get('mode', 'standard')}  ·  字幕 {workspace.get('cue_count', 0)} 条"
         )
+        if isinstance(active_job, dict):
+            print(f"当前任务    [{active_job.get('kind')}] {active_job.get('percent', 0)}% {active_job.get('stage') or ''}")
+        for bg in background_jobs:
+            print(f"后台任务    [{bg.get('project_id') or bg.get('media_name') or '?'}] {bg.get('kind')} {bg.get('percent', 0)}%")
         tr_map = workspace.get("translations") or {}
         for lang, info in tr_map.items():
             print(
@@ -1970,26 +2001,6 @@ def cmd_bookmark(client: Client, args) -> dict:
         _json_out(payload)
     else:
         print(f"书签 {action} 完成")
-    return payload
-
-
-def cmd_session(client: Client | None, args) -> dict:
-    """本地生成独立 CLI 会话 ID（不依赖 runtime.json["session_id"]，不抢占 GUI）。"""
-    import secrets
-
-    action = str(getattr(args, "session_action", "") or "new").strip()
-    if action != "new":
-        raise CliError(f"未知的 session 子命令：{action}")
-    sid = f"cli-{secrets.token_hex(6)}"
-    payload = {
-        "session_id": sid,
-        "env_hint": f"export KIKUSUB_SESSION={sid}",
-    }
-    if getattr(args, "json", False):
-        _json_out(payload)
-    else:
-        print(sid)
-        print(f"export KIKUSUB_SESSION={sid}")
     return payload
 
 

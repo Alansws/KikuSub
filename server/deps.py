@@ -25,6 +25,7 @@ from .sessions import Session, SessionStore
 
 SESSION_COOKIE = "kikusub_sid"
 SESSION_HEADER = "x-kikusub-session"
+PROJECT_HEADER = "x-kikusub-project"
 ACTOR_HEADER = "x-kikusub-actor"
 ACTOR_LABEL_HEADER = "x-kikusub-actor-label"
 
@@ -33,18 +34,65 @@ def session_store(request: Request) -> SessionStore:
     return request.app.state.sessions
 
 
+def peek_request_project(request: Request) -> Session | None:
+    """只读探测请求对应的工程/会话（严禁隐式创建会话，供日志中间件使用）。"""
+    store = getattr(request.app.state, "projects", None) or getattr(
+        request.app.state, "sessions", None
+    )
+    if store is None or not hasattr(store, "peek"):
+        return None
+    pid = (request.headers.get(PROJECT_HEADER) or "").strip()
+    if pid:
+        return store.peek(pid)
+    sid = (
+        request.headers.get(SESSION_HEADER) or ""
+    ).strip() or request.cookies.get(SESSION_COOKIE)
+    if sid:
+        return store.peek(sid)
+    runtime = getattr(request.app.state, "runtime", None)
+    active_pid = (
+        getattr(runtime, "active_project_id", "") if runtime is not None else ""
+    ) or getattr(store, "active_project_id", "")
+    if active_pid:
+        return store.peek(active_pid)
+    return None
+
+
 def get_session(request: Request, response: Response) -> Session:
     store = session_store(request)
+    pid = (request.headers.get(PROJECT_HEADER) or "").strip()
+    if pid:
+        found = store.get(pid)
+        if found is None:
+            raise ApiError(404, "PROJECT_NOT_FOUND", f"工程不存在或未登记：{pid}")
+        request.state.session = found
+        return found
+
     sid = (request.headers.get(SESSION_HEADER) or "").strip() or request.cookies.get(SESSION_COOKIE)
-    session = store.get(sid)
+    if sid:
+        if hasattr(store, "get_or_create_ephemeral"):
+            session = store.get_or_create_ephemeral(sid)
+        else:
+            session = store.get(sid)
+    else:
+        runtime = getattr(request.app.state, "runtime", None)
+        active_pid = (
+            getattr(runtime, "active_project_id", "") if runtime is not None else ""
+        ) or getattr(store, "active_project_id", "")
+        active = store.get(active_pid) if active_pid else None
+        if active is not None:
+            session = active
+        elif hasattr(store, "get_or_create_ephemeral"):
+            session = store.get_or_create_ephemeral(None)
+        else:
+            session = store.get(None)
+
     # 只有「非外部 Actor（桌面端 GUI 自身）带着已有 id 回来」才算 App 的活跃会话；
-    # CLI 显式带独立会话 ID 或新建空会话时不能反向抢注 runtime.json，
-    # 否则会劫持其他默认附着命令的目标，或让 GUI 与后台 CLI 串扰。
     if sid and sid == session.id and not request_actor(request):
         runtime = getattr(request.app.state, "runtime", None)
         if runtime is not None:
             runtime.note_session(session.id)
-    if sid != session.id:
+    if not sid:
         response.set_cookie(
             SESSION_COOKIE,
             session.id,

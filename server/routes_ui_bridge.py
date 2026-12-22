@@ -140,11 +140,25 @@ async def post_ui_command(
 ) -> dict[str, Any]:
     if body.action == "ui.screenshot":
         allow_sensitive = bool(body.params.get("allow_sensitive"))
-        if getattr(session, "mode", "standard") == MODE_SENSITIVE and not allow_sensitive:
+        req_sensitive = getattr(session, "mode", "standard") == MODE_SENSITIVE
+        gui_sensitive = False
+        runtime = getattr(request.app.state, "runtime", None)
+        projects = getattr(request.app.state, "projects", None) or getattr(
+            request.app.state, "sessions", None
+        )
+        active_pid = (
+            (getattr(runtime, "active_project_id", "") if runtime is not None else "")
+            or (getattr(projects, "active_project_id", "") if projects is not None else "")
+        )
+        if active_pid and projects is not None and hasattr(projects, "peek"):
+            active_sess = projects.peek(active_pid)
+            if active_sess is not None and getattr(active_sess, "mode", "standard") == MODE_SENSITIVE:
+                gui_sensitive = True
+        if (req_sensitive or gui_sensitive) and not allow_sensitive:
             raise HTTPException(
                 status_code=403,
                 detail=(
-                    "当前工程处于敏感隔离模式（sensitive），默认禁止远程截屏。"
+                    "当前工程或 GUI 正在显示的工程处于敏感隔离模式（sensitive），默认禁止远程截屏。"
                     "如需显式授权，请传入 allow_sensitive=true（CLI 加 --allow-sensitive）。"
                 ),
             )

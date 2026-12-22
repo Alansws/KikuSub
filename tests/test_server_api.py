@@ -287,14 +287,11 @@ def test_review_draft_uses_bound_media_stem(client: TestClient, tmp_path: Path) 
     """草稿按媒体主干名落盘，换片后不会继续读写上一部片的草稿。"""
     wav = _make_two_second_wav(tmp_path)
     media_id = client.post("/api/media", headers=auth(), json={"path": str(wav)}).json()["id"]
-    client.post("/api/session/bind", headers=auth(), json={"media_id": media_id})
+    bind_res = client.post("/api/session/bind", headers=auth(), json={"media_id": media_id}).json()
     client.post("/api/cues", headers=auth(), json={"cues": [{"start": 0.0, "end": 1.0, "text": "x"}]})
 
     info = client.post("/api/cues/draft", headers=auth()).json()
-    # 绑定媒体后落盘改走无损快照，并按**媒体指纹**分段（同名不同片不互相覆盖）
-    assert Path(info["path"]).name.startswith(f"{wav.stem}.")
-    assert Path(info["path"]).name.endswith(".workspace.json")
-    assert Path(info["path"]).parent == tmp_path
+    assert Path(info["path"]) == tmp_path / "projects" / bind_res["project_id"] / "workspace.json"
     assert client.get("/api/cues/draft", headers=auth()).json()["count"] == 1
 
 

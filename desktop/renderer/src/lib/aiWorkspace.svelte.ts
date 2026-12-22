@@ -14,6 +14,7 @@
 import { api, type AiProposal } from './api';
 import { currentStyleProfile } from './styleMemory.svelte';
 import { aiBridge } from './aiBridge';
+import { getActiveProjectId } from './projectApi';
 import {
   DEFAULT_CHUNK_SIZE,
   EMPTY_CHUNK_PLAN,
@@ -606,6 +607,18 @@ function aiContentSpan(): { from: number; to: number } {
 }
 
 export function resetAi() {
+  if (aiStream) {
+    aiStream();
+    aiStream = null;
+  }
+  ai.generating = false;
+  ai.cancelling = false;
+  ai.jobId = '';
+  ai.progress = 0;
+  ai.progressPct = 0;
+  ai.etaS = null;
+  ai.stage = '';
+  ai.jobError = '';
   ai.proposal = null;
   ai.path = '';
   ai.warnings = [];
@@ -1275,7 +1288,10 @@ export async function discardAiProposal() {
 
 let aiStream: (() => void) | null = null;
 
-function onAiJobEvent(ev: any) {
+function onAiJobEvent(ev: any, jobProjectId = '') {
+  const ownerPid = ev?.job?.project_id || jobProjectId;
+  const activePid = getActiveProjectId();
+  if (ownerPid && activePid && ownerPid !== activePid) return;
   if (ev?.job) {
     ai.progress = Math.max(ai.progress, Number(ev.job.percent ?? 0));
     if (ev.job.stage) ai.stage = ev.job.stage;
@@ -1439,7 +1455,8 @@ async function startAiGeneration(kind: 'polish' | 'translate') {
       key,
     );
     ai.jobId = job.id;
-    aiStream = api.streamJob(job.id, onAiJobEvent, () => {});
+    const jobProjectId = job.project_id || getActiveProjectId();
+    aiStream = api.streamJob(job.id, (ev) => onAiJobEvent(ev, jobProjectId), () => {});
   } catch (err) {
     ai.generating = false;
     ai.jobId = '';

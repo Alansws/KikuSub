@@ -54,8 +54,15 @@ def _safe_float(value, default: float = 0.0) -> float:
     return number
 
 
-def store_path(output_dir: str | Path, media_path: str | Path) -> Path:
-    """断点边车：`{output_dir}/bookmarks/{stem}.{指纹}.bookmark.json`。"""
+def store_path(
+    output_dir: str | Path,
+    media_path: str | Path,
+    *,
+    project_dir: str | Path | None = None,
+) -> Path:
+    """断点边车：`{project_dir}/bookmark.json` 或 `{output_dir}/bookmarks/{stem}.{指纹}.bookmark.json`。"""
+    if project_dir:
+        return Path(project_dir) / "bookmark.json"
     return sidecar.sidecar_path(
         output_dir, media_path, subdir="bookmarks", suffix="bookmark.json"
     )
@@ -92,9 +99,14 @@ def normalize_bookmark(raw: dict | None) -> dict:
     }
 
 
-def load_bookmark(output_dir: str | Path, media_path: str | Path) -> dict:
+def load_bookmark(
+    output_dir: str | Path,
+    media_path: str | Path,
+    *,
+    project_dir: str | Path | None = None,
+) -> dict:
     """读断点；不存在 / 损坏 / 空文件都返回 ``{}``（断点是可选状态，不能挡导入）。"""
-    path = store_path(output_dir, media_path)
+    path = store_path(output_dir, media_path, project_dir=project_dir)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -102,13 +114,19 @@ def load_bookmark(output_dir: str | Path, media_path: str | Path) -> dict:
     return normalize_bookmark(data if isinstance(data, dict) else None)
 
 
-def save_bookmark(output_dir: str | Path, media_path: str | Path, data: dict | None) -> Path | None:
+def save_bookmark(
+    output_dir: str | Path,
+    media_path: str | Path,
+    data: dict | None,
+    *,
+    project_dir: str | Path | None = None,
+) -> Path | None:
     """原子写断点；没有断点时把空对象写回去（而不是删文件）。
 
     「清除断点」也要能 ⌘Z 撤回：撤销会把它写回来，所以落盘必须保留一个可读的
     空态。失败不抛给调用方——断点写不进去不能挡住字幕编辑。
     """
-    path = store_path(output_dir, media_path)
+    path = store_path(output_dir, media_path, project_dir=project_dir)
     payload = normalize_bookmark(data)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

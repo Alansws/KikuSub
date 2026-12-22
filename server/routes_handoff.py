@@ -44,7 +44,9 @@ def _reconcile_qa_for_handoff(session: Session, mpath: str, start: float, end: f
 
         if is_qa_detached(session, mpath):
             return 0
-        cur_qa = session.qa_payload or load_audit_payload(mpath)
+        cur_qa = session.qa_payload or load_audit_payload(
+            mpath, project_dir=session.project_dir or None
+        )
         new_qa, updated = qa_core.reconcile_qa_range(
             cur_qa,
             mpath,
@@ -179,6 +181,7 @@ def _summary(
         shown = [it for it in items if it.status == status_filter]
     else:
         shown = items
+    pdir = (getattr(session, "project_dir", "") or None) if session is not None else None
     return {
         "items": [_enrich_item(it, cues, session, request) for it in shown],
         "total": len(items),
@@ -190,7 +193,7 @@ def _summary(
         "resolved_all": resolved_all,
         "scope": scope,
         "media_path": mpath,
-        "path": str(handoff_store.store_path(output_dir, mpath)),
+        "path": str(handoff_store.store_path(output_dir, mpath, project_dir=pdir)),
     }
 
 
@@ -209,7 +212,9 @@ def list_handoffs(
         raise HTTPException(status_code=422, detail=f"不支持的状态筛选：{status}")
     out_dir = _output_dir(request)
     mpath = media_path(request, session)
-    all_items = handoff_store.load_handoffs(out_dir, mpath)
+    all_items = handoff_store.load_handoffs(
+        out_dir, mpath, project_dir=session.project_dir or None
+    )
     resolved_scope = resolve_scope(
         session,
         request=request,
@@ -259,6 +264,7 @@ def create_handoff(
             tried_attempts=effective_attempts,
             raw_dbfs=payload.raw_dbfs,
             vocals_dbfs=payload.vocals_dbfs,
+            project_dir=session.project_dir or None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -289,7 +295,9 @@ def create_handoffs_batch(
     out_dir = _output_dir(request)
     mpath = media_path(request, session)
     if not payload.items:
-        items = handoff_store.load_handoffs(out_dir, mpath)
+        items = handoff_store.load_handoffs(
+            out_dir, mpath, project_dir=session.project_dir or None
+        )
         return {
             "added": 0,
             "qa_synced": 0,
@@ -315,6 +323,7 @@ def create_handoffs_batch(
                 tried_attempts=effective_attempts,
                 raw_dbfs=entry.raw_dbfs,
                 vocals_dbfs=entry.vocals_dbfs,
+                project_dir=session.project_dir or None,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -352,6 +361,7 @@ def patch_handoff(
             status=payload.status,
             resolution=payload.resolution,
             reason=payload.reason,
+            project_dir=session.project_dir or None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -366,7 +376,7 @@ def patch_handoff(
     )
     return {
         "item": _enrich_item(updated, session.review_cues),
-        **_summary(items, output_dir=out_dir, mpath=mpath, cues=session.review_cues),
+        **_summary(items, output_dir=out_dir, mpath=mpath, cues=session.review_cues, session=session),
     }
 
 
@@ -378,7 +388,9 @@ def remove_handoff(
 ) -> dict:
     out_dir = _output_dir(request)
     mpath = media_path(request, session)
-    removed, items = handoff_store.delete_handoff(out_dir, mpath, item_id)
+    removed, items = handoff_store.delete_handoff(
+        out_dir, mpath, item_id, project_dir=session.project_dir or None
+    )
     if not removed:
         raise HTTPException(status_code=404, detail=f"找不到人工交接条目：{item_id}")
     session.bump("qa")
@@ -386,7 +398,7 @@ def remove_handoff(
     return {
         "removed": True,
         "id": item_id,
-        **_summary(items, output_dir=out_dir, mpath=mpath, cues=session.review_cues),
+        **_summary(items, output_dir=out_dir, mpath=mpath, cues=session.review_cues, session=session),
     }
 
 
@@ -399,7 +411,7 @@ def clear_handoff_queue(
     out_dir = _output_dir(request)
     mpath = media_path(request, session)
     removed, items = handoff_store.clear_handoffs(
-        out_dir, mpath, only_resolved=bool(only_resolved)
+        out_dir, mpath, only_resolved=bool(only_resolved), project_dir=session.project_dir or None
     )
     if removed:
         session.bump("qa")
@@ -411,5 +423,5 @@ def clear_handoff_queue(
     return {
         "removed": removed,
         "only_resolved": bool(only_resolved),
-        **_summary(items, output_dir=out_dir, mpath=mpath, cues=session.review_cues),
+        **_summary(items, output_dir=out_dir, mpath=mpath, cues=session.review_cues, session=session),
     }

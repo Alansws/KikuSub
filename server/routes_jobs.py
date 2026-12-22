@@ -20,10 +20,11 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, field_validator
 
 from core.dual_scope import format_clock
+from core.jobs import VALID_SLOTS
 
 from .deps import get_session, note_actor_activity, request_actor
 from .errors import ApiError
@@ -653,16 +654,26 @@ def get_params() -> dict:
 
 
 @router.get("/api/jobs", dependencies=[Depends(require_token)])
-def list_jobs(request: Request) -> dict:
+def list_jobs(request: Request, slot: str | None = Query(default=None)) -> dict:
     manager = _manager(request)
-    active = manager.active()
-    return {"active": active.snapshot() if active else None}
+    if slot is not None and slot not in VALID_SLOTS:
+        raise HTTPException(status_code=422, detail=f"未知任务槽位：{slot}")
+    active = manager.active(slot=slot)
+    return {
+        "active": active.snapshot() if active else None,
+        "slots": manager.active_slots(),
+    }
 
 
 _JOB_KIND_LABELS = {
     "transcribe": "语音转写",
+    "dual": "双引擎转写",
+    "compare": "多引擎比对",
+    "script-align": "台本对齐",
     "export": "视频导出",
     "proxy": "代理视频生成",
+    "ai-polish": "AI 润色",
+    "ai-translate": "AI 翻译",
     "download": "模型下载",
     "local_batch": "本机 AI 批处理",
 }

@@ -277,7 +277,7 @@ def test_script_align_single_slot_conflict_returns_409(client: TestClient, tmp_p
             json={"media_id": media_id, "lines": ["さようなら"]},
         )
         assert second.status_code == 409, second.text
-        assert "已有任务在运行" in second.json()["detail"]
+        assert "正在运行" in second.json()["detail"]
     finally:
         release.set()
     snap = _wait_job(client, first.json()["id"])

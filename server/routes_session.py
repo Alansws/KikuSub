@@ -14,16 +14,23 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from core import ai_trace
-from core.audit import load_audit_payload
 from core.sensitive import MODE_SENSITIVE, normalize_mode
 from core.workspace_history import count_milestones
 
-from .deps import get_session, note_actor_activity, resolve_scope
+from .deps import (
+    PROJECT_HEADER,
+    SESSION_COOKIE,
+    SESSION_HEADER,
+    get_session,
+    note_actor_activity,
+    request_actor,
+    resolve_scope,
+)
 from .routes_ai_local import active_local_batch
 from .payloads import _media_stem
 from .security import require_token
 from . import workspace as workspace_store
-from .sessions import HISTORY_LIMIT, Session, media_cache_key
+from .sessions import HISTORY_LIMIT, Session
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +39,11 @@ router = APIRouter(tags=["session"], dependencies=[Depends(require_token)])
 
 class BindRequest(BaseModel):
     media_id: str
+
+
+class OpenProjectRequest(BaseModel):
+    path: str
+    focus_gui: bool = False
 
 
 class ModeRequest(BaseModel):
@@ -128,14 +140,23 @@ def workspace_status(
     timeline_since: int | None = Query(default=None, ge=0),
 ) -> dict:
     """极轻量工作区同步状态：返回版本号、活跃任务、时间线、安全模式与最近一次 Agent 动态。"""
-    active = request.app.state.jobs.active()
-    active_job = None
-    background_job = None
-    if active is not None:
+    current_pid = str(getattr(session, "project_id", "") or session.id)
+    runtime = getattr(request.app.state, "runtime", None)
+    projects = getattr(request.app.state, "projects", None)
+    active_pid = str(
+        (getattr(runtime, "active_project_id", "") if runtime is not None else "")
+        or (getattr(projects, "active_project_id", "") if projects is not None else "")
+        or ""
+    )
+    active_jobs: list[dict] = []
+    background_jobs: list[dict] = []
+    for active in request.app.state.jobs.active_jobs():
         snap = active.snapshot()
         job_payload = {
             "id": snap["id"],
+            "job_id": snap["id"],
             "kind": snap["kind"],
+            "slot": snap.get("slot", "compute"),
             "status": snap["status"],
             "percent": snap["percent"],
             "stage": snap["stage"],
@@ -147,21 +168,30 @@ def workspace_status(
             "context_length": snap.get("context_length"),
             "cancelable": bool(snap.get("cancelable", True)),
             "silent_finish": bool(snap.get("silent_finish", False)),
+            "project_id": snap.get("project_id", ""),
+            "media_name": snap.get("media_name", ""),
+            "media_path": snap.get("media_path", ""),
         }
+        job_pid = str(snap.get("project_id") or "")
         job_sid = str(snap.get("session_id") or getattr(active, "session_id", "") or "")
-        if not job_sid or job_sid == session.id:
-            active_job = job_payload
+        same_target = (job_pid == current_pid) if job_pid else (not job_sid or job_sid == session.id)
+        if same_target:
+            active_jobs.append(job_payload)
         else:
-            background_job = {**job_payload, "session_id": job_sid}
+            background_jobs.append({**job_payload, "session_id": job_sid})
+    active_job = active_jobs[0] if active_jobs else None
     raw_local_batch = active_local_batch(request.app)
     local_batch = None
     if raw_local_batch is not None:
+        lb_pid = str(raw_local_batch.get("project_id") or "")
         lb_sid = str(raw_local_batch.get("session_id") or "")
-        if not lb_sid or lb_sid == session.id:
+        same_lb = (lb_pid == current_pid) if lb_pid else (not lb_sid or lb_sid == session.id)
+        if same_lb:
             local_batch = raw_local_batch
             if active_job is None:
                 active_job = {
                     "id": local_batch.get("id", ""),
+                    "job_id": local_batch.get("id", ""),
                     "kind": local_batch.get("kind", "local_batch"),
                     "status": local_batch.get("status", "running"),
                     "percent": local_batch.get("percent", 0),
@@ -173,25 +203,27 @@ def workspace_status(
                     "model": local_batch.get("model", ""),
                     "context_length": local_batch.get("context_length"),
                     "cancelable": bool(local_batch.get("cancelable", True)),
+                    "project_id": lb_pid,
+                    "media_name": raw_local_batch.get("media_name", ""),
+                    "media_path": raw_local_batch.get("media_path", ""),
                 }
-        elif background_job is None:
-            background_job = {
-                "id": raw_local_batch.get("id", ""),
-                "kind": raw_local_batch.get("kind", "local_batch"),
-                "status": raw_local_batch.get("status", "running"),
-                "percent": raw_local_batch.get("percent", 0),
-                "stage": raw_local_batch.get("stage", ""),
-                "session_id": lb_sid,
-            }
+        else:
+            background_jobs.append(
+                {
+                    "id": raw_local_batch.get("id", ""),
+                    "job_id": raw_local_batch.get("id", ""),
+                    "kind": raw_local_batch.get("kind", "local_batch"),
+                    "status": raw_local_batch.get("status", "running"),
+                    "percent": raw_local_batch.get("percent", 0),
+                    "stage": raw_local_batch.get("stage", ""),
+                    "session_id": lb_sid,
+                    "project_id": lb_pid,
+                    "media_name": raw_local_batch.get("media_name", ""),
+                    "media_path": raw_local_batch.get("media_path", ""),
+                }
+            )
+    background_job = background_jobs[0] if background_jobs else None
     concurrent_session_warning = False
-    cur_mp = str(session.media_path or "").strip()
-    if cur_mp:
-        sessions_store = getattr(request.app.state, "sessions", None)
-        if sessions_store is not None:
-            for other in sessions_store.all():
-                if other is not session and str(getattr(other, "media_path", "") or "").strip() == cur_mp:
-                    concurrent_session_warning = True
-                    break
     revs = session.revisions()
     cues = session.review_cues
     total_cues = len(cues)
@@ -234,12 +266,19 @@ def workspace_status(
         else None
     )
     ms_count = (
-        count_milestones(request.app.state.config.output_dir, session.media_path, session.media_key)
-        if session.media_path and session.media_key
+        count_milestones(
+            request.app.state.config.output_dir,
+            session.media_path,
+            session.media_key,
+            project_dir=session.project_dir or None,
+        )
+        if (session.project_dir or (session.media_path and session.media_key))
         else 0
     )
     return {
         "session_id": session.id,
+        "project_id": current_pid,
+        "active_project_id": active_pid,
         "media_id": session.media_id,
         "workspace_revision": revs["workspace"],
         "workspace_saved_at": _workspace_saved_at(session),
@@ -259,7 +298,9 @@ def workspace_status(
         "translations": translations_summary,
         "last_anomaly_scan": last_anom_summary,
         "active_job": active_job,
+        "active_jobs": active_jobs,
         "active_local_batch": local_batch,
+        "background_jobs": background_jobs,
         "background_job": background_job,
         "concurrent_session_warning": concurrent_session_warning,
         "active_scope": _active_scope_payload(request, session),
@@ -381,90 +422,59 @@ def update_session_mode(
     }
 
 
-@router.post("/api/session/bind")
-def bind_media(payload: BindRequest, request: Request, session: Session = Depends(get_session)) -> dict:
-    try:
-        info = request.app.state.media.get(payload.media_id)
-    except Exception as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    changed = session.media_id != info.id
-    previous_media_path = str(session.media_path or "")
-    # 工作区自动保存：换片时**必须先**让上一部片的保存器把脏数据刷盘并停掉，
-    # 再切换 media_id / reset_for_media() 并给新片挂一个新的。否则最后一秒的改动会丢失或串片。
-    from .workspace import WorkspacePersister, load_for_session
+def _busy_project_ids(request: Request) -> set[str]:
+    busy: set[str] = set()
+    jobs = getattr(request.app.state, "jobs", None)
+    for active in (jobs.active_jobs() if jobs is not None else []):
+        if getattr(active, "project_id", ""):
+            busy.add(str(active.project_id))
+    lb = active_local_batch(request.app)
+    if isinstance(lb, dict) and lb.get("project_id"):
+        busy.add(str(lb["project_id"]))
+    return busy
 
-    output_dir = request.app.state.config.output_dir
-    if changed and previous_media_path:
-        try:
-            session.save_persisted_history(output_dir)
-        except Exception:  # noqa: BLE001
-            log.debug("换片前刷盘历史尾段失败", exc_info=True)
-    previous = getattr(session, "persister", None)
-    if previous is not None and getattr(previous, "_session", None) is session:
-        session.persister = None
-        previous.stop()
-    session.media_id = info.id
-    session.media_path = str(info.path)
-    if changed:
-        # 音频急救候选是一次性试听素材（几秒钟的 wav），换片要清掉**上一部片**的
-        # 候选（方案 §2.6 生命周期）。只清属于旧媒体指纹且没有其他活跃会话正绑定的那些：
-        # 候选目录是进程级共享的，另一个会话（如后台 CLI）可能正在用它。
-        try:
-            from core.rescue import store as rescue_store
 
-            if previous_media_path:
-                sessions_store = getattr(request.app.state, "sessions", None)
-                still_in_use = False
-                if sessions_store is not None:
-                    for other in sessions_store.all():
-                        if other is not session and str(getattr(other, "media_path", "") or "").strip() == previous_media_path:
-                            still_in_use = True
-                            break
-                if not still_in_use:
-                    rescue_store.clear_for_media(previous_media_path)
-        except Exception:  # noqa: BLE001 - 清理失败不能挡住换片
-            log.debug("清理急救候选目录失败", exc_info=True)
-        # 换片必须清空上一部片的字幕 / 译文 / 历史：否则新片核对台会继续
-        # 显示上一部的原文字幕，而译文轨还会永远占着，软件看起来彻底不可用。
-        session.reset_for_media()
-    # 质检队列按媒体落盘；会话缓存一份，之后的工作区快照才能回滚待核状态。
-    session.set_qa_payload(load_audit_payload(session.media_path))
-    # 第二版稿按媒体身份落盘：切走时清内存，切回来自动从边车恢复（Q11）。
-    session.sync_alt_review(
-        media_path=session.media_path,
-        output_dir=request.app.state.config.output_dir,
+def _open_project_impl(
+    request: Request,
+    media_path: str,
+    *,
+    focus_gui: bool,
+    actor_note_session: Session | None = None,
+    media_id: str | None = None,
+) -> dict:
+    projects = request.app.state.projects
+    runtime = getattr(request.app.state, "runtime", None)
+    active_pid = str(
+        (getattr(runtime, "active_project_id", "") if runtime is not None else "")
+        or getattr(projects, "active_project_id", "")
+        or ""
     )
-    # 章节标记同样按媒体身份落盘：换片时上面的 reset 已清空内存，这里从边车恢复。
-    session.sync_chapters(
-        media_path=session.media_path,
-        output_dir=request.app.state.config.output_dir,
-        duration=float(getattr(info, "duration", 0.0) or 0.0),
+    opened, workspace = projects.open_project(
+        media_path,
+        media_store=request.app.state.media,
+        active_project_id=active_pid,
+        busy_project_ids=_busy_project_ids(request),
     )
-    # 校对断点也是「跟着影片走」的状态：换片清内存，切回来自动从边车恢复。
-    session.sync_bookmark(
-        media_path=session.media_path,
-        output_dir=request.app.state.config.output_dir,
-    )
-    # 疑难句标记同理（按字幕稳定 id 存，同一部片重开还在）。
-    session.sync_uncertain(
-        media_path=session.media_path,
-        output_dir=request.app.state.config.output_dir,
-    )
-    # 安全模式按媒体指纹记忆：敏感片再次打开自动保持 sensitive，防止误退回 standard。
-    session.sync_mode(
-        media_path=session.media_path,
-        output_dir=request.app.state.config.output_dir,
-    )
-    note_actor_activity(request, session, f"打开媒体：{info.name}")
-    # 无损快照优先；没有就只读迁移旧版 `.autosave_draft.srt + .i18n.json`。
-    # 它在边车恢复之后执行，因为快照里还带着章节 / 断点 / 疑难标记。
-    session.media_key = media_cache_key(session.media_path)
-    session.persister = WorkspacePersister(session, output_dir)
-    workspace = load_for_session(session, output_dir)
-    try:
-        session.load_persisted_history(output_dir)
-    except Exception:  # noqa: BLE001
-        log.debug("恢复历史尾段失败", exc_info=True)
+    if media_id:
+        opened.media_id = media_id
+    if focus_gui:
+        projects.active_project_id = opened.project_id
+        if runtime is not None:
+            runtime.note_active_project(opened.project_id)
+    media_dict = None
+    if opened.media_id:
+        try:
+            media_dict = request.app.state.media.describe(opened.media_id)
+        except Exception:
+            log.warning("读取工程媒体详情失败 | media_id=%s", opened.media_id, exc_info=True)
+            media_dict = None
+    if media_dict is None:
+        media_dict = {
+            "id": opened.media_id or "",
+            "name": Path(opened.media_path).name,
+            "path": opened.media_path,
+        }
+    note_actor_activity(request, opened, f"打开工程：{media_dict.get('name') or opened.project_id}")
     if workspace.get("restored"):
         log.info(
             "工作区已恢复 | source=%s | cues=%d | tracks=%s",
@@ -473,22 +483,57 @@ def bind_media(payload: BindRequest, request: Request, session: Session = Depend
             sorted((workspace.get("translations") or {}).keys()),
         )
     return {
-        "id": session.id,
-        "media": info.to_dict(),
-        "review_cleared": changed,
-        "alt_review": session.alt_review_summary(),
-        "bookmark": session.bookmark_state(),
-        "uncertain": session.uncertain_state(),
-        "mode": session.mode,
-        "sensitive": session.mode == MODE_SENSITIVE,
+        "id": opened.id,
+        "project_id": opened.project_id,
+        "media": media_dict,
+        "review_cleared": not bool(workspace.get("reused")),
+        "alt_review": opened.alt_review_summary(),
+        "bookmark": opened.bookmark_state(),
+        "uncertain": opened.uncertain_state(),
+        "mode": opened.mode,
+        "sensitive": opened.mode == MODE_SENSITIVE,
         "workspace": workspace,
-        "export_ui": dict(session.export_ui) if session.export_ui else {},
-        "ai_draft": dict(session.ai_draft) if session.ai_draft else {},
-        "playhead": float(getattr(session, "playhead", 0.0) or 0.0),
-        "restored_export_ui": dict(session.export_ui) if session.export_ui else {},
-        "restored_ai_draft": dict(session.ai_draft) if session.ai_draft else {},
-        "restored_mode": session.mode,
+        "export_ui": dict(opened.export_ui) if opened.export_ui else {},
+        "ai_draft": dict(opened.ai_draft) if opened.ai_draft else {},
+        "playhead": float(getattr(opened, "playhead", 0.0) or 0.0),
+        "restored_export_ui": dict(opened.export_ui) if opened.export_ui else {},
+        "restored_ai_draft": dict(opened.ai_draft) if opened.ai_draft else {},
+        "restored_mode": opened.mode,
     }
+
+
+@router.post("/api/projects/open")
+def open_project_route(payload: OpenProjectRequest, request: Request) -> dict:
+    """非破坏性打开/切换工程：返回工程水合状态，绝不销毁其他工程内存态。"""
+    raw_path = str(payload.path or "").strip()
+    if not raw_path:
+        raise HTTPException(status_code=422, detail="path 不能为空")
+    target = Path(raw_path).expanduser()
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail=f"媒体文件不存在：{raw_path}")
+    return _open_project_impl(request, str(target.resolve()), focus_gui=bool(payload.focus_gui))
+
+
+@router.post("/api/session/bind")
+def bind_media(payload: BindRequest, request: Request, session: Session = Depends(get_session)) -> dict:
+    """兼容桥接：委托 `ProjectStore.open_project(...)`，绝不销毁前工程或误清全局 rescue/。"""
+    try:
+        info = request.app.state.media.get(payload.media_id)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    is_cli = bool(request_actor(request))
+    res = _open_project_impl(
+        request,
+        str(info.path),
+        focus_gui=not is_cli,
+        actor_note_session=session,
+        media_id=info.id,
+    )
+    sid = (request.headers.get(SESSION_HEADER) or "").strip() or request.cookies.get(SESSION_COOKIE) or ""
+    target_sid = sid or str(getattr(session, "id", "") or "")
+    if target_sid and res.get("project_id"):
+        request.app.state.projects.legacy_session_to_project[target_sid] = str(res["project_id"])
+    return res
 
 
 class FlushRequest(BaseModel):
@@ -499,30 +544,31 @@ class FlushRequest(BaseModel):
 
 
 @router.post("/api/session/flush")
+@router.post("/api/projects/flush")
 def flush_workspace(
     payload: FlushRequest | None = None,
     request: Request = None,
 ) -> dict:
-    """**同步**把工作区落盘，供主进程在 `before-quit` 里阻塞等待。
-
-    这是 K-1「退出两阶段 Flush」的握手点：主进程发起后要拿到 200 才继续退出，
-    最多等 1.5 秒（见 `desktop/main/main.cjs`）。即使这个请求丢了，
-    sidecar 的 lifespan shutdown 里还有一次 `flush_all()` 兜底。
-
-    `stop=true` 会顺手停掉防抖计时器，供「确定要退出了」时使用。
-    """
+    """**同步**把工作区落盘，供主进程在 `before-quit` 里阻塞等待。"""
     output_dir = request.app.state.config.output_dir if request is not None else ""
-    sessions_mgr = request.app.state.sessions if request is not None else None
+    projects_mgr = (
+        getattr(request.app.state, "projects", None) or getattr(request.app.state, "sessions", None)
+        if request is not None
+        else None
+    )
     stop = bool(payload is not None and payload.stop)
-    sid = request.headers.get("X-Kikusub-Session") if request is not None else None
-    session = sessions_mgr.peek(sid) if (sessions_mgr is not None and sid) else None
+    pid = (request.headers.get(PROJECT_HEADER) or "").strip() if request is not None else ""
+    sid = (request.headers.get(SESSION_HEADER) or "").strip() if request is not None else ""
+    target_key = pid or sid
+    session = projects_mgr.peek(target_key) if (projects_mgr is not None and target_key) else None
 
     if session is None:
-        flushed = sessions_mgr.flush_all(stop=stop) if sessions_mgr is not None else 0
-        all_sessions = sessions_mgr.all() if sessions_mgr is not None else []
+        flushed = projects_mgr.flush_all(stop=stop) if projects_mgr is not None else 0
+        all_sessions = projects_mgr.all() if projects_mgr is not None else []
         total_cues = sum(len(getattr(s, "review_cues", []) or []) for s in all_sessions)
         return {
             "ok": True,
+            "flushed_projects": flushed,
             "flushed_sessions": flushed,
             "total_cues": total_cues,
             "cues": total_cues,
@@ -538,18 +584,19 @@ def flush_workspace(
         except Exception:  # noqa: BLE001
             log.debug("退出刷盘历史尾段失败", exc_info=True)
     flushed = 1 if saved.get("ok") else 0
-    if stop and sessions_mgr is not None:
-        flushed = max(flushed, sessions_mgr.flush_all(stop=True))
+    if stop and projects_mgr is not None:
+        flushed = max(flushed, projects_mgr.flush_all(stop=True))
     persister = getattr(session, "persister", None)
     if persister is not None and stop:
         persister.stop(flush=False)
     total_cues = (
-        sum(len(getattr(s, "review_cues", []) or []) for s in sessions_mgr.all())
-        if (stop and sessions_mgr is not None)
+        sum(len(getattr(s, "review_cues", []) or []) for s in projects_mgr.all())
+        if (stop and projects_mgr is not None)
         else len(session.review_cues)
     )
     return {
         "ok": bool(saved.get("ok")) or not session.review_cues,
+        "flushed_projects": flushed,
         "flushed_sessions": flushed,
         "total_cues": total_cues,
         "cues": len(session.review_cues),

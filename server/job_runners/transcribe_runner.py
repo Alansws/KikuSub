@@ -129,7 +129,12 @@ def _persist_run_receipt(
             out_path=str(result_dict.get("out_path") or ""),
             report_data=report_data,
         )
-        report_v2.save_run_receipt(manager._output_dir, media_p, receipt)
+        report_v2.save_run_receipt(
+            manager._output_dir,
+            media_p,
+            receipt,
+            project_dir=getattr(request, "project_dir", None) or None,
+        )
         return receipt
     except Exception:  # noqa: BLE001
         log.debug("落盘 Report v2 转写回执失败", exc_info=True)
@@ -636,7 +641,9 @@ def apply_cues(
                     from core import qa as qa_core
                     from core.audit import load_audit_payload
 
-                    cur_qa = session.qa_payload or load_audit_payload(media_p)
+                    cur_qa = session.qa_payload or load_audit_payload(
+                        media_p, project_dir=getattr(session, "project_dir", None) or None
+                    )
                     hi = float(end_s) if end_s is not None else max(float(c.end) for c in fresh)
                     new_qa, qa_synced = qa_core.reconcile_qa_range(
                         cur_qa,
@@ -662,7 +669,10 @@ def apply_cues(
                         write_audit_payload,
                     )
 
-                    cur_qa = session.qa_payload or (load_audit_payload(media_p) if media_p else "")
+                    pdir = getattr(session, "project_dir", None) or None
+                    cur_qa = session.qa_payload or (
+                        load_audit_payload(media_p, project_dir=pdir) if media_p else ""
+                    )
                     merged_qa = merge_audit_payload_range(
                         cur_qa,
                         audit_payload,
@@ -671,7 +681,7 @@ def apply_cues(
                         cue_count=len(merged),
                     )
                     if media_p:
-                        write_audit_payload(media_p, merged_qa)
+                        write_audit_payload(media_p, merged_qa, project_dir=pdir)
                     session.set_qa_payload(merged_qa, bump=True)
                 except Exception:  # noqa: BLE001 - QA 区间合并不阻断主稿写回
                     log.debug("分章转写区间合并 QA 队列失败", exc_info=True)
@@ -1247,7 +1257,13 @@ def run_dual(
                     transcribed_at=parsed.get("transcribed_at") or time.time(),
                 )
                 final["audit_payload"] = merged
-                write_audit_payload(primary_request.media_path, merged)
+                write_audit_payload(
+                    primary_request.media_path,
+                    merged,
+                    project_dir=(getattr(session, "project_dir", None) if session else None)
+                    or getattr(primary_request, "project_dir", None)
+                    or None,
+                )
                 if session is not None:
                     session.set_qa_payload(merged, bump=True)
             except Exception:  # noqa: BLE001

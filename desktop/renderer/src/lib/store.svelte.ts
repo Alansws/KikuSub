@@ -28,6 +28,8 @@ import {
   type CueExportOptions,
 } from './api';
 import { aiBridge } from './aiBridge';
+import { getActiveProjectId, openProject, setActiveProjectId } from './projectApi';
+import { removeBackgroundJob, resetBackgroundJobs, upsertBackgroundJob } from './backgroundJobs.svelte';
 import { vocalSeparation } from './vocalSeparation.svelte';
 import { vocalSeparationFields } from './transcribeDefaults';
 import { applyRebasedBases } from './translationBase';
@@ -748,9 +750,9 @@ export function markSidecarDown() {
   }
   const wasConnected = app.connected;
   app.connected = false;
-  // 已连上过 → 显示“正在重启”，等下一次 ready；从未连上 → 直接显示“内核未连接”，
-  // 避免启动就失败时一直转圈。
   app.connecting = wasConnected;
+  setActiveProjectId('');
+  resetBackgroundJobs();
   // sidecar 的 SessionStore 是进程内的：内核一重启，媒体绑定、字幕表与撤回栈
   // 就全没了。继续显示旧界面只会让后续操作对着空会话报错，所以这里同步清空。
   const hadSession = Boolean(app.media || app.cues.length);
@@ -883,10 +885,11 @@ export async function openMedia(
   await prepareBeforeProjectSwitch(path);
   app.busy = true;
   try {
-    const info = await api.importMedia(path);
+    const bindRes = await openProject(path, { focus_gui: true });
+    setActiveProjectId(bindRes.project_id);
+    removeBackgroundJob(bindRes.project_id);
+    const info = bindRes.media;
     app.media = info;
-    // 服务端 bind 时已恢复工作区快照；优先应用后端恢复的 export_ui，否则重置面板。
-    const bindRes = await api.bindSession(info.id);
     const restored = bindRes.workspace;
     const restoreNote = describeRestoreReport(restored);
     if (restoreNote) toast(`已恢复上次工程${restoreNote}`, 'warn');
@@ -895,20 +898,18 @@ export async function openMedia(
     else resetExportPanel({ record: false });
     exporter.outDir = pickVideoExportDir(app.config);
     void syncClientState(false);
-    // 走 setView 收口：MRU 与「离开页落盘」只在这一处发生。
-    // `recordHistory` 由调用方决定：冷启动接上次会话时传 false（不制造假历史）。
     setView('review', { recordHistory: opts.recordHistory });
     app.inspectorTab = 'cue'; app.report = null; app.lastSavedPath = ''; app.lastExportPath = '';
     app.job = null; app.jobMeta = null; app.qaFillId = ''; app.reviewSource = null;
-    await refreshCues();
-    await loadTranslations({ keepPref: true });
-    await refreshQa();
-    await refreshDraftInfo();
     const savedPlayhead = Number(bindRes.playhead ?? restored?.playhead ?? 0);
     play.time = Number.isFinite(savedPlayhead) && savedPlayhead > 0 && (!info.duration || savedPlayhead < info.duration) ? savedPlayhead : 0;
     play.selected = 0;
     play.focus = null;
     hydrateAfterProjectBind(bindRes);
+    await refreshCues();
+    await loadTranslations({ keepPref: true });
+    await refreshQa();
+    await refreshDraftInfo();
     rememberLastMedia(info.path);
 
     // 服务端已恢复出字幕时不要再走「回退上次导入的字幕」，否则会拿旧稿覆盖无损快照。
@@ -1590,12 +1591,38 @@ export async function cancelJob() {
 }
 
 function watchJob(initial: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export') {
+  const jobProjectId = initial.project_id || getActiveProjectId();
   app.job = initial;
   app.jobKind = kind;
 
   api.streamJob(
     initial.id,
     async (ev) => {
+      const isActive = !jobProjectId || getActiveProjectId() === jobProjectId;
+      if (!isActive) {
+        const label = initial.media_name || ev.job?.media_name || '后台工程';
+        if (ev.type === 'done' || ev.type === 'error' || ev.type === 'cancelled') {
+          removeBackgroundJob(initial.id);
+          const kindName = kind === 'export' ? '导出' : kind === 'proxy' ? '代理压制' : '转写';
+          if (ev.type === 'done') toast(`「${label}」${kindName}已完成`);
+          else if (ev.type === 'cancelled') toast(`「${label}」${kindName}已取消`, 'warn');
+          else toast(`「${label}」${kindName}失败`, 'error');
+        } else {
+          upsertBackgroundJob({
+            id: initial.id,
+            project_id: jobProjectId,
+            media_name: label,
+            media_path: initial.media_path || ev.job?.media_path || '',
+            kind,
+            slot: ev.job?.slot ?? 'compute',
+            status: ev.job?.status || 'running',
+            percent: Number(ev.percent ?? ev.job?.percent ?? 0),
+            stage: String(ev.stage ?? ev.job?.stage ?? ''),
+            eta_s: ev.job?.eta_s ?? null,
+          });
+        }
+        return;
+      }
       if (ev.job) app.job = ev.job;
       if (ev.type === 'progress' && (kind === 'transcribe' || kind === 'proxy') && app.job) {
         app.job = applyJobProgress(app.job, ev);

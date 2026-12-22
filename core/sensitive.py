@@ -44,18 +44,30 @@ def is_sensitive(mode: str | None) -> bool:
     return normalize_mode(mode) == MODE_SENSITIVE
 
 
-def store_path(output_dir: str | Path, media_path: str | Path) -> Path:
-    """安全模式边车：`{output_dir}/modes/{stem}.{指纹}.mode.json`。"""
+def store_path(
+    output_dir: str | Path,
+    media_path: str | Path,
+    *,
+    project_dir: str | Path | None = None,
+) -> Path:
+    """安全模式边车：`{project_dir}/mode.json` 或 `{output_dir}/modes/{stem}.{指纹}.mode.json`。"""
+    if project_dir:
+        return Path(project_dir) / "mode.json"
     return sidecar.sidecar_path(
         output_dir, media_path, subdir="modes", suffix="mode.json"
     )
 
 
-def load_mode(output_dir: str | Path, media_path: str | Path) -> dict:
+def load_mode(
+    output_dir: str | Path,
+    media_path: str | Path,
+    *,
+    project_dir: str | Path | None = None,
+) -> dict:
     """读取当前媒体的安全模式；不存在或损坏时退回 ``standard``（remembered=False）。"""
-    if not str(media_path or "").strip():
+    if not project_dir and not str(media_path or "").strip():
         return {"mode": MODE_STANDARD, "remembered": False, "updated_at": 0.0}
-    path = store_path(output_dir, media_path)
+    path = store_path(output_dir, media_path, project_dir=project_dir)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -76,12 +88,18 @@ def load_mode(output_dir: str | Path, media_path: str | Path) -> dict:
     }
 
 
-def save_mode(output_dir: str | Path, media_path: str | Path, mode: str) -> Path | None:
+def save_mode(
+    output_dir: str | Path,
+    media_path: str | Path,
+    mode: str,
+    *,
+    project_dir: str | Path | None = None,
+) -> Path | None:
     """原子落盘当前媒体的安全模式。失败仅记日志不抛出（由内存状态继续生效）。"""
     normalized = normalize_mode(mode, strict=True)
-    if not str(media_path or "").strip():
+    if not project_dir and not str(media_path or "").strip():
         return None
-    path = store_path(output_dir, media_path)
+    path = store_path(output_dir, media_path, project_dir=project_dir)
     payload = {
         "version": SENSITIVE_VERSION,
         "mode": normalized,

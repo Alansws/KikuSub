@@ -89,14 +89,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
 
+def _allows_no_project(args) -> bool:
+    cmd = str(getattr(args, "command", "") or "")
+    if cmd in {"open", "status", "lexicon", "style", "prompts", "system", "diag", "batch", "local-llm", "anki"}:
+        return True
+    if cmd == "project":
+        return str(getattr(args, "project_action", "") or "status") in {"list", "open", "reset", "delete", "purge"}
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        if getattr(args, "command", "") == "session" and getattr(args, "session_action", "") == "new":
-            args.func(None, args)
-            return 0
-        client = connect(args.runtime, session_id=getattr(args, "session", None))
+        client = connect(
+            args.runtime,
+            project_id=getattr(args, "project", None),
+            require_project=not _allows_no_project(args),
+        )
         cmd_name = str(getattr(args, "command", "") or "")
         for sub_attr in _cmd_registry.SUB_ATTRS:
             sub_val = getattr(args, sub_attr, None)

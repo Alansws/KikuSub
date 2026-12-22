@@ -88,7 +88,9 @@ def _resolve_last_run(
         if mem_receipt is not None:
             return mem_receipt
     if mpath:
-        return report_v2.load_run_receipt(_output_dir(request), mpath)
+        return report_v2.load_run_receipt(
+            _output_dir(request), mpath, project_dir=session.project_dir or None
+        )
     return None
 
 

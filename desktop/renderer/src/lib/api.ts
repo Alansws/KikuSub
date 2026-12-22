@@ -157,6 +157,7 @@ export type {
 } from './opsApi';
 import type { Cue, CueSnapshot, TrackMode, TranslationTrack, WorkspaceRestoreReport } from './cuesApi';
 import type { JobEvent, JobSnapshot } from './opsApi';
+import { getActiveProjectId } from './projectState';
 
 // 导出成片 API 的形状（源片 / 规划 / 请求体 / 结果）搬进了 `exportApi.ts`
 // （红线 11：`api.ts` 有行数预算）。这里原样再导出，旧的 import 路径保持不变。
@@ -583,6 +584,7 @@ async function sendClientLog(entry: ClientLogEntry): Promise<void> {
       headers: {
         Authorization: `Bearer ${TOKEN}`,
         'X-Kikusub-Session': SID,
+        ...(getActiveProjectId() ? { 'X-Kikusub-Project': getActiveProjectId() } : {}),
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
@@ -696,6 +698,7 @@ export async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${TOKEN}`,
     'X-Kikusub-Session': SID,
+    ...(getActiveProjectId() ? { 'X-Kikusub-Project': getActiveProjectId() } : {}),
     ...((init.headers as Record<string, string>) || {}),
   };
   if (init.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
@@ -882,25 +885,13 @@ export const api = {
   deletePreset: (name: string) =>
     req<{ deleted: string }>(`/api/presets/${encodeURIComponent(name)}`, { method: 'DELETE' }),
 
-  // ---- 会话 ----
   bindSession: (mediaId: string) =>
     req<{ id: string; media: MediaInfo; workspace?: WorkspaceRestoreReport; export_ui?: Record<string, any>; playhead?: number }>(
-      '/api/session/bind',
-      {
-        method: 'POST',
-        body: JSON.stringify({ media_id: mediaId }),
-      },
+      '/api/session/bind', { method: 'POST', body: JSON.stringify({ media_id: mediaId }) },
     ),
-
-  /**
-   * 退出第二阶段 Flush：主进程在 `before-quit` 里阻塞等它回 200。
-   *
-   * 这是 K-1 的握手点——没有它，⌘Q 会把最后 900ms 防抖里的改动直接蒸发。
-   */
   flushSession: (reason = 'quit', stop = false) =>
     req<{ ok: boolean; cues: number; translations: string[]; path: string }>(
-      '/api/session/flush',
-      { method: 'POST', body: JSON.stringify({ reason, stop }) },
+      '/api/projects/flush', { method: 'POST', body: JSON.stringify({ reason, stop }) },
     ),
 
   /** 记录显示轨道与播放头（属于工作区状态，不进历史）。 */
@@ -970,6 +961,7 @@ export const api = {
       headers: {
         Authorization: `Bearer ${TOKEN}`,
         'X-Kikusub-Session': SID,
+        ...(getActiveProjectId() ? { 'X-Kikusub-Project': getActiveProjectId() } : {}),
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(body),

@@ -42,7 +42,8 @@ def get_milestones(
 ) -> dict:
     if not (session.media_path and session.media_key):
         return {"items": [], "count": 0}
-    items = list_milestones(_output_dir(request), session.media_path, session.media_key)
+    pdir = getattr(session, "project_dir", "") or None
+    items = list_milestones(_output_dir(request), session.media_path, session.media_key, project_dir=pdir)
     return {"items": items, "count": len(items)}
 
 
@@ -65,6 +66,7 @@ def create_cue_milestone(
         )
         cur_seq = session.current_history_seq()
         pre_rev = int(session.workspace_revision)
+    pdir = getattr(session, "project_dir", "") or None
     try:
         item = create_milestone(
             out_dir,
@@ -77,6 +79,7 @@ def create_cue_milestone(
             summary=summary,
             source_seq=cur_seq,
             snapshot=snap,
+            project_dir=pdir,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -94,7 +97,7 @@ def create_cue_milestone(
         )
     return {
         "item": item,
-        "count": count_milestones(out_dir, session.media_path, session.media_key),
+        "count": count_milestones(out_dir, session.media_path, session.media_key, project_dir=pdir),
     }
 
 
@@ -107,7 +110,8 @@ def restore_cue_milestone(
     if not (session.media_path and session.media_key):
         raise HTTPException(status_code=422, detail="尚未打开媒体文件，无法恢复里程碑")
     out_dir = _output_dir(request)
-    ms = get_milestone(out_dir, session.media_path, session.media_key, milestone_id)
+    pdir = getattr(session, "project_dir", "") or None
+    ms = get_milestone(out_dir, session.media_path, session.media_key, milestone_id, project_dir=pdir)
     if ms is None:
         raise HTTPException(status_code=404, detail=f"里程碑 {milestone_id} 不存在")
     session.restore_milestone(ms)
@@ -134,10 +138,11 @@ def delete_cue_milestone(
     if not (session.media_path and session.media_key):
         raise HTTPException(status_code=422, detail="尚未打开媒体文件，无法删除里程碑")
     out_dir = _output_dir(request)
-    if not delete_milestone(out_dir, session.media_path, session.media_key, milestone_id):
+    pdir = getattr(session, "project_dir", "") or None
+    if not delete_milestone(out_dir, session.media_path, session.media_key, milestone_id, project_dir=pdir):
         raise HTTPException(status_code=404, detail=f"里程碑 {milestone_id} 不存在")
     return {
         "ok": True,
         "deleted_id": milestone_id,
-        "count": count_milestones(out_dir, session.media_path, session.media_key),
+        "count": count_milestones(out_dir, session.media_path, session.media_key, project_dir=pdir),
     }

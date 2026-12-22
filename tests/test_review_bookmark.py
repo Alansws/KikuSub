@@ -171,7 +171,7 @@ def test_undo_writes_bookmark_sidecar_back(tmp_path: Path) -> None:
     media_id = open_media(client, tmp_path)
     client.post("/api/bookmark", headers=auth(), json=BOOKMARK)
     client.post("/api/cues/undo", headers=auth())
-    sidecars = list((tmp_path / "bookmarks").glob("*.bookmark.json"))
+    sidecars = list((tmp_path / "projects").glob("*/bookmark.json"))
     assert sidecars, "断点边车应该存在"
     assert json.loads(sidecars[0].read_text(encoding="utf-8")) == {}
     # 重新绑定同一个媒体 id：内存里的空断点与磁盘一致

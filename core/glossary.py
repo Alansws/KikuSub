@@ -242,19 +242,22 @@ def store_path(
     media_path: str | Path = "",
     *,
     scope: str = "series",
+    project_dir: str | Path | None = None,
 ) -> Path:
     """词表边车路径。
 
     - 系列作用域：``{output_dir}/glossary/series.{目录摘要}.glossary.json``
       （同一目录下所有音轨 / 分集共享一份）；
-    - 单片作用域：``{output_dir}/glossary/{stem}.{指纹}.glossary.json``
-      （v1 的路径原样保留，旧文件不动就能读到）；
+    - 单片作用域：``{project_dir}/glossary.json``（若传入 `project_dir`）
+      或 ``{output_dir}/glossary/{stem}.{指纹}.glossary.json``；
     - 没有媒体：``{output_dir}/glossary/default.glossary.json``（v1 跨片占位）。
     """
     kind, key = resolve_scope(media_path, scope)
     base = Path(output_dir) / "glossary"
     if kind == "series" and key:
         return base / f"series.{_dir_digest(key)}.glossary.json"
+    if project_dir and kind == "media":
+        return Path(project_dir) / "glossary.json"
     return sidecar.sidecar_path(
         output_dir,
         media_path,
@@ -476,15 +479,16 @@ def load_entities(
     media_path: str | Path = "",
     *,
     scope: str = "series",
+    project_dir: str | Path | None = None,
 ) -> list[GlossaryEntity]:
     """读取当前作用域的词表；不存在 / 损坏时返回空列表。
 
     顺序固定为「先读本次作用域，读不到再读单片边车」：系列作用域是从 v1 的单片
     文件升上来的，用户体感必须是「切轨之后人名还在」，而不是「词表突然空了」。
     """
-    candidates = [store_path(output_dir, media_path, scope=scope)]
+    candidates = [store_path(output_dir, media_path, scope=scope, project_dir=project_dir)]
     if str(scope or "series").lower() != "media":
-        media_only = store_path(output_dir, media_path, scope="media")
+        media_only = store_path(output_dir, media_path, scope="media", project_dir=project_dir)
         if media_only not in candidates:
             candidates.append(media_only)
     for path in candidates:
@@ -505,9 +509,10 @@ def save_entities(
     entities: Iterable[dict | GlossaryEntity],
     *,
     scope: str = "series",
+    project_dir: str | Path | None = None,
 ) -> Path:
     """原子落盘 v2 词表；空列表也写回可读 JSON 以便显式清空。"""
-    path = store_path(output_dir, media_path, scope=scope)
+    path = store_path(output_dir, media_path, scope=scope, project_dir=project_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     normalized = normalize_entities(entities)
     payload = {

@@ -52,7 +52,7 @@ def _check_prompt_freshness(
     try:
         state_path = (
             Path(tempfile.gettempdir())
-            / f"kikusub_prompt_state_{client.port}_{client.session_id}.json"
+            / f"kikusub_prompt_state_{client.port}_{client.project_id or 'default'}.json"
         )
         if not state_path.exists():
             return f"尚未检测到 {kind} 模板渲染记录，建议先执行 `kikusub prompts render --kind {kind}`。"

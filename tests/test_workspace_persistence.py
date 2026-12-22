@@ -212,7 +212,7 @@ def test_server_autosaves_without_renderer(tmp_path: Path, monkeypatch: pytest.M
     deadline = time.time() + 3.0
     found = []
     while time.time() < deadline:
-        found = list(tmp_path.glob("*.workspace.json"))
+        found = list((tmp_path / "projects").glob("*/workspace.json"))
         if found:
             payload = json.loads(found[0].read_text(encoding="utf-8"))
             if payload.get("translations", {}).get("zh-Hans"):
@@ -229,7 +229,7 @@ def test_draft_endpoint_writes_workspace_file(tmp_path: Path) -> None:
     set_cues(client, [{"start": 0.0, "end": 1.0, "text": "一"}])
     info = client.post("/api/cues/draft", headers=auth()).json()
     assert info["exists"] is True
-    assert Path(info["path"]).name.endswith(".workspace.json")
+    assert Path(info["path"]).name == "workspace.json"
     fetched = client.get("/api/cues/draft", headers=auth()).json()
     assert fetched["count"] == 1
     assert fetched.get("source") == "workspace"
@@ -309,7 +309,7 @@ def test_flush_route_reports_state(tmp_path: Path) -> None:
     assert body["ok"] is True
     assert body["cues"] == 1
     assert body["translations"] == ["zh-Hans"]
-    assert body["path"].endswith(".workspace.json")
+    assert body["path"].endswith("workspace.json")
 
 
 def test_track_pref_and_playhead_persist(tmp_path: Path) -> None:

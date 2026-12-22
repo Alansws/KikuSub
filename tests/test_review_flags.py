@@ -510,7 +510,7 @@ def test_clean_punct_keeps_flag_and_refreshes_anchor(tmp_path):
     assert [item["id"] for item in snap["uncertain"]] == [keep]
     assert snap["uncertain"][0]["text"] == snap["cues"][0]["text"]
     # 边车同步（重启后重新绑定媒体不会看到旧锚点）
-    saved = review_flags.load_uncertain(tmp_path, str(tmp_path / "ep.mkv"))
+    saved = review_flags.load_uncertain(tmp_path, str(tmp_path / "ep.mkv"), project_dir=tmp_path / "projects" / client.app.state.projects.active_project_id)
     assert saved[0]["text"] == snap["cues"][0]["text"]
 
 
@@ -526,7 +526,7 @@ def test_update_cue_persists_uncertain_sidecar(tmp_path):
     assert patched.status_code == 200, patched.text
     assert patched.json()["uncertain"][0]["id"] == keep
 
-    saved = review_flags.load_uncertain(tmp_path, str(tmp_path / "ep.mkv"))
+    saved = review_flags.load_uncertain(tmp_path, str(tmp_path / "ep.mkv"), project_dir=tmp_path / "projects" / client.app.state.projects.active_project_id)
     assert [item["id"] for item in saved] == [keep]
     assert saved[0]["text"] == "一。"
 
@@ -546,7 +546,7 @@ def test_delete_and_merge_persist_uncertain_sidecar(tmp_path):
     client.post("/api/cues/uncertain", headers=auth(), json={"index": 2})
     merged = client.post("/api/cues/merge", headers=auth(), json={"indices": [1, 2]})
     assert merged.status_code == 200, merged.text
-    saved = review_flags.load_uncertain(tmp_path, str(tmp_path / "ep.mkv"))
+    saved = review_flags.load_uncertain(tmp_path, str(tmp_path / "ep.mkv"), project_dir=tmp_path / "projects" / client.app.state.projects.active_project_id)
     assert len(saved) == 1
     assert saved[0]["text"] == merged.json()["cues"][1]["text"]
 

@@ -622,20 +622,32 @@ def normalized_order(flags: Sequence[dict], cues: Sequence[object]) -> list[dict
 UNCERTAIN_VERSION = 1
 
 
-def store_path(output_dir: str | Path, media_path: str | Path) -> Path:
-    """标记边车：`{output_dir}/bookmarks/{stem}.{指纹}.uncertain.json`。
+def store_path(
+    output_dir: str | Path,
+    media_path: str | Path,
+    *,
+    project_dir: str | Path | None = None,
+) -> Path:
+    """标记边车：`{project_dir}/uncertain.json` 或 `{output_dir}/bookmarks/{stem}.{指纹}.uncertain.json`。
 
     与断点同一个目录、同一套「路径 + 大小 + mtime」指纹：同名换版本的片源不会
     套上旧的疑难列表，同名不同目录也不会互相覆盖。
     """
+    if project_dir:
+        return Path(project_dir) / "uncertain.json"
     return sidecar.sidecar_path(
         output_dir, media_path, subdir="bookmarks", suffix="uncertain.json"
     )
 
 
-def load_uncertain(output_dir: str | Path, media_path: str | Path) -> list[dict]:
+def load_uncertain(
+    output_dir: str | Path,
+    media_path: str | Path,
+    *,
+    project_dir: str | Path | None = None,
+) -> list[dict]:
     """读标记；不存在 / 损坏 / 空文件都返回空列表（可选状态，不能挡导入）。"""
-    path = store_path(output_dir, media_path)
+    path = store_path(output_dir, media_path, project_dir=project_dir)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -649,12 +661,14 @@ def save_uncertain(
     output_dir: str | Path,
     media_path: str | Path,
     flags: Sequence[dict] | None,
+    *,
+    project_dir: str | Path | None = None,
 ) -> Path | None:
     """原子写标记列表；清空时写一个空数组而不是删文件（撤销要能写回来）。
 
     失败不抛给调用方——标记写不进去不能挡住字幕编辑，只记一条 warning。
     """
-    path = store_path(output_dir, media_path)
+    path = store_path(output_dir, media_path, project_dir=project_dir)
     payload = {
         "version": UNCERTAIN_VERSION,
         "flags": normalize_flags(flags),

@@ -111,6 +111,6 @@ def _cues(count: int = 2):
 
 def _assert_auth(headers) -> None:
     assert headers.get("Authorization") == f"Bearer {TOKEN}"
-    assert headers.get("X-Kikusub-Session") == SESSION
+    assert headers.get("X-Kikusub-Project") == SESSION
     assert headers.get("X-Kikusub-Actor") == "cli"
 

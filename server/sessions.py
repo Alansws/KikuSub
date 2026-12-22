@@ -227,8 +227,15 @@ def media_cache_key(media_path: str | Path) -> str:
     return sidecar.media_identity(media_path)
 
 
-def alt_cache_path(output_dir: str | Path, media_path: str | Path) -> Path:
-    """第二版边车文件：放在工作草稿缓存目录（output_dir），按媒体身份分段。"""
+def alt_cache_path(
+    output_dir: str | Path,
+    media_path: str | Path,
+    *,
+    project_dir: str | Path | None = None,
+) -> Path:
+    """第二版边车文件：放在工程目录或工作草稿缓存目录（output_dir），按媒体身份分段。"""
+    if project_dir:
+        return Path(project_dir) / "alt.json"
     return sidecar.sidecar_path(
         output_dir,
         media_path,
@@ -307,6 +314,8 @@ class AltReview:
 class Session:
     id: str
     media_id: str | None = None
+    project_id: str = ""
+    project_dir: str = ""
     # 最近一次转写结果
     latest_cues: list[SubtitleCue] = field(default_factory=list)
     # 核对基线（可编辑，所有 cue 增删改都作用在它上面）
@@ -430,7 +439,7 @@ class Session:
                 if not domains or any(d in ("cues", "translations", "chapters", "export_ui", "ai_draft", "mode") for d in domains):
                     persister.schedule()
             if self.on_workspace_event is not None:
-                self.on_workspace_event({"type": "workspace_changed", "session_id": self.id, "rev": self.workspace_revision, "domains": list(domains), "ts": self.updated_at})
+                self.on_workspace_event({"type": "workspace_changed", "session_id": self.id, "project_id": self.project_id, "rev": self.workspace_revision, "domains": list(domains), "ts": self.updated_at})
             return self.workspace_revision
 
     def revisions(self) -> dict[str, int]:
@@ -611,7 +620,7 @@ class Session:
             self.mode_dir = str(output_dir or "")
             self.media_path = str(media_path or self.media_path)
             if restore and self.media_path and output_dir:
-                saved = load_mode(output_dir, self.media_path)
+                saved = load_mode(output_dir, self.media_path, project_dir=self.project_dir or None)
                 self.mode = saved["mode"]
                 self.mode_remembered = bool(saved["remembered"])
             else:
@@ -635,7 +644,7 @@ class Session:
                 self.mode_dir = target_dir
             self.mode = normalized
             if remember and self.media_path and target_dir:
-                saved_path = save_mode(target_dir, self.media_path, normalized)
+                saved_path = save_mode(target_dir, self.media_path, normalized, project_dir=self.project_dir or None)
                 self.mode_remembered = saved_path is not None
             elif not remember:
                 self.mode_remembered = False
@@ -773,7 +782,7 @@ class Session:
             from core.audit import empty_audit_payload, write_audit_payload
 
             payload = self.qa_payload or empty_audit_payload(Path(self.media_path).name)
-            write_audit_payload(self.media_path, payload)
+            write_audit_payload(self.media_path, payload, project_dir=self.project_dir or None)
         self.bump("cues", "translations", "qa", "chapters")
 
     def set_qa_payload(self, payload: str | None, *, bump: bool = False) -> None:
@@ -1488,7 +1497,7 @@ class Session:
             self.chapters_dir = str(output_dir or "")
             self.media_path = str(media_path or self.media_path)
             marks = (
-                load_marks(output_dir, media_path)
+                load_marks(output_dir, media_path, project_dir=self.project_dir or None)
                 if (restore and media_path and output_dir)
                 else []
             )
@@ -1583,7 +1592,7 @@ class Session:
         if not (self.chapters_dir and self.media_path):
             return
         try:
-            save_marks(self.chapters_dir, self.media_path, self.chapters)
+            save_marks(self.chapters_dir, self.media_path, self.chapters, project_dir=self.project_dir or None)
         except OSError as exc:
             # 章节是可选增强：写不进去不能挡住字幕编辑 / 导出，但用户会以为
             # 「章节改了却没保存」，所以留一条 debug 供事后解释。
@@ -1610,7 +1619,7 @@ class Session:
             self.bookmark_dir = str(output_dir or "")
             self.media_path = str(media_path or self.media_path)
             self.bookmark = (
-                load_bookmark(output_dir, media_path)
+                load_bookmark(output_dir, media_path, project_dir=self.project_dir or None)
                 if (restore and media_path and output_dir)
                 else {}
             )
@@ -1636,7 +1645,7 @@ class Session:
         """把当前断点写到边车；没有绑定媒体 / 目录时静默跳过。"""
         if not (self.bookmark_dir and self.media_path):
             return
-        save_bookmark(self.bookmark_dir, self.media_path, self.bookmark)
+        save_bookmark(self.bookmark_dir, self.media_path, self.bookmark, project_dir=self.project_dir or None)
 
     def bookmark_state(self) -> dict:
         return copy.deepcopy(self.bookmark)
@@ -1655,7 +1664,7 @@ class Session:
             self.uncertain_dir = str(output_dir or "")
             self.media_path = str(media_path or self.media_path)
             self.uncertain = (
-                load_uncertain(output_dir, media_path)
+                load_uncertain(output_dir, media_path, project_dir=self.project_dir or None)
                 if (restore and media_path and output_dir)
                 else []
             )
@@ -1666,7 +1675,7 @@ class Session:
         """把标记列表写到边车；没有绑定媒体 / 目录时静默跳过。"""
         if not (self.uncertain_dir and self.media_path):
             return
-        save_uncertain(self.uncertain_dir, self.media_path, self.uncertain)
+        save_uncertain(self.uncertain_dir, self.media_path, self.uncertain, project_dir=self.project_dir or None)
 
     def _rebuild_uncertain(self) -> None:
         """整表变化之后，把标记按 id / 锚点重新对齐到当前表。
@@ -1771,7 +1780,7 @@ class Session:
             self.alt_review_key = key
             if not restore:
                 return True
-            cache = alt_cache_path(output_dir, path) if path else None
+            cache = alt_cache_path(output_dir, path, project_dir=self.project_dir or None) if path else None
             if cache is not None and cache.exists():
                 data = _load_alt_file(cache)
                 alt = AltReview.from_dict(data) if data else None
@@ -1820,7 +1829,7 @@ class Session:
             self.alt_review = alt
             self.alt_review_key = media_cache_key(media_path) if media_path else ""
             if media_path:
-                target = alt_cache_path(output_dir, media_path)
+                target = alt_cache_path(output_dir, media_path, project_dir=self.project_dir or None)
                 try:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     write_text_atomic(
@@ -1844,7 +1853,7 @@ class Session:
             existed = self.alt_review is not None
             self._reset_alt_memory()
             if remove_cache and media_path and output_dir:
-                target = alt_cache_path(output_dir, media_path)
+                target = alt_cache_path(output_dir, media_path, project_dir=self.project_dir or None)
                 try:
                     if target.exists():
                         target.unlink()

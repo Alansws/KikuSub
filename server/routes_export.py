@@ -24,7 +24,7 @@ from core.i18n import pack_bilingual_text
 from core.paths import ffmpeg_bin
 from core.procutil import run_command
 
-from .deps import get_session, request_actor, settings_path
+from .deps import get_session, peek_request_project, request_actor, settings_path
 from .errors import ApiError
 from .jobs import JobConflict, JobManager
 from .media import MediaError
@@ -155,13 +155,29 @@ def _media_info(request: Request, media_id: str):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+def _project_dir_for_export(info, request: Request) -> Path | None:
+    session = peek_request_project(request)
+    if session is not None and getattr(session, "project_dir", ""):
+        return Path(session.project_dir)
+    registry = getattr(request.app.state, "project_registry", None)
+    if registry is not None:
+        entry = registry.find_by_media_path(info.path)
+        if entry is not None:
+            return registry.project_dir(entry.project_id)
+    return None
+
+
 def _source(info, request: Request) -> video_export.SourceInfo:
     base = _plain_source(info)
     if base.has_video:
         return base
     # 纯音频 + 已绑定封面图（D4）：装配成「静止画面源」，走 export_still 的低码率
     # 高清管线。没有封面图时保持 has_video=False，由 plan_export 给出可执行的提示。
-    meta = proxy.read_monitor_meta(info.path, Path(request.app.state.config.output_dir))
+    meta = proxy.read_monitor_meta(
+        info.path,
+        Path(request.app.state.config.output_dir),
+        project_dir=_project_dir_for_export(info, request),
+    )
     if meta is None or meta["visual"] != "image":
         return base
     try:

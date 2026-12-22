@@ -579,7 +579,7 @@ def test_import_alt_review_from_srt_behaves_like_transcribed_b(make_client, tmp_
         "今日は雨だ",
     ]
     # 边车按媒体身份落盘（切媒体恢复由现有 sync 逻辑负责）
-    assert list(tmp_path.glob("*.autosave_draft.alt.json"))
+    assert list((tmp_path / "projects").glob("*/alt.json"))
 
     # 下游链路把导入稿当普通 B 版用：双源润色与断句重排的提示词都能拿到 B 文本
     polish = client.get("/api/ai/prompt?kind=polish&mode=dual", headers=AUTH)

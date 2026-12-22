@@ -8,6 +8,7 @@
  */
 
 import { api } from './api';
+import { setActiveProjectId } from './projectApi';
 import { aiBridge } from './aiBridge';
 import { flushCueDraft } from './cueDraftCommit';
 import { writeMediaTrackPref } from './mediaTrackPrefs';
@@ -173,6 +174,7 @@ export async function syncAfterProjectPurge(
   lastSyncedPlayhead = -1;
   lastPlayheadSyncAt = 0;
   if (mode === 'delete') {
+    setActiveProjectId('');
     d.stopTts();
     d.app.media = null;
     d.app.report = null;

@@ -60,8 +60,15 @@ class StructureConflict(ValueError):
 # --------------------------------------------------------------------------- 路径
 
 
-def structure_path(output_dir: Path | str, stem: str) -> Path:
+def structure_path(
+    output_dir: Path | str,
+    stem: str,
+    *,
+    project_dir: Path | str | None = None,
+) -> Path:
     """结构建议文件：与润色/翻译提案并列，但**不共用**文件名。"""
+    if project_dir:
+        return Path(project_dir) / "proposals" / "structure.json"
     base = str(stem or "").strip() or "subtitles"
     return Path(output_dir) / f"{base}.ai-structure.json"
 

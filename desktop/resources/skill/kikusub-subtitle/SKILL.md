@@ -15,11 +15,11 @@ description: >
 
 ## 0. 全局硬约束（MUST / NEVER）
 
-1. **附着探测与切工程规范（首步必做）**：所有解析命令一律加 `--json`。未启动时提示用户打开 KikuSub，禁止猜端口或盲扫全盘。多文件串行，或用户需在 GUI 切看/核对其他轨而 Agent 后台处理指定轨时，先 `kikusub session new --json` 并 `export KIKUSUB_SESSION=<id>`；单片交互保持默认附着。用户要求切换到导入页里的另一部作品/另一轨时，**先执行 `kikusub project list [--query <关键词>] --only-existing --json` 取精确 `media_path` 再 `kikusub open "<media_path>" --json`**（仅当列表未收录且属同目录分轨时才查看当前工程所在目录，否则向用户确认路径）。
+1. **工程锁定与并行作业规范（首步必做）**：所有解析命令一律加 `--json`。未启动时提示用户打开 KikuSub，禁止猜端口或盲扫全盘。开工先执行 `kikusub status --json` 或 `kikusub open "<media_path>" --json` 拿到目标 `project_id` 并固定 `export KIKUSUB_PROJECT=<project_id>`（或命令显式传 `--project <project_id>`）；锁定后 CLI 全程仅作用于该目标工程，用户可在 GUI 自由切换、播放或核对其他工程，也可以随时切回同一工程实时协同，零互相覆盖。用户要求切换到导入页里的另一部作品/另一轨时，**先执行 `kikusub project list [--query <关键词>] --only-existing --json` 取精确 `media_path` 再 `kikusub open "<media_path>" --json`**（仅当列表未收录且属同目录分轨时才查看当前工程所在目录，否则向用户确认路径）。
    ```bash
-   command -v kikusub || ls -l ~/.local/bin/kikusub
-   kikusub project --json && kikusub mode --json
-   kikusub project list --only-existing --json  # 切导入页工程取精确 media_path 后再 kikusub open
+   kikusub status --json && kikusub mode --json
+   kikusub project list --only-existing --json  # 查已有工程的 project_id / media_path
+   kikusub open "<media_path>" --json           # 打开工程并拿到 project_id，随后 export KIKUSUB_PROJECT=<id>
    ```
 2. **模式分流门禁（读正文/抽帧前必判）**：
    - **Standard Mode（一律默认）**：**只要用户未显式要求敏感模式（且未提及「敏感模式 / 零泄露 / 防封号 / 本地模型」），无论作品标题或内容是否涉及成人/敏感题材，一律直接按 `standard` 模式走 §1 Standard Mode SOP**；严禁仅凭题材私自切入 `sensitive` 或反复停步询问。

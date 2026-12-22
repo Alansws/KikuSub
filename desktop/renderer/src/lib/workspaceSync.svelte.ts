@@ -26,6 +26,12 @@ import {
   type WorkspaceRevisions,
   type WorkspaceStatus,
 } from './api';
+import { getActiveProjectId } from './projectApi';
+import {
+  removeBackgroundJob,
+  syncBackgroundJobsFromStatus,
+  upsertBackgroundJob,
+} from './backgroundJobs.svelte';
 import { loadChapters, refreshChapterCoverage } from './chapters.svelte';
 import { coverageSyncPlan, type CueSyncOutcome } from './chapterCoverage';
 import { refreshAltReview } from './dualReview.svelte';
@@ -124,6 +130,14 @@ export function agentTaskLabel(kind: string): string {
       return '压制代理';
     case 'compare':
       return '另一引擎复核';
+    case 'ai-polish':
+      return 'AI 润色';
+    case 'ai-translate':
+      return 'AI 翻译';
+    case 'download':
+      return '下载模型/资源';
+    case 'script-align':
+      return '台本对齐';
     default:
       return kind || '后台任务';
   }
@@ -292,6 +306,7 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
   workspaceSync.activeScope = status.active_scope ?? null;
   workspaceSync.activeJob = status.active_job ?? null;
   workspaceSync.activeLocalBatch = status.active_local_batch ?? null;
+  syncBackgroundJobsFromStatus(status.background_jobs);
   if (typeof status.history_cursor === 'number') workspaceSync.historyCursor = status.history_cursor;
   if (typeof status.history_seq === 'number') workspaceSync.historySeq = status.history_seq;
   if (typeof status.history_limit === 'number') workspaceSync.historyLimit = status.history_limit;
@@ -607,8 +622,38 @@ export function startWorkspaceSync(): void {
   let lastHiddenPoll = 0;
   acquireWorkspaceSocket();
   unsubWs = onWorkspaceEvent((ev) => {
-    if (ev.type === 'workspace_changed' || ev.type === 'job_progress') {
-      if (ev.session_id && ev.session_id !== SID) return;
+    const evPid = String(ev.project_id || '');
+    const activePid = getActiveProjectId();
+    if (ev.type === 'job_progress') {
+      if (evPid && evPid !== activePid) {
+        const st = String(ev.status || 'running');
+        if (st === 'done' || st === 'error' || st === 'cancelled') {
+          removeBackgroundJob(String(ev.job_id || evPid));
+        } else {
+          upsertBackgroundJob({
+            id: String(ev.job_id || ''),
+            project_id: evPid,
+            media_name: String(ev.media_name || ''),
+            media_path: String(ev.media_path || ''),
+            kind: String(ev.kind || ''),
+            slot: ev.slot === 'io' ? 'io' : ev.slot === 'compute' ? 'compute' : undefined,
+            status: st,
+            percent: Number(ev.percent ?? 0),
+            stage: String(ev.stage || ''),
+            eta_s: typeof ev.eta_s === 'number' ? ev.eta_s : null,
+          });
+        }
+        return;
+      }
+      if (!evPid && ev.session_id && ev.session_id !== SID) return;
+      if (document.visibilityState === 'visible' || isAgentTaskRunning()) {
+        void pollWorkspaceOnce();
+      }
+      return;
+    }
+    if (ev.type === 'workspace_changed') {
+      if (evPid && evPid !== activePid) return;
+      if (!evPid && ev.session_id && ev.session_id !== SID) return;
       if (document.visibilityState === 'visible' || isAgentTaskRunning()) {
         void pollWorkspaceOnce();
       }

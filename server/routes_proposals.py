@@ -47,21 +47,29 @@ def _entry(kind: str, path: Path, lang: str = "") -> dict | None:
     }
 
 
-def _collect(output_dir: Path, stem: str) -> list[dict]:
+def _collect(output_dir: Path, stem: str, *, project_dir: str | Path | None = None) -> list[dict]:
     base = str(stem or "").strip() or "subtitles"
     items: list[dict] = []
-    polish = _entry("polish", ai_proposal.proposal_path(output_dir, base, "polish"))
+    polish = _entry("polish", ai_proposal.proposal_path(output_dir, base, "polish", project_dir=project_dir))
     if polish:
         items.append(polish)
-    for path in sorted(output_dir.glob(f"{base}.*.ai-translate.json")):
-        lang = path.name[len(base) + 1 : -len(".ai-translate.json")]
-        entry = _entry("translate", path, lang)
-        if entry:
-            items.append(entry)
-    structure = _entry("structure", ai_structure.structure_path(output_dir, base))
+    if project_dir:
+        pdir = Path(project_dir) / "proposals"
+        for path in sorted(pdir.glob("*.translate.json")) if pdir.is_dir() else []:
+            lang = path.name[: -len(".translate.json")]
+            entry = _entry("translate", path, lang)
+            if entry:
+                items.append(entry)
+    else:
+        for path in sorted(output_dir.glob(f"{base}.*.ai-translate.json")):
+            lang = path.name[len(base) + 1 : -len(".ai-translate.json")]
+            entry = _entry("translate", path, lang)
+            if entry:
+                items.append(entry)
+    structure = _entry("structure", ai_structure.structure_path(output_dir, base, project_dir=project_dir))
     if structure:
         items.append(structure)
-    reshaped = _entry("reshape", reshape.proposal_path(output_dir, base))
+    reshaped = _entry("reshape", reshape.proposal_path(output_dir, base, project_dir=project_dir))
     if reshaped:
         items.append(reshaped)
     return items
@@ -72,7 +80,8 @@ def proposals_status(request: Request, session=Depends(get_session)) -> dict:
     """四类提案文件的存在性与版本；没有绑定媒体时返回空表（不是错误）。"""
     output_dir = _output_dir(request)
     stem = _media_stem(request, session)
-    items = _collect(output_dir, stem) if stem else []
+    pdir = getattr(session, "project_dir", "") or None
+    items = _collect(output_dir, stem, project_dir=pdir) if (stem or pdir) else []
     fingerprint = "|".join(
         f"{item['kind']}:{item['lang']}:{item['mtime_ns']}:{item['size']}" for item in items
     )

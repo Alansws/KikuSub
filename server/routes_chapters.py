@@ -243,7 +243,7 @@ def _payload(session: Session, request: Request) -> dict:
     laid_out = chapter_store.layout_chapters(session.chapters, duration)
     out_dir = _output_dir(request)
     handoffs = (
-        handoff_store.load_handoffs(out_dir, session.media_path)
+        handoff_store.load_handoffs(out_dir, session.media_path, project_dir=session.project_dir or None)
         if session.media_path
         else []
     )
@@ -251,7 +251,9 @@ def _payload(session: Session, request: Request) -> dict:
     qa_statuses: dict = {}
     review_kind = str((session.review_source or {}).get("kind") or "")
     if session.media_path and review_kind != "import":
-        raw_qa = session.qa_payload or load_audit_payload(session.media_path)
+        raw_qa = session.qa_payload or load_audit_payload(
+            session.media_path, project_dir=session.project_dir or None
+        )
         try:
             parsed_qa = json.loads(raw_qa or "{}")
             if isinstance(parsed_qa, dict):

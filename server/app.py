@@ -72,7 +72,9 @@ from .routes_translations import router as translations_router
 from .routes_tts import router as tts_router
 from .security import require_token
 from .session_history import REQUEST_ACTOR
-from .sessions import SessionStore
+from .deps import peek_request_project
+from .project_runtime import ProjectStore
+from core.project_registry import ProjectRegistry
 from .ws_workspace import WorkspaceEventHub, router as ws_workspace_router
 from .routes_ui_bridge import UiBridge, router as ui_bridge_router
 from . import warmup as warmup_mod
@@ -298,10 +300,21 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.state.settings_path = config.settings_path
     # 由后台预热线程写入；设置页/底部状态栏在预热完成前显示“检测中”。
     app.state.device = "unknown"
-    app.state.media = MediaStore(output_dir=config.output_dir)
+    app.state.project_registry = ProjectRegistry(config.output_dir)
+    app.state.media = MediaStore(
+        output_dir=config.output_dir,
+        project_registry=app.state.project_registry,
+    )
     app.state.ws_hub = WorkspaceEventHub()
     app.state.ui_bridge = UiBridge(app.state.ws_hub)
-    app.state.sessions = SessionStore(on_workspace_event=app.state.ws_hub.publish)
+    app.state.projects = ProjectStore(
+        app.state.project_registry,
+        output_dir=config.output_dir,
+        media_store=app.state.media,
+        on_workspace_event=app.state.ws_hub.publish,
+    )
+    # 单表 SSOT：app.state.sessions 与 app.state.projects 指向同一实例
+    app.state.sessions = app.state.projects
     app.state.presets = PresetStore()
     # TTS 的引擎是懒加载的：这里只建管理器，不 import torch、不占显存。
     app.state.tts = TTSManager(config.output_dir, model_dir=config.tts_model_dir)
@@ -373,15 +386,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         req_id = uuid.uuid4().hex[:8]
         request.state.req_id = req_id
         actor_hdr = (request.headers.get("x-kikusub-actor") or "").strip().lower()
-        sid_hdr = (
-            request.headers.get("x-kikusub-session", "")
-            or request.cookies.get("kikusub_sid", "")
-        ).strip()
-        pre_session = (
-            app.state.sessions.get(sid_hdr)
-            if sid_hdr and hasattr(app.state, "sessions")
-            else None
-        )
+        pre_session = peek_request_project(request)
         state_before = _session_diag_snapshot(pre_session) if actor_hdr == "cli" else {}
         # 工作区版本必须在 call_next **之前**读：写路由在请求里 bump，
         # 请求结束后再读只会拿到已经加过的值，等于永远「没有变化」。

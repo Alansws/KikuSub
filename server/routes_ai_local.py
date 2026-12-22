@@ -159,7 +159,7 @@ def _scope_span(total: int, range_from: int | None, range_to: int | None) -> tup
 
 def _path_for(request: Request, session: Session, kind: str, lang: str) -> Path:
     stem = _media_stem(request, session) or "subtitles"
-    return proposals.proposal_path(_output_dir(request), stem, kind, lang)
+    return proposals.proposal_path(_output_dir(request), stem, kind, lang, project_dir=session.project_dir or None)
 
 
 def _local_lm_target(
@@ -626,6 +626,7 @@ def local_vision_ocr(
                 resolution=f"已视觉提取画面文字（{inserted_count} 条）",
                 only_visual_or_silent=True,
                 target_id=payload.handoff_id,
+                project_dir=session.project_dir or None,
             )
             if resolved_items:
                 handoff_resolved_ids = [item.id for item in resolved_items]
@@ -932,13 +933,14 @@ def local_batch_run(
     batch_lock, batch_state = _local_batch_runtime(request.app)
     if not batch_lock.acquire(blocking=False):
         cur = active_local_batch(request.app) or {}
+        proj_name = cur.get("media_name") or cur.get("project_id") or "另一工程"
         stage_desc = cur.get("stage") or cur.get("kind") or "local-batch"
         elapsed_s = cur.get("elapsed_s")
         elapsed_note = f"，已运行 {elapsed_s:.0f}s" if isinstance(elapsed_s, (int, float)) else ""
         raise HTTPException(
             status_code=409,
             detail=(
-                f"已有本地批处理任务正在进行中（{stage_desc}{elapsed_note}），"
+                f"「{proj_name}」已有本地批处理任务正在进行中（{stage_desc}{elapsed_note}），"
                 "请等待其完成或用 kikusub status --json 查看进度，切勿重复并发启动。"
             ),
         )
@@ -966,6 +968,9 @@ def local_batch_run(
     batch_state["active"] = {
         "id": batch_id,
         "session_id": str(getattr(session, "id", "") or ""),
+        "project_id": str(getattr(session, "project_id", "") or ""),
+        "media_name": Path(session.media_path).name if getattr(session, "media_path", "") else "",
+        "media_path": str(getattr(session, "media_path", "") or ""),
         "kind": f"local_{kind}",
         "status": "running",
         "percent": 0,
@@ -1192,6 +1197,7 @@ def _execute_local_batch(
         for entry in glossary_store.load_entities(
             _output_dir(request),
             session.media_path,
+            project_dir=session.project_dir or None,
         )
     ]
 
@@ -1458,7 +1464,9 @@ def _execute_local_batch(
         proposal_path_str: str | None = None
         if payload.save_proposal and global_ops and not payload.auto_apply:
             dest = ai_structure.structure_path(
-                _output_dir(request), _media_stem(request, session) or "subtitles"
+                _output_dir(request),
+                _media_stem(request, session) or "subtitles",
+                project_dir=session.project_dir or None,
             )
             dest.parent.mkdir(parents=True, exist_ok=True)
             prop_data = ai_structure.build_proposal(cues, global_ops, revision=uuid.uuid4().hex)

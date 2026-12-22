@@ -320,7 +320,7 @@ def is_qa_detached(session: Session, media_path: str | None = None) -> bool:
         return False
     if not media_path:
         return True
-    parsed = _parse(load_audit_payload(media_path))
+    parsed = _parse(load_audit_payload(media_path, project_dir=session.project_dir or None))
     if str(parsed.get("phase") or "idle") != "done" and session.qa_payload:
         parsed = _parse(session.qa_payload)
     if str(parsed.get("phase") or "idle") != "done":
@@ -526,7 +526,9 @@ def sync_qa_after_range(
         from core import qa as qa_core
         from core.audit import load_audit_payload
 
-        cur_qa = session.qa_payload or load_audit_payload(mpath)
+        cur_qa = session.qa_payload or load_audit_payload(
+            mpath, project_dir=session.project_dir or None
+        )
         new_qa, synced = qa_core.reconcile_qa_range(
             cur_qa,
             mpath,

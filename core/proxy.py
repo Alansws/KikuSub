@@ -240,12 +240,15 @@ def monitor_path(
     output_dir: Path | None = None,
     *,
     _norm: str = "NFC",
+    project_dir: str | Path | None = None,
 ) -> Path:
     """用户指定监看文件的指针路径。
 
     文件名带片源路径指纹 + 体积：同名的 `EP01.mkv` 放在两个目录里不会互相覆盖，
     片源被替换后旧指针也不会被当成同一部片（与 `proxy_paths` 的体积字段同口径）。
     """
+    if project_dir:
+        return Path(project_dir) / "monitor.json"
     media_path = Path(media_path)
     key = _resolved_media_key(media_path, form=_norm)
     digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:10]
@@ -274,6 +277,7 @@ def write_monitor_source(
     *,
     visual: str | None = None,
     fit: str | None = None,
+    project_dir: str | Path | None = None,
 ) -> Path:
     """记下「核对台监看画面放哪个文件」，返回指针文件路径。
 
@@ -303,7 +307,7 @@ def write_monitor_source(
     if resolved_fit not in MONITOR_FITS:
         raise ValueError(f"未知的画面摆放方式：{resolved_fit}")
 
-    marker = monitor_path(media_path, output_dir)
+    marker = monitor_path(media_path, output_dir, project_dir=project_dir)
     marker.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(
         {
@@ -317,23 +321,29 @@ def write_monitor_source(
         ensure_ascii=False,
     )
     write_text_atomic(marker, payload)
-    legacy_nfd = monitor_path(media_path, output_dir, _norm="NFD")
-    if legacy_nfd != marker and legacy_nfd.exists():
-        try:
-            legacy_nfd.unlink()
-        except OSError:
-            pass
+    if not project_dir:
+        legacy_nfd = monitor_path(media_path, output_dir, _norm="NFD")
+        if legacy_nfd != marker and legacy_nfd.exists():
+            try:
+                legacy_nfd.unlink()
+            except OSError:
+                pass
     return marker
 
 
 def _read_monitor_meta_entry(
     media_path: Path,
     output_dir: Path | None = None,
+    *,
+    project_dir: str | Path | None = None,
 ) -> tuple[dict, Path, float] | None:
     """读取监看指针及元信息 `(meta_dict, marker_path, stamp)`。"""
-    nfc_marker = monitor_path(media_path, output_dir, _norm="NFC")
-    nfd_marker = monitor_path(media_path, output_dir, _norm="NFD")
-    candidates = [nfc_marker] if nfd_marker == nfc_marker else [nfc_marker, nfd_marker]
+    if project_dir:
+        candidates = [monitor_path(media_path, output_dir, project_dir=project_dir)]
+    else:
+        nfc_marker = monitor_path(media_path, output_dir, _norm="NFC")
+        nfd_marker = monitor_path(media_path, output_dir, _norm="NFD")
+        candidates = [nfc_marker] if nfd_marker == nfc_marker else [nfc_marker, nfd_marker]
     expected_key = _resolved_media_key(media_path, form="NFC")
 
     for marker in candidates:
@@ -343,9 +353,10 @@ def _read_monitor_meta_entry(
             continue
         if not isinstance(data, dict):
             continue
-        stored_key = _normalize_path_str(str(data.get("media_path") or ""), "NFC")
-        if stored_key != expected_key:
-            continue
+        if not project_dir:
+            stored_key = _normalize_path_str(str(data.get("media_path") or ""), "NFC")
+            if stored_key != expected_key:
+                continue
         raw = str(data.get("source") or "")
         if not raw:
             continue
@@ -381,6 +392,8 @@ def _read_monitor_meta_entry(
 def read_monitor_meta(
     media_path: Path,
     output_dir: Path | None = None,
+    *,
+    project_dir: str | Path | None = None,
 ) -> dict | None:
     """读回监看指针的完整信息：``{"source": Path, "visual": str, "fit": str}``。
 
@@ -389,36 +402,46 @@ def read_monitor_meta(
     失效时**不删除任何东西**：用户的文件本来就不归我们管，清掉指针也只会让
     「文件临时在移动硬盘上」这种情况永久丢失选择。
     """
-    entry = _read_monitor_meta_entry(media_path, output_dir)
+    entry = _read_monitor_meta_entry(media_path, output_dir, project_dir=project_dir)
     return entry[0] if entry is not None else None
 
 
 def read_monitor_source(
     media_path: Path,
     output_dir: Path | None = None,
+    *,
+    project_dir: str | Path | None = None,
 ) -> Path | None:
     """读回用户指定的监看文件（只要路径，供 `?proxy=1` 直接读盘）。
 
     返回值契约**不变**（`Path | None`）：`tests/test_proxy.py` 与
     `server/media.py::proxy_path` 都依赖它，内部转调 `read_monitor_meta`。
     """
-    meta = read_monitor_meta(media_path, output_dir)
+    meta = read_monitor_meta(media_path, output_dir, project_dir=project_dir)
     return meta["source"] if meta else None
 
 
-def clear_monitor_source(media_path: Path, output_dir: Path | None = None) -> bool:
+def clear_monitor_source(
+    media_path: Path,
+    output_dir: Path | None = None,
+    *,
+    project_dir: str | Path | None = None,
+) -> bool:
     """丢掉「监看覆盖」指针；返回是否真的删掉了东西。
 
     只删这个 JSON：`web_proxies/` 的缓存与用户的原片 / 外部视频都不动。
     """
-    markers = list(
-        dict.fromkeys(
-            [
-                monitor_path(media_path, output_dir, _norm="NFC"),
-                monitor_path(media_path, output_dir, _norm="NFD"),
-            ]
+    if project_dir:
+        markers = [monitor_path(media_path, output_dir, project_dir=project_dir)]
+    else:
+        markers = list(
+            dict.fromkeys(
+                [
+                    monitor_path(media_path, output_dir, _norm="NFC"),
+                    monitor_path(media_path, output_dir, _norm="NFD"),
+                ]
+            )
         )
-    )
     removed = False
     for marker in markers:
         try:

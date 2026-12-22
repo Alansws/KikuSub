@@ -33,17 +33,18 @@ def client(tmp_path: Path):
     media = tmp_path / "episode.mkv"
     media.write_bytes(b"x")
     media_id = client.post("/api/media", headers=AUTH, json={"path": str(media)}).json()["id"]
-    client.post("/api/session/bind", headers=AUTH, json={"media_id": media_id})
+    bind_res = client.post("/api/session/bind", headers=AUTH, json={"media_id": media_id}).json()
     client.post("/api/cues", headers=AUTH, json={"cues": CUES})
-    return client, tmp_path
+    return client, tmp_path / "projects" / bind_res["project_id"] / "proposals"
 
 
 def test_status_lists_four_proposal_kinds(client):
-    api, tmp_path = client
-    (tmp_path / "episode.ai-polish.json").write_text("{}", "utf-8")
-    (tmp_path / "episode.zh-Hans.ai-translate.json").write_text("{}", "utf-8")
-    (tmp_path / "episode.ai-structure.json").write_text("{}", "utf-8")
-    (tmp_path / "episode.ai-reshape.json").write_text("{}", "utf-8")
+    api, pdir = client
+    pdir.mkdir(parents=True, exist_ok=True)
+    (pdir / "polish.json").write_text("{}", "utf-8")
+    (pdir / "zh-Hans.translate.json").write_text("{}", "utf-8")
+    (pdir / "structure.json").write_text("{}", "utf-8")
+    (pdir / "reshape.json").write_text("{}", "utf-8")
 
     body = api.get("/api/proposals/status", headers=AUTH).json()
     assert body["media_stem"] == "episode"
@@ -55,8 +56,9 @@ def test_status_lists_four_proposal_kinds(client):
 
 
 def test_status_revision_changes_when_file_changes(client):
-    api, tmp_path = client
-    path = tmp_path / "episode.ai-polish.json"
+    api, pdir = client
+    pdir.mkdir(parents=True, exist_ok=True)
+    path = pdir / "polish.json"
     path.write_text("{}", "utf-8")
     first = api.get("/api/proposals/status", headers=AUTH).json()["revision"]
     assert first
@@ -88,7 +90,7 @@ RESHAPE = """1
 
 
 def test_reshape_proposal_roundtrip_and_digest_guard(client):
-    api, tmp_path = client
+    api, pdir = client
     saved = api.post(
         "/api/ai/reshape/proposal",
         headers=AUTH,
@@ -96,7 +98,7 @@ def test_reshape_proposal_roundtrip_and_digest_guard(client):
     )
     assert saved.status_code == 201, saved.text
     path = Path(saved.json()["path"])
-    assert path == tmp_path / "episode.ai-reshape.json"
+    assert path == pdir / "reshape.json"
     assert json.loads(path.read_text("utf-8"))["kind"] == "reshape"
 
     got = api.get("/api/ai/reshape/proposal", headers=AUTH)

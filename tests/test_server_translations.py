@@ -496,7 +496,7 @@ def test_draft_roundtrip_keeps_translations(ctx):
 
     info = client.post("/api/cues/draft", headers=AUTH).json()
     snapshot = Path(info["path"])
-    assert snapshot.name.endswith(".workspace.json")
+    assert snapshot.name == "workspace.json"
     saved = json.loads(snapshot.read_text(encoding="utf-8"))
     assert saved["translations"]["zh-Hans"]["texts"] == ZH
     assert not (tmp_path / "episode.autosave_draft.i18n.json").exists()

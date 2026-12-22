@@ -15,11 +15,12 @@ from tools.kikusub.cli_common import CliError
 
 
 class _FakeClient:
-    def __init__(self, routes: dict, *, sensitive: bool = False, port: int = 19999, session_id: str = "sid_test"):
+    def __init__(self, routes: dict, *, sensitive: bool = False, port: int = 19999, session_id: str = "sid_test", project_id: str = ""):
         self.routes = routes
         self._sensitive = sensitive
         self.port = port
         self.session_id = session_id
+        self.project_id = project_id or session_id
         self.calls: list[tuple[str, str]] = []
 
     def is_sensitive(self) -> bool:

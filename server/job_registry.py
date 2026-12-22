@@ -16,7 +16,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from core.jobs import CancelToken, JobBusy, JobRegistry
+from core.jobs import (
+    SLOT_COMPUTE,
+    SLOT_LABELS,
+    VALID_SLOTS,
+    CancelToken,
+    JobBusy,
+    JobRegistry,
+    resolve_slot,
+)
 from core.paths import OUTPUT_DIR
 
 from . import payloads
@@ -43,6 +51,7 @@ class JobConflict(RuntimeError):
 class JobRecord:
     id: str
     kind: str
+    slot: str = SLOT_COMPUTE
     status: str = "queued"
     ratio: float = 0.0
     percent: int = 0
@@ -61,6 +70,9 @@ class JobRecord:
     paused: bool = False
     silent_finish: bool = False
     session_id: str = ""
+    project_id: str = ""
+    media_name: str = ""
+    media_path: str = ""
     _seg_key: str = field(default="", repr=False)
     _seg_samples: deque = field(default_factory=lambda: deque(maxlen=10), repr=False)
     token: CancelToken | None = None
@@ -83,6 +95,7 @@ class JobRecord:
         return {
             "id": self.id,
             "kind": self.kind,
+            "slot": self.slot,
             "status": self.status,
             "ratio": self.ratio,
             "percent": self.percent,
@@ -104,6 +117,10 @@ class JobRecord:
             ),
             "paused": bool(self.paused),
             "silent_finish": bool(self.silent_finish),
+            "session_id": self.session_id,
+            "project_id": self.project_id,
+            "media_name": self.media_name,
+            "media_path": self.media_path,
             "result": self.result,
         }
 
@@ -152,9 +169,14 @@ class JobManagerBase:
         scope_label: str = "",
         model: str = "",
         silent_finish: bool = False,
+        project_id: str = "",
+        media_name: str = "",
+        media_path: str = "",
     ) -> JobRecord:
-        # 先释放 TTS 再占单槽：即使后面 JobBusy 失败，提前卸载也不会有副作用。
-        if self._on_heavy_job is not None and kind in {
+        resolved_slot = resolve_slot(kind)
+        # 先释放 TTS 再占 compute 槽：即使后面 JobBusy 失败，提前卸载也不会有副作用；
+        # io 槽任务绝不卸载本地 TTS 模型。
+        if self._on_heavy_job is not None and resolved_slot == SLOT_COMPUTE and kind in {
             "transcribe",
             "proxy",
             "export",
@@ -167,18 +189,45 @@ class JobManagerBase:
             except Exception:  # noqa: BLE001 —— 释放失败不能挡住真正的任务
                 log.warning("释放 TTS 模型失败", exc_info=True)
         try:
-            token = self._registry.start(session_id or "api", label=label)
+            token = self._registry.start(
+                session_id or project_id or "api",
+                label=label,
+                slot=resolved_slot,
+            )
         except JobBusy as exc:
+            cur = self.active(slot=resolved_slot)
+            if cur is not None:
+                proj_name = cur.media_name or cur.project_id or "另一工程"
+                kind_map = {
+                    "transcribe": "语音转写",
+                    "dual": "双引擎转写",
+                    "export": "成片导出",
+                    "proxy": "代理生成",
+                    "compare": "多引擎比对",
+                    "script-align": "台本对齐",
+                    "ai-polish": "AI 润色",
+                    "ai-translate": "AI 翻译",
+                    "download": "模型/资源下载",
+                }
+                klabel = kind_map.get(cur.kind, cur.kind)
+                slot_label = SLOT_LABELS.get(resolved_slot, resolved_slot)
+                raise JobConflict(
+                    f"{slot_label}繁忙：「{proj_name}」正在运行{klabel}（{cur.percent}%），请等待完成或取消后再试"
+                ) from exc
             raise JobConflict(str(exc)) from exc
         job = JobRecord(
             id=uuid.uuid4().hex[:12],
             kind=kind,
+            slot=resolved_slot,
             token=token,
             loop=loop,
             scope_label=scope_label,
             model=model,
             silent_finish=bool(silent_finish),
             session_id=session_id,
+            project_id=project_id,
+            media_name=media_name,
+            media_path=media_path,
         )
         with self._lock:
             self._jobs[job.id] = job
@@ -289,9 +338,46 @@ class JobManagerBase:
         with self._lock:
             return {job.kind for job in self._jobs.values() if not job.finished_at}
 
-    def active(self) -> JobRecord | None:
+    def active(self, slot: str | None = None) -> JobRecord | None:
         with self._lock:
+            if slot is not None:
+                return next(
+                    (job for job in self._jobs.values() if not job.finished_at and job.slot == slot),
+                    None,
+                )
+            for s in VALID_SLOTS:
+                rec = next(
+                    (job for job in self._jobs.values() if not job.finished_at and job.slot == s),
+                    None,
+                )
+                if rec is not None:
+                    return rec
             return next((job for job in self._jobs.values() if not job.finished_at), None)
+
+    def active_jobs(self) -> list[JobRecord]:
+        with self._lock:
+            result: list[JobRecord] = []
+            seen: set[str] = set()
+            for s in VALID_SLOTS:
+                for job in self._jobs.values():
+                    if not job.finished_at and job.slot == s and job.id not in seen:
+                        result.append(job)
+                        seen.add(job.id)
+            for job in self._jobs.values():
+                if not job.finished_at and job.id not in seen:
+                    result.append(job)
+            return result
+
+    def active_slots(self) -> dict[str, dict | None]:
+        with self._lock:
+            out: dict[str, dict | None] = {}
+            for s in VALID_SLOTS:
+                rec = next(
+                    (job for job in self._jobs.values() if not job.finished_at and job.slot == s),
+                    None,
+                )
+                out[s] = rec.snapshot() if rec is not None else None
+            return out
 
     def subscribe(self, job_id: str, loop: asyncio.AbstractEventLoop | None = None) -> asyncio.Queue:
         """返回一个事件队列，并立刻塞入快照（必要时补一条终态）。"""
@@ -335,8 +421,12 @@ class JobManagerBase:
                 {
                     "type": "job_progress",
                     "session_id": job.session_id,
+                    "project_id": job.project_id,
+                    "media_name": job.media_name,
+                    "media_path": job.media_path,
                     "job_id": job.id,
                     "kind": job.kind,
+                    "slot": job.slot,
                     "status": job.status,
                     "percent": job.percent,
                     "stage": job.stage,

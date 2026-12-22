@@ -51,10 +51,10 @@ def ctx(tmp_path: Path):
     media = tmp_path / "episode.mkv"
     media.write_bytes(b"x")
     media_id = client.post("/api/media", headers=AUTH, json={"path": str(media)}).json()["id"]
-    client.post("/api/session/bind", headers=AUTH, json={"media_id": media_id})
+    bind_res = client.post("/api/session/bind", headers=AUTH, json={"media_id": media_id}).json()
     res = client.post("/api/cues", headers=AUTH, json={"cues": CUES})
     assert res.status_code == 200, res.text
-    return client, tmp_path / "episode.ai-polish.json"
+    return client, tmp_path / "projects" / bind_res["project_id"] / "proposals" / "polish.json"
 
 
 def _texts(client) -> list[str]:
@@ -255,7 +255,7 @@ def test_patch_config_persists(ctx):
     assert again["enabled"] is True
 
     # 真的落到了 tmp 的 settings.json，而不是仓库里那份
-    saved = json.loads((proposal_path.parent / "settings.json").read_text(encoding="utf-8"))
+    saved = json.loads((proposal_path.parents[3] / "settings.json").read_text(encoding="utf-8"))
     assert saved["ai_enabled"] is True
 
 
@@ -589,7 +589,7 @@ def test_delete_translate_proposal_uses_lang_path(ctx):
     assert client.post(
         "/api/ai/proposal", headers=AUTH, json={"proposal": data, "kind": "translate", "lang": "zh-Hans"}
     ).status_code == 201
-    target = polish_path.parent / "episode.zh-Hans.ai-translate.json"
+    target = polish_path.parent / "zh-Hans.translate.json"
     assert target.exists()
 
     assert client.delete("/api/ai/proposal?kind=translate&lang=zh-Hans", headers=AUTH).json()["removed"] is True

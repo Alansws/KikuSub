@@ -147,7 +147,8 @@ def test_second_job_is_rejected_while_one_runs(make_client, tmp_path):
     assert first.status_code == 201
     second = client.post("/api/jobs", headers=AUTH, json={"media_id": media_id})
     assert second.status_code == 409
-    assert "已有任务在运行" in second.json()["detail"]
+    assert "正在运行" in second.json()["detail"]
+    assert "episode.mkv" in second.json()["detail"]
 
 
 def test_cancel_marks_job_cancelled(make_client, tmp_path):
@@ -665,3 +666,71 @@ def test_terminal_status_guarantees_slot_released_for_immediate_resubmit(
     assert after_cancel.status_code == 201, after_cancel.text
     release.set()
     assert _wait_done(cancel_client, after_cancel.json()["id"])["status"] == "done"
+
+
+def test_dual_slot_launch_tts_hook_and_api_jobs_slots(tmp_path: Path) -> None:
+    """compute 与 io 双槽可并发；io 槽不卸载 TTS；同槽冲突精确报错；/api/jobs 返回 slots。"""
+    from server.job_registry import JobConflict
+
+    heavy_calls: list[str] = []
+    app = create_app(ServerConfig(token=TOKEN, output_dir=tmp_path))
+    mgr = JobManager(tmp_path, on_heavy_job=heavy_calls.append)
+    app.state.jobs = mgr
+    client = TestClient(app)
+
+    c_rec = mgr._launch(
+        "transcribe",
+        "proj_a.wav",
+        "s-a",
+        None,
+        project_id="prj_a",
+        media_name="proj_a.wav",
+    )
+    assert c_rec.slot == "compute"
+    assert len(heavy_calls) == 1
+
+    i_rec = mgr._launch(
+        "ai-polish",
+        "proj_b.wav",
+        "s-b",
+        None,
+        project_id="prj_b",
+        media_name="proj_b.wav",
+    )
+    assert i_rec.slot == "io"
+    assert len(heavy_calls) == 1  # io 任务绝不触发 TTS 卸载
+
+    with pytest.raises(JobConflict) as exc:
+        mgr._launch(
+            "ai-translate",
+            "proj_c.wav",
+            "s-c",
+            None,
+            project_id="prj_c",
+            media_name="proj_c.wav",
+        )
+    msg = str(exc.value)
+    assert "网络 I/O 槽" in msg
+    assert "proj_b.wav" in msg
+    assert "AI 润色" in msg
+
+    with client:
+        res_all = client.get("/api/jobs", headers=AUTH)
+        assert res_all.status_code == 200
+        body = res_all.json()
+        assert body["slots"]["compute"]["id"] == c_rec.id
+        assert body["slots"]["io"]["id"] == i_rec.id
+        assert body["active"]["id"] == c_rec.id
+
+        res_io = client.get("/api/jobs?slot=io", headers=AUTH)
+        assert res_io.status_code == 200
+        assert res_io.json()["active"]["id"] == i_rec.id
+
+        res_bad = client.get("/api/jobs?slot=unknown", headers=AUTH)
+        assert res_bad.status_code == 422
+
+    mgr.cancel_all()
+    assert c_rec.token is not None and c_rec.token.is_set()
+    assert i_rec.token is not None and i_rec.token.is_set()
+    mgr._finish(c_rec, "cancelled")
+    mgr._finish(i_rec, "cancelled")

@@ -86,6 +86,7 @@ class BatchItem:
     percent: int = 0
     error: str = ""
     session_id: str = ""
+    project_id: str = ""
     output_path: str = ""
     created_at: float = field(default_factory=time.time)
     started_at: float = 0.0
@@ -126,6 +127,7 @@ class BatchItem:
             ),
             error="" if status == "queued" else str(raw.get("error") or ""),
             session_id=str(raw.get("session_id") or ""),
+            project_id=str(raw.get("project_id") or ""),
             output_path=str(raw.get("output_path") or ""),
             created_at=float(raw.get("created_at") or time.time()),
             started_at=float(raw.get("started_at") or 0.0),
@@ -800,6 +802,9 @@ class BatchQueueManager:
         return cfg
 
     def _bind_batch_session(self, media_path: Path, session_id: str = ""):
+        if hasattr(self._sessions, "open_project"):
+            session, _ = self._sessions.open_project(media_path, media_store=self._media)
+            return session
         from .sessions import media_cache_key
         from .workspace import WorkspacePersister, load_for_session
 
@@ -832,6 +837,7 @@ class BatchQueueManager:
             from core.pipeline import TranscribeRequest
 
             session = self._bind_batch_session(media_path, item.session_id)
+            item.project_id = str(getattr(session, "project_id", "") or item.project_id)
             saved = settings_store.load_settings(self._settings_path)
             engine_key = item.engine_key or (
                 (saved.get("enabled_engines") or [engine_registry.DEFAULT_KEY])[0]
@@ -860,6 +866,7 @@ class BatchQueueManager:
             if not media_path.exists():
                 raise FileNotFoundError(f"未找到关联会话且媒体文件不存在: {media_path}")
             session = self._bind_batch_session(media_path, item.session_id)
+            item.project_id = str(getattr(session, "project_id", "") or item.project_id)
         elif not getattr(session, "media_path", "") and media_path.exists():
             session = self._bind_batch_session(media_path, session.id)
 

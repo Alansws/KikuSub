@@ -50,11 +50,18 @@ MAX_RESOLUTION = 300
 MAX_ATTEMPTS = 20
 
 
-def store_path(output_dir: str | Path, media_path: str | Path) -> Path:
-    """交接队列边车：`{output_dir}/handoff/{stem}.{key}.handoff.json`。
+def store_path(
+    output_dir: str | Path,
+    media_path: str | Path,
+    *,
+    project_dir: str | Path | None = None,
+) -> Path:
+    """交接队列边车：`{project_dir}/handoff.json` 或 `{output_dir}/handoff/{stem}.{key}.handoff.json`。
 
     空路径的指纹退化成字面量 `default`（交接队列允许「还没有媒体」时先攒着）。
     """
+    if project_dir:
+        return Path(project_dir) / "handoff.json"
     return sidecar.sidecar_path(
         output_dir,
         media_path,
@@ -180,9 +187,14 @@ def _sort_items(items: list[HandoffItem]) -> list[HandoffItem]:
     return sorted(items, key=lambda item: (item.start, item.end, item.created_at, item.id))
 
 
-def load_handoffs(output_dir: str | Path, media_path: str | Path) -> list[HandoffItem]:
+def load_handoffs(
+    output_dir: str | Path,
+    media_path: str | Path,
+    *,
+    project_dir: str | Path | None = None,
+) -> list[HandoffItem]:
     """读取当前媒体的人工交接队列；不存在或损坏时返回空列表。"""
-    path = store_path(output_dir, media_path)
+    path = store_path(output_dir, media_path, project_dir=project_dir)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -209,9 +221,11 @@ def save_handoffs(
     output_dir: str | Path,
     media_path: str | Path,
     items: list[HandoffItem],
+    *,
+    project_dir: str | Path | None = None,
 ) -> Path | None:
     """原子落盘人工交接队列。"""
-    path = store_path(output_dir, media_path)
+    path = store_path(output_dir, media_path, project_dir=project_dir)
     ordered = _sort_items(list(items))[:MAX_ITEMS]
     payload = {
         "version": HANDOFF_VERSION,
@@ -238,6 +252,7 @@ def add_handoff(
     tried_attempts: list[Any] | None = None,
     raw_dbfs: float | None = None,
     vocals_dbfs: float | None = None,
+    project_dir: str | Path | None = None,
 ) -> tuple[HandoffItem, list[HandoffItem]]:
     """登记一条无法收敛的人耳兜底片段并立即持久化。"""
     s0 = float(start)
@@ -250,7 +265,7 @@ def add_handoff(
         raise ValueError("结束时间必须大于起始时间")
 
     now = round(time.time(), 3)
-    items = load_handoffs(output_dir, media_path)
+    items = load_handoffs(output_dir, media_path, project_dir=project_dir)
     if len(items) >= MAX_ITEMS:
         raise ValueError(f"人工交接队列已达上限（{MAX_ITEMS} 条）")
     item = HandoffItem(
@@ -268,7 +283,7 @@ def add_handoff(
     )
     items.append(item)
     ordered = _sort_items(items)
-    save_handoffs(output_dir, media_path, ordered)
+    save_handoffs(output_dir, media_path, ordered, project_dir=project_dir)
     return item, ordered
 
 
@@ -280,13 +295,14 @@ def update_handoff(
     status: str | None = None,
     resolution: str | None = None,
     reason: str | None = None,
+    project_dir: str | Path | None = None,
 ) -> tuple[HandoffItem | None, list[HandoffItem]]:
     """更新指定交接条目状态（如标记 resolved / 重新打开 pending）并落盘。"""
     target_id = str(item_id or "").strip()
     if not target_id:
-        return None, load_handoffs(output_dir, media_path)
+        return None, load_handoffs(output_dir, media_path, project_dir=project_dir)
     new_status = normalize_status(status, strict=True) if status is not None else None
-    items = load_handoffs(output_dir, media_path)
+    items = load_handoffs(output_dir, media_path, project_dir=project_dir)
     matched: HandoffItem | None = None
     for item in items:
         if item.id == target_id:
@@ -300,7 +316,7 @@ def update_handoff(
             matched = item
             break
     if matched is not None:
-        save_handoffs(output_dir, media_path, items)
+        save_handoffs(output_dir, media_path, items, project_dir=project_dir)
     return matched, items
 
 
@@ -308,14 +324,16 @@ def delete_handoff(
     output_dir: str | Path,
     media_path: str | Path,
     item_id: str,
+    *,
+    project_dir: str | Path | None = None,
 ) -> tuple[bool, list[HandoffItem]]:
     """删除单条交接记录。"""
     target_id = str(item_id or "").strip()
-    items = load_handoffs(output_dir, media_path)
+    items = load_handoffs(output_dir, media_path, project_dir=project_dir)
     kept = [item for item in items if item.id != target_id]
     if len(kept) == len(items):
         return False, items
-    save_handoffs(output_dir, media_path, kept)
+    save_handoffs(output_dir, media_path, kept, project_dir=project_dir)
     return True, kept
 
 
@@ -362,13 +380,14 @@ def resolve_handoffs_in_range(
     only_visual_or_silent: bool = True,
     target_id: str = "",
     pad_s: float = 0.5,
+    project_dir: str | Path | None = None,
 ) -> tuple[list[HandoffItem], list[HandoffItem]]:
     """把区间内（或指定 ID）待核的人耳交接自动标记为已解决并原子落盘。"""
     s0 = max(0.0, float(start)) - max(0.0, float(pad_s))
     s1 = float(end) + max(0.0, float(pad_s))
     explicit = str(target_id or "").strip()
     note = str(resolution or "").strip()[:MAX_RESOLUTION]
-    items = load_handoffs(output_dir, media_path)
+    items = load_handoffs(output_dir, media_path, project_dir=project_dir)
     now = round(time.time(), 3)
     resolved_now: list[HandoffItem] = []
     for item in items:
@@ -385,7 +404,7 @@ def resolve_handoffs_in_range(
         item.updated_at = now
         resolved_now.append(item)
     if resolved_now:
-        save_handoffs(output_dir, media_path, items)
+        save_handoffs(output_dir, media_path, items, project_dir=project_dir)
     return resolved_now, items
 
 
@@ -394,14 +413,15 @@ def clear_handoffs(
     media_path: str | Path,
     *,
     only_resolved: bool = False,
+    project_dir: str | Path | None = None,
 ) -> tuple[int, list[HandoffItem]]:
     """清空交接队列（或仅清已解决项）。"""
-    items = load_handoffs(output_dir, media_path)
+    items = load_handoffs(output_dir, media_path, project_dir=project_dir)
     if only_resolved:
         kept = [item for item in items if item.status != STATUS_RESOLVED]
     else:
         kept = []
     removed = len(items) - len(kept)
-    if removed > 0 or not store_path(output_dir, media_path).exists():
-        save_handoffs(output_dir, media_path, kept)
+    if removed > 0 or not store_path(output_dir, media_path, project_dir=project_dir).exists():
+        save_handoffs(output_dir, media_path, kept, project_dir=project_dir)
     return removed, kept

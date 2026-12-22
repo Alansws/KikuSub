@@ -76,12 +76,20 @@ MIN_ALIGN_COVERAGE = 0.6
 # --------------------------------------------------------------------------- 路径
 
 
-def workspace_path(output_dir: str | Path, media_path: str | Path, media_key: str) -> Path:
-    """`{output_dir}/{stem}.{media_cache_key}.workspace.json`。
+def workspace_path(
+    output_dir: str | Path,
+    media_path: str | Path,
+    media_key: str,
+    *,
+    project_dir: str | Path | None = None,
+) -> Path:
+    """`{project_dir}/workspace.json` 或 `{output_dir}/{stem}.{media_cache_key}.workspace.json`。
 
     按媒体指纹分段是刻意的：旧草稿只用 `{stem}`，两个文件夹里的 `01.mp4`
     会互相覆盖字幕与译文（清单 §3.1 缺陷 5）。
     """
+    if project_dir:
+        return Path(project_dir) / "workspace.json"
     stem = Path(str(media_path or "")).stem or "subtitles"
     return Path(output_dir) / f"{stem}.{media_key}.workspace.json"
 
