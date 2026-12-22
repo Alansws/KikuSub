@@ -340,6 +340,7 @@ def _active_style_summary(cue_texts: Sequence[str] = (), *, profile_id: str | No
         return {
             "profile_id": active_id,
             "profile_name": "",
+            "inherit_default": False,
             "banned_zh": [],
             "forbid_mid_ellipsis": False,
             "rules": "",
@@ -373,11 +374,17 @@ def _active_style_summary(cue_texts: Sequence[str] = (), *, profile_id: str | No
         }
         for ex in (selection.get("examples") or [])
     ]
+    forbid_mid_ellipsis = any(
+        bool(p.get("forbid_mid_ellipsis"))
+        for p in profiles
+        if p.get("id") in scope
+    )
     return {
         "profile_id": resolved_id,
         "profile_name": str(profile.get("name") or ""),
-        "banned_zh": list(profile.get("banned_zh") or []),
-        "forbid_mid_ellipsis": bool(profile.get("forbid_mid_ellipsis", False)),
+        "inherit_default": bool(profile.get("inherit_default", False)),
+        "banned_zh": list(selection.get("banned_zh") or []),
+        "forbid_mid_ellipsis": forbid_mid_ellipsis,
         "rules": str(profile.get("rules") or profile.get("notes") or profile.get("description") or "")[:800],
         "term_prefs": term_prefs,
         "examples": examples,
