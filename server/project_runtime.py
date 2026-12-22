@@ -97,6 +97,7 @@ class ProjectStore:
             id=entry.project_id,
             project_id=entry.project_id,
             project_dir=str(pdir),
+            collection_id=entry.collection_id,
             on_workspace_event=self._on_workspace_event,
         )
         session.media_path = entry.media_path

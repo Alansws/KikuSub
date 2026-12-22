@@ -18,6 +18,7 @@ import asyncio
 import time
 from pathlib import Path
 
+from .collection_context import resolve_effective_style_profile as _eff_style, resolve_project_collection_id as _proj_cid
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -386,7 +387,7 @@ def export_relay(
     glossary_entries = [
         entry.to_dict()
         for entry in glossary_store.load_entities(
-            _output_dir(request), session.media_path, project_dir=session.project_dir or None,
+            _output_dir(request), session.media_path, project_dir=session.project_dir or None, collection_id=_proj_cid(request, session),
         )
     ]
     media_name = Path(session.media_path).name if session.media_path else ""
@@ -708,7 +709,7 @@ def get_manual_prompt(
     full = (first, last) == (1, total)
     content_full = (start, end) == (first, last)
     glossary_entries = glossary_store.load_entities(
-        _output_dir(request), session.media_path, project_dir=session.project_dir or None,
+        _output_dir(request), session.media_path, project_dir=session.project_dir or None, collection_id=_proj_cid(request, session),
     )
     glossary_block = glossary_store.format_prompt_block(glossary_entries, kind=kind)
     # 翻译风格记忆库：只服务翻译出口（润色不注入——串题材的代价比收益大）。
@@ -757,7 +758,7 @@ def get_manual_prompt(
         if glossary_block:
             prompt = prompt.rstrip() + "\n\n" + glossary_block
         prompt, style_count, resolved_style = style_memory_routes.append_style_to_prompt_ex(
-            prompt, style_texts, style_profile
+            prompt, style_texts, _eff_style(request, session, style_profile, empty_means_off=True)
         )
         return {
             "prompt": prompt,
@@ -853,7 +854,7 @@ def get_manual_prompt(
     if glossary_block:
         prompt = prompt.rstrip() + "\n\n" + glossary_block
     # 拼装 + 记账一处实现：手动复制也是「真的用了这些示范」。
-    prompt, style_count, resolved_style = style_memory_routes.append_style_to_prompt_ex(prompt, style_texts, style_profile)
+    prompt, style_count, resolved_style = style_memory_routes.append_style_to_prompt_ex(prompt, style_texts, _eff_style(request, session, style_profile, empty_means_off=True))
     return {
         "prompt": prompt,
         "count": len(content_cues),

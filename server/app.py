@@ -41,6 +41,7 @@ from .routes_bookmark import router as bookmark_router
 from .routes_alt_review import router as alt_review_router
 from .routes_anki import router as anki_router
 from .routes_chapters import router as chapters_router
+from .routes_collections import router as collections_router
 from .routes_cues import router as cues_router
 from .routes_uncertain import router as uncertain_router
 from .routes_cue_resplit import router as cue_resplit_router
@@ -74,6 +75,7 @@ from .security import require_token
 from .session_history import REQUEST_ACTOR
 from .deps import peek_request_project
 from .project_runtime import ProjectStore
+from core.project_collections import CollectionRegistry
 from core.project_registry import ProjectRegistry
 from .ws_workspace import WorkspaceEventHub, router as ws_workspace_router
 from .routes_ui_bridge import UiBridge, router as ui_bridge_router
@@ -301,6 +303,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     # 由后台预热线程写入；设置页/底部状态栏在预热完成前显示“检测中”。
     app.state.device = "unknown"
     app.state.project_registry = ProjectRegistry(config.output_dir)
+    app.state.collection_registry = CollectionRegistry(config.output_dir)
     app.state.media = MediaStore(
         output_dir=config.output_dir,
         project_registry=app.state.project_registry,
@@ -666,6 +669,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.include_router(memory_router)
     # 存储盘点与分类清理（设置页「存储」卡；任务在跑时 409）
     app.include_router(storage_router)
+    app.include_router(collections_router)
     app.include_router(ai_router)
     app.include_router(structure_router)
     app.include_router(reshape_router)

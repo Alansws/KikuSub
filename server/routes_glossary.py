@@ -29,6 +29,7 @@ from core import glossary_extract
 from core import glossary_scan
 from core.subtitles import SubtitleCue
 
+from .collection_context import resolve_project_collection_id
 from .deps import get_session, note_actor_activity
 from .payloads import _output_dir, _snapshot, ai_settings
 from .security import require_token
@@ -122,8 +123,9 @@ def _payload(
     scope: str,
     *,
     sensitive: bool = False,
+    collection_id: str = "",
 ) -> dict:
-    kind, group = glossary_store.resolve_scope(media_path, scope)
+    kind, group = glossary_store.resolve_scope(media_path, scope, collection_id=collection_id)
     missing = glossary_store.missing_target_canonicals(entries)
     out = {
         "entities": [entry.to_dict() for entry in entries],
@@ -182,14 +184,20 @@ def _cue_rows(cues: list[SubtitleCue]) -> list[dict]:
 def get_glossary(request: Request, session: Session = Depends(get_session)) -> dict:
     """读取当前作用域的专名词表（未导入媒体时读默认词表）。"""
     scope = _effective_scope(request, session, "")
+    cid = resolve_project_collection_id(request, session)
     entries = glossary_store.load_entities(
-        _output_dir(request), session.media_path, scope=scope, project_dir=session.project_dir or None
+        _output_dir(request),
+        session.media_path,
+        scope=scope,
+        project_dir=session.project_dir or None,
+        collection_id=cid,
     )
     return _payload(
         entries,
         session.media_path,
         scope,
         sensitive=(getattr(session, "mode", "standard") == "sensitive"),
+        collection_id=cid,
     )
 
 
@@ -201,6 +209,7 @@ def save_glossary(
 ) -> dict:
     """整表保存当前作用域的专名词表（原子落盘，作用域可一并切换）。"""
     scope = _effective_scope(request, session, payload.scope)
+    cid = resolve_project_collection_id(request, session)
     raw = _raw_entities(payload)
     entities = (
         glossary_store.normalize_entities(raw)
@@ -208,11 +217,20 @@ def save_glossary(
         else glossary_store.migrate_v1_entries(raw)
     )
     glossary_store.save_entities(
-        _output_dir(request), session.media_path, entities, scope=scope, project_dir=session.project_dir or None
+        _output_dir(request),
+        session.media_path,
+        entities,
+        scope=scope,
+        project_dir=session.project_dir or None,
+        collection_id=cid,
     )
     session.glossary_scope = scope
     saved = glossary_store.load_entities(
-        _output_dir(request), session.media_path, scope=scope, project_dir=session.project_dir or None
+        _output_dir(request),
+        session.media_path,
+        scope=scope,
+        project_dir=session.project_dir or None,
+        collection_id=cid,
     )
     session.bump("glossary")
     note_actor_activity(request, session, f"更新专名词表（{len(saved)} 条）")
@@ -221,6 +239,7 @@ def save_glossary(
         session.media_path,
         scope,
         sensitive=(getattr(session, "mode", "standard") == "sensitive"),
+        collection_id=cid,
     )
 
 
@@ -271,6 +290,7 @@ def scan_glossary(
         session.media_path,
         scope=_effective_scope(request, session, ""),
         project_dir=session.project_dir or None,
+        collection_id=resolve_project_collection_id(request, session),
     )
     if payload.entity_ids:
         wanted = {str(i) for i in payload.entity_ids}
@@ -310,6 +330,7 @@ def apply_glossary(
         session.media_path,
         scope=_effective_scope(request, session, ""),
         project_dir=session.project_dir or None,
+        collection_id=resolve_project_collection_id(request, session),
     )
     track = _active_track(session)
     plan = glossary_scan.plan_apply(
@@ -438,6 +459,7 @@ def match_global_glossary(request: Request, session: Session = Depends(get_sessi
         session.media_path,
         scope=_effective_scope(request, session, ""),
         project_dir=session.project_dir or None,
+        collection_id=resolve_project_collection_id(request, session),
     )
     existing_canonicals = {e.canonical for e in current if e.canonical}
     matches = glossary_store.match_global_entities(
@@ -462,6 +484,7 @@ def build_glossary_extract_prompt(
         session.media_path,
         scope=_effective_scope(request, session, ""),
         project_dir=session.project_dir or None,
+        collection_id=resolve_project_collection_id(request, session),
     )
     return glossary_extract.build_extract_prompt(
         _cue_rows(cues),
@@ -483,6 +506,7 @@ def parse_glossary_extract_reply(
         session.media_path,
         scope=_effective_scope(request, session, ""),
         project_dir=session.project_dir or None,
+        collection_id=resolve_project_collection_id(request, session),
     )
     existing_canonicals = {e.canonical for e in existing if e.canonical}
     candidates = glossary_extract.parse_extract_reply(
@@ -517,6 +541,7 @@ def extract_glossary_via_api(
         session.media_path,
         scope=_effective_scope(request, session, ""),
         project_dir=session.project_dir or None,
+        collection_id=resolve_project_collection_id(request, session),
     )
     cfg = ai_client.AiConfig(
         base_url=base_url,

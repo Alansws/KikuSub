@@ -13,6 +13,7 @@ try:
     from tools.kikusub.cmd_ai_cloud import register_ai_cloud_parser
     from tools.kikusub.cmd_backup import register_backup_parser
     from tools.kikusub.cmd_batch import register_batch_parser
+    from tools.kikusub.cmd_collection import register_collection_parser
     from tools.kikusub.cmd_cues_parser import register_cues_extra_parser
     from tools.kikusub.cmd_prompts import register_prompts_parser
     from tools.kikusub.cmd_script import register_script_parser
@@ -22,6 +23,7 @@ except ImportError:  # pragma: no cover
     from cmd_ai_cloud import register_ai_cloud_parser  # type: ignore[no-redef]
     from cmd_backup import register_backup_parser  # type: ignore[no-redef]
     from cmd_batch import register_batch_parser  # type: ignore[no-redef]
+    from cmd_collection import register_collection_parser  # type: ignore[no-redef]
     from cmd_cues_parser import register_cues_extra_parser  # type: ignore[no-redef]
     from cmd_prompts import register_prompts_parser  # type: ignore[no-redef]
     from cmd_script import register_script_parser  # type: ignore[no-redef]
@@ -147,6 +149,7 @@ def build_parser(
     project.add_argument("-q", "--query", default="", help="仅 list 生效：按文件名或路径关键词筛选（兼容 macOS NFD/NFC）")
     project.add_argument("--limit", type=int, default=50, help="仅 list 生效：最多返回条数（默认 50）")
     project.add_argument("--only-existing", action="store_true", help="仅 list 生效：只显示磁盘上原媒体仍存在的工程")
+    project.add_argument("--collection", default="", help="仅 list 生效：按作品集 ID（col_...）筛选")
     project.set_defaults(func=cmds["cmd_project"])
 
     cues = sub.add_parser("cues", parents=[child], help="字幕表 + 电平证据")
@@ -1222,6 +1225,7 @@ def build_parser(
     ui_caps.set_defaults(func=cmds["cmd_ui_capabilities"])
 
     register_batch_parser(sub, child, cmds, job_timeout)
+    register_collection_parser(sub, child, cmds)
     register_system_parser(sub, child, cmds)
     register_style_parser(sub, child, cmds)
     register_prompts_parser(sub, child, cmds)

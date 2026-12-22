@@ -329,9 +329,9 @@ def accept_reviewed_flags(session, *, label: str = "验收已复核疑难句") -
         }
 
 
-def _active_style_summary(cue_texts: Sequence[str] = ()) -> dict:
+def _active_style_summary(cue_texts: Sequence[str] = (), *, profile_id: str | None = None) -> dict:
     store = load_style_store()
-    active_id = str(store.get("active_profile") or "default")
+    active_id = str(profile_id or store.get("active_profile") or "default")
     profiles = store.get("profiles") or []
     profile = next((p for p in profiles if p.get("id") == active_id), None)
     if profile is None and profiles:
@@ -396,6 +396,8 @@ def enrich_uncertain_list(
     sensitive: bool | None = None,
     output_dir: str | Path | None = None,
     media_path: str | Path | None = None,
+    collection_id: str = "",
+    style_profile: str | None = None,
 ) -> dict:
     """组装疑难句富列表；敏感模式下严格脱敏正文、备注、上下文与规则正文。"""
     with session.lock:
@@ -411,6 +413,8 @@ def enrich_uncertain_list(
         sess_media = str(getattr(session, "media_path", "") or "")
         alt_media = str(media_path or getattr(session, "uncertain_media", "") or "")
         sess_out_dir = output_dir or getattr(session, "uncertain_dir", None)
+        sess_pdir = getattr(session, "project_dir", "") or None
+        sess_cid = str(collection_id or getattr(session, "collection_id", "") or "")
         glossary_scope = str(getattr(session, "glossary_scope", "") or "series")
 
     by_status = _by_status_counts(flags)
@@ -507,9 +511,25 @@ def enrich_uncertain_list(
         out["redacted"] = True
 
     if include_rules:
-        entities = load_entities(sess_out_dir, sess_media, scope=glossary_scope) if sess_out_dir else []
+        entities = (
+            load_entities(
+                sess_out_dir,
+                sess_media,
+                scope=glossary_scope,
+                project_dir=sess_pdir,
+                collection_id=sess_cid,
+            )
+            if sess_out_dir
+            else []
+        )
         if not entities and sess_out_dir and alt_media and alt_media != sess_media:
-            entities = load_entities(sess_out_dir, alt_media, scope=glossary_scope)
+            entities = load_entities(
+                sess_out_dir,
+                alt_media,
+                scope=glossary_scope,
+                project_dir=sess_pdir,
+                collection_id=sess_cid,
+            )
         if is_sensitive:
             out["glossary_count"] = len(entities)
         else:
@@ -524,7 +544,7 @@ def enrich_uncertain_list(
                 if e.canonical
             ]
             cue_texts = [str(row.get("text") or "") for row in items]
-            out["style_rules"] = _active_style_summary(cue_texts)
+            out["style_rules"] = _active_style_summary(cue_texts, profile_id=style_profile)
     return out
 
 

@@ -55,8 +55,8 @@ MAX_READING = 60
 #: 实体类型：只有 ``person`` / ``term`` / ``place`` / ``other``，前端据此显示标签。
 KINDS = ("person", "term", "place", "other")
 
-#: 作用域：``series``（同目录系列共享，默认）/ ``media``（仅本片）。
-SCOPES = ("series", "media")
+#: 作用域：``collection``（作品集共享）/ ``series``（同目录系列共享，默认）/ ``media``（仅本片）。
+SCOPES = ("collection", "series", "media")
 
 #: 这几类目录是「通用大根目录」：媒体直接躺在这里时按单片隔离，避免不同散片串词表。
 #: 判定只看**父目录名**（不递归 cmp 整条路径），因为用户的实际布局千奇百怪，
@@ -213,13 +213,24 @@ def _dir_digest(folder: str) -> str:
     return hashlib.sha1(folder.encode("utf-8")).hexdigest()[:12]
 
 
-def resolve_scope(media_path: str | Path, scope: str = "series") -> tuple[str, str]:
+def resolve_scope(
+    media_path: str | Path,
+    scope: str = "series",
+    *,
+    collection_id: str = "",
+) -> tuple[str, str]:
     """决定这份词表归谁：``(作用域, 分组键)``。
 
-    返回 ``("series", 绝对父目录)`` 或 ``("media", 媒体绝对路径)``。
+    返回 ``("collection", collection_id)``、``("series", 绝对父目录)`` 或 ``("media", 媒体绝对路径)``。
     显式传 ``scope="media"`` 或父目录是通用大根目录（:data:`GENERIC_ROOTS`）时退回单片。
     没有媒体（还没导入片子）时也是单片——那时只剩 ``default.glossary.json``。
     """
+    want = str(scope or "series").strip().lower()
+    if want not in SCOPES:
+        want = "series"
+    cid = str(collection_id or "").strip()
+    if want != "media" and cid:
+        return "collection", cid
     raw = str(media_path or "").strip()
     if not raw:
         return "media", ""
@@ -228,9 +239,6 @@ def resolve_scope(media_path: str | Path, scope: str = "series") -> tuple[str, s
         resolved = path.resolve()
     except OSError:
         resolved = path
-    want = str(scope or "series").strip().lower()
-    if want not in SCOPES:
-        want = "series"
     parent = resolved.parent
     if want == "media" or not parent.name or parent.name.lower() in GENERIC_ROOTS:
         return "media", str(resolved)
@@ -243,17 +251,22 @@ def store_path(
     *,
     scope: str = "series",
     project_dir: str | Path | None = None,
+    collection_id: str = "",
 ) -> Path:
     """词表边车路径。
 
+    - 作品集作用域：``{output_dir}/glossary/collection.{collection_id}.glossary.json``
+      （同一作品集下所有成员音轨共享一份）；
     - 系列作用域：``{output_dir}/glossary/series.{目录摘要}.glossary.json``
       （同一目录下所有音轨 / 分集共享一份）；
     - 单片作用域：``{project_dir}/glossary.json``（若传入 `project_dir`）
       或 ``{output_dir}/glossary/{stem}.{指纹}.glossary.json``；
     - 没有媒体：``{output_dir}/glossary/default.glossary.json``（v1 跨片占位）。
     """
-    kind, key = resolve_scope(media_path, scope)
+    kind, key = resolve_scope(media_path, scope, collection_id=collection_id)
     base = Path(output_dir) / "glossary"
+    if kind == "collection" and key:
+        return base / f"collection.{key}.glossary.json"
     if kind == "series" and key:
         return base / f"series.{_dir_digest(key)}.glossary.json"
     if project_dir and kind == "media":
@@ -480,15 +493,32 @@ def load_entities(
     *,
     scope: str = "series",
     project_dir: str | Path | None = None,
+    collection_id: str = "",
 ) -> list[GlossaryEntity]:
     """读取当前作用域的词表；不存在 / 损坏时返回空列表。
 
-    顺序固定为「先读本次作用域，读不到再读单片边车」：系列作用域是从 v1 的单片
-    文件升上来的，用户体感必须是「切轨之后人名还在」，而不是「词表突然空了」。
+    顺序固定为「先读本次作用域（collection → series → media）」，保证老工程归入
+    作品集或系列后人名不会突然消失。
     """
-    candidates = [store_path(output_dir, media_path, scope=scope, project_dir=project_dir)]
+    candidates = [
+        store_path(
+            output_dir,
+            media_path,
+            scope=scope,
+            project_dir=project_dir,
+            collection_id=collection_id,
+        )
+    ]
     if str(scope or "series").lower() != "media":
-        media_only = store_path(output_dir, media_path, scope="media", project_dir=project_dir)
+        if str(collection_id or "").strip():
+            series_only = store_path(
+                output_dir, media_path, scope="series", project_dir=project_dir
+            )
+            if series_only not in candidates:
+                candidates.append(series_only)
+        media_only = store_path(
+            output_dir, media_path, scope="media", project_dir=project_dir
+        )
         if media_only not in candidates:
             candidates.append(media_only)
     for path in candidates:
@@ -510,15 +540,33 @@ def save_entities(
     *,
     scope: str = "series",
     project_dir: str | Path | None = None,
+    collection_id: str = "",
 ) -> Path:
     """原子落盘 v2 词表；空列表也写回可读 JSON 以便显式清空。"""
-    path = store_path(output_dir, media_path, scope=scope, project_dir=project_dir)
+    resolved_scope, resolved_group = resolve_scope(
+        media_path, scope, collection_id=collection_id
+    )
+    path = store_path(
+        output_dir,
+        media_path,
+        scope=scope,
+        project_dir=project_dir,
+        collection_id=collection_id,
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
     normalized = normalize_entities(entities)
     payload = {
         "version": GLOSSARY_VERSION,
-        "scope": str(scope or "series").lower() if str(scope or "series").lower() in SCOPES else "series",
-        "group": resolve_scope(media_path, scope)[1],
+        "scope": (
+            "collection"
+            if resolved_scope == "collection"
+            else (
+                str(scope or "series").lower()
+                if str(scope or "series").lower() in SCOPES
+                else "series"
+            )
+        ),
+        "group": resolved_group,
         "media_path": str(media_path or ""),
         "entities": [entity.to_dict() for entity in normalized],
     }

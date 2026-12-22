@@ -316,6 +316,7 @@ class Session:
     media_id: str | None = None
     project_id: str = ""
     project_dir: str = ""
+    collection_id: str = ""
     # 最近一次转写结果
     latest_cues: list[SubtitleCue] = field(default_factory=list)
     # 核对基线（可编辑，所有 cue 增删改都作用在它上面）

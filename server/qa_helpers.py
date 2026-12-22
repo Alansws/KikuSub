@@ -15,6 +15,7 @@ from core.audit import load_audit_payload
 from core.subtitles import SubtitleCue
 
 from .deps import media_path as resolve_media_path
+from .collection_context import resolve_effective_style_profile, resolve_project_collection_id
 from .payloads import _output_dir, _parse, garble_state, is_qa_detached
 from .sessions import Session
 
@@ -78,7 +79,11 @@ def load_session_glossary(request: Request, session: Session) -> list[glossary_s
         scope_name = "series"
     mpath = resolve_media_path(request, session)
     return glossary_store.load_entities(
-        _output_dir(request), mpath, scope=scope_name, project_dir=session.project_dir or None
+        _output_dir(request),
+        mpath,
+        scope=scope_name,
+        project_dir=session.project_dir or None,
+        collection_id=resolve_project_collection_id(request, session),
     )
 
 
@@ -388,8 +393,11 @@ def compute_final_bundle_for_session(
     if source_only or not lint_items:
         style_summary: dict = {"warning_count": 0, "warnings": [], "skipped": bool(source_only)}
     else:
+        effective_profile = resolve_effective_style_profile(
+            request, session, "auto", empty_means_off=False
+        )
         lint_res = translation_style.lint_translation_items(
-            lint_items, profile="auto", max_cpl=14
+            lint_items, profile=effective_profile, max_cpl=14
         )
         style_summary = {
             "warning_count": int(lint_res.get("warning_count") or 0),

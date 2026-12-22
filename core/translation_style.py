@@ -546,6 +546,11 @@ def upsert_profile(
                 if (at >= 0 and raw.get("forbid_mid_ellipsis") is None)
                 else bool(raw.get("forbid_mid_ellipsis", False))
             ),
+            "inherit_default": (
+                bool(profiles[at].get("inherit_default", False))
+                if (at >= 0 and raw.get("inherit_default") is None)
+                else bool(raw.get("inherit_default", False))
+            ),
         }
         if at >= 0:
             profiles[at] = {**profiles[at], **payload}
@@ -1757,10 +1762,20 @@ def format_style_block(selection: dict, *, title: str = STYLE_BLOCK_TITLE) -> st
     return "\n".join(lines)
 
 
-def active_profile_forbids_mid_ellipsis(path: str | Path | None = None) -> bool:
-    """判定当前活跃风格档（含作用域继承）是否开启了 ``forbid_mid_ellipsis``。"""
+def active_profile_forbids_mid_ellipsis(
+    path: str | Path | None = None,
+    *,
+    profile: str | None = None,
+) -> bool:
+    """判定当前活跃（或显式指定）风格档（含作用域继承）是否开启了 ``forbid_mid_ellipsis``。"""
     store = load_store(path)
-    pid = str(store.get("active_profile") or "default").strip() or "default"
+    if profile is not None:
+        raw_profile = str(profile).strip()
+        if raw_profile == "" or raw_profile.lower() == "off" or raw_profile == "关闭":
+            return False
+        pid = raw_profile
+    else:
+        pid = str(store.get("active_profile") or "default").strip() or "default"
     if pid not in {row["id"] for row in store["profiles"]}:
         pid = "default"
     scopes = profiles_in_scope(store, pid)

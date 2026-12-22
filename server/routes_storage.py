@@ -315,6 +315,9 @@ def purge_project_route(payload: ProjectPurgeRequest, request: Request) -> dict:
                 sess.bump("cues", "translations", "qa", "chapters", "glossary", "alt")
 
     if payload.mode == "delete" and target_pid:
+        creg = getattr(request.app.state, "collection_registry", None)
+        if creg is not None:
+            creg.remove_project(target_pid)
         if reg is not None:
             reg.remove(target_pid)
         if sessions_store is not None and hasattr(sessions_store, "drop"):
@@ -370,6 +373,7 @@ def _caller_session(request: Request):
 def list_projects_route(
     request: Request,
     query: str = Query(default="", description="按文件名或路径模糊筛选（兼容 macOS NFD/NFC）"),
+    collection_id: str = Query(default="", description="按作品集 ID 筛选"),
     limit: int = Query(default=50, ge=1, le=500, description="最多返回条数"),
     only_existing: bool = Query(default=False, description="仅返回磁盘上原媒体文件仍存在的工程"),
 ) -> dict:
@@ -404,6 +408,7 @@ def list_projects_route(
             entry_running = running_by_pid.get(entry.project_id, [])
             by_norm[norm] = {
                 "project_id": entry.project_id,
+                "collection_id": entry.collection_id,
                 "legacy": False,
                 "media_path": entry.media_path,
                 "name": entry.media_name or source.name,
@@ -466,6 +471,7 @@ def list_projects_route(
             chapters = snap.get("chapters") or []
             by_norm[norm] = {
                 "project_id": "",
+                "collection_id": "",
                 "legacy": True,
                 "media_path": media_path,
                 "name": source.name,
@@ -504,9 +510,11 @@ def list_projects_route(
             existing = by_norm.get(norm)
             saved_at = max(float(existing.get("saved_at") or 0.0), time.time()) if existing else time.time()
             sess_pid = str(getattr(sess, "project_id", "") or "")
+            sess_cid = str(getattr(sess, "collection_id", "") or "") or (existing.get("collection_id", "") if existing else "")
             sess_running = running_by_pid.get(sess_pid, []) if sess_pid else []
             by_norm[norm] = {
                 "project_id": sess_pid or (existing.get("project_id", "") if existing else ""),
+                "collection_id": sess_cid,
                 "legacy": False if sess_pid else (existing.get("legacy", False) if existing else False),
                 "media_path": mp,
                 "name": source.name,
@@ -525,7 +533,10 @@ def list_projects_route(
             }
 
     q_norm = _nfc_lower(query.strip())
+    cid_filter = collection_id.strip()
     items = list(by_norm.values())
+    if cid_filter:
+        items = [it for it in items if str(it.get("collection_id") or "") == cid_filter]
     if only_existing:
         items = [it for it in items if it.get("exists")]
     if q_norm:

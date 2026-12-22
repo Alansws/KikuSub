@@ -138,6 +138,7 @@ def list_uncertain(
             media_path = str(_info_or_400(request, bound).path)
         except HTTPException:
             media_path = ""
+    from .collection_context import resolve_effective_style_profile, resolve_project_collection_id
     return uncertain_ops.enrich_uncertain_list(
         session,
         status=status,
@@ -148,6 +149,8 @@ def list_uncertain(
         to_i=to_i,
         output_dir=request.app.state.config.output_dir,
         media_path=media_path,
+        collection_id=resolve_project_collection_id(request, session),
+        style_profile=resolve_effective_style_profile(request, session, "auto", empty_means_off=False),
     )
 
 

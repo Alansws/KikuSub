@@ -41,6 +41,7 @@ from core.subtitles import SubtitleCue
 from core.textio import write_text_atomic
 from core import visual_ocr
 
+from .collection_context import resolve_effective_style_profile, resolve_project_collection_id
 from .deps import get_session, media_duration, media_path as resolve_media_path, note_actor_activity, resolve_scope
 from .errors import ApiError, from_ai_error
 from .payloads import (
@@ -1198,6 +1199,7 @@ def _execute_local_batch(
             _output_dir(request),
             session.media_path,
             project_dir=session.project_dir or None,
+            collection_id=resolve_project_collection_id(request, session),
         )
     ]
 
@@ -1790,7 +1792,12 @@ def _execute_local_batch(
             existing_translations=existing_scope_texts,
             prior_pairs=prior_pairs,
             glossary=glossary_entries,
-            style_profile=str(payload.style_profile or "").strip(),
+            style_profile=resolve_effective_style_profile(
+                request,
+                session,
+                str(payload.style_profile if payload.style_profile is not None else ""),
+                empty_means_off=True,
+            ),
             cancel=cancel_ev,
             allow_partial=allow_partial,
             on_exchange=trace_hook,

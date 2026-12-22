@@ -11,6 +11,7 @@ try:
     from tools.kikusub import cmd_ai_cloud as _cmd_ai_cloud_mod
     from tools.kikusub import cmd_backup as _cmd_backup_mod
     from tools.kikusub import cmd_batch as _cmd_batch_mod
+    from tools.kikusub import cmd_collection as _cmd_collection_mod
     from tools.kikusub import cmd_cues as _cmd_cues_mod
     from tools.kikusub import cmd_diag as _cmd_diag_mod
     from tools.kikusub import cmd_export as _cmd_export_mod
@@ -27,6 +28,7 @@ except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻�
     import cmd_ai_cloud as _cmd_ai_cloud_mod  # type: ignore[no-redef]
     import cmd_backup as _cmd_backup_mod  # type: ignore[no-redef]
     import cmd_batch as _cmd_batch_mod  # type: ignore[no-redef]
+    import cmd_collection as _cmd_collection_mod  # type: ignore[no-redef]
     import cmd_cues as _cmd_cues_mod  # type: ignore[no-redef]
     import cmd_diag as _cmd_diag_mod  # type: ignore[no-redef]
     import cmd_export as _cmd_export_mod  # type: ignore[no-redef]
@@ -55,6 +57,7 @@ CMD_MODULES = (
     _cmd_ai_cloud_mod,
     _cmd_lexicon_mod,
     _cmd_backup_mod,
+    _cmd_collection_mod,
 )
 
 SUB_ATTRS = (
@@ -82,6 +85,7 @@ SUB_ATTRS = (
     "ai_action",
     "anki_action",
     "backup_action",
+    "collection_action",
 )
 
 __all__ = ["CMD_MODULES", "SUB_ATTRS", "_cmd_rescue_mod"]

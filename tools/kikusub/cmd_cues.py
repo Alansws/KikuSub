@@ -60,6 +60,9 @@ def cmd_project(client: Client, args) -> dict:
         query = str(getattr(args, "query", "") or "").strip()
         if query:
             params["query"] = query
+        cid = str(getattr(args, "collection", "") or "").strip()
+        if cid:
+            params["collection_id"] = cid
         if bool(getattr(args, "only_existing", False)):
             params["only_existing"] = "true"
         qs = urllib.parse.urlencode(params)
