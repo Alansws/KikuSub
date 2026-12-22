@@ -25,9 +25,14 @@ ffmpeg / ffprobe 一律走 :func:`core.paths.ffmpeg_bin` 与
 from __future__ import annotations
 
 import json
+import math
 import os
+import tempfile
+import wave
 from dataclasses import dataclass
 from pathlib import Path
+
+import numpy as np
 
 from .paths import ffmpeg_bin, ffprobe_bin
 from .procutil import CommandCancelled, CommandTimeout, run_command
@@ -45,6 +50,204 @@ MAX_CLIP_S = 1800.0
 CLIP_TIMEOUT_S = 120.0
 # 弱人声动态归一化滤镜（与主链一致，单遍毫秒级完成）。
 DYNAUDNORM_FILTER = "dynaudnorm=f=150:g=15:m=10.0:r=0.9:b=1"
+# 智能单/双声道判定阈值（基于真实双耳音声校准）。
+STEREO_DB_DIFF_THRESHOLD = 6.0
+STEREO_CORR_THRESHOLD = 0.45
+STEREO_PANNED_RATIO_THRESHOLD = 0.20
+STEREO_BLOCK_S = 0.5
+STEREO_ACTIVE_RMS_FLOOR = 1e-3
+STEREO_SILENCE_FLOOR = 1e-5
+
+
+@dataclass(frozen=True)
+class StereoAnalysis:
+    """立体声分歧度检测结果（用于决定是否拆成 L/R 双轨）。"""
+
+    needs_split: bool
+    corr: float
+    db_diff: float
+    panned_ratio: float
+    reason: str
+
+
+def analyze_stereo_divergence(
+    stereo: np.ndarray,
+    sr: int,
+    *,
+    db_diff_threshold: float = STEREO_DB_DIFF_THRESHOLD,
+    corr_threshold: float = STEREO_CORR_THRESHOLD,
+    panned_ratio_threshold: float = STEREO_PANNED_RATIO_THRESHOLD,
+    block_s: float = STEREO_BLOCK_S,
+    active_rms_floor: float = STEREO_ACTIVE_RMS_FLOOR,
+    silence_floor: float = STEREO_SILENCE_FLOOR,
+) -> StereoAnalysis:
+    """纯函数判定立体声窗口是否需要拆成 L/R（防除零与 NaN）。"""
+    if stereo.ndim != 2 or stereo.shape[1] < 2 or stereo.shape[0] == 0:
+        return StereoAnalysis(
+            needs_split=False,
+            corr=1.0,
+            db_diff=0.0,
+            panned_ratio=0.0,
+            reason="mono_input",
+        )
+
+    left = stereo[:, 0].astype(np.float64, copy=False)
+    right = stereo[:, 1].astype(np.float64, copy=False)
+    rms_l = float(np.sqrt(np.mean(left * left)))
+    rms_r = float(np.sqrt(np.mean(right * right)))
+    if max(rms_l, rms_r) < silence_floor:
+        return StereoAnalysis(
+            needs_split=False,
+            corr=1.0,
+            db_diff=0.0,
+            panned_ratio=0.0,
+            reason="silence",
+        )
+
+    db_diff = (
+        120.0
+        if min(rms_l, rms_r) < silence_floor
+        else abs(20.0 * math.log10(rms_l / rms_r))
+    )
+
+    dl = left - float(np.mean(left))
+    dr = right - float(np.mean(right))
+    var_l = float(np.sum(dl * dl))
+    var_r = float(np.sum(dr * dr))
+    denom = math.sqrt(var_l * var_r)
+    if denom < 1e-12:
+        corr = 1.0 if (var_l < 1e-12 and var_r < 1e-12) else 0.0
+    else:
+        corr = max(-1.0, min(1.0, float(np.sum(dl * dr)) / denom))
+
+    block_len = max(1, int(round(block_s * max(1, int(sr)))))
+    min_tail = block_len // 4
+    active = 0
+    panned = 0
+    n_frames = stereo.shape[0]
+    for start in range(0, n_frames, block_len):
+        end = min(n_frames, start + block_len)
+        if end - start < min_tail:
+            continue
+        bl = left[start:end]
+        br = right[start:end]
+        rl = float(np.sqrt(np.mean(bl * bl)))
+        rr = float(np.sqrt(np.mean(br * br)))
+        if max(rl, rr) < active_rms_floor:
+            continue
+        active += 1
+        block_db = (
+            120.0
+            if min(rl, rr) < silence_floor
+            else abs(20.0 * math.log10(rl / rr))
+        )
+        if block_db >= db_diff_threshold:
+            panned += 1
+    panned_ratio = (panned / active) if active > 0 else 0.0
+
+    if db_diff >= db_diff_threshold:
+        return StereoAnalysis(
+            needs_split=True,
+            corr=corr,
+            db_diff=db_diff,
+            panned_ratio=panned_ratio,
+            reason="level_imbalance",
+        )
+    if panned_ratio >= panned_ratio_threshold:
+        return StereoAnalysis(
+            needs_split=True,
+            corr=corr,
+            db_diff=db_diff,
+            panned_ratio=panned_ratio,
+            reason="block_panning",
+        )
+    if corr < corr_threshold:
+        return StereoAnalysis(
+            needs_split=True,
+            corr=corr,
+            db_diff=db_diff,
+            panned_ratio=panned_ratio,
+            reason="low_correlation",
+        )
+    return StereoAnalysis(
+        needs_split=False,
+        corr=corr,
+        db_diff=db_diff,
+        panned_ratio=panned_ratio,
+        reason="centered",
+    )
+
+
+def probe_clip_stereo_divergence(
+    media_path: str | Path,
+    clip: ClipRange,
+    *,
+    timeout: float = 30.0,
+    cancel_event=None,
+) -> StereoAnalysis:
+    """用临时 16kHz 立体声 WAV 探测窗口声道分歧度（异常时 fail-safe 返回 needs_split=True）。"""
+    fallback = StereoAnalysis(
+        needs_split=True,
+        corr=0.0,
+        db_diff=0.0,
+        panned_ratio=0.0,
+        reason="probe_fallback",
+    )
+    source = Path(str(media_path))
+    probe_timeout = min(float(timeout), 30.0) if timeout and timeout > 0 else 30.0
+    try:
+        with tempfile.TemporaryDirectory(prefix="kikusub_stereo_") as tmp_dir:
+            tmp_wav = Path(tmp_dir) / "probe.wav"
+            proc = run_command(
+                [
+                    ffmpeg_bin(),
+                    "-hide_banner",
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-ss",
+                    f"{clip.start:.3f}",
+                    "-to",
+                    f"{clip.end:.3f}",
+                    "-i",
+                    str(source),
+                    "-vn",
+                    "-map",
+                    "0:a:0",
+                    "-ac",
+                    "2",
+                    "-ar",
+                    "16000",
+                    "-acodec",
+                    "pcm_s16le",
+                    "-f",
+                    "wav",
+                    str(tmp_wav),
+                ],
+                timeout=probe_timeout,
+                cancel_event=cancel_event,
+            )
+            if proc.returncode != 0 or not tmp_wav.is_file() or tmp_wav.stat().st_size <= 44:
+                return fallback
+            with wave.open(str(tmp_wav), "rb") as wf:
+                if wf.getnchannels() != 2 or wf.getsampwidth() != 2:
+                    return fallback
+                nframes = wf.getnframes()
+                if nframes <= 0:
+                    return fallback
+                sr = wf.getframerate()
+                raw = wf.readframes(nframes)
+            pcm = np.frombuffer(raw, dtype="<i2")
+            actual_frames = pcm.size // 2
+            if actual_frames <= 0:
+                return fallback
+            stereo = pcm[: actual_frames * 2].reshape(actual_frames, 2).astype(np.float32) / 32768.0
+            return analyze_stereo_divergence(stereo, sr)
+    except CommandCancelled:
+        raise
+    except (CommandTimeout, OSError, wave.Error, ValueError):
+        return fallback
 
 
 def probe_audio_stream(media_path: str | Path, *, timeout: float = 30.0) -> bool:
@@ -350,12 +553,16 @@ def extract_wav_variants(
     stem: str,
     *,
     split_lr: bool = False,
+    channel_mode: str | None = None,
     normalize: bool = False,
     overwrite: bool = False,
     timeout: float = CLIP_TIMEOUT_S,
     cancel_event=None,
 ) -> list[Path]:
     """按需拆声道（L/R 或 M）及弱人声归一化导出 WAV 列表。"""
+    if channel_mode not in (None, "auto", "lr", "mono"):
+        raise AudioClipError(f"不支持的声道导出模式：{channel_mode}")
+
     source = Path(str(media_path))
     if not source.is_file():
         raise AudioClipError(f"找不到媒体文件：{source}")
@@ -370,19 +577,54 @@ def extract_wav_variants(
 
     safe_stem = _safe_stem(stem, limit=80) or "clip"
     jobs: list[tuple[str, str | None]] = []
-    if not split_lr:
-        af = DYNAUDNORM_FILTER if normalize else None
-        jobs.append((f"{safe_stem}.wav", af))
+    if channel_mode is None:
+        if not split_lr:
+            af = DYNAUDNORM_FILTER if normalize else None
+            jobs.append((f"{safe_stem}.wav", af))
+        else:
+            channels = probe_audio_channels(source)
+            if channels >= 2:
+                for tag, pan in (("L", "pan=mono|c0=c0"), ("R", "pan=mono|c0=c1")):
+                    af = f"{pan},{DYNAUDNORM_FILTER}" if normalize else pan
+                    jobs.append((f"{safe_stem}_{tag}.wav", af))
+            else:
+                pan = "pan=mono|c0=c0"
+                af = f"{pan},{DYNAUDNORM_FILTER}" if normalize else pan
+                jobs.append((f"{safe_stem}_M.wav", af))
     else:
         channels = probe_audio_channels(source)
-        if channels >= 2:
-            for tag, pan in (("L", "pan=mono|c0=c0"), ("R", "pan=mono|c0=c1")):
-                af = f"{pan},{DYNAUDNORM_FILTER}" if normalize else pan
-                jobs.append((f"{safe_stem}_{tag}.wav", af))
-        else:
+        if channels <= 1:
             pan = "pan=mono|c0=c0"
             af = f"{pan},{DYNAUDNORM_FILTER}" if normalize else pan
             jobs.append((f"{safe_stem}_M.wav", af))
+        else:
+            if channel_mode == "mono":
+                do_split = False
+            elif channel_mode == "lr":
+                do_split = True
+            else:
+                try:
+                    analysis = probe_clip_stereo_divergence(
+                        source,
+                        clip,
+                        timeout=timeout,
+                        cancel_event=cancel_event,
+                    )
+                except CommandCancelled as exc:
+                    raise AudioClipError("抽取音频被取消") from exc
+                do_split = analysis.needs_split
+            if do_split:
+                for tag, pan in (("L", "pan=mono|c0=c0"), ("R", "pan=mono|c0=c1")):
+                    af = f"{pan},{DYNAUDNORM_FILTER}" if normalize else pan
+                    jobs.append((f"{safe_stem}_{tag}.wav", af))
+            else:
+                mix = (
+                    "aformat=channel_layouts=mono"
+                    if channels > 2
+                    else "pan=mono|c0=0.5*c0+0.5*c1"
+                )
+                af = f"{mix},{DYNAUDNORM_FILTER}" if normalize else mix
+                jobs.append((f"{safe_stem}_M.wav", af))
 
     outputs: list[Path] = []
     for filename, af in jobs:
