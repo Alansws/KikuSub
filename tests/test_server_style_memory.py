@@ -1175,3 +1175,59 @@ def test_save_term_prefs_batch_route_and_validation(client: TestClient) -> None:
     )
     assert bad.status_code == 422
 
+
+def test_get_style_memory_reports_project_bound_profile(
+    client: TestClient, tmp_path: Path
+) -> None:
+    # 1. 未归属作品集时，两者均为空串
+    unbound = client.get("/api/style-memory", headers=AUTH)
+    assert unbound.status_code == 200
+    body0 = unbound.json()
+    assert body0["project_bound_profile"] == ""
+    assert body0["project_bound_collection_name"] == ""
+
+    # 2. 创建绑定专属风格分组的作品集，并将当前会话绑定到该工程
+    m1 = tmp_path / "col_ep1.mp4"
+    m1.write_bytes(b"v1")
+    m2 = tmp_path / "col_ep2.mp4"
+    m2.write_bytes(b"v2")
+    col_res = client.post(
+        "/api/collections",
+        headers=AUTH,
+        json={
+            "name": "音声作品集",
+            "media_paths": [str(m1), str(m2)],
+            "create_style_profile": {"name": "音声勇者", "inherit_default": False},
+        },
+    )
+    assert col_res.status_code == 200, col_res.text
+    col = col_res.json()["collection"]
+    pid1 = col["project_ids"][0]
+    bound_pf_id = col["style_profile_id"]
+    assert bound_pf_id
+
+    mid1 = client.post("/api/media", headers=AUTH, json={"path": str(m1)}).json()["id"]
+    bind_res = client.post(
+        "/api/session/bind",
+        headers=AUTH,
+        json={"media_id": mid1, "project_id": pid1},
+    )
+    assert bind_res.status_code == 200, bind_res.text
+
+    bound = client.get("/api/style-memory", headers=AUTH)
+    assert bound.status_code == 200
+    body1 = bound.json()
+    assert body1["project_bound_profile"] == bound_pf_id
+    assert body1["project_bound_collection_name"] == "音声作品集"
+
+    # 3. 绑定的 style_profile_id 被删除后，回退为空串
+    del_res = client.delete(f"/api/style-memory/profiles/{bound_pf_id}", headers=AUTH)
+    assert del_res.status_code == 200, del_res.text
+
+    after_del = client.get("/api/style-memory", headers=AUTH)
+    assert after_del.status_code == 200
+    body2 = after_del.json()
+    assert body2["project_bound_profile"] == ""
+    assert body2["project_bound_collection_name"] == ""
+
+
