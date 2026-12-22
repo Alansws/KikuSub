@@ -42,6 +42,7 @@ _META_ALLOWED_FIELDS = frozenset(
         "media_path_norm",
         "media_name",
         "is_audio",
+        "collection_id",
     }
 )
 
@@ -111,6 +112,7 @@ class ProjectEntry:
     created_at: float = 0.0
     updated_at: float = 0.0
     migrated_from_legacy: bool = False
+    collection_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -133,6 +135,7 @@ class ProjectEntry:
             created_at=float(raw.get("created_at") or 0.0),
             updated_at=float(raw.get("updated_at") or 0.0),
             migrated_from_legacy=bool(raw.get("migrated_from_legacy", False)),
+            collection_id=str(raw.get("collection_id") or ""),
         )
 
 
@@ -245,6 +248,7 @@ class ProjectRegistry:
             "created_at": entry.created_at,
             "updated_at": entry.updated_at,
             "migrated_from_legacy": entry.migrated_from_legacy,
+            "collection_id": entry.collection_id,
         }
         if extra:
             merged.update(extra)
@@ -288,6 +292,18 @@ class ProjectRegistry:
             self._ensure_loaded()
             return sorted(
                 self._entries.values(),
+                key=lambda item: item.updated_at,
+                reverse=True,
+            )
+
+    def list_by_collection(self, collection_id: str) -> list[ProjectEntry]:
+        cid = str(collection_id or "").strip()
+        if not cid:
+            return []
+        with self._lock:
+            self._ensure_loaded()
+            return sorted(
+                (item for item in self._entries.values() if item.collection_id == cid),
                 key=lambda item: item.updated_at,
                 reverse=True,
             )
@@ -364,6 +380,8 @@ class ProjectRegistry:
                 entry.updated_at = time.time()
                 changed = True
             if changed:
+                if "collection_id" in fields:
+                    self._write_project_meta(entry)
                 self._save_index()
             return entry
 

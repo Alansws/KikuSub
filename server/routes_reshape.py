@@ -27,6 +27,7 @@ from core import reshape
 from core.subtitles import SubtitleCue, cues_to_srt
 from core.textio import write_text_atomic
 
+from .collection_context import resolve_project_collection_id
 from .deps import get_session, note_actor_activity, settings_path
 from .errors import ApiError
 from .payloads import _media_stem, _snapshot, _output_dir
@@ -184,6 +185,7 @@ def get_reshape_prompt(
         _output_dir(request),
         session.media_path,
         project_dir=session.project_dir or None,
+        collection_id=resolve_project_collection_id(request, session),
     )
     glossary_block = glossary_store.format_prompt_block(glossary_entries, kind="reshape")
     if glossary_block:

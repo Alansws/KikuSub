@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from core import ai_arbitrate, ai_client, ai_translate_cue
 
+from .collection_context import resolve_effective_style_profile
 from .deps import get_session
 from .errors import ApiError, from_ai_error
 from .payloads import ai_settings as _ai_settings, arbitrate_target as _arbitrate_target
@@ -275,7 +276,12 @@ def translate_cue(payload: TranslateCueRequest, request: Request, session: Sessi
             # 与单句判定同一条 Qwen3 策略：不加 /no_think 时答案全进
             # reasoning_content，content 为空，重试两次就报 502。
             no_think="qwen" in config.model.lower() or "think" in config.model.lower(),
-            style_profile=str(payload.style_profile or "").strip(),
+            style_profile=resolve_effective_style_profile(
+                request,
+                session,
+                str(payload.style_profile if payload.style_profile is not None else ""),
+                empty_means_off=True,
+            ),
         )
     except ai_client.AiError as exc:
         detail = (

@@ -722,8 +722,10 @@ def clean_punct(
         raise HTTPException(status_code=422, detail=f"无效的 ellipsis 参数：{payload.ellipsis}")
 
     from core.translation_style import active_profile_forbids_mid_ellipsis
+    from .collection_context import resolve_effective_style_profile
     try:
-        t_ell = resolve_target_ellipsis(payload.target_ellipsis, forbid_mid_ellipsis=active_profile_forbids_mid_ellipsis())
+        eff_profile = resolve_effective_style_profile(request, session, "auto", empty_means_off=False)
+        t_ell = resolve_target_ellipsis(payload.target_ellipsis, forbid_mid_ellipsis=active_profile_forbids_mid_ellipsis(profile=eff_profile))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

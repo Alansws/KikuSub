@@ -122,6 +122,7 @@ def run_ai_generation(
             getattr(config, "output_dir", out_path.parent),
             getattr(session, "media_path", "") or "",
             project_dir=getattr(session, "project_dir", "") or None,
+            collection_id=str(getattr(session, "collection_id", "") or ""),
         )
         user_glossary = [entry.to_dict() for entry in user_glossary_entries]
         # 2026-12-11：个人词库已退出提示词注入链路（不再是「润色参考」的一部分）。

@@ -31,6 +31,7 @@ from core import translation_style as style_store
 from core.paths import OUTPUT_DIR
 from core.textio import write_text_atomic
 
+from .collection_context import resolve_effective_style_profile
 from .deps import get_session, note_actor_activity, settings_path
 from .security import require_token
 from .sessions import Session
@@ -80,6 +81,7 @@ class ProfileRequest(BaseModel):
     max_pinned: int | None = Field(default=None, ge=0, le=10)
     banned_zh: list[str] | None = None
     forbid_mid_ellipsis: bool | None = None
+    inherit_default: bool | None = None
     activate: bool = False
 
 
@@ -389,10 +391,17 @@ def save_profile(payload: ProfileRequest, session: Session = Depends(get_session
 
 
 @router.post("/api/style-memory/lint")
-def lint_style_items(payload: LintItemsRequest, session: Session = Depends(get_session)) -> dict:
+def lint_style_items(
+    payload: LintItemsRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    effective_profile = resolve_effective_style_profile(
+        request, session, payload.profile, empty_means_off=False
+    )
     result = style_store.lint_translation_items(
         payload.items,
-        profile=payload.profile,
+        profile=effective_profile or "off",
         max_cpl=payload.max_cpl,
     )
     if _is_sensitive(session):
@@ -491,6 +500,7 @@ def delete_term_pref(pref_id: str, session: Session = Depends(get_session)) -> d
 
 @router.get("/api/style-memory/candidates")
 def get_candidates(
+    request: Request,
     lang: str = "",
     max_items: int = 0,
     profile: str = "",
@@ -520,7 +530,9 @@ def get_candidates(
             "media_name": Path(session.media_path).name if session.media_path else "",
         }
     store = style_store.load_store()
-    pid = str(profile or "").strip() or store.get("active_profile") or "default"
+    pid = resolve_effective_style_profile(
+        request, session, profile, empty_means_off=False
+    ) or "default"
     scope = style_store.profiles_in_scope(store, pid)
     known = [row for row in store.get("examples") or [] if row.get("profile") in scope]
     result = style_store.extract_diff_candidates(
@@ -541,7 +553,11 @@ def get_candidates(
 
 
 @router.post("/api/style-memory/preview-match")
-def preview_match(payload: PreviewRequest, session: Session = Depends(get_session)) -> dict:
+def preview_match(
+    payload: PreviewRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     """预览「这一批会带哪几条校准示范」：不写盘、不推进 `used_count`。"""
     if payload.indices:
         chosen = [i for i in payload.indices if 0 <= i < len(session.review_cues)]
@@ -552,9 +568,12 @@ def preview_match(payload: PreviewRequest, session: Session = Depends(get_sessio
         texts = [cue.text for cue in session.review_cues[lo:hi]]
     else:
         texts = [cue.text for cue in session.review_cues]
+    effective_profile = resolve_effective_style_profile(
+        request, session, payload.profile, empty_means_off=False
+    ) or "default"
     selection = style_store.select_for_batch(
         texts,
-        profile=payload.profile,
+        profile=effective_profile,
         max_total=payload.max_total,
         max_chars=payload.max_chars,
     )
@@ -586,7 +605,9 @@ def distill_prompt(
        前端才能显示「打包了几条、以哪一版为基准」并做占位符校验。
     """
     store = style_store.load_store()
-    pid = payload.profile or store.get("active_profile") or "default"
+    pid = resolve_effective_style_profile(
+        request, session, payload.profile, empty_means_off=False
+    ) or "default"
     # `default` 就是通用分组本身；其余分组只有显式要求时才把通用样本一起带上。
     wanted = {pid} if pid == "default" else ({pid, "default"} if payload.include_default else {pid})
     examples = [row for row in store.get("examples") or [] if row.get("profile") in wanted]
