@@ -56,7 +56,7 @@ PROXY_KINDS = {"proxy"}
 #: 会写 `outputs/rescue` / `local_llm_traces` / `agent_runs` 的任务类型。
 TRACE_KINDS = {"rescue", "arbitrate", "reshape", "vision", "vision_ocr"}
 #: 工程重置/删除前必须避让的活跃任务类型。
-PROJECT_BUSY_KINDS = AUDIO_KINDS | PROXY_KINDS | TRACE_KINDS | {"export"}
+PROJECT_BUSY_KINDS = AUDIO_KINDS | PROXY_KINDS | TRACE_KINDS | {"export", "ai-polish", "ai-translate"}
 
 
 def _resolve_lib_dir(request: Request, output_dir: Path) -> Path:
@@ -223,8 +223,9 @@ def _resolve_purge_target(payload: ProjectPurgeRequest, request: Request) -> tup
 
 def _is_target_project_busy(request: Request, target_pid: str, target_norm: str) -> bool:
     jobs = getattr(request.app.state, "jobs", None)
-    active = jobs.active() if jobs is not None else None
-    if active is not None and getattr(active, "kind", "") in PROJECT_BUSY_KINDS:
+    for active in (jobs.active_jobs() if jobs is not None else []):
+        if getattr(active, "kind", "") not in PROJECT_BUSY_KINDS:
+            continue
         job_pid = str(getattr(active, "project_id", "") or "")
         job_mp = str(getattr(active, "media_path", "") or "")
         if target_pid and job_pid:
@@ -267,7 +268,7 @@ def purge_project_route(payload: ProjectPurgeRequest, request: Request) -> dict:
     if _is_target_project_busy(request, target_pid, target_norm):
         raise ApiError(
             "JOB_BUSY",
-            message="目标工程有转写 / 导出 / 代理 / 本机 AI 批处理任务正在运行，暂不能重置或删除",
+            message="目标工程有转写 / 导出 / 代理 / AI 润色翻译 / 本机 AI 批处理任务正在运行，暂不能重置或删除",
             hint="请先等待任务结束或取消任务，再重试。",
         )
 
@@ -380,9 +381,19 @@ def list_projects_route(
     runtime = getattr(request.app.state, "runtime", None)
     active_pid = str(getattr(runtime, "active_project_id", "") or "") if runtime is not None else ""
     jobs_mgr = getattr(request.app.state, "jobs", None)
-    active_job = jobs_mgr.active() if jobs_mgr is not None else None
-    running_job_pid = str(getattr(active_job, "project_id", "") or "") if active_job is not None else ""
-    running_job_kind = str(getattr(active_job, "kind", "") or "") if active_job is not None else ""
+    running_by_pid: dict[str, list[dict]] = {}
+    for active_job in (jobs_mgr.active_jobs() if jobs_mgr is not None else []):
+        pid = str(getattr(active_job, "project_id", "") or "")
+        if not pid:
+            continue
+        running_by_pid.setdefault(pid, []).append(
+            {
+                "id": str(getattr(active_job, "id", "") or ""),
+                "kind": str(getattr(active_job, "kind", "") or ""),
+                "slot": str(getattr(active_job, "slot", "compute") or "compute"),
+                "percent": int(getattr(active_job, "percent", 0) or 0),
+            }
+        )
 
     by_norm: dict[str, dict] = {}
     reg = getattr(request.app.state, "project_registry", None)
@@ -390,6 +401,7 @@ def list_projects_route(
         for entry in reg.list_entries():
             norm = entry.media_path_norm or _norm_path(entry.media_path)
             source = Path(entry.media_path).expanduser()
+            entry_running = running_by_pid.get(entry.project_id, [])
             by_norm[norm] = {
                 "project_id": entry.project_id,
                 "legacy": False,
@@ -405,7 +417,8 @@ def list_projects_route(
                 "translation_langs": list(entry.translation_langs),
                 "chapter_count": entry.chapter_count,
                 "saved_at": entry.updated_at,
-                "running_job_kind": running_job_kind if (running_job_pid and running_job_pid == entry.project_id) else "",
+                "running_job_kind": entry_running[0]["kind"] if entry_running else "",
+                "running_jobs": entry_running,
             }
 
     if output_dir.is_dir():
@@ -466,6 +479,8 @@ def list_projects_route(
                 "translation_langs": sorted(translations.keys()),
                 "chapter_count": len(chapters) if isinstance(chapters, list) else 0,
                 "saved_at": saved_at,
+                "running_job_kind": "",
+                "running_jobs": [],
             }
 
     # 用活跃会话的内存状态覆盖/补充，确保刚打开尚未首次落盘或刚编辑的工程立即可见且条数最新。
@@ -489,6 +504,7 @@ def list_projects_route(
             existing = by_norm.get(norm)
             saved_at = max(float(existing.get("saved_at") or 0.0), time.time()) if existing else time.time()
             sess_pid = str(getattr(sess, "project_id", "") or "")
+            sess_running = running_by_pid.get(sess_pid, []) if sess_pid else []
             by_norm[norm] = {
                 "project_id": sess_pid or (existing.get("project_id", "") if existing else ""),
                 "legacy": False if sess_pid else (existing.get("legacy", False) if existing else False),
@@ -504,7 +520,8 @@ def list_projects_route(
                 "translation_langs": sorted(tr_map.keys()),
                 "chapter_count": chapter_count,
                 "saved_at": saved_at,
-                "running_job_kind": running_job_kind if (running_job_pid and running_job_pid == sess_pid) else "",
+                "running_job_kind": sess_running[0]["kind"] if sess_running else "",
+                "running_jobs": sess_running,
             }
 
     q_norm = _nfc_lower(query.strip())

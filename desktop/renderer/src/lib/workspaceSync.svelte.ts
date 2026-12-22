@@ -130,6 +130,14 @@ export function agentTaskLabel(kind: string): string {
       return '压制代理';
     case 'compare':
       return '另一引擎复核';
+    case 'ai-polish':
+      return 'AI 润色';
+    case 'ai-translate':
+      return 'AI 翻译';
+    case 'download':
+      return '下载模型/资源';
+    case 'script-align':
+      return '台本对齐';
     default:
       return kind || '后台任务';
   }
@@ -620,7 +628,7 @@ export function startWorkspaceSync(): void {
       if (evPid && evPid !== activePid) {
         const st = String(ev.status || 'running');
         if (st === 'done' || st === 'error' || st === 'cancelled') {
-          removeBackgroundJob(evPid);
+          removeBackgroundJob(String(ev.job_id || evPid));
         } else {
           upsertBackgroundJob({
             id: String(ev.job_id || ''),
@@ -628,6 +636,7 @@ export function startWorkspaceSync(): void {
             media_name: String(ev.media_name || ''),
             media_path: String(ev.media_path || ''),
             kind: String(ev.kind || ''),
+            slot: ev.slot === 'io' ? 'io' : ev.slot === 'compute' ? 'compute' : undefined,
             status: st,
             percent: Number(ev.percent ?? 0),
             stage: String(ev.stage || ''),

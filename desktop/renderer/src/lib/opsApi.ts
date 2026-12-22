@@ -9,6 +9,7 @@ export type OpsReq = <T>(path: string, init?: RequestInit) => Promise<T>;
 export interface JobSnapshot {
   id: string;
   kind: string;
+  slot?: 'compute' | 'io';
   status: 'queued' | 'running' | 'paused' | 'cancelling' | 'done' | 'error' | 'cancelled';
   ratio: number;
   percent: number;
@@ -277,6 +278,7 @@ export interface ActiveScope {
 export interface ActiveJobTelemetry {
   id: string;
   kind: string;
+  slot?: 'compute' | 'io';
   status: string;
   percent: number;
   stage: string;
@@ -325,6 +327,7 @@ export interface WorkspaceStatus {
   mode: 'standard' | 'sensitive';
   sensitive: boolean;
   active_job: ActiveJobTelemetry | null;
+  active_jobs?: ActiveJobTelemetry[];
   background_jobs?: Array<Record<string, any>>;
   active_local_batch?: ActiveLocalBatchTelemetry | null;
   active_scope?: ActiveScope | null;

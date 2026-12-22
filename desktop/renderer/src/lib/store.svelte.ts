@@ -1602,7 +1602,7 @@ function watchJob(initial: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export')
       if (!isActive) {
         const label = initial.media_name || ev.job?.media_name || '后台工程';
         if (ev.type === 'done' || ev.type === 'error' || ev.type === 'cancelled') {
-          removeBackgroundJob(jobProjectId);
+          removeBackgroundJob(initial.id);
           const kindName = kind === 'export' ? '导出' : kind === 'proxy' ? '代理压制' : '转写';
           if (ev.type === 'done') toast(`「${label}」${kindName}已完成`);
           else if (ev.type === 'cancelled') toast(`「${label}」${kindName}已取消`, 'warn');
@@ -1614,6 +1614,7 @@ function watchJob(initial: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export')
             media_name: label,
             media_path: initial.media_path || ev.job?.media_path || '',
             kind,
+            slot: ev.job?.slot ?? 'compute',
             status: ev.job?.status || 'running',
             percent: Number(ev.percent ?? ev.job?.percent ?? 0),
             stage: String(ev.stage ?? ev.job?.stage ?? ''),

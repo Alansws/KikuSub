@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from core.jobs import JobBusy, JobRegistry
+from core.jobs import SLOT_COMPUTE, SLOT_IO, JobBusy, JobRegistry, resolve_slot
 
 
 def test_start_and_finish_release_slot():
@@ -97,3 +97,69 @@ def test_reset_clears_slot():
     assert token.finished is True
     # reset 后可以重新占用
     registry.start("s2", "y")
+
+
+def test_compute_and_io_slots_run_concurrently():
+    registry = JobRegistry()
+    compute_tok = registry.start("s-compute", "转写 A", slot=SLOT_COMPUTE)
+    io_tok = registry.start("s-io", "AI 润色 B", slot=SLOT_IO)
+
+    assert compute_tok.slot == SLOT_COMPUTE
+    assert io_tok.slot == SLOT_IO
+    assert registry.active(SLOT_COMPUTE) is compute_tok
+    assert registry.active(SLOT_IO) is io_tok
+    # 无参数 active() 优先返回 compute
+    assert registry.active() is compute_tok
+    assert registry.active_all() == {SLOT_COMPUTE: compute_tok, SLOT_IO: io_tok}
+
+    # 释放 io 不影响 compute
+    assert registry.finish(io_tok) is True
+    assert registry.active(SLOT_IO) is None
+    assert registry.active(SLOT_COMPUTE) is compute_tok
+
+    # 释放 compute
+    assert registry.finish(compute_tok) is True
+    assert registry.active() is None
+
+
+def test_same_slot_conflict_reports_slot_and_active_token():
+    registry = JobRegistry()
+    io_tok = registry.start("s1", "AI 润色", slot=SLOT_IO)
+    with pytest.raises(JobBusy) as exc:
+        registry.start("s2", "AI 翻译", slot=SLOT_IO)
+    assert exc.value.slot == SLOT_IO
+    assert exc.value.active is io_tok
+    assert "网络 I/O 槽" in str(exc.value)
+    assert "网络 I/O 槽" in registry.busy_reason(SLOT_IO)
+
+
+def test_cancel_for_session_with_slot_filter():
+    registry = JobRegistry()
+    c_tok = registry.start("s1", "转写", slot=SLOT_COMPUTE)
+    i_tok = registry.start("s1", "润色", slot=SLOT_IO)
+
+    ok, _ = registry.cancel_for_session("s1", slot=SLOT_IO)
+    assert ok is True
+    assert i_tok.is_set() is True
+    assert c_tok.is_set() is False
+
+    ok_all, _ = registry.cancel_for_session("s1")
+    assert ok_all is True
+    assert c_tok.is_set() is True
+
+
+def test_invalid_slot_raises_value_error():
+    registry = JobRegistry()
+    with pytest.raises(ValueError, match="unknown job slot"):
+        registry.start("s1", "未知", slot="gpu")
+
+
+def test_kill_switch_forces_compute_slot(monkeypatch: pytest.MonkeyPatch):
+    assert resolve_slot("ai-polish") == SLOT_IO
+    assert resolve_slot("transcribe") == SLOT_COMPUTE
+    assert resolve_slot("unknown-kind") == SLOT_COMPUTE
+
+    monkeypatch.setenv("KIKUSUB_JOB_SLOTS", "0")
+    assert resolve_slot("ai-polish") == SLOT_COMPUTE
+    assert resolve_slot("ai-translate") == SLOT_COMPUTE
+    assert resolve_slot("download") == SLOT_COMPUTE

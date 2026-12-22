@@ -343,3 +343,91 @@ def test_scenario_6_lru_eviction_hot_load_and_cold_start_cli(tmp_path: Path) -> 
             with pytest.raises(cli_common.CliError) as exc_info:
                 cli_common.connect(str(rt_file), require_project=True)
             assert exc_info.value.code == cli_common.EXIT_NOT_RUNNING
+
+
+def test_scenario_7_dual_slot_cross_project_parallel_and_guards(tmp_path: Path) -> None:
+    """场景 7：compute + io 双槽跨工程/同工程并发、后台任务胶囊、LRU 保护与 Purge 409。"""
+    client, app = _make_client(tmp_path)
+    media_a = _make_media(tmp_path / "slot_a.wav", b"slot-a-bytes")
+    media_b = _make_media(tmp_path / "slot_b.wav", b"slot-b-bytes")
+    media_c = _make_media(tmp_path / "slot_c.wav", b"slot-c-bytes")
+
+    with client:
+        pid_a = client.post("/api/projects/open", json={"path": str(media_a), "focus_gui": False}, headers=_auth()).json()["project_id"]
+        pid_b = client.post("/api/projects/open", json={"path": str(media_b), "focus_gui": False}, headers=_auth()).json()["project_id"]
+        pid_c = client.post("/api/projects/open", json={"path": str(media_c), "focus_gui": True}, headers=_auth()).json()["project_id"]
+
+        rec_a = app.state.jobs._launch(
+            "transcribe",
+            "slot_a.wav",
+            pid_a,
+            None,
+            project_id=pid_a,
+            media_name="slot_a.wav",
+            media_path=str(media_a),
+        )
+        rec_b = app.state.jobs._launch(
+            "ai-polish",
+            "slot_b.wav",
+            pid_b,
+            None,
+            project_id=pid_b,
+            media_name="slot_b.wav",
+            media_path=str(media_b),
+        )
+        rec_a2 = None
+        try:
+            # 切到工程 C 看 workspace/status：background_jobs 同时包含 A(compute) 与 B(io)
+            ws_c = client.get("/api/workspace/status", headers=_auth(pid_c))
+            assert ws_c.status_code == 200
+            bg = ws_c.json()["background_jobs"]
+            assert len(bg) == 2
+            assert {item["project_id"]: item["slot"] for item in bg} == {
+                pid_a: "compute",
+                pid_b: "io",
+            }
+
+            # /api/projects 返回各自的 running_job_kind 与 running_jobs
+            projs = client.get("/api/projects", headers=_auth()).json()["items"]
+            by_pid = {it["project_id"]: it for it in projs if it.get("project_id")}
+            assert by_pid[pid_a]["running_job_kind"] == "transcribe"
+            assert by_pid[pid_a]["running_jobs"][0]["slot"] == "compute"
+            assert by_pid[pid_b]["running_job_kind"] == "ai-polish"
+            assert by_pid[pid_b]["running_jobs"][0]["slot"] == "io"
+
+            # LRU 淘汰保护：即使 max_loaded=1，正在跑 compute 的 A 与跑 io 的 B 都不会被淘汰
+            app.state.projects.max_loaded = 1
+            evicted = app.state.projects.evict_idle_if_needed(
+                active_project_id=pid_c,
+                busy_project_ids={pid_a, pid_b},
+            )
+            assert pid_a not in evicted and pid_b not in evicted
+            assert app.state.projects.peek(pid_a) is not None
+            assert app.state.projects.peek(pid_b) is not None
+
+            # Purge 保护：正在跑 ai-polish 的 B 返回 409，空闲的 C 返回 200
+            assert client.post("/api/projects/purge", json={"project_id": pid_b, "mode": "reset"}, headers=_auth()).status_code == 409
+            assert client.post("/api/projects/purge", json={"project_id": pid_c, "mode": "reset"}, headers=_auth()).status_code == 200
+
+            # 同工程双槽并行：释放 B 后给 A 再起一个 io 任务，workspace_status.active_jobs 长度为 2 且主胶囊为 compute
+            app.state.jobs._finish(rec_b, "done")
+            rec_b = None
+            rec_a2 = app.state.jobs._launch(
+                "ai-polish",
+                "slot_a.wav",
+                pid_a,
+                None,
+                project_id=pid_a,
+                media_name="slot_a.wav",
+                media_path=str(media_a),
+            )
+            ws_a = client.get("/api/workspace/status", headers=_auth(pid_a)).json()
+            assert len(ws_a["active_jobs"]) == 2
+            assert ws_a["active_job"]["slot"] == "compute"
+        finally:
+            if rec_a is not None:
+                app.state.jobs._finish(rec_a, "done")
+            if rec_b is not None:
+                app.state.jobs._finish(rec_b, "done")
+            if rec_a2 is not None:
+                app.state.jobs._finish(rec_a2, "done")

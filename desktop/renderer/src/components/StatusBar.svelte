@@ -228,15 +228,18 @@
 
   {#if backgroundJobs.items.length > 0}
     {@const bgJob = backgroundJobs.items[0]}
+    {@const bgTitle = backgroundJobs.items
+      .map((it) => `后台工程「${it.media_name || it.project_id}」正在${agentTaskLabel(it.kind)}（${it.slot === 'io' ? 'I/O' : '计算'} · ${Math.round(it.percent)}%）`)
+      .join('\n')}
     <button
       class="st-action activity running"
       data-testid="background-job-capsule"
-      title={`后台工程「${bgJob.media_name || bgJob.project_id}」正在${agentTaskLabel(bgJob.kind)}（${Math.round(bgJob.percent)}%），点击切回`}
+      title={`${bgTitle}\n点击切回主后台工程`}
       onclick={() => { if (bgJob.media_path) void openMedia(bgJob.media_path); }}
     >
       <i class="act-dot live" aria-hidden="true"></i>
       <span class="act-text">
-        后台：{bgJob.media_name || bgJob.project_id} · {Math.round(bgJob.percent)}%
+        后台：{bgJob.media_name || bgJob.project_id} · {Math.round(bgJob.percent)}%{backgroundJobs.items.length > 1 ? ` · +${backgroundJobs.items.length - 1}` : ''}
       </span>
       <span
         class="act-progress"

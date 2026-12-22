@@ -13,6 +13,7 @@ export interface BackgroundJobItem {
   media_name: string;
   media_path: string;
   kind: string;
+  slot?: 'compute' | 'io';
   status: string;
   percent: number;
   stage: string;
@@ -33,12 +34,11 @@ export function upsertBackgroundJob(job: BackgroundJobItem): void {
     return;
   }
   if (TERMINAL_STATUSES.has(String(job.status || '').toLowerCase())) {
-    removeBackgroundJob(pid || job.id);
+    removeBackgroundJob(job.id || pid);
     return;
   }
-  const key = pid || job.id;
-  const idx = backgroundJobs.items.findIndex(
-    (it) => (pid && it.project_id === pid) || it.id === key,
+  const idx = backgroundJobs.items.findIndex((it) =>
+    job.id ? it.id === job.id : Boolean(pid && it.project_id === pid && it.slot === job.slot),
   );
   if (idx >= 0) {
     backgroundJobs.items[idx] = { ...backgroundJobs.items[idx], ...job };
@@ -79,6 +79,7 @@ export function syncBackgroundJobsFromStatus(
       media_name: String(it.media_name || ''),
       media_path: String(it.media_path || ''),
       kind: String(it.kind || ''),
+      slot: it.slot === 'io' ? 'io' : it.slot === 'compute' ? 'compute' : undefined,
       status,
       percent: Number(it.percent ?? 0),
       stage: String(it.stage || ''),

@@ -148,15 +148,15 @@ def workspace_status(
         or (getattr(projects, "active_project_id", "") if projects is not None else "")
         or ""
     )
-    active = request.app.state.jobs.active()
-    active_job = None
+    active_jobs: list[dict] = []
     background_jobs: list[dict] = []
-    if active is not None:
+    for active in request.app.state.jobs.active_jobs():
         snap = active.snapshot()
         job_payload = {
             "id": snap["id"],
             "job_id": snap["id"],
             "kind": snap["kind"],
+            "slot": snap.get("slot", "compute"),
             "status": snap["status"],
             "percent": snap["percent"],
             "stage": snap["stage"],
@@ -176,9 +176,10 @@ def workspace_status(
         job_sid = str(snap.get("session_id") or getattr(active, "session_id", "") or "")
         same_target = (job_pid == current_pid) if job_pid else (not job_sid or job_sid == session.id)
         if same_target:
-            active_job = job_payload
+            active_jobs.append(job_payload)
         else:
             background_jobs.append({**job_payload, "session_id": job_sid})
+    active_job = active_jobs[0] if active_jobs else None
     raw_local_batch = active_local_batch(request.app)
     local_batch = None
     if raw_local_batch is not None:
@@ -297,6 +298,7 @@ def workspace_status(
         "translations": translations_summary,
         "last_anomaly_scan": last_anom_summary,
         "active_job": active_job,
+        "active_jobs": active_jobs,
         "active_local_batch": local_batch,
         "background_jobs": background_jobs,
         "background_job": background_job,
@@ -423,9 +425,9 @@ def update_session_mode(
 def _busy_project_ids(request: Request) -> set[str]:
     busy: set[str] = set()
     jobs = getattr(request.app.state, "jobs", None)
-    active = jobs.active() if jobs is not None else None
-    if active is not None and getattr(active, "project_id", ""):
-        busy.add(str(active.project_id))
+    for active in (jobs.active_jobs() if jobs is not None else []):
+        if getattr(active, "project_id", ""):
+            busy.add(str(active.project_id))
     lb = active_local_batch(request.app)
     if isinstance(lb, dict) and lb.get("project_id"):
         busy.add(str(lb["project_id"]))
