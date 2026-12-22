@@ -15,7 +15,12 @@ except ImportError:  # pragma: no cover
 
 def _redact_style_store(data: dict) -> dict:
     profiles = [
-        {"id": p.get("id"), "name": p.get("name"), "max_inject": p.get("max_inject")}
+        {
+            "id": p.get("id"),
+            "name": p.get("name"),
+            "max_inject": p.get("max_inject"),
+            "inherit_default": bool(p.get("inherit_default", False)),
+        }
         for p in (data.get("profiles") or [])
         if isinstance(p, dict)
     ]
@@ -114,6 +119,10 @@ def cmd_style(client: Client, args) -> dict:
                 body["forbid_mid_ellipsis"] = True
             elif getattr(args, "allow_mid_ellipsis", False):
                 body["forbid_mid_ellipsis"] = False
+            if getattr(args, "inherit_default", False):
+                body["inherit_default"] = True
+            elif getattr(args, "no_inherit_default", False):
+                body["inherit_default"] = False
             payload = client.post("/api/style-memory/profiles", body)
         elif sub_act == "delete":
             payload = client.delete(f"/api/style-memory/profiles/{args.profile_id}")
@@ -627,6 +636,19 @@ def register_style_parser(sub, child: argparse.ArgumentParser, cmds: dict) -> No
         ell = pp.add_mutually_exclusive_group()
         ell.add_argument("--forbid-mid-ellipsis", dest="forbid_mid_ellipsis", action="store_true", help="开启句中省略号告警")
         ell.add_argument("--allow-mid-ellipsis", dest="allow_mid_ellipsis", action="store_true", help="关闭句中省略号告警")
+        inh = pp.add_mutually_exclusive_group()
+        inh.add_argument(
+            "--inherit-default",
+            dest="inherit_default",
+            action="store_true",
+            help="开启继承通用默认分组（合并 default 规则、禁词与样本）",
+        )
+        inh.add_argument(
+            "--no-inherit-default",
+            dest="no_inherit_default",
+            action="store_true",
+            help="关闭继承通用默认分组（强隔离）",
+        )
         pp.add_argument("--activate", action="store_true", help="创建/更新后立即激活")
         pp.set_defaults(func=cmds["cmd_style"])
     p_del = psub.add_parser("delete", parents=[child], help="删除风格分组")

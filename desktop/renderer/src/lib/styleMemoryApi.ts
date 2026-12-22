@@ -45,6 +45,9 @@ export interface StyleProfile {
   description: string;
   max_inject: number;
   max_pinned: number;
+  inherit_default?: boolean;
+  banned_zh?: string[];
+  forbid_mid_ellipsis?: boolean;
 }
 
 export interface StyleTermPref {
@@ -264,6 +267,7 @@ export function styleMemoryApi(req: StyleReq) {
       description?: string;
       max_inject?: number;
       max_pinned?: number;
+      inherit_default?: boolean;
       activate?: boolean;
     }) =>
       req<{

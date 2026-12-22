@@ -388,6 +388,92 @@ def test_style_profiles_update_banned_zh_partial(server, tmp_path, capsys):
     }
 
 
+def test_style_profiles_inherit_default_cli(server, tmp_path, capsys):
+    seen_bodies: list[dict] = []
+    sensitive_flag = [False]
+
+    def _save(h, b):
+        seen_bodies.append(b)
+        inherit_val = bool(b.get("inherit_default", False))
+        return (
+            200,
+            {
+                "ok": True,
+                "active_profile": b.get("id") or "pf_x",
+                "profiles": [
+                    {
+                        "id": "default",
+                        "name": "通用默认",
+                        "max_inject": 10,
+                        "inherit_default": False,
+                        "banned_zh": ["绝密禁词"],
+                    },
+                    {
+                        "id": b.get("id") or "pf_x",
+                        "name": b.get("name") or "测试分组",
+                        "max_inject": 10,
+                        "inherit_default": inherit_val,
+                        "banned_zh": ["绝密禁词2"],
+                    },
+                ],
+                "examples": [{"id": "sty_1", "jp": "秘密", "good_zh": "保密"}],
+                "term_prefs": [{"id": "tp_1", "jp": "秘密", "prefer": "保密"}],
+            },
+        )
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (
+            200,
+            {"mode": "sensitive" if sensitive_flag[0] else "standard", "sensitive": sensitive_flag[0]},
+        ),
+        ("POST", "/api/style-memory/profiles"): _save,
+    }
+    rt = _runtime(tmp_path, server)
+
+    # 1. create --inherit-default -> inherit_default=True
+    assert kikusub.main(
+        ["style", "profiles", "create", "--name", "测试分组", "--inherit-default", "--json", "--runtime", str(rt)]
+    ) == 0
+    capsys.readouterr()
+    assert seen_bodies[-1] == {"activate": False, "name": "测试分组", "inherit_default": True}
+
+    # 2. update --inherit-default -> inherit_default=True
+    assert kikusub.main(
+        ["style", "profiles", "update", "--id", "pf_x", "--inherit-default", "--json", "--runtime", str(rt)]
+    ) == 0
+    capsys.readouterr()
+    assert seen_bodies[-1] == {"activate": False, "id": "pf_x", "inherit_default": True}
+
+    # 3. update --no-inherit-default -> inherit_default=False
+    assert kikusub.main(
+        ["style", "profiles", "update", "--id", "pf_x", "--no-inherit-default", "--json", "--runtime", str(rt)]
+    ) == 0
+    capsys.readouterr()
+    assert seen_bodies[-1] == {"activate": False, "id": "pf_x", "inherit_default": False}
+
+    # 4. update without --inherit-default / --no-inherit-default -> key omitted
+    assert kikusub.main(
+        ["style", "profiles", "update", "--id", "pf_x", "--max-inject", "12", "--json", "--runtime", str(rt)]
+    ) == 0
+    capsys.readouterr()
+    assert seen_bodies[-1] == {"activate": False, "id": "pf_x", "max_inject": 12}
+    assert "inherit_default" not in seen_bodies[-1]
+
+    # 5. sensitive mode preserves inherit_default boolean in redacted profiles[] without leaking text
+    sensitive_flag[0] = True
+    assert kikusub.main(
+        ["style", "profiles", "update", "--id", "pf_x", "--inherit-default", "--json", "--runtime", str(rt)]
+    ) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["redacted"] is True
+    assert "examples" not in out
+    assert "term_prefs" not in out
+    pf_x = next(p for p in out["profiles"] if p["id"] == "pf_x")
+    assert pf_x["inherit_default"] is True
+    assert "banned_zh" not in pf_x
+
+
 def test_style_batch_move_mixed_ids_cli(server, tmp_path, capsys):
     seen_bodies: list[dict] = []
 

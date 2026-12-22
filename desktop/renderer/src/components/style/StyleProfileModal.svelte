@@ -1,11 +1,11 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { MacButton, ModalSheet } from '../ui';
+  import { MacButton, ModalSheet, ToggleSwitch } from '../ui';
   import { confirmSheet } from '../../lib/confirmSheet.svelte';
   import {
     createStyleProfile,
     removeStyleProfile,
-    renameStyleProfile,
+    updateStyleProfile,
   } from '../../lib/styleMemory.svelte';
 
   let {
@@ -13,6 +13,7 @@
     mode = 'create',
     profileId = '',
     initialName = '',
+    initialInheritDefault = false,
     sampleCount = 0,
     onclose = undefined,
   }: {
@@ -20,17 +21,26 @@
     mode?: 'create' | 'edit';
     profileId?: string;
     initialName?: string;
+    initialInheritDefault?: boolean;
     sampleCount?: number;
     onclose?: () => void;
   } = $props();
 
   let name = $state('');
+  let inheritDefault = $state(false);
   let saving = $state(false);
   let inputEl = $state<HTMLInputElement | null>(null);
+
+  const unchanged = $derived(
+    mode === 'edit' &&
+      name.trim() === initialName.trim() &&
+      inheritDefault === Boolean(initialInheritDefault),
+  );
 
   $effect(() => {
     if (!open) return;
     name = initialName;
+    inheritDefault = Boolean(initialInheritDefault);
     void tick().then(() => {
       inputEl?.focus();
       if (mode === 'edit') inputEl?.select();
@@ -45,7 +55,7 @@
   async function submit() {
     const trimmed = name.trim();
     if (!trimmed || saving) return;
-    if (mode === 'edit' && trimmed === initialName.trim()) {
+    if (unchanged) {
       close();
       return;
     }
@@ -53,8 +63,8 @@
     try {
       const ok =
         mode === 'edit'
-          ? await renameStyleProfile(profileId, trimmed)
-          : await createStyleProfile(trimmed);
+          ? await updateStyleProfile(profileId, { name: trimmed, inheritDefault })
+          : await createStyleProfile(trimmed, inheritDefault ? true : undefined);
       if (ok) close();
     } finally {
       saving = false;
@@ -103,6 +113,23 @@
         }
       }}
     />
+    {#if profileId !== 'default'}
+      <div class="profile-toggle-row" data-sty-profile-inherit>
+        <div class="profile-toggle-copy">
+          <span class="profile-toggle-title">继承「通用默认」规则</span>
+          <span class="profile-toggle-desc">
+            开启后，翻译与疑难句复核会自动合并通用默认的术语偏好、全局禁词与示范样本（列表仍只展示本分组自有条目）
+          </span>
+        </div>
+        <ToggleSwitch
+          size="sm"
+          checked={inheritDefault}
+          disabled={saving}
+          label="继承通用默认规则"
+          onclick={() => (inheritDefault = !inheritDefault)}
+        />
+      </div>
+    {/if}
   </div>
 
   {#snippet footer()}
@@ -124,7 +151,7 @@
         <MacButton
           size="sm"
           variant="primary"
-          disabled={!name.trim() || saving}
+          disabled={!name.trim() || saving || unchanged}
           data-sty-profile-submit
           onclick={() => void submit()}
         >
@@ -143,7 +170,30 @@
   .profile-form {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-2);
+    gap: var(--sp-3);
+  }
+  .profile-toggle-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    padding-top: var(--sp-1);
+  }
+  .profile-toggle-copy {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+  .profile-toggle-title {
+    font-size: var(--fs-sm);
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .profile-toggle-desc {
+    font-size: var(--fs-label);
+    line-height: 1.45;
+    color: var(--ink-3);
   }
   .profile-input {
     width: 100%;

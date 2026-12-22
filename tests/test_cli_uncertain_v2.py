@@ -678,6 +678,60 @@ def test_uncertain_list_include_rules_returns_profile_term_prefs_and_examples(
     assert "style_rules" not in sens
 
 
+def test_uncertain_list_include_rules_inherit_default(tmp_path, monkeypatch, capsys):
+    from core import translation_style as ts
+
+    style_path = tmp_path / "style_memory.json"
+    monkeypatch.setattr(ts, "default_path", lambda: style_path)
+
+    ts.upsert_profile(
+        {
+            "id": "default",
+            "name": "通用默认",
+            "banned_zh": ["默认禁词", "共享禁词"],
+            "forbid_mid_ellipsis": True,
+        },
+        path=style_path,
+    )
+    ts.upsert_profile(
+        {
+            "id": "pf_child",
+            "name": "子分组",
+            "banned_zh": ["共享禁词", "子禁词"],
+            "forbid_mid_ellipsis": False,
+            "inherit_default": False,
+        },
+        path=style_path,
+    )
+    ts.set_active_profile("pf_child", path=style_path)
+    ts.upsert_term_pref({"profile": "default", "jp": "先生", "prefer": "老师"}, path=style_path)
+    ts.upsert_term_pref({"profile": "pf_child", "jp": "先輩", "prefer": "前辈"}, path=style_path)
+
+    _app, tc, _media, _cues = _setup_app(tmp_path)
+    assert _run_cli(monkeypatch, tc, ["uncertain", "mark", "2", "--on", "--json"]) == 0
+    capsys.readouterr()
+
+    # 1. inherit_default=False -> 强隔离，不含 default 禁词、词偏好，且 forbid_mid_ellipsis=False
+    res_iso = tc.get("/api/cues/uncertain?include_rules=1", headers=AUTH)
+    assert res_iso.status_code == 200
+    rules_iso = res_iso.json()["style_rules"]
+    assert rules_iso["inherit_default"] is False
+    assert rules_iso["forbid_mid_ellipsis"] is False
+    assert rules_iso["banned_zh"] == ["共享禁词", "子禁词"]
+    assert [t["jp"] for t in rules_iso["term_prefs"]] == ["先輩"]
+
+    # 2. 切换 inherit_default=True -> 自动合并 default 的 banned_zh（去重）、forbid_mid_ellipsis、term_prefs
+    ts.upsert_profile({"id": "pf_child", "name": "子分组", "inherit_default": True}, path=style_path)
+    res_inh = tc.get("/api/cues/uncertain?include_rules=1", headers=AUTH)
+    assert res_inh.status_code == 200
+    rules_inh = res_inh.json()["style_rules"]
+    assert rules_inh["inherit_default"] is True
+    assert rules_inh["forbid_mid_ellipsis"] is True
+    assert set(rules_inh["banned_zh"]) == {"默认禁词", "共享禁词", "子禁词"}
+    assert len(rules_inh["banned_zh"]) == 3
+    assert {t["jp"] for t in rules_inh["term_prefs"]} == {"先生", "先輩"}
+
+
 def test_uncertain_apply_project_id_mismatch_returns_409(tmp_path, monkeypatch, capsys):
     from tools.kikusub import cmd_uncertain
 
