@@ -63,11 +63,16 @@ def _strip_frontmatter(text: str) -> str:
     return text
 
 
+def _strip_fenced_code_blocks(text: str) -> str:
+    """剥掉围栏代码块（含列表内缩进围栏），避免把代码里的正则如 `[：:](?!//)` 误判成链接。"""
+    return re.sub(r"^[ \t]*```[^\n]*\n[\s\S]*?^[ \t]*```[ \t]*$", "", text, flags=re.MULTILINE)
+
+
 def test_markdown_links_resolve():
     """所有 md 相对链接都指向存在的文件。"""
     broken: list[str] = []
     for path in _md_files():
-        text = _strip_frontmatter(path.read_text(encoding="utf-8"))
+        text = _strip_fenced_code_blocks(_strip_frontmatter(path.read_text(encoding="utf-8")))
         for match in re.finditer(r"\[[^\]]*\]\(([^)#\s]+)\)", text):
             target = match.group(1)
             if target.startswith(("http://", "https://", "mailto:", "#")):
@@ -254,7 +259,8 @@ DOC_SIZE_BUDGET = {
     #   索引只保留 §0 不可退让事实表 + §6–§8。实测索引 11_492、子契约见下；
     #   总字节不变（零丢失），单份读取成本从 ~50k tokens 降到 ~3k–8k。
     "docs/contracts/review-console.md": 11_600,
-    "docs/contracts/review/playback-timeline.md": 57_400,
+    # 2026-12-22：补录疑难句 v2 / 音频片段导出 / 校对断点契约后实测 58_892，登记 59_000（+约 100 字节余量）。
+    "docs/contracts/review/playback-timeline.md": 59_000,
     "docs/contracts/review/editing-history.md": 44_650,
     # 2026-12-16（Stage 5）：新增 §3.4.31 核对台视觉收口契约（单行筛选 / 章节收拢 / 试听 Split Button /
     #   三版对照层级 / 走带三组 / 表格合并列 / 顺带修复的刷新循环与撤销竞态），实测 32_120，登记 32_200。
