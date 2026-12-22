@@ -4,18 +4,34 @@
   import {
     activeExamples,
     activeProfileName,
+    activeTermPrefs,
     copyVisibleExamples,
     exportStyleMemory,
+    inheritedTermPrefs,
     openStyleDistill,
     openStyleHarvest,
     openStyleImport,
     openStyleNew,
+    setViewingStyleProfile,
+    styleMemory,
   } from '../../lib/styleMemory.svelte';
   import { app } from '../../lib/store.svelte';
 
   let moreOpen = $state(false);
   const allActive = $derived(activeExamples());
   const pinnedCount = $derived(allActive.filter((row) => row.pinned).length);
+  const ownRuleCount = $derived(activeTermPrefs().length);
+  const inheritedRuleCount = $derived(inheritedTermPrefs().length);
+  const boundProfileName = $derived(
+    styleMemory.profiles.find((row) => row.id === styleMemory.projectBoundProfile)?.name ??
+      styleMemory.projectBoundProfile,
+  );
+  const showBoundHint = $derived(
+    Boolean(
+      styleMemory.projectBoundProfile &&
+        styleMemory.projectBoundProfile !== styleMemory.active,
+    ),
+  );
 </script>
 
 <header class="sty-head">
@@ -23,8 +39,20 @@
     <div class="title-row">
       <h1>风格校准库</h1>
       <span class="lead">
-        {activeProfileName()} · {allActive.length} 条对比样本 · {pinnedCount} 黄金置顶
+        {activeProfileName()} · {allActive.length} 条对比样本 · {ownRuleCount} 条规则{#if inheritedRuleCount}（+{inheritedRuleCount} 继承）{/if} · {pinnedCount} 黄金置顶
       </span>
+      {#if showBoundHint}
+        <MacButton
+          size="sm"
+          variant="ghost"
+          class="bound-hint"
+          data-sty-bound-hint
+          title="点击查看作品集绑定分组"
+          onclick={() => setViewingStyleProfile(styleMemory.projectBoundProfile)}
+        >
+          当前片由作品集「{styleMemory.projectBoundCollectionName || '未命名'}」绑定「{boundProfileName}」
+        </MacButton>
+      {/if}
     </div>
   </div>
   <div class="head-actions">
@@ -44,22 +72,24 @@
         variant="primary"
         data-sty-harvest
         title="从当前影片收割差异句"
-        onclick={() => void openStyleHarvest()}
+        onclick={() => void openStyleHarvest(styleMemory.viewing)}
       >
         <Icon name="sparkle" size={11} />
         从本片收割
       </MacButton>
     {/if}
-    <MacButton
-      size="sm"
-      variant={app.cues.length ? 'secondary' : 'primary'}
-      data-sty-new
-      title="新建对比样本"
-      onclick={openStyleNew}
-    >
-      <Icon name="plus" size={11} />
-      新建
-    </MacButton>
+    {#if styleMemory.activeTab === 'examples'}
+      <MacButton
+        size="sm"
+        variant={app.cues.length ? 'secondary' : 'primary'}
+        data-sty-new
+        title="新建对比样本"
+        onclick={openStyleNew}
+      >
+        <Icon name="plus" size={11} />
+        新建
+      </MacButton>
+    {/if}
     <PopoverControl
       bind:open={moreOpen}
       align="right"
@@ -176,6 +206,24 @@
     font-size: var(--fs-label);
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
+  }
+  .bound-hint {
+    appearance: none;
+    border: 0;
+    background: var(--fill);
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--fs-label);
+    padding: 2px var(--sp-2);
+    border-radius: var(--rad-pill);
+    cursor: default;
+    transition:
+      background var(--dur-fast) var(--ease),
+      color var(--dur-fast) var(--ease);
+  }
+  .bound-hint:hover {
+    background: var(--accent-soft);
+    color: var(--accent-text);
   }
   .head-actions {
     display: inline-flex;

@@ -3,7 +3,7 @@
   import { closeStyleImport, importStyleTriplets, styleMemory } from '../../lib/styleMemory.svelte';
 
   const activeProfileName = $derived(
-    styleMemory.profiles.find((row) => row.id === styleMemory.active)?.name ?? '',
+    styleMemory.profiles.find((row) => row.id === styleMemory.viewing)?.name ?? '',
   );
 </script>
 

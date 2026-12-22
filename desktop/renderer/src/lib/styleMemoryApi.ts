@@ -98,6 +98,8 @@ export interface StyleMemoryPayload {
   stats: StyleStats;
   history?: StyleHistory;
   sensitive: boolean;
+  project_bound_profile?: string;
+  project_bound_collection_name?: string;
 }
 
 export interface StyleCandidate {
@@ -268,6 +270,7 @@ export function styleMemoryApi(req: StyleReq) {
       max_inject?: number;
       max_pinned?: number;
       inherit_default?: boolean;
+      banned_zh?: string[];
       activate?: boolean;
     }) =>
       req<{
@@ -290,13 +293,13 @@ export function styleMemoryApi(req: StyleReq) {
       ),
 
     saveStyleTermPref: (body: { id?: string; profile?: string; jp: string; prefer: string; avoid?: string[] }) =>
-      req<{ ok: boolean; term_prefs: StyleTermPref[]; stats: StyleStats }>(
+      req<{ ok: boolean; term_prefs: StyleTermPref[]; stats: StyleStats; item?: StyleTermPref; history?: StyleHistory }>(
         '/api/style-memory/term-prefs',
         { method: 'POST', body: JSON.stringify(body) },
       ),
 
     deleteStyleTermPref: (id: string) =>
-      req<{ ok: boolean; term_prefs: StyleTermPref[]; stats: StyleStats }>(
+      req<{ ok: boolean; term_prefs: StyleTermPref[]; stats: StyleStats; history?: StyleHistory }>(
         `/api/style-memory/term-prefs/${encodeURIComponent(id)}`,
         { method: 'DELETE' },
       ),

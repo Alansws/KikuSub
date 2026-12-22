@@ -13,21 +13,29 @@
   import StyleImportModal from '../components/style/StyleImportModal.svelte';
   import StyleProfileModal from '../components/style/StyleProfileModal.svelte';
   import StyleRuleList from '../components/style/StyleRuleList.svelte';
+  import StyleRulesPanel from '../components/style/StyleRulesPanel.svelte';
   import { hasBlockingModalOpen } from '../lib/modalGuard.svelte';
   import {
     activeExamples,
+    activeTermPrefs,
     closeStyleDrawer,
+    inheritedBannedZh,
+    inheritedTermPrefs,
     loadStyleMemory,
     openStyleDrawer,
     setActiveStyleProfile,
     setStyleFilter,
     setStyleQuery,
     setStyleSort,
+    setStyleTab,
+    setViewingStyleProfile,
     styleMemory,
     styleSources,
     toggleStyleSelecting,
+    viewingProfile,
     visibleStyleExamples,
   } from '../lib/styleMemory.svelte';
+  import { app } from '../lib/store.svelte';
   import {
     STYLE_FILTER_LABELS,
     STYLE_SORT_LABELS,
@@ -74,14 +82,34 @@
   const sortOptions: { value: StyleSortKey; label: string }[] = (
     Object.keys(STYLE_SORT_LABELS) as StyleSortKey[]
   ).map((key) => ({ value: key, label: STYLE_SORT_LABELS[key] }));
+  const rulesBadgeCount = $derived(
+    activeTermPrefs().length +
+      inheritedTermPrefs().length +
+      (viewingProfile()?.banned_zh?.length ?? 0) +
+      inheritedBannedZh().length,
+  );
+  const tabOptions: SegmentOption[] = $derived([
+    { value: 'examples', label: '对比样本', badge: allActive.length },
+    { value: 'rules', label: '规则与禁词', badge: rulesBadgeCount },
+  ]);
 
   onMount(() => {
     void loadStyleMemory(true);
   });
 
   $effect(() => {
-    void styleMemory.active;
+    void styleMemory.viewing;
     sourceFilter = '';
+  });
+
+  $effect(() => {
+    const view = app.view;
+    const mediaId = app.media?.id ?? '';
+    const connected = app.connected;
+    if (view === 'style' && connected) {
+      void mediaId;
+      void loadStyleMemory(true);
+    }
   });
 
   function stepDrawer(delta: -1 | 1) {
@@ -145,17 +173,18 @@
     <div class="profile-rail-wrap">
       <div class="profile-rail" role="tablist" aria-label="风格分组">
         {#each profiles as profile (profile.id)}
-          {@const isActive = styleMemory.active === profile.id}
-          <div class="profile-pill" class:active={isActive}>
+          {@const isViewing = styleMemory.viewing === profile.id}
+          {@const isDefaultActive = styleMemory.active === profile.id}
+          <div class="profile-pill" class:active={isViewing}>
             <button
               type="button"
               role="tab"
-              aria-selected={isActive}
+              aria-selected={isViewing}
               class="profile-tab"
-              title={(profile.id !== 'default' && isActive ? '双击编辑分组' : profile.name) +
+              title={(profile.id !== 'default' && isViewing ? '双击编辑分组' : profile.name) +
                 (profile.id !== 'default' && profile.inherit_default ? ' · 已继承通用默认' : '')}
               onclick={() => {
-                setActiveStyleProfile(profile.id);
+                setViewingStyleProfile(profile.id);
                 sourceFilter = '';
               }}
               ondblclick={() => {
@@ -164,10 +193,13 @@
                 }
               }}
             >
+              {#if isDefaultActive}
+                <span class="default-dot" title="当前默认生效分组"></span>
+              {/if}
               <span class="profile-name">{profile.name}</span>
               <span class="profile-count">{countByProfile[profile.id] ?? 0}</span>
             </button>
-            {#if isActive && profile.id !== 'default'}
+            {#if isViewing && profile.id !== 'default'}
               <button
                 type="button"
                 class="profile-edit"
@@ -193,15 +225,36 @@
     >
       <Icon name="plus" size={11} />
     </button>
+    {#if styleMemory.viewing !== styleMemory.active}
+      <MacButton
+        size="sm"
+        variant="secondary"
+        data-sty-set-default
+        onclick={() => setActiveStyleProfile(styleMemory.viewing)}
+      >
+        设为默认使用
+      </MacButton>
+    {:else}
+      <span class="default-badge" title="当前默认生效分组">✓ 默认生效</span>
+    {/if}
   </div>
 
   <section class="tools" aria-label="筛选与排序">
+    <SegmentedControl
+      options={tabOptions}
+      value={styleMemory.activeTab}
+      size="sm"
+      ariaLabel="视图切换"
+      onchange={(value) => setStyleTab(value as 'examples' | 'rules')}
+    />
     <div class="search">
       <Icon name="search" size={12} />
       <input
         value={styleMemory.query}
         data-sty-search
-        placeholder="搜原文、反例、理想译文、备注、词锚"
+        placeholder={styleMemory.activeTab === 'rules'
+          ? '搜日语原词、推荐译法、避开词'
+          : '搜原文、反例、理想译文、备注、词锚'}
         autocomplete="off"
         spellcheck="false"
         oninput={(e) => setStyleQuery(e.currentTarget.value)}
@@ -212,79 +265,87 @@
         </button>
       {/if}
     </div>
-    <SegmentedControl
-      options={filterOptions}
-      value={styleMemory.filter}
-      size="sm"
-      ariaLabel="分段筛选"
-      onchange={(value) => setStyleFilter(value as StyleFilterKey)}
-    />
-    {#if sourceFilms.length > 1 || sourceFilter}
+    {#if styleMemory.activeTab === 'examples'}
+      <SegmentedControl
+        options={filterOptions}
+        value={styleMemory.filter}
+        size="sm"
+        ariaLabel="分段筛选"
+        onchange={(value) => setStyleFilter(value as StyleFilterKey)}
+      />
+      {#if sourceFilms.length > 1 || sourceFilter}
+        <label class="sort">
+          <span>来源</span>
+          <SelectControl
+            class="sort-select"
+            selectClass="sty-source"
+            size="md"
+            value={sourceFilter}
+            ariaLabel="按来源影片筛选"
+            data-sty-source
+            onchange={(e) => (sourceFilter = e.currentTarget.value)}
+          >
+            <option value="">全部影片</option>
+            {#each sourceFilms as film (film.source)}
+              <option value={film.source}>{film.source}（{film.count}）</option>
+            {/each}
+          </SelectControl>
+        </label>
+      {/if}
       <label class="sort">
-        <span>来源</span>
+        <span>排序</span>
         <SelectControl
           class="sort-select"
-          selectClass="sty-source"
+          selectClass="sty-sort"
           size="md"
-          value={sourceFilter}
-          ariaLabel="按来源影片筛选"
-          data-sty-source
-          onchange={(e) => (sourceFilter = e.currentTarget.value)}
+          value={styleMemory.sort}
+          ariaLabel="排序方式"
+          onchange={(e) => setStyleSort(e.currentTarget.value as StyleSortKey)}
         >
-          <option value="">全部影片</option>
-          {#each sourceFilms as film (film.source)}
-            <option value={film.source}>{film.source}（{film.count}）</option>
+          {#each sortOptions as option (option.value)}
+            <option value={option.value}>{option.label}</option>
           {/each}
         </SelectControl>
       </label>
-    {/if}
-    <label class="sort">
-      <span>排序</span>
-      <SelectControl
-        class="sort-select"
-        selectClass="sty-sort"
-        size="md"
-        value={styleMemory.sort}
-        ariaLabel="排序方式"
-        onchange={(e) => setStyleSort(e.currentTarget.value as StyleSortKey)}
+      <MacButton
+        size="sm"
+        variant={styleMemory.selecting ? 'primary' : 'ghost'}
+        data-sty-selecting
+        title={styleMemory.selecting ? '退出多选' : '开启批量多选'}
+        onclick={() => toggleStyleSelecting()}
       >
-        {#each sortOptions as option (option.value)}
-          <option value={option.value}>{option.label}</option>
-        {/each}
-      </SelectControl>
-    </label>
-    <MacButton
-      size="sm"
-      variant={styleMemory.selecting ? 'primary' : 'ghost'}
-      data-sty-selecting
-      title={styleMemory.selecting ? '退出多选' : '开启批量多选'}
-      onclick={() => toggleStyleSelecting()}
-    >
-      <Icon name="listcheck" size={13} />
-      多选
-    </MacButton>
-    {#if hasActiveFilter}
-      <span class="count">显示 {examples.length} / {allActive.length}</span>
+        <Icon name="listcheck" size={13} />
+        多选
+      </MacButton>
+      {#if hasActiveFilter}
+        <span class="count">显示 {examples.length} / {allActive.length}</span>
+      {/if}
     {/if}
   </section>
 
-  <StyleBulkBar />
+  {#if styleMemory.activeTab === 'examples'}
+    <StyleBulkBar />
+  {/if}
 
   <div class="list-stage">
-    <StyleRuleList
-      {examples}
-      {allActive}
-      activeId={styleMemory.drawerId}
-      selecting={styleMemory.selecting}
-      onSelect={openStyleDrawer}
-    />
-    {#if styleMemory.drawerId}
-      <StyleDetailDrawer
-        canPrev={drawerIndex > 0}
-        canNext={drawerIndex >= 0 && drawerIndex < examples.length - 1}
-        onPrev={() => stepDrawer(-1)}
-        onNext={() => stepDrawer(1)}
+    {#if styleMemory.activeTab === 'rules'}
+      <StyleRulesPanel query={styleMemory.query} />
+    {:else}
+      <StyleRuleList
+        {examples}
+        {allActive}
+        activeId={styleMemory.drawerId}
+        selecting={styleMemory.selecting}
+        onSelect={openStyleDrawer}
       />
+      {#if styleMemory.drawerId}
+        <StyleDetailDrawer
+          canPrev={drawerIndex > 0}
+          canNext={drawerIndex >= 0 && drawerIndex < examples.length - 1}
+          onPrev={() => stepDrawer(-1)}
+          onNext={() => stepDrawer(1)}
+        />
+      {/if}
     {/if}
   </div>
 </main>
@@ -438,6 +499,25 @@
     border-color: var(--btn-line-hover);
     border-style: solid;
     color: var(--ink);
+  }
+  .default-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ok, var(--success));
+    flex: 0 0 auto;
+  }
+  .default-badge {
+    flex: 0 0 auto;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    padding: 0 var(--sp-2);
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: var(--rad-pill);
+    background: var(--fill);
+    white-space: nowrap;
   }
   .tools {
     display: flex;
