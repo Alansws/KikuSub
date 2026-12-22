@@ -55,6 +55,7 @@ def _reconcile_qa_for_handoff(session: Session, mpath: str, start: float, end: f
             status="skipped",
             resolution="handoff",
             cue_count=len(session.review_cues),
+            project_dir=session.project_dir or None,
         )
         if updated > 0:
             session.set_qa_payload(new_qa, bump=False)

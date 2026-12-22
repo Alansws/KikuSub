@@ -209,6 +209,7 @@ class TranscribeRequest:
     # 字幕落盘目录。服务层从设置里的「导出文件夹」解析后塞进来；直接调用
     # pipeline 的旧界面/测试不传时仍用 OUTPUT_DIR（run_transcription 的参数）。
     export_dir: Path | None = None
+    project_dir: str = ""
     start_s: float | None = None
     end_s: float | None = None
     # 媒体总时长（服务层 ffprobe 得到）。整片人声分离要按 0..duration 截取；
@@ -745,15 +746,16 @@ def run_transcription(
         transcribed_at=time.time(),
     )
     if req.write_audit and not req.dry_run:
+        pdir = req.project_dir or None
         if req.merge_audit_range and req.start_s is not None:
-            existing_qa = load_audit_payload(media_path)
+            existing_qa = load_audit_payload(media_path, project_dir=pdir)
             audit_payload = merge_audit_payload_range(
                 existing_qa,
                 audit_payload,
                 float(req.start_s),
                 req.end_s,
             )
-        audit_path = write_audit_payload(media_path, audit_payload)
+        audit_path = write_audit_payload(media_path, audit_payload, project_dir=pdir)
         log.info(
             "质检队列已写入 | path=%s | items=%s | pending=%s",
             audit_path.name if audit_path else "(失败)",

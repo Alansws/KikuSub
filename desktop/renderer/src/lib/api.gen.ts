@@ -1408,6 +1408,7 @@ export interface UncertainApplyRequest {
   items?: UncertainApplyItem[];
   lang?: string;
   label?: string;
+  project_id?: string | null;
 }
 
 /** 批量标记 / 取消标记 / 统一备注疑难句（整批占 1 步撤销历史）。 */

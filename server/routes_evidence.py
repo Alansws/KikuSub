@@ -283,7 +283,9 @@ def evidence_gaps(
         from .payloads import is_qa_detached
 
         if not is_qa_detached(session, media):
-            raw_qa = session.qa_payload or load_audit_payload(media)
+            raw_qa = session.qa_payload or load_audit_payload(
+                media, project_dir=getattr(session, "project_dir", None) or None
+            )
             qa_data = json.loads(raw_qa) if raw_qa else {}
             qa_statuses = qa_data.get("statuses") or {}
             for qit in qa_data.get("items") or []:

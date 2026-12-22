@@ -502,6 +502,7 @@ def enrich_uncertain_list(
         items.append(row)
 
     out: dict[str, Any] = {
+        "project_id": str(getattr(session, "project_id", "") or getattr(session, "id", "") or "").strip(),
         "uncertain": [_redact_flag(f) for f in flags] if is_sensitive else flags,
         "count": len(flags),
         "by_status": by_status,

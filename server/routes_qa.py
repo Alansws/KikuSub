@@ -192,7 +192,13 @@ def post_qa_action(
     if payload.action != "focus":
         session.ensure_baseline()
     cmd = payload.model_dump(exclude_none=True)
-    res = qa.apply_action(cmd, session.review_cues, path, payload_text)
+    res = qa.apply_action(
+        cmd,
+        session.review_cues,
+        path,
+        payload_text,
+        project_dir=session.project_dir or None,
+    )
     session.set_qa_payload(res.qa_payload or payload_text)
 
     # 质检动作只有 mark / skip / delete_cue / restore 会改变工作区；focus 只定位。
@@ -265,6 +271,7 @@ def post_qa_batch(
         skip_noisy=bool(payload.skip_noisy),
         start_s=(scope["start"] if scope is not None else None),
         end_s=(scope["end"] if scope is not None else None),
+        project_dir=session.project_dir or None,
     )
     session.set_qa_payload(res.qa_payload or payload_text)
 

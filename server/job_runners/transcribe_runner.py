@@ -654,6 +654,7 @@ def apply_cues(
                         resolution="filled",
                         kinds={"coverage", "missed", "ensemble"},
                         cue_count=len(merged),
+                        project_dir=getattr(session, "project_dir", None) or None,
                     )
                     if qa_synced > 0:
                         session.set_qa_payload(new_qa, bump=True)

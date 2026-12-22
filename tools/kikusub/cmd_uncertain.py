@@ -13,6 +13,7 @@ except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻�
 
 Client = _cli_common.Client
 CliError = _cli_common.CliError
+EXIT_USAGE = _cli_common.EXIT_USAGE
 auto_checkpoint = _cli_common.auto_checkpoint
 _json_out = _cli_common._json_out
 _require_1based_index = _cli_common._require_1based_index
@@ -131,12 +132,29 @@ def cmd_uncertain(client: Client, args) -> dict:
         items = raw.get("items") if isinstance(raw, dict) else raw
         if not isinstance(items, list):
             raise CliError('批量修订 JSON 需为数组或包含 "items" 数组的对象')
+        req_pid = str(raw.get("project_id") or "").strip() if isinstance(raw, dict) else ""
+        if req_pid:
+            cur_pid = str(getattr(client, "project_id", "") or "").strip()
+            if not cur_pid:
+                try:
+                    sess_info = client.get("/api/session")
+                    if isinstance(sess_info, dict):
+                        cur_pid = str(sess_info.get("project_id") or sess_info.get("id") or "").strip()
+                except CliError:
+                    cur_pid = ""
+            if cur_pid and req_pid != cur_pid:
+                raise CliError(
+                    f"工程不匹配：文件针对 {req_pid}，当前路由到 {cur_pid}，已拦截防串写（请传 --project {req_pid}）",
+                    EXIT_USAGE,
+                )
         auto_checkpoint(client, "Agent 复核疑难句前")
         body = {
             "items": items,
             "lang": str(getattr(args, "lang", "zh-Hans") or "zh-Hans"),
             "label": str(getattr(args, "label", "") or ""),
         }
+        if req_pid:
+            body["project_id"] = req_pid
         payload = client.post("/api/cues/uncertain/apply?compact=1", body)
         if args.json:
             _json_out(payload)
