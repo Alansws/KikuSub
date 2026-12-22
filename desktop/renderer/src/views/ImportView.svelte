@@ -4,12 +4,22 @@
   import PageHeader from '../components/PageHeader.svelte';
   import OfflineSessionCard from '../components/OfflineSessionCard.svelte';
   import SessionCard from '../components/import/SessionCard.svelte';
+  import CollectionCard from '../components/import/CollectionCard.svelte';
   import ImportModeDialog from '../components/ImportModeDialog.svelte';
   import ProjectPurgeDialog from '../components/ProjectPurgeDialog.svelte';
-  import { Badge, EmptyState, InsetGroup, MacButton, SegmentedControl, type SegmentOption } from '../components/ui';
+  import { Badge, EmptyState, InsetGroup, MacButton, ModalSheet, SegmentedControl, type SegmentOption } from '../components/ui';
   import { app, openMedia, refreshMedia, relinkOfflineSession, setView, syncAfterProjectPurge, toast } from '../lib/store.svelte';
   import { api, mediaThumbUrl } from '../lib/api';
+  import { collectionApi, type CollectionItem, type CollectionMember } from '../lib/collectionApi';
+  import {
+    defaultExpandedCollectionIds,
+    filterCollections,
+    filterLooseRecents,
+    mergeProbePaths,
+    normalizePathNfc,
+  } from '../lib/collectionView';
   import { storageApi } from '../lib/storageApi';
+  import { onWorkspaceEvent } from '../lib/workspaceSocket.svelte';
   import { portal } from '../lib/portal';
   import { formatBytes, formatDuration } from '../lib/time';
   import { bookmarkForPath } from '../lib/reviewBookmark.svelte';
@@ -43,6 +53,14 @@
   ];
 
   let recents = $state<Recent[]>([]);
+  let collections = $state<CollectionItem[]>([]);
+  let expandedCollections = $state<Record<string, boolean>>({});
+  let colMenu = $state<{ x: number; y: number; collection: CollectionItem } | null>(null);
+  let ctxCollectionMember = $state<{ collectionId: string; projectId: string } | null>(null);
+  let moveTarget = $state<{ path: string; name: string } | null>(null);
+  let renameTarget = $state<{ collectionId: string; name: string } | null>(null);
+  let styleTarget = $state<{ collectionId: string; name: string; styleProfileId: string } | null>(null);
+  let styleProfiles = $state<Array<{ id: string; name: string }>>([]);
   /** 「最近打开」的呈现方式：列表（信息密度高）或图标（封面画廊）。 */
   let recentView = $state<RecentView>('list');
   let recentStatus = $state<Record<string, RecentStatusItem>>({});
@@ -104,10 +122,12 @@
    * （会以为历史记录丢了）。
    */
   const currentPath = $derived(String(app.media?.path ?? ''));
-  const withoutCurrent = $derived(excludeCurrentProject(recents, currentPath));
-  const onlyCurrentLeft = $derived(!withoutCurrent.length && recents.length > 0);
-  const baseRecents = $derived(onlyCurrentLeft ? recents.slice(0, 1) : withoutCurrent);
+  const looseRecents = $derived(filterLooseRecents(recents, collections));
+  const withoutCurrent = $derived(excludeCurrentProject(looseRecents, currentPath));
+  const onlyCurrentLeft = $derived(!withoutCurrent.length && looseRecents.length > 0);
+  const baseRecents = $derived(onlyCurrentLeft ? looseRecents.slice(0, 1) : withoutCurrent);
   let sessionQuery = $state('');
+  const visibleCollections = $derived(filterCollections(collections, sessionQuery));
   const visibleRecents = $derived.by(() => {
     const q = sessionQuery.trim().toLowerCase();
     if (!q) return baseRecents;
@@ -184,11 +204,48 @@
     persistRecents([entry, ...prev.filter((r) => r.path !== m.path)].slice(0, MAX_RECENTS));
   });
 
+  async function refreshCollections() {
+    if (!app.connected) return;
+    try {
+      const res = await collectionApi.listCollections();
+      const items = res.items ?? [];
+      collections = items;
+      const defaults = defaultExpandedCollectionIds(items, currentPath);
+      if (Object.keys(defaults).length) {
+        const next = { ...expandedCollections };
+        let changed = false;
+        for (const [cid, val] of Object.entries(defaults)) {
+          if (next[cid] === undefined) {
+            next[cid] = val;
+            changed = true;
+          }
+        }
+        if (changed) expandedCollections = next;
+      }
+    } catch {
+      /* 拉取失败不影响本地最近列表 */
+    }
+  }
+
+  $effect(() => {
+    if (!app.connected || app.view !== 'import') return;
+    void refreshCollections();
+  });
+
+  $effect(() => {
+    const unsub = onWorkspaceEvent((ev) => {
+      if (ev.type === 'assets_changed' && (ev as { domain?: string }).domain === 'collections') {
+        void refreshCollections();
+      }
+    });
+    return () => unsub();
+  });
+
   // 连接就绪、列表变化、切回导入页或当前工程换了监看画面时，重探一次
   // 各影片的草稿/译文进度、文件存在性与封面图版本。
   $effect(() => {
     const connected = app.connected;
-    const paths = recents.map((r) => r.path);
+    const paths = mergeProbePaths(recents, collections);
     // 依赖锚点：`stamp` 一变（从核对台切回来 / 刚给当前工程换过封面图）就重探。
     // 纯音频的封面绑定不在 `recents` 里，只靠 paths 变化是看不到的。
     const stamp = `${app.view}|${app.media?.proxy_version ?? ''}`;
@@ -266,7 +323,8 @@
         const prev = untrack(() => recents);
         persistRecents(prev.filter((r) => r.path !== target.path));
       }
-      const nextPaths = untrack(() => recents).map((r) => r.path);
+      const nextPaths = mergeProbePaths(untrack(() => recents), untrack(() => collections));
+      await refreshCollections();
       if (nextPaths.length) {
         api
           .getRecentStatus(nextPaths)
@@ -405,10 +463,141 @@
   function openRecentMenu(e: MouseEvent, item: Recent) {
     e.preventDefault();
     e.stopPropagation();
+    colMenu = null;
+    ctxCollectionMember = null;
     ctxMenu = { ...clampMenuPoint(e.clientX, e.clientY, { width: innerWidth, height: innerHeight }, {
       width: CTX_MENU_W,
-      height: importMenuHeight(menuItemsFor(item, false)),
+      height: importMenuHeight(menuItemsFor(item, false)) + (collections.length ? 34 : 0),
     }), item, isCurrent: false };
+  }
+
+  function openCollectionMemberMenu(e: MouseEvent, member: CollectionMember, col: CollectionItem) {
+    e.preventDefault();
+    e.stopPropagation();
+    colMenu = null;
+    const item: Recent = {
+      path: member.media_path,
+      name: member.name,
+      size: 0,
+      duration: 0,
+      at: member.saved_at * 1000,
+    };
+    const isCurrent = normalizePathNfc(member.media_path) === normalizePathNfc(currentPath);
+    ctxCollectionMember = { collectionId: col.collection_id, projectId: member.project_id };
+    ctxMenu = {
+      ...clampMenuPoint(e.clientX, e.clientY, { width: innerWidth, height: innerHeight }, {
+        width: CTX_MENU_W,
+        height: importMenuHeight(menuItemsFor(item, isCurrent)) + 34,
+      }),
+      item,
+      isCurrent,
+    };
+  }
+
+  function openCollectionMenu(e: MouseEvent, col: CollectionItem) {
+    e.preventDefault();
+    e.stopPropagation();
+    ctxMenu = null;
+    ctxCollectionMember = null;
+    colMenu = {
+      ...clampMenuPoint(e.clientX, e.clientY, { width: innerWidth, height: innerHeight }, {
+        width: CTX_MENU_W,
+        height: 170,
+      }),
+      collection: col,
+    };
+  }
+
+  async function removeFromCollection(collectionId: string, projectId: string) {
+    ctxMenu = null;
+    ctxCollectionMember = null;
+    try {
+      await collectionApi.removeMember(collectionId, projectId);
+      await refreshCollections();
+      toast('已从作品文件夹移出');
+    } catch (err) {
+      toast(`移出失败：${(err as Error).message}`, 'error');
+    }
+  }
+
+  async function moveToCollection(collectionId: string) {
+    const target = moveTarget;
+    moveTarget = null;
+    if (!target) return;
+    try {
+      await collectionApi.addMembers(collectionId, { media_paths: [target.path] });
+      await refreshCollections();
+      toast(`已将「${target.name}」移入作品文件夹`);
+    } catch (err) {
+      toast(`移入失败：${(err as Error).message}`, 'error');
+    }
+  }
+
+  async function submitRenameCollection() {
+    const target = renameTarget;
+    if (!target || !target.name.trim()) return;
+    renameTarget = null;
+    try {
+      await collectionApi.updateCollection(target.collectionId, { name: target.name.trim() });
+      await refreshCollections();
+      toast('已重命名作品文件夹');
+    } catch (err) {
+      toast(`重命名失败：${(err as Error).message}`, 'error');
+    }
+  }
+
+  async function openStylePicker(col: CollectionItem) {
+    colMenu = null;
+    try {
+      const store = await api.styleMemory();
+      styleProfiles = (store.profiles ?? []).map((p: { id: string; name: string }) => ({
+        id: p.id,
+        name: p.name,
+      }));
+    } catch {
+      styleProfiles = [];
+    }
+    styleTarget = {
+      collectionId: col.collection_id,
+      name: col.name,
+      styleProfileId: col.style_profile_id,
+    };
+  }
+
+  async function submitCollectionStyle(profileId: string) {
+    const target = styleTarget;
+    styleTarget = null;
+    if (!target) return;
+    try {
+      await collectionApi.updateCollection(target.collectionId, { style_profile_id: profileId });
+      await refreshCollections();
+      toast(profileId ? '已切换绑定风格分组' : '已解除绑定风格分组');
+    } catch (err) {
+      toast(`更新风格分组失败：${(err as Error).message}`, 'error');
+    }
+  }
+
+  async function batchSetCollectionCover(col: CollectionItem) {
+    colMenu = null;
+    const audioPaths = col.members.filter((m) => m.is_audio && m.exists).map((m) => m.media_path);
+    if (!audioPaths.length) {
+      toast('该文件夹内没有可设封面的音频文件', 'warn');
+      return;
+    }
+    const picked = await window.kikusub.pickMedia({ purpose: 'image' });
+    if (!picked) return;
+    await bindCover(audioPaths, picked, false);
+  }
+
+  async function disbandCollection(col: CollectionItem) {
+    colMenu = null;
+    try {
+      await collectionApi.deleteCollection(col.collection_id);
+      await refreshCollections();
+      toast(`已解散文件夹「${col.name}」（原媒体与工程未删）`);
+    } catch (err) {
+      toast(`解散失败：${(err as Error).message}`, 'error');
+    }
   }
 
   /** 当前工程卡与「最近打开」共用同一个菜单，只是动作语义不同。 */
@@ -417,6 +606,8 @@
     if (!media) return;
     e.preventDefault();
     e.stopPropagation();
+    colMenu = null;
+    ctxCollectionMember = null;
     const item: Recent = {
       path: media.path,
       name: media.name,
@@ -580,7 +771,7 @@
 
   /** 单独重探一次（绑完封面后立刻要新版本号，不能等下一次 effect）。 */
   async function refreshRecentStatus() {
-    const paths = recents.map((r) => r.path);
+    const paths = mergeProbePaths(recents, collections);
     if (!paths.length) return;
     try {
       const res = await api.getRecentStatus(paths);
@@ -603,11 +794,14 @@
 
 <svelte:window
   onkeydown={(e) => {
-    if (e.key === 'Escape' && ctxMenu) ctxMenu = null;
+    if (e.key === 'Escape') {
+      if (ctxMenu) ctxMenu = null;
+      if (colMenu) colMenu = null;
+    }
   }}
 />
 
-<div class="import-pane" class:is-empty={!recents.length} onscroll={() => { if (ctxMenu) ctxMenu = null; }}>
+<div class="import-pane" class:is-empty={!recents.length && !collections.length} onscroll={() => { if (ctxMenu) ctxMenu = null; if (colMenu) colMenu = null; }}>
   <div class="import-col">
     <PageHeader
       title="导入素材"
@@ -623,7 +817,7 @@
           <Icon name="folder" size={12} />导出目录
         </MacButton>
       {/if}
-      {#if recents.length}
+      {#if recents.length || collections.length}
         <MacButton
           variant="secondary"
           size="md"
@@ -694,12 +888,60 @@
       </InsetGroup>
     {/if}
 
+    {#if collections.length}
+      <section class="collections-sec" aria-label="作品文件夹">
+        <div class="library-head">
+          <div class="library-title-wrap">
+            <h2 class="library-title">作品文件夹</h2>
+            <span class="library-count">{visibleCollections.length}/{collections.length}</span>
+          </div>
+          {#if !looseRecents.length}
+            <div class="library-tools">
+              <input
+                type="search"
+                class="session-search"
+                bind:value={sessionQuery}
+                placeholder="搜索文件夹、音轨或风格"
+                aria-label="搜索作品文件夹"
+              />
+            </div>
+          {/if}
+        </div>
+        {#if visibleCollections.length}
+          <div class="collections-list">
+            {#each visibleCollections as col (col.collection_id)}
+              <CollectionCard
+                collection={col}
+                expanded={Boolean(expandedCollections[col.collection_id])}
+                currentPath={currentPath}
+                recentStatus={recentStatus}
+                thumbsReady={thumbsReady}
+                failedThumbs={failedThumbs}
+                onToggle={(cid) => {
+                  expandedCollections = {
+                    ...expandedCollections,
+                    [cid]: !expandedCollections[cid],
+                  };
+                }}
+                onOpenMedia={(path) => void openMedia(path)}
+                onMemberContextMenu={openCollectionMemberMenu}
+                onCollectionContextMenu={openCollectionMenu}
+                onMarkThumbFailed={markThumbFailed}
+              />
+            {/each}
+          </div>
+        {:else if sessionQuery.trim()}
+          <div class="col-search-empty">没有匹配「{sessionQuery.trim()}」的作品文件夹</div>
+        {/if}
+      </section>
+    {/if}
+
     <section class="library-sec" aria-label="最近打开媒体库">
-      {#if recents.length}
+      {#if looseRecents.length}
         <div class="library-head">
           <div class="library-title-wrap">
             <h2 class="library-title">最近打开</h2>
-            <span class="library-count">{visibleRecents.length}/{recents.length}</span>
+            <span class="library-count">{visibleRecents.length}/{looseRecents.length}</span>
           </div>
           <div class="library-tools">
             <input
@@ -720,7 +962,7 @@
         </div>
       {/if}
 
-      {#if !recents.length}
+      {#if !recents.length && !collections.length}
         <div class="page-empty-wrap">
           <EmptyState
             size="hero"
@@ -735,6 +977,8 @@
             {/snippet}
           </EmptyState>
         </div>
+      {:else if !looseRecents.length}
+        <!-- 全部素材已归入上方「作品文件夹」，无需再重复显示散片空态 -->
       {:else if sessionQuery.trim() && !visibleRecents.length}
         <div class="page-empty-wrap">
           <EmptyState
@@ -934,8 +1178,178 @@
             {/if}
           </button>
         {/each}
+        {#if ctxCollectionMember}
+          <div class="ctx-sep" role="separator"></div>
+          <button
+            class="ctx-item"
+            role="menuitem"
+            onclick={() => {
+              const target = ctxCollectionMember;
+              if (target) void removeFromCollection(target.collectionId, target.projectId);
+            }}
+          >
+            <Icon name="folder" size={13} />
+            <span class="ctx-label">移出作品文件夹</span>
+          </button>
+        {:else if collections.length}
+          <div class="ctx-sep" role="separator"></div>
+          <button
+            class="ctx-item"
+            role="menuitem"
+            onclick={() => {
+              ctxMenu = null;
+              moveTarget = { path: item.path, name: item.name };
+            }}
+          >
+            <Icon name="folder" size={13} />
+            <span class="ctx-label">移入作品文件夹…</span>
+          </button>
+        {/if}
       </div>
     {/if}
+
+    {#if colMenu}
+      {@const col = colMenu.collection}
+      <button
+        type="button"
+        class="ctx-backdrop"
+        use:portal
+        aria-label="关闭菜单"
+        onclick={() => (colMenu = null)}
+        oncontextmenu={(e) => {
+          e.preventDefault();
+          colMenu = null;
+        }}
+      ></button>
+      <div
+        class="ctx-menu"
+        use:portal
+        style="left:{colMenu.x}px;top:{colMenu.y}px"
+        role="menu"
+        aria-label="作品文件夹操作"
+      >
+        <div class="ctx-head" title={col.root_dir || col.name}>
+          <span class="ctx-title">{col.name}</span>
+        </div>
+        <button
+          class="ctx-item"
+          role="menuitem"
+          onclick={() => {
+            colMenu = null;
+            renameTarget = { collectionId: col.collection_id, name: col.name };
+          }}
+        >
+          <Icon name="doc" size={13} />
+          <span class="ctx-label">重命名文件夹…</span>
+        </button>
+        <button
+          class="ctx-item"
+          role="menuitem"
+          onclick={() => void openStylePicker(col)}
+        >
+          <Icon name="list" size={13} />
+          <span class="ctx-label">切换绑定风格分组…</span>
+        </button>
+        <button
+          class="ctx-item"
+          role="menuitem"
+          onclick={() => void batchSetCollectionCover(col)}
+        >
+          <Icon name="film" size={13} />
+          <span class="ctx-label">批量给音频设封面…</span>
+        </button>
+        <div class="ctx-sep" role="separator"></div>
+        <button
+          class="ctx-item danger"
+          role="menuitem"
+          onclick={() => void disbandCollection(col)}
+        >
+          <Icon name="trash" size={13} />
+          <span class="ctx-label">解散文件夹</span>
+        </button>
+      </div>
+    {/if}
+
+    <ModalSheet
+      open={Boolean(renameTarget)}
+      title="重命名作品文件夹"
+      width={380}
+      onclose={() => (renameTarget = null)}
+    >
+      {#if renameTarget}
+        <div class="col-modal-body">
+          <input
+            type="text"
+            class="session-search col-modal-input"
+            bind:value={renameTarget.name}
+            placeholder="输入作品文件夹名称"
+            onkeydown={(e) => {
+              if (e.key === 'Enter') void submitRenameCollection();
+            }}
+          />
+        </div>
+      {/if}
+      {#snippet footer()}
+        <MacButton variant="secondary" size="md" onclick={() => (renameTarget = null)}>
+          取消
+        </MacButton>
+        <MacButton variant="primary" size="md" onclick={() => void submitRenameCollection()}>
+          保存
+        </MacButton>
+      {/snippet}
+    </ModalSheet>
+
+    <ModalSheet
+      open={Boolean(styleTarget)}
+      title="选择绑定风格分组"
+      subtitle={styleTarget?.name ?? ''}
+      width={380}
+      onclose={() => (styleTarget = null)}
+    >
+      {#if styleTarget}
+        <div class="col-modal-list">
+          <button
+            type="button"
+            class="col-modal-opt"
+            class:is-active={!styleTarget.styleProfileId}
+            onclick={() => void submitCollectionStyle('')}
+          >
+            <span>不绑定（跟随全局风格）</span>
+          </button>
+          {#each styleProfiles as pf (pf.id)}
+            <button
+              type="button"
+              class="col-modal-opt"
+              class:is-active={styleTarget.styleProfileId === pf.id}
+              onclick={() => void submitCollectionStyle(pf.id)}
+            >
+              <span>{pf.name}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </ModalSheet>
+
+    <ModalSheet
+      open={Boolean(moveTarget)}
+      title="移入作品文件夹"
+      subtitle={moveTarget?.name ?? ''}
+      width={380}
+      onclose={() => (moveTarget = null)}
+    >
+      <div class="col-modal-list">
+        {#each collections as col (col.collection_id)}
+          <button
+            type="button"
+            class="col-modal-opt"
+            onclick={() => void moveToCollection(col.collection_id)}
+          >
+            <span>{col.name}</span>
+            <span class="col-modal-sub">{col.track_count} 轨</span>
+          </button>
+        {/each}
+      </div>
+    </ModalSheet>
 
     <ImportModeDialog
       open={Boolean(pendingImport)}
@@ -983,6 +1397,58 @@
   }
   .import-pane.is-empty .import-col {
     min-height: 100%;
+  }
+  .collections-sec {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+  }
+  .collections-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+  .col-search-empty {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    padding: var(--sp-3);
+  }
+  .col-modal-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+  }
+  .col-modal-input {
+    width: 100%;
+  }
+  .col-modal-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+  .col-modal-opt {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--rad-sm);
+    border: 1px solid var(--line-2);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: var(--fs-body);
+    cursor: pointer;
+    text-align: left;
+  }
+  .col-modal-opt:hover {
+    background: var(--fill);
+  }
+  .col-modal-opt.is-active {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .col-modal-sub {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
   }
   .page-empty-wrap {
     flex: 1;
