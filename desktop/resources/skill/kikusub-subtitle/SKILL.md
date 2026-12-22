@@ -211,8 +211,16 @@ kikusub diag --anomalies --json
   4. 人耳交接清单（引用 `range_tc` + `between_cues.label`，完整 `MM:SS` / `HH:MM:SS`）；
   5. 若走本机模型，附 `trace_html` 路径供用户自行查验。
 
-## 4. 进阶资产与台本工作流
-详细 SOP 见 `references/asset-workflows.md`：
+## 4. 进阶资产、多轨整包与台本工作流
+
+### 4.1 多轨作品文件夹整包入库与分轨接力 SOP
+面对多轨音声合集（如含 `本編` / `効果音なし` / `特典` 的目录）：
+1. **盘点目录（严禁读封面图）**：优先选取正片（有 SE 版）音轨，跳过特典/无 SE 重复轨；**严禁读取任何封面/插画图片**（封面由用户在 GUI 手动导入）。
+2. **一键整包入库**：执行 `kikusub collection create --name "<作品名>" --root-dir "<正片目录>" --new-style-profile "<作品名>" --inherit-default <track1> <track2> ... --json`，拿到 `collection_id` 与有序 `members[].project_id`。
+3. **每次 1–2 轨串行接力（先不导出）**：按顺序取 `export KIKUSUB_PROJECT=<project_id>`，走标准 §1 Standard Mode SOP 精修 1–2 轨即向用户汇报进度并等待听审/确认，严禁单轮上下文一口气全自动塞入整包全部音轨；同文件夹成员自动共享 `glossary` 与绑定的 `style_profile`。
+4. **假台本 PDF 参考**：若目录下存在 `台本(仮).pdf` 等假台本，仅在润色/专名消歧时直接读取作上下文参考，**不走 `script align`**。
+
+详细资产 SOP 见 `references/asset-workflows.md`：
 - **个人词库深度整理 & 双语词块切音**：`kikusub lexicon export --out` / `update --file --dry-run` / `family` / `tags` / `near-forms` / `backfill-romaji` / `capture-clip --file`
 - **多风格库融合 → 翻译 V3 提示词写回**：`kikusub style export --profiles p1,p2 --out` / `import` / `batch-move` / `batch-pin` → `kikusub prompts create --category translate --file v3.txt --dry-run`
 - **官方台本清洗对齐 & 风格收割纪律**：`kikusub script parse --file <txt|docx> --out cleaned.txt` → `kikusub script align --file cleaned.txt --preset dlsite --json` → `kikusub qa timeline --align --json` + `kikusub qa list --json` 核销残差 → `qa final --json`；收割时关注 `style candidates --json` 的 `skipped_source_changed`（原文已改/拆并已自动过滤）
