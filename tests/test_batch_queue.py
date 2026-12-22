@@ -947,3 +947,117 @@ def test_clear_failed_and_apply_config_routes(tmp_path: Path) -> None:
         assert "fail.mp4" not in titles
         assert "done.mp4" in titles
         assert "queued.mp4" in titles
+
+
+def test_batch_polish_uses_ja_lang_and_cleans_temp_proposals(tmp_path: Path) -> None:
+    """批量队列 polish 传给 start_ai_polish 的 lang 必须为 'ja'，且完成后清理临时提案文件。"""
+    import json
+    from core.subtitles import SubtitleCue
+    from server.batch_queue import BatchItem
+    from server.media import MediaStore
+    from server.project_runtime import ProjectStore
+    from core.project_registry import ProjectRegistry
+
+    out = tmp_path / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(json.dumps({"ai_api_key": "sk-test", "ai_base_url": "https://example.com/v1"}), encoding="utf-8")
+
+    media_file = tmp_path / "ep01.wav"
+    media_file.write_bytes(b"RIFF0000WAVE")
+    reg = ProjectRegistry(out)
+    sessions = ProjectStore(reg, output_dir=out, max_loaded=2)
+    media_store = MediaStore()
+
+    recorded_polish_langs: list[str] = []
+
+    class FakeJob:
+        def __init__(self, jid: str) -> None:
+            self.id = jid
+            self.status = "done"
+
+        def snapshot(self) -> dict:
+            return {"id": self.id, "status": "done", "percent": 100}
+
+    class FakeJobs:
+        def start_ai_polish(self, *, session, config, chunk_cues, context_cues, lang, source_path, out_path, session_id):
+            recorded_polish_langs.append(lang)
+            out_path.write_text(
+                json.dumps({"version": 1, "items": [{"i": 1, "before": "orig", "after": "polished"}]}),
+                encoding="utf-8",
+            )
+            return FakeJob("j-polish")
+
+        def start_ai_translate(self, *, session, config, dst_lang, chunk_cues, context_cues, source_path, out_path, session_id):
+            out_path.write_text(
+                json.dumps({"version": 1, "items": [{"i": 1, "before": "polished", "after": "译文"}]}),
+                encoding="utf-8",
+            )
+            return FakeJob("j-trans")
+
+    mgr = BatchQueueManager(
+        state_path=out / "batch_queue.json",
+        output_dir=out,
+        settings_path=settings_path,
+        media=media_store,
+        sessions=sessions,
+        jobs=FakeJobs(),
+    )
+    try:
+        sess, _ = sessions.open_project(media_file, media_store=media_store)
+        sess.replace_review([SubtitleCue(start=0.0, end=1.0, text="orig")], label="init")
+
+        item = BatchItem(
+            id="b1",
+            media_path=str(media_file),
+            title="ep01.wav",
+            steps=["polish", "translate"],
+            target_lang="zh-CN",
+            project_id=sess.project_id,
+        )
+        mgr._default_step_runner(item, "polish")
+        assert recorded_polish_langs == ["ja"]
+        assert not (out / f"{sess.id}_batch_polish.json").exists()
+
+        mgr._default_step_runner(item, "translate")
+        assert not (out / f"{sess.id}_batch_translate.json").exists()
+        assert "zh-CN" in sess.translations
+        assert sess.translations["zh-CN"].texts == ["译文"]
+    finally:
+        mgr.stop()
+
+
+def test_batch_bind_session_protects_active_project_when_max_loaded_1(tmp_path: Path) -> None:
+    """max_loaded=1 且存在 active_project_id 时，批量队列打开新文件不淘汰活跃工程也不淘汰自身。"""
+    from core.project_registry import ProjectRegistry
+    from server.media import MediaStore
+    from server.project_runtime import ProjectStore
+
+    out = tmp_path / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    media_a = tmp_path / "active.wav"
+    media_b = tmp_path / "batch.wav"
+    media_a.write_bytes(b"aaa")
+    media_b.write_bytes(b"bbb")
+
+    reg = ProjectRegistry(out)
+    sessions = ProjectStore(reg, output_dir=out, max_loaded=1)
+    media_store = MediaStore()
+
+    sess_a, _ = sessions.open_project(media_a, media_store=media_store)
+    sessions.active_project_id = sess_a.project_id
+
+    mgr = BatchQueueManager(
+        state_path=out / "batch_queue.json",
+        output_dir=out,
+        media=media_store,
+        sessions=sessions,
+    )
+    try:
+        sess_b = mgr._bind_batch_session(media_b)
+        assert sessions.peek(sess_a.project_id) is sess_a
+        assert sessions.peek(sess_b.project_id) is sess_b
+        assert not sess_a.persister._stopped
+        assert not sess_b.persister._stopped
+    finally:
+        mgr.stop()

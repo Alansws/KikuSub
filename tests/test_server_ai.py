@@ -1176,3 +1176,153 @@ def test_auto_polish_job_never_passes_lexicon(lexicon_ctx, monkeypatch):
     job = _wait_job(lexicon_ctx, res.json()["id"])
     assert job["status"] == "done", job
     assert "lexicon" not in seen["kwargs"]
+
+
+def test_ai_jobs_load_collection_glossary_for_polish_and_translate(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """工程化目录（proposals 落在 projects/<pid>/proposals/）下，polish 与 translate 均能加载作品集词表。"""
+    from core import ai_polish, ai_proposal, ai_translate, glossary as glossary_store
+
+    app = create_app(
+        ServerConfig(
+            token=TOKEN,
+            output_dir=tmp_path,
+            settings_path=tmp_path / "settings.json",
+        )
+    )
+    client = TestClient(app)
+    media = tmp_path / "ep01.mkv"
+    media.write_bytes(b"x")
+    media_id = client.post("/api/media", headers=AUTH, json={"path": str(media)}).json()["id"]
+    bind_res = client.post("/api/session/bind", headers=AUTH, json={"media_id": media_id}).json()
+    client.post("/api/cues", headers=AUTH, json={"cues": CUES})
+
+    col_id = "col_demo"
+    # 绑定当前工程的 collection_id 并写入作品集词表
+    active_pid = bind_res["project_id"]
+    active_sess = app.state.sessions.get(active_pid)
+    assert active_sess is not None
+    active_sess.collection_id = col_id
+
+    glossary_store.save_entities(
+        tmp_path,
+        media,
+        [glossary_store.GlossaryEntity(canonical="あめ", target="糖果", kind="term")],
+        scope="collection",
+        collection_id=col_id,
+    )
+
+    _enable_ai_with_model(client)
+
+    seen_polish: dict = {}
+    seen_translate: dict = {}
+
+    def fake_polish(texts, config, **kw):
+        seen_polish["glossary"] = kw.get("glossary")
+        return ai_proposal.build_proposal(
+            kind="polish",
+            src_lang="ja",
+            texts=texts,
+            items=[{"i": i, "before": t, "after": t, "note": ""} for i, t in enumerate(texts, 1)],
+            model=config.model,
+        ), []
+
+    def fake_translate(texts, config, **kw):
+        seen_translate["user_glossary"] = kw.get("user_glossary")
+        return ai_proposal.build_proposal(
+            kind="translate",
+            src_lang="ja",
+            dst_lang=kw.get("dst_lang", "zh-Hans"),
+            texts=texts,
+            items=[{"i": i, "before": t, "after": "译", "note": ""} for i, t in enumerate(texts, 1)],
+            model=config.model,
+        ), [], []
+
+    monkeypatch.setattr(ai_polish, "run_polish", fake_polish)
+    monkeypatch.setattr(ai_translate, "run_translate", fake_translate)
+
+    r_pol = client.post("/api/ai/jobs", headers={**AUTH, "X-AI-Key": "sk"}, json={"kind": "polish"})
+    assert r_pol.status_code == 201, r_pol.text
+    _wait_job(client, r_pol.json()["id"])
+    assert any(e.get("canonical") == "あめ" for e in (seen_polish["glossary"] or []))
+
+    r_tr = client.post(
+        "/api/ai/jobs",
+        headers={**AUTH, "X-AI-Key": "sk"},
+        json={"kind": "translate", "dst_lang": "zh-Hans"},
+    )
+    assert r_tr.status_code == 201, r_tr.text
+    _wait_job(client, r_tr.json()["id"])
+    assert any(e.get("canonical") == "あめ" for e in (seen_translate["user_glossary"] or []))
+
+
+def test_ai_translate_job_forwards_style_profile_and_string_indices(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """POST /api/ai/jobs 正确解析 style_profile（auto / 显式 ID / 空串关闭）并兼容字符串 indices。"""
+    from core import ai_proposal, ai_translate, translation_style as style_store
+
+    app = create_app(
+        ServerConfig(
+            token=TOKEN,
+            output_dir=tmp_path,
+            settings_path=tmp_path / "settings.json",
+        )
+    )
+    client = TestClient(app)
+    media = tmp_path / "ep02.mkv"
+    media.write_bytes(b"x")
+    media_id = client.post("/api/media", headers=AUTH, json={"path": str(media)}).json()["id"]
+    client.post("/api/session/bind", headers=AUTH, json={"media_id": media_id})
+    client.post("/api/cues", headers=AUTH, json={"cues": CUES})
+
+    # 预置风格记忆库默认分组 pf_default
+    style_path = tmp_path / "translation_style.json"
+    style_store.save_store(
+        {
+            "active_profile": "pf_default",
+            "profiles": [{"id": "pf_default", "name": "默认风格", "rules": [], "samples": []}],
+        },
+        path=style_path,
+    )
+    monkeypatch.setattr(style_store, "default_path", lambda: style_path)
+    _enable_ai_with_model(client)
+
+    recorded_styles: list[str] = []
+    recorded_texts: list[list[str]] = []
+
+    def fake_translate(texts, config, **kw):
+        recorded_styles.append(str(kw.get("style_profile") or ""))
+        recorded_texts.append(list(texts))
+        return ai_proposal.build_proposal(
+            kind="translate",
+            src_lang="ja",
+            dst_lang=kw.get("dst_lang", "zh-Hans"),
+            texts=texts,
+            items=[{"i": i, "before": t, "after": "译", "note": ""} for i, t in enumerate(texts, 1)],
+            model=config.model,
+        ), [], []
+
+    monkeypatch.setattr(ai_translate, "run_translate", fake_translate)
+
+    for sp in ("auto", "pf_custom", ""):
+        res = client.post(
+            "/api/ai/jobs",
+            headers={**AUTH, "X-AI-Key": "sk"},
+            json={"kind": "translate", "dst_lang": "zh-Hans", "style_profile": sp},
+        )
+        assert res.status_code == 201, res.text
+        _wait_job(client, res.json()["id"])
+
+    assert recorded_styles == ["pf_default", "pf_custom", ""]
+
+    # 字符串 indices="1,3" 不应 422
+    res_gap = client.post(
+        "/api/ai/jobs",
+        headers={**AUTH, "X-AI-Key": "sk"},
+        json={"kind": "translate", "dst_lang": "zh-Hans", "indices": "1,3"},
+    )
+    assert res_gap.status_code == 201, res_gap.text
+    _wait_job(client, res_gap.json()["id"])
+    assert recorded_texts[-1] == [CUES[0]["text"], CUES[2]["text"]]

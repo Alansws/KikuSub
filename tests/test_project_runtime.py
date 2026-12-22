@@ -169,3 +169,102 @@ def test_workspace_sync_job_progress_updates_background_capsule_on_import_page()
     assert "if (ev.type === 'job_progress') {" in src
     assert "if (evPid && evPid !== activePid) {" in src
     assert "if (evPid && activePid && evPid !== activePid)" not in src
+
+
+def test_drop_clears_matching_active_project_id(tmp_path: Path) -> None:
+    out = tmp_path / "outputs"
+    out.mkdir()
+    reg = ProjectRegistry(out)
+    store = ProjectStore(reg, output_dir=out, max_loaded=2)
+    media = tmp_path / "a.wav"
+    media.write_bytes(b"aaa")
+    sess, _ = store.open_project(media)
+    pid = sess.project_id
+    store.active_project_id = pid
+    store.drop(pid)
+    assert store.active_project_id == ""
+    assert store.peek(pid) is None
+
+
+def test_evict_idle_protects_store_active_project_id_without_arg(tmp_path: Path) -> None:
+    out = tmp_path / "outputs"
+    out.mkdir()
+    reg = ProjectRegistry(out)
+    store = ProjectStore(reg, output_dir=out, max_loaded=1)
+    media_a = tmp_path / "a.wav"
+    media_b = tmp_path / "b.wav"
+    media_a.write_bytes(b"aaa")
+    media_b.write_bytes(b"bbb")
+
+    sess_a, _ = store.open_project(media_a)
+    pid_a = sess_a.project_id
+    store.active_project_id = pid_a
+    # 手动塞入第二个工程模拟超出 max_loaded
+    sess_b, _ = store.open_project(media_b, active_project_id=pid_a)
+    pid_b = sess_b.project_id
+    assert store.peek(pid_a) is not None
+    assert store.peek(pid_b) is not None
+
+    # 不传 active_project_id 也绝不淘汰 store.active_project_id
+    evicted = store.evict_idle_if_needed()
+    assert pid_a not in evicted
+    assert store.peek(pid_a) is not None
+
+
+def test_open_project_with_max_loaded_1_protects_both_active_and_newly_opened(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "outputs"
+    out.mkdir()
+    reg = ProjectRegistry(out)
+    store = ProjectStore(reg, output_dir=out, max_loaded=1)
+    media_a = tmp_path / "a.wav"
+    media_b = tmp_path / "b.wav"
+    media_a.write_bytes(b"aaa")
+    media_b.write_bytes(b"bbb")
+
+    sess_a, _ = store.open_project(media_a)
+    pid_a = sess_a.project_id
+    store.active_project_id = pid_a
+
+    sess_b, _ = store.open_project(media_b, active_project_id=pid_a)
+    pid_b = sess_b.project_id
+
+    assert store.peek(pid_a) is sess_a
+    assert store.peek(pid_b) is sess_b
+    assert not sess_a.persister._stopped
+    assert not sess_b.persister._stopped
+
+
+def test_evict_idle_aborts_if_session_edited_during_flush(
+    tmp_path: Path, monkeypatch
+) -> None:
+    out = tmp_path / "outputs"
+    out.mkdir()
+    reg = ProjectRegistry(out)
+    store = ProjectStore(reg, output_dir=out, max_loaded=1)
+    media_a = tmp_path / "a.wav"
+    media_b = tmp_path / "b.wav"
+    media_a.write_bytes(b"aaa")
+    media_b.write_bytes(b"bbb")
+
+    sess_a, _ = store.open_project(media_a)
+    pid_a = sess_a.project_id
+    sess_b, _ = store.open_project(media_b, active_project_id=sess_a.project_id)
+    pid_b = sess_b.project_id
+
+    # 模拟在刷盘期间 sess_a 被并发编辑（推进 workspace_revision）
+    persister_cls = type(sess_a.persister)
+    orig_flush = persister_cls.flush
+
+    def _concurrent_edit_flush(self_p):
+        res = orig_flush(self_p)
+        if self_p is sess_a.persister:
+            sess_a.replace_review([SubtitleCue(start=0.0, end=1.0, text="concurrent edit")], label="edit")
+        return res
+
+    monkeypatch.setattr(persister_cls, "flush", _concurrent_edit_flush)
+    evicted = store.evict_idle_if_needed(active_project_id=pid_b)
+    assert pid_a not in evicted
+    assert store.peek(pid_a) is sess_a
+    assert not sess_a.persister._stopped

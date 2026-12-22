@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 
 try:
     from tools.kikusub.cli_common import (
@@ -157,9 +158,24 @@ def cmd_ai(client: Client, args) -> dict:
         chunk_cues = getattr(args, "chunk_cues", None)
         if chunk_cues is not None and int(chunk_cues) > 0:
             body["chunk_cues"] = int(chunk_cues)
-        indices = str(getattr(args, "indices", "") or "").strip()
-        if indices:
-            body["indices"] = indices
+        indices_raw = str(getattr(args, "indices", "") or "").strip()
+        if indices_raw:
+            parsed_indices: list[int] = []
+            for tok in re.split(r"[,，\s]+", indices_raw):
+                if not tok:
+                    continue
+                try:
+                    val = int(tok)
+                except ValueError as exc:
+                    raise CliError(f"无效的 --indices 条号：{tok}") from exc
+                if val <= 0:
+                    raise CliError(f"--indices 条号必须为正整数：{val}")
+                parsed_indices.append(val)
+            if parsed_indices:
+                body["indices"] = parsed_indices
+        style_profile = str(getattr(args, "style_profile", "") or "").strip()
+        if kind == "translate" and style_profile:
+            body["style_profile"] = style_profile
         job = client.post("/api/ai/jobs", body, headers=ai_headers)
         job_id = str(job.get("id") or job.get("job_id") or "")
         if getattr(args, "run_async", False) or not job_id:
@@ -224,6 +240,7 @@ def register_ai_cloud_parser(sub, child: argparse.ArgumentParser, cmds: dict, jo
     a_run.add_argument("--to", dest="to_index", type=int, default=None, help="可选：1-based 结束条号")
     a_run.add_argument("--chunk-cues", dest="chunk_cues", type=int, default=None, help="可选：每批字幕条数")
     a_run.add_argument("--indices", default="", help="可选：稀疏补译条号（仅 translate）")
+    a_run.add_argument("--style-profile", dest="style_profile", default="", help="可选：翻译风格分组 ID（支持 auto / off）")
     a_run.add_argument("--async", dest="run_async", action="store_true", help="异步提交")
     a_run.add_argument("--quiet", action="store_true", help="静默等待")
     a_run.add_argument("--timeout", type=float, default=job_timeout, help="等待秒数")
