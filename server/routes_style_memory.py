@@ -31,7 +31,7 @@ from core import translation_style as style_store
 from core.paths import OUTPUT_DIR
 from core.textio import write_text_atomic
 
-from .collection_context import resolve_effective_style_profile
+from .collection_context import resolve_effective_style_profile, resolve_project_collection_id
 from .deps import get_session, note_actor_activity, settings_path
 from .security import require_token
 from .sessions import Session
@@ -244,14 +244,33 @@ def _scoped_examples(store: dict, profile: str) -> list[dict]:
 
 
 @router.get("/api/style-memory")
-def get_style_memory(session: Session = Depends(get_session)) -> dict:
+def get_style_memory(
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     store = style_store.load_store()
+    valid_ids = {
+        str(row.get("id") or "")
+        for row in (store.get("profiles") or [])
+        if isinstance(row, dict) and row.get("id")
+    }
+    cid = resolve_project_collection_id(request, session)
+    project_bound_profile = ""
+    project_bound_collection_name = ""
+    if cid:
+        creg = getattr(request.app.state, "collection_registry", None)
+        col = creg.get(cid) if creg is not None else None
+        if col is not None and col.style_profile_id and col.style_profile_id in valid_ids:
+            project_bound_profile = col.style_profile_id
+            project_bound_collection_name = col.name or ""
     return {
         **store,
         "stats": _derive(store),
         "history": _history(),
         "sensitive": session.mode == sensitive_mode.MODE_SENSITIVE,
         "redacted": False,
+        "project_bound_profile": project_bound_profile,
+        "project_bound_collection_name": project_bound_collection_name,
     }
 
 
