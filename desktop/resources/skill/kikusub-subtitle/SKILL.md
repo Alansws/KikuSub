@@ -13,7 +13,7 @@ description: >
 
 ## 0. 全局硬约束（MUST / NEVER）
 
-1. **工程锁定与并行作业（首步必做）**：解析命令一律加 `--json`；未启动时提示打开 KikuSub，禁猜端口。开工先 `kikusub status --json` 或 `kikusub open "<media_path>" --pin --json` 取 `project_id`：**独立子 Shell 中单次 `export KIKUSUB_PROJECT=<id>` 不跨命令持久，支持 `$GEMINI_WORKSPACE_DIR` 时用 `kikusub project pin <project_id>`（或 `open --pin`）写入会话 Pin 文件；无工作区环境变量时每条命令显式传 `--project <project_id>`**。切换作品先 `kikusub project list --only-existing --json` 取精确 `media_path` 再 `open`；已有原片与草稿时禁切去 `web_proxies/*_preview.mp4`；仅用户明确要求从零重置时直接 `kikusub project reset --yes --json`。
+1. **工程锁定与并行作业（首步必做）**：解析命令一律加 `--json`；未启动时提示打开 KikuSub，禁猜端口。开工先 `kikusub status --json` 或 `kikusub open "<media_path>" --pin --json` 取 `project_id`：**独立子 Shell 中单次 `export KIKUSUB_PROJECT=<id>` 不跨命令持久，支持 `$GEMINI_WORKSPACE_DIR` 时用 `kikusub project pin <project_id>`（或 `open --pin`）写入会话 Pin 文件；在 `local-code-mcp` 等未设置 `$GEMINI_WORKSPACE_DIR` 的去沙箱 Shell 中直接省略 `--pin`，改用 `kikusub open "<media_path>" --json` 并在后续每条命令显式传 `--project <project_id>`**。切换作品先 `kikusub project list --only-existing --json` 取精确 `media_path` 再 `open`；已有原片与草稿时禁切去 `web_proxies/*_preview.mp4`；仅用户明确要求从零重置时直接 `kikusub project reset --yes --json`。
 2. **模式分流门禁（读正文/抽帧前必判）**：
    - **Standard Mode（默认）**：只要用户未显式要求敏感模式（未提及「敏感模式 / 零泄露 / 防封号 / 本地模型」），无论题材是否涉及成人/敏感内容，一律直接走 **§1 Standard Mode SOP**，禁私自切入 `sensitive` 或反复停步询问。
    - **Sensitive Zero-Leak Mode（仅显式触发）**：仅当用户明确要求敏感隔离/本地模型时，先执行 `kikusub mode sensitive --json`，严格走 **§2 Sensitive Zero-Leak Mode SOP**。
@@ -22,7 +22,7 @@ description: >
 5. **范围与运行纪律**：
    - **章节锁与缺章停步**：单章作业先 `kikusub chapters list --json`；**若目标章节不存在或 `chapters` 为空，严禁自行新建覆盖全片的假章节或擅自改做全片，必须立刻停下来向用户确认目标章节/起止时间后再继续**；确认存在后 `kikusub scope set --chapter "<章名>" --json`，后续显式带 `--chapter`，转写用 `--apply replace_range`。
    - **不越界 + 导出前确认门禁**：未要求翻译不擅自翻译；未要求导出不执行 `export`。导出成片时**封装方式（`burn/soft/copy`）与字幕轨（`both/target/source`）为两项硬必填项**，缺任一项严禁猜默认值开压（样式可先跑 `kikusub export styles --json` 供选）。
-   - **长任务与时间码**：macOS 无 GNU `timeout`，长任务用 `--timeout` 或 `--async` + 单路 `kikusub job wait <job_id> --json`；`handoff` 与汇报只写实际跑过的步骤；面向用户时间一律用 `MM:SS`（超 1 小时用完整 `HH:MM:SS`，禁总秒数或把 `02:21:48` 简写成 `2:21`）。
+   - **长任务与时间码**：macOS 无 GNU `timeout`，长任务用 `--timeout` 或 `--async` + 单路 `kikusub job wait <job_id> --json`（短超时调用方可用 `kikusub job wait <job_id> --timeout 8 --soft-timeout --json` 无报错轮询）；`handoff` 与汇报只写实际跑过的步骤；面向用户时间一律用 `MM:SS`（超 1 小时用完整 `HH:MM:SS`，禁总秒数或把 `02:21:48` 简写成 `2:21`）。
 
 ## 1. Standard Mode SOP
 链路：`project/open → [transcribe] → 听音校对（通道 A 全片连窗 / 通道 B 人工黄旗 / 通道 C 50 条分片急救） → glossary → propose polish → clean-fillers → propose translate (或 relay) → clean-punct → qa timeline + qa final → [export] → handoff`。
@@ -49,7 +49,7 @@ kikusub export-windows --out <ws> --from-time 00:00 --window 25 --overlap 0.5 --
 ```
 1. **逐批连续听音（防上下文膨胀）**：每次只切 3 窗（`export-windows` 仅随附当窗 A/B 轨与主译文，不拉全片字幕），并行 `client:view_file` 试听当窗 `files[]` 后即删 WAV，顺带排查句间漏词、双引擎同错与声优语气/演技；下一批直接传返回的 `next_from_tc` 推进直至 `has_more == false`。
 2. **落盘进度账本（防压缩返工）**：每听完 1 窗立即追加写入 `/tmp/kikusub_audit_<project_id>.jsonl`（记录 `window`、条号范围、听音确认日文、语气备注与中文精修）；若遇上下文压缩或中断续跑，直接读账本末行游标接着往下听，绝不返工。
-3. **每约 50 条（5–6 窗）原子写回**：结合风格库与专名词表（**译法冲突时风格库 `term_prefs` 优先于 `glossary`**）执行 `propose polish --apply` 与 `propose translate --apply`；若本批有增删/拆合改条数，**必须重新执行 `kikusub cues --json` 刷新条号**后再提交译文。全片写完后直接走 §1.5 收尾质检。
+3. **每约 50 条（5–6 窗）原子写回**：若本批有 **2 处及以上** `merge`/`delete`/`insert` 结构调整，优先用 `kikusub cues-patch --file /tmp/patch.json --json` 一步原子落盘（仅占 1 步撤销栈），再**重新执行 `kikusub cues --json` 刷新条号**；随后结合风格库与专名词表（**译法冲突时风格库 `term_prefs` 优先于 `glossary`**）执行 `propose polish --apply` 与 `propose translate --apply`。全片写完后直接走 §1.5 收尾质检。
 
 #### 通道 C · 50 条分片聚焦与局部急救（长片 / 识别底稿较干净时）
 ```bash

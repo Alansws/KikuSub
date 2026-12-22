@@ -62,6 +62,30 @@
           "type": "string",
           "pattern": "^[0-9a-f]{64}$",
           "description": "双源润色：第二版源指纹（可选；单源提案不要写）"
+        },
+        "range": {
+          "type": "object",
+          "description": "分片提交时的 1-based 闭区间（可选；整片提交省略）",
+          "required": [
+            "from",
+            "to"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "from": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "to": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "可选：本段条数（软件内置生成时附带，外部 Agent 可省略）"
+            }
+          }
         }
       }
     },
@@ -104,7 +128,7 @@
     },
     "items": {
       "type": "array",
-      "description": "必须与 source.count 等长；i 从 1 连续到 n；不得出现任何时间字段",
+      "description": "整片提交时 i 从 1 连续到 source.count；分片提交（含 source.range）时 i 为全局 1-based 条号，从 source.range.from 连续到 source.range.to；不得出现任何时间字段",
       "items": {
         "type": "object",
         "required": [
