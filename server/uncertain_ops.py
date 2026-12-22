@@ -20,6 +20,7 @@ from core.review_flags import (
     _UNSET,
     FLAG_STATUSES,
     UncertainFlag,
+    build_context_windows,
     cluster_flag_windows,
     fresh_id_for,
     normalize_flags,
@@ -489,23 +490,6 @@ def enrich_uncertain_list(
             "diff": flag.get("diff"),
             "at": flag.get("at", 0.0),
         }
-        if ctx_n > 0:
-            row["context_before"] = [
-                {
-                    "i": j + 1,
-                    "text": cues[j].text,
-                    "translation": track.texts[j] if track is not None and j < len(track.texts) else "",
-                }
-                for j in range(max(0, idx - ctx_n), idx)
-            ]
-            row["context_after"] = [
-                {
-                    "i": j + 1,
-                    "text": cues[j].text,
-                    "translation": track.texts[j] if track is not None and j < len(track.texts) else "",
-                }
-                for j in range(idx + 1, min(len(cues), idx + 1 + ctx_n))
-            ]
         items.append(row)
 
     out: dict[str, Any] = {
@@ -515,6 +499,42 @@ def enrich_uncertain_list(
         "by_status": by_status,
         "items": items,
     }
+    if ctx_n > 0 and not is_sensitive:
+        windows_meta = build_context_windows(
+            [row["i"] for row in items],
+            len(cues),
+            radius=ctx_n,
+        )
+        win_by_i = {
+            i_1: w["window_index"]
+            for w in windows_meta
+            for i_1 in w["flagged_indices"]
+        }
+        for row in items:
+            row["window_index"] = win_by_i[row["i"]]
+        flagged_set = {row["i"] for row in items}
+        out["context_windows"] = [
+            {
+                "window_index": w["window_index"],
+                "from": w["from"],
+                "to": w["to"],
+                "flagged_indices": w["flagged_indices"],
+                "cues": [
+                    {
+                        "i": i_1,
+                        "text": cues[i_1 - 1].text,
+                        "translation": (
+                            track.texts[i_1 - 1]
+                            if track is not None and (i_1 - 1) < len(track.texts)
+                            else ""
+                        ),
+                        "flagged": i_1 in flagged_set,
+                    }
+                    for i_1 in range(w["from"], w["to"] + 1)
+                ],
+            }
+            for w in windows_meta
+        ]
     if is_sensitive:
         out["redacted"] = True
 

@@ -580,6 +580,36 @@ def cluster_flag_windows(
     return windows
 
 
+def build_context_windows(
+    flagged_indices: Sequence[int],
+    total_cues: int,
+    *,
+    radius: int = 0,
+) -> list[dict]:
+    """将 1-based 标旗行号向两侧扩展 ``radius`` 并合并重叠或紧邻的连续窗口。"""
+    if radius <= 0 or total_cues <= 0 or not flagged_indices:
+        return []
+    valid = sorted({int(i) for i in flagged_indices if 1 <= int(i) <= total_cues})
+    if not valid:
+        return []
+    windows: list[dict] = []
+    for idx in valid:
+        win_from = max(1, idx - radius)
+        win_to = min(total_cues, idx + radius)
+        if windows and win_from <= windows[-1]["to"] + 1:
+            cur = windows[-1]
+            cur["to"] = max(cur["to"], win_to)
+            cur["flagged_indices"].append(idx)
+        else:
+            windows.append({
+                "window_index": len(windows) + 1,
+                "from": win_from,
+                "to": win_to,
+                "flagged_indices": [idx],
+            })
+    return windows
+
+
 def drop_flags(flags: Sequence[dict], cue_ids: Iterable[str]) -> list[dict]:
     """删除字幕之后：指向这些 id 的标记随句一起消失。"""
     gone = {str(cue_id or "") for cue_id in cue_ids}
