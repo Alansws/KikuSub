@@ -296,9 +296,33 @@ def cmd_job(client: Client, args) -> dict:
             quiet=bool(getattr(args, "quiet", False)),
             action_name="后台任务",
             poll_interval=max(0.2, float(getattr(args, "interval", 0.5))),
+            return_on_timeout=bool(getattr(args, "soft_timeout", False)),
         )
-        result = state.get("result") if isinstance(state.get("result"), dict) else {}
         sensitive = client.is_sensitive()
+        if state.get("timed_out"):
+            payload = {
+                "job_id": job_id,
+                "kind": state.get("kind"),
+                "status": state.get("status") or "running",
+                "timed_out": True,
+                "percent": state.get("percent", 0),
+                "stage": state.get("stage", ""),
+                "elapsed_s": state.get("elapsed_s", state.get("elapsed", 0.0)),
+                "eta_s": state.get("eta_s"),
+                "rate_label": state.get("rate_label", ""),
+            }
+            if sensitive:
+                payload["mode"] = "sensitive"
+                payload["redacted"] = True
+            if args.json:
+                _json_out(payload)
+                return payload
+            print(
+                f"任务仍在运行（已达等待上限）  {job_id}  ·  {payload.get('kind') or 'job'}  ·  "
+                f"{_format_job_progress_line(payload)}；可继续执行 job wait {job_id} --soft-timeout"
+            )
+            return payload
+        result = state.get("result") if isinstance(state.get("result"), dict) else {}
         summary_result = {
             k: v
             for k, v in result.items()

@@ -177,3 +177,111 @@ def test_ai_run_parses_indices_and_passes_style_profile(server, tmp_path, capsys
     assert out["job_id"] == "job-tr-2"
     assert seen_jobs[0]["indices"] == [1, 3, 5]
     assert seen_jobs[0]["style_profile"] == "auto"
+
+
+def test_job_wait_soft_timeout_and_prompts_render_max_cpl(server, tmp_path, capsys):
+    job_state = {
+        "id": "job-soft-1",
+        "kind": "transcribe",
+        "status": "running",
+        "percent": 42,
+        "stage": "decoding",
+        "elapsed_s": 1.2,
+        "eta_s": 3.4,
+        "rate_label": "2.0x",
+    }
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("GET", "/api/jobs/job-soft-1"): lambda h, b: (200, dict(job_state)),
+        ("GET", "/api/ai/prompt"): lambda h, b: (
+            200,
+            {
+                "prompt": "TRANSLATE",
+                "count": 10,
+                "total": 10,
+                "lang": "zh-Hans",
+                "max_cpl": 14,
+            },
+        ),
+    }
+    rt = _runtime(tmp_path, server)
+
+    # 1) --soft-timeout returns exit 0 with timed_out: true
+    rc1 = kikusub.main(
+        [
+            "job",
+            "wait",
+            "job-soft-1",
+            "--timeout",
+            "0.1",
+            "--soft-timeout",
+            "--quiet",
+            "--json",
+            "--runtime",
+            str(rt),
+        ]
+    )
+    assert rc1 == 0
+    out1 = json.loads(capsys.readouterr().out)
+    assert out1["timed_out"] is True
+    assert out1["status"] == "running"
+    assert out1["percent"] == 42
+
+    # 2) Without --soft-timeout still fails with EXIT_JOB_FAILED (non-zero)
+    rc2 = kikusub.main(
+        [
+            "job",
+            "wait",
+            "job-soft-1",
+            "--timeout",
+            "0.1",
+            "--quiet",
+            "--runtime",
+            str(rt),
+        ]
+    )
+    assert rc2 != 0
+    capsys.readouterr()
+
+    # 3) timeout=0 when already done does NOT falsely report timed_out
+    job_state["status"] = "done"
+    job_state["percent"] = 100
+    job_state["result"] = {"cue_count": 10}
+    rc3 = kikusub.main(
+        [
+            "job",
+            "wait",
+            "job-soft-1",
+            "--timeout",
+            "0",
+            "--soft-timeout",
+            "--quiet",
+            "--json",
+            "--runtime",
+            str(rt),
+        ]
+    )
+    assert rc3 == 0
+    out3 = json.loads(capsys.readouterr().out)
+    assert out3["status"] == "done"
+    assert "timed_out" not in out3
+
+    # 4) prompts render --kind translate --json exposes max_cpl == 14
+    rc4 = kikusub.main(
+        [
+            "prompts",
+            "render",
+            "--kind",
+            "translate",
+            "--lang",
+            "zh-Hans",
+            "--json",
+            "--runtime",
+            str(rt),
+        ]
+    )
+    assert rc4 == 0
+    out4 = json.loads(capsys.readouterr().out)
+    assert out4["max_cpl"] == 14
+

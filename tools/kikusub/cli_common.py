@@ -633,16 +633,15 @@ def _poll_job(
     quiet: bool = False,
     action_name: str = "任务",
     poll_interval: float = 0.4,
+    return_on_timeout: bool = False,
 ) -> dict:
     started = time.time()
     last_stage = ""
     last_pct = -1
     last_print_at = 0.0
     while True:
-        now = time.time()
-        if now - started > float(timeout):
-            raise CliError(f"{action_name}超时（{timeout:.0f}s），任务仍在跑：{job_id}", EXIT_JOB_FAILED)
         state = client.get(f"/api/jobs/{job_id}", timeout=15)
+        now = time.time()
         status = state.get("status")
         stage = str(state.get("stage") or "")
         pct = int(state.get("percent") or 0)
@@ -657,12 +656,16 @@ def _poll_job(
             last_stage = stage
             last_pct = pct
             last_print_at = now
-        if status in {"done", "error", "cancelled"}:
-            break
-        time.sleep(poll_interval)
-    if status != "done":
-        raise CliError(f"{action_name}失败：{state.get('error') or status}", EXIT_JOB_FAILED)
-    return state
+        if status == "done":
+            return state
+        if status in {"error", "cancelled"}:
+            raise CliError(f"{action_name}失败：{state.get('error') or status}", EXIT_JOB_FAILED)
+        remaining = float(timeout) - (now - started)
+        if remaining <= 0:
+            if return_on_timeout:
+                return {**state, "timed_out": True}
+            raise CliError(f"{action_name}超时（{timeout:.0f}s），任务仍在跑：{job_id}", EXIT_JOB_FAILED)
+        time.sleep(min(poll_interval, max(0.05, remaining)))
 
 
 def _parse_param_value(raw: str):

@@ -1792,3 +1792,93 @@ def test_cues_with_translation_translate_lang_and_bookmark_1based(server, tmp_pa
     assert "text" not in sens_bm["bookmark"]
 
 
+def test_cues_patch_cli_dry_run_apply_errors_and_sensitive(server, tmp_path, capsys):
+    seen: list[dict] = []
+    mode_state = {"mode": "standard", "sensitive": False}
+
+    def handle_patch(headers, body):
+        _assert_auth(headers)
+        seen.append(body)
+        is_dry = bool(body.get("dry_run"))
+        res = {
+            "count_before": 5,
+            "count_after": 4,
+            "applied_ops": len(body["ops"]),
+            "merged": 1,
+            "deleted": 0,
+            "inserted": 0,
+            "dry_run": is_dry,
+            "cues_digest": "d1",
+            "can_undo": not is_dry,
+            "undo_label": "" if is_dry else "批量结构修订",
+            "qa_synced": False,
+        }
+        if mode_state["sensitive"]:
+            res["mode"] = "sensitive"
+            res["redacted"] = True
+        return 200, res
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, dict(mode_state)),
+        ("POST", "/api/cues/batch-ops"): handle_patch,
+    }
+    rt = _runtime(tmp_path, server)
+
+    patch_file = tmp_path / "patch.json"
+    patch_file.write_text(
+        json.dumps(
+            {
+                "expected_digest": "abc123",
+                "ops": [{"op": "merge", "indices": [1, 2], "text": "秘密台詞"}],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    # 1) --dry-run
+    assert (
+        kikusub.main(
+            ["cues-patch", "--file", str(patch_file), "--dry-run", "--json", "--runtime", str(rt)]
+        )
+        == 0
+    )
+    out1 = json.loads(capsys.readouterr().out)
+    assert out1["dry_run"] is True
+    assert seen[-1]["dry_run"] is True
+    assert seen[-1]["expected_digest"] == "abc123"
+
+    # 2) apply
+    assert (
+        kikusub.main(["cues-patch", "--file", str(patch_file), "--json", "--runtime", str(rt)])
+        == 0
+    )
+    out2 = json.loads(capsys.readouterr().out)
+    assert out2["dry_run"] is False
+    assert out2["count_after"] == 4
+
+    # 3) sensitive mode allowed from --file and zero text echoed
+    mode_state.update({"mode": "sensitive", "sensitive": True})
+    assert (
+        kikusub.main(["cues-patch", "--file", str(patch_file), "--json", "--runtime", str(rt)])
+        == 0
+    )
+    raw3 = capsys.readouterr().out
+    assert "秘密台詞" not in raw3
+    out3 = json.loads(raw3)
+    assert out3["redacted"] is True
+
+    # 4) missing file & invalid JSON -> non-zero exit
+    assert (
+        kikusub.main(["cues-patch", "--file", str(tmp_path / "missing.json"), "--runtime", str(rt)])
+        != 0
+    )
+    capsys.readouterr()
+    bad_file = tmp_path / "bad.json"
+    bad_file.write_text("{not-json", encoding="utf-8")
+    assert kikusub.main(["cues-patch", "--file", str(bad_file), "--runtime", str(rt)]) != 0
+    capsys.readouterr()
+
+
+
