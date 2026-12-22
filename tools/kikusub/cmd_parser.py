@@ -59,6 +59,11 @@ def build_parser(
     open_p = sub.add_parser("open", parents=[child], help="打开/绑定工程（默认后台打开；加 --focus-gui 切 GUI 视口）")
     open_p.add_argument("path", help="本地媒体文件路径")
     open_p.add_argument("--focus-gui", action="store_true", help="同时将 GUI 视口切到该工程")
+    open_p.add_argument(
+        "--pin",
+        action="store_true",
+        help="打开后把 project_id 写入会话 Pin 文件（KIKUSUB_PROJECT_FILE 或 $GEMINI_WORKSPACE_DIR/.kikusub_project）",
+    )
     open_p.set_defaults(func=cmds["cmd_open"])
 
     transcribe_p = sub.add_parser("transcribe", parents=[child], help="发起整片/区间/双引擎/人声分离转写")
@@ -132,12 +137,13 @@ def build_parser(
     project.add_argument(
         "project_action",
         nargs="?",
-        choices=["status", "list", "open", "reset", "delete", "purge"],
+        choices=["status", "list", "open", "reset", "delete", "purge", "pin", "unpin"],
         default="status",
-        help="子动作（默认 status=工程概览；list=列出已知工程；open=打开工程；reset/delete/purge=清理或删除工程）",
+        help="子动作（默认 status=工程概览；list=列出已知工程；open=打开工程；pin/unpin=会话工程锁定；reset/delete/purge=清理或删除工程）",
     )
-    project.add_argument("target", nargs="?", default="", help="open 时可传媒体文件路径")
+    project.add_argument("target", nargs="?", default="", help="open 时可传媒体文件路径，pin 时可传 project_id")
     project.add_argument("--focus-gui", action="store_true", help="仅 open 生效：同时将 GUI 视口切到该工程")
+    project.add_argument("--pin", action="store_true", help="仅 open 生效：打开后把 project_id 写入会话 Pin 文件")
     project.add_argument("--mode", choices=["reset", "delete"], default="reset", help="仅 purge 生效：清理模式")
     project.add_argument("--yes", action="store_true", help="reset / delete / purge 时确认执行（防止误清）")
     project.add_argument(

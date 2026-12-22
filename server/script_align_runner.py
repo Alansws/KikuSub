@@ -82,12 +82,13 @@ def start_script_align_job(
             if session is not None:
                 session.latest_cues = list(cues)
                 session.replace_review(cues, label=label_text, source=source)
-                existing = session.qa_payload or load_audit_payload(media)
+                pdir = getattr(session, "project_dir", None) or None
+                existing = session.qa_payload or load_audit_payload(media, project_dir=pdir)
                 payload = script_align.merge_script_qa_payload(
                     existing, media.name, qa_items, cue_count=len(cues)
                 )
                 try:
-                    write_audit_payload(media, payload)
+                    write_audit_payload(media, payload, project_dir=pdir)
                 except Exception:  # noqa: BLE001 - 落盘失败不挡住会话写回
                     log.debug("台本对齐质检队列落盘失败", exc_info=True)
                 session.set_qa_payload(payload, bump=True)

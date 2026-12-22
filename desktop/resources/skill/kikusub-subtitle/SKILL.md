@@ -15,11 +15,11 @@ description: >
 
 ## 0. 全局硬约束（MUST / NEVER）
 
-1. **工程锁定与并行作业规范（首步必做）**：所有解析命令一律加 `--json`。未启动时提示用户打开 KikuSub，禁止猜端口或盲扫全盘。开工先执行 `kikusub status --json` 或 `kikusub open "<media_path>" --json` 拿到目标 `project_id` 并固定 `export KIKUSUB_PROJECT=<project_id>`（或命令显式传 `--project <project_id>`）；锁定后 CLI 全程仅作用于该目标工程，用户可在 GUI 自由切换、播放或核对其他工程，也可以随时切回同一工程实时协同，零互相覆盖。用户要求切换到导入页里的另一部作品/另一轨时，**先执行 `kikusub project list [--query <关键词>] --only-existing --json` 取精确 `media_path` 再 `kikusub open "<media_path>" --json`**（仅当列表未收录且属同目录分轨时才查看当前工程所在目录，否则向用户确认路径）。
+1. **工程锁定与并行作业规范（首步必做）**：解析命令一律加 `--json`；未启动时提示打开 KikuSub，禁猜端口。开工先 `kikusub status --json` 或 `kikusub open "<media_path>" --pin --json` 取 `project_id`：**独立子 Shell 中单次 `export KIKUSUB_PROJECT=<id>` 不跨命令持久，支持 `$GEMINI_WORKSPACE_DIR` 时用 `kikusub project pin <project_id>`（或 `open --pin`）写入会话 Pin 文件；无工作区环境变量时每条命令显式传 `--project <project_id>`**。锁定后 CLI 仅作用于该工程，与 GUI 零互相覆盖；切换作品先 `kikusub project list --only-existing --json` 取精确 `media_path` 再 `open`。
    ```bash
    kikusub status --json && kikusub mode --json
-   kikusub project list --only-existing --json  # 查已有工程的 project_id / media_path
-   kikusub open "<media_path>" --json           # 打开工程并拿到 project_id，随后 export KIKUSUB_PROJECT=<id>
+   kikusub project list --only-existing --json
+   kikusub open "<media_path>" --pin --json    # 或 kikusub project pin <id> / 每条命令传 --project <id>
    ```
 2. **模式分流门禁（读正文/抽帧前必判）**：
    - **Standard Mode（一律默认）**：**只要用户未显式要求敏感模式（且未提及「敏感模式 / 零泄露 / 防封号 / 本地模型」），无论作品标题或内容是否涉及成人/敏感题材，一律直接按 `standard` 模式走 §1 Standard Mode SOP**；严禁仅凭题材私自切入 `sensitive` 或反复停步询问。
@@ -41,12 +41,8 @@ description: >
    - **开片防覆盖**：已有同片原片与草稿时，禁止 `open` 切去 `web_proxies/*_preview.mp4`。
    - **从零重置直连**：仅当用户明确要求清空重置或从零重测时，跳过旧草稿探测，直接执行 `kikusub project reset --yes --json`。
 
----
-
 ## 1. Standard Mode SOP
-
-链路：`project/open → transcribe → 统一分诊（qa triage --auto-adopt）+ 定点急救 → glossary 落盘生效 → Agent 本体 propose polish → clean-fillers → Agent 本体 propose translate（或 relay 暂停） → clean-punct → qa timeline 自检 → [按需 export] → handoff 汇总`。
-
+链路：`project/open → transcribe → qa triage --auto-adopt + rescue → glossary → propose polish → clean-fillers → propose translate (或 relay) → clean-punct → qa timeline → [export] → handoff`。
 ### 1.1 双引擎转写（会话为空时）
 ```bash
 # 日语默认双引擎（WhisperSeg 切分，默认关闭 Demucs；仅极强 BGM 盖人声才手动评估加降噪）
@@ -140,14 +136,10 @@ kikusub handoff list --json
 `uncertain`（Human → Agent）与 `handoff`（Agent → Human）构成对称双向闭环：
 1. **拉齐上下文与规则**：`kikusub uncertain list --status open --with-context 10 --include-rules --json` 一步取回黄旗、人工备注（`note`）、前后 10 句、专名词表与风格规则（`style_rules` 已直接带出当前激活分组的 `term_prefs` 与命中 `examples`，无需额外全量拉 `style status`；敏感模式自动脱敏含规则正文）；语境仍不够时再用 `cues`/`translate list --from/--to` 扩窗。
 2. **全员必听原声校验原文**：无论人工备注写的是审译文、调风格还是重断句，一律执行 `kikusub uncertain export-clips --out <ws> --json` 切出归一化 `L,R` WAV 并并行 `client:view_file` 试听，先确认日语原文 100% 准确无漏听/误听，再处理译文、时间轴或断句（强 BGM 才补跑 `rescue`）。如遇极少数人工合并的 >15s 超长疑难句，`export-clips` 仍按整段导出 L/R WAV，Agent 可自行用 `ffmpeg silencedetect` 探停顿气口后分段试听。
-3. **原子写回并清理**：`kikusub uncertain apply --file /tmp/uncertain_fixes.json --json`（优先传稳定 `cue_id` 防条号漂移；确定标 `reviewed` 🟢，拿不准标 `needs_human` 🔴 且不擅自覆写；`diff` 由后端自动算；默认 `?compact=1` 返回零正文摘要），随后立即删临时 WAV；用户悬停绿/红旗核对后再点「确认销旗」（`⌘Z` 可撤回）。JSON 契约（**禁 `text`/`translation`，`extra="forbid"` 会 422**）：`{"items": [{"cue_id": "...", "ja_after?": "...", "zh_after?": "...", "start?": 239.05, "end?": 242.291, "status": "reviewed|needs_human", "agent_note": "..."}]}`；需原地一拆多改传 `splits: [{start, end, ja_after, zh_after?, status?, agent_note?}, ...]`（2..10 段，原子拆句+双语对齐+子句继承绿旗，整批仅占 1 步撤销栈）。
-
----
+3. **原子写回并清理**：`kikusub uncertain apply --file /tmp/uncertain_fixes.json --json`（优先传稳定 `cue_id`；确定标 `reviewed` 🟢，拿不准标 `needs_human` 🔴；默认 `?compact=1` 返回零正文摘要），随后删临时 WAV；用户核对后再点「确认销旗」（`⌘Z` 可撤回）。JSON 契约（**禁 `text`/`translation`，`extra="forbid"` 会 422**）：`{"project_id": "<project_id>", "items": [{"cue_id": "...", "ja_after?": "...", "zh_after?": "...", "start?": 239.05, "end?": 242.291, "status": "reviewed|needs_human", "agent_note": "..."}]}`；一拆多传 `splits: [{start, end, ja_after, zh_after?, status?, agent_note?}, ...]`（2..10 段）。
 
 ## 2. Sensitive Zero-Leak Mode SOP
-
-用于成人/敏感/隐私影片，物理防止任何敏感画面与正文进入外部 Agent 上下文。Agent 仅作**盲操调度官**（只看时间轴、dBFS、VAD、字数、相似度、状态码），视觉与文本处理全留本机 `127.0.0.1` LM Studio 或经 `relay` 交用户外带。
-
+用于成人/敏感/隐私影片，物理防止敏感画面与正文进入外部 Agent 上下文，仅以时间轴、dBFS、VAD、字数、状态码调度，视觉与文本处理留本机 `127.0.0.1` LM Studio 或经 `relay` 外带。
 ### 2.1 零泄露红线（绝对禁止）
 - ❌ **绝不读取敏感帧原图**：严禁对截图/抽帧调用读图工具，视觉判断一律走 `kikusub local-llm vision`。
 - ❌ **绝不让敏感正文进入对话上下文**：严禁读取 `outputs/` 下 `*.srt`、`*.ai-*.json`、`relay` 文件、参考字幕及 `outputs/local_llm_traces/`。
@@ -198,30 +190,18 @@ kikusub local-llm traces --limit 5 --json
 kikusub diag --anomalies --json
 ```
 
----
-
 ## 3. 撤销安全网与交付规范
-
-- **统一历史**：大改前可 `kikusub checkpoint "<说明>" --json`；回退用 `kikusub undo --json`、`kikusub history --jump N --json`。
-- **全局资产备份硬规则**：执行任何批量/破坏性资产修改（`lexicon merge/batch-delete/tags rename/delete/update`、`style delete/batch-delete/profile delete/import`、`prompts update/delete`、`glossary global set`）前，**必须先执行** `kikusub backup create --domain <domain> --label "<原因>" --json`，并在交付回复中附上本次 `snapshot_id` 与一键回滚命令 `kikusub backup restore <domain> <snapshot_id> --yes`（恢复前自动生成 `pre_restore` 备份，支持 `latest`）。
-- **交付摘要（5 项，简明无废话，`sensitive` 零正文）**：
-  1. 模式与执行路径（Standard 本体 / Relay 中转 / Sensitive 本机模型）；
-  2. 补漏、修订、翻译覆盖率（`missing`/`stale`）、`clean-fillers`/`clean-punct` 与 `qa timeline` 自检结果；
-  3. 导出路径（未导出则写明未导出）及撤销保障；
-  4. 人耳交接清单（引用 `range_tc` + `between_cues.label`，完整 `MM:SS` / `HH:MM:SS`）；
-  5. 若走本机模型，附 `trace_html` 路径供用户自行查验。
-
+- **统一历史**：`kikusub checkpoint "<说明>" --json`、`kikusub undo --json`、`kikusub history --jump N --json`。
+- **全局资产备份硬规则**：批量/破坏性资产修改（`lexicon merge/batch-delete/tags`、`style delete/batch-delete/profile delete/import`、`prompts update/delete`、`glossary global set`）前必先 `kikusub backup create --domain <domain> --label "<原因>" --json`，交付附 `snapshot_id` 与 `kikusub backup restore <domain> <snapshot_id> --yes`。
+- **交付摘要（5 项，`sensitive` 零正文）**：1) 模式与路径；2) 补漏/修订/译文覆盖率（`missing`/`stale`）、`clean-fillers`/`clean-punct` 与 `qa timeline`；3) 导出路径与撤销保障；4) 人耳交接（`range_tc` + `between_cues.label`，`MM:SS`/`HH:MM:SS`）；5) 本机模型 `trace_html`。
 ## 4. 进阶资产、多轨整包与台本工作流
-
 ### 4.1 多轨作品文件夹整包入库与分轨接力 SOP
-面对多轨音声合集（如含 `本編` / `効果音なし` / `特典` 的目录）：
-1. **盘点目录（严禁读封面图）**：优先选取正片（有 SE 版）音轨，跳过特典/无 SE 重复轨；**严禁读取任何封面/插画图片**（封面由用户在 GUI 手动导入）。
-2. **一键整包入库**：执行 `kikusub collection create --name "<作品名>" --root-dir "<正片目录>" --new-style-profile "<作品名>" --inherit-default <track1> <track2> ... --json`，拿到 `collection_id` 与有序 `members[].project_id`。
-3. **每次 1–2 轨串行接力（先不导出）**：按顺序取 `export KIKUSUB_PROJECT=<project_id>`，走标准 §1 Standard Mode SOP 精修 1–2 轨即向用户汇报进度并等待听审/确认，严禁单轮上下文一口气全自动塞入整包全部音轨；同文件夹成员自动共享 `glossary` 与绑定的 `style_profile`。
-4. **假台本 PDF 参考**：若目录下存在 `台本(仮).pdf` 等假台本，仅在润色/专名消歧时直接读取作上下文参考，**不走 `script align`**。
-
+1. **盘点目录（严禁读封面图）**：优先选正片（有 SE 版）音轨，跳过特典/无 SE 重复轨，禁读封面/插画。
+2. **一键整包入库**：`kikusub collection create --name "<作品名>" --root-dir "<正片目录>" --new-style-profile "<作品名>" --inherit-default <track1> <track2> ... --json` 取 `collection_id` 与 `members[].project_id`。
+3. **每次 1–2 轨串行接力（先不导出）**：按序锁定 `project_id`（`project pin` 或 `--project`，同上 `KIKUSUB_PROJECT`），走 §1 SOP 精修 1–2 轨即汇报并等确认；同目录成员自动共享 `glossary` 与 `style_profile`。
+4. **假台本 PDF 参考**：`台本(仮).pdf` 仅作润色/专名上下文参考，**不走 `script align`**。
 详细资产 SOP 见 `references/asset-workflows.md`：
-- **个人词库深度整理 & 双语词块切音**：`kikusub lexicon export --out` / `update --file --dry-run` / `family` / `tags` / `near-forms` / `backfill-romaji` / `capture-clip --file`
-- **多风格库融合 → 翻译 V3 提示词写回**：`kikusub style export --profiles p1,p2 --out` / `import` / `batch-move` / `batch-pin` → `kikusub prompts create --category translate --file v3.txt --dry-run`
-- **官方台本清洗对齐 & 风格收割纪律**：`kikusub script parse --file <txt|docx> --out cleaned.txt` → `kikusub script align --file cleaned.txt --preset dlsite --json` → `kikusub qa timeline --align --json` + `kikusub qa list --json` 核销残差 → `qa final --json`；收割时关注 `style candidates --json` 的 `skipped_source_changed`（原文已改/拆并已自动过滤）
+- **个人词库 & 双语切音**：`kikusub lexicon export --out` / `update --file --dry-run` / `family` / `tags` / `near-forms` / `backfill-romaji` / `capture-clip --file`
+- **多风格融合 → 翻译 V3**：`kikusub style export --profiles p1,p2 --out` / `import` / `batch-move` / `batch-pin` → `kikusub prompts create --category translate --file v3.txt --dry-run`
+- **官方台本对齐 & 收割**：`kikusub script parse --file <txt|docx> --out cleaned.txt` → `kikusub script align --file cleaned.txt --preset dlsite --json` → `kikusub qa timeline --align --json` + `qa list --json` → `qa final --json`（关注 `skipped_source_changed`）
 - **风格库 / 词表 / 内存**：`kikusub style status|profiles|preview|mine`、`kikusub glossary discover|scan|apply|global`、`kikusub system memory|release|unload-llm --managed-only`

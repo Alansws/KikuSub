@@ -11,40 +11,48 @@ from pathlib import Path
 try:
     from tools.kikusub.cli_common import (
         CliError,
-    Client,
-    _alt_rows,
-    _cue_metrics,
-    _db,
-    _edit_summary,
-    _json_out,
-    _parse_cli_time,
-    _parse_indices_spec,
-    _redact_text_meta,
-    _require_1based_index,
-    _resolve_cli_scope_cues,
-    _tc,
-    auto_checkpoint,
-    media_audio_channels,
-    table,
+        Client,
+        EXIT_USAGE,
+        _alt_rows,
+        _cue_metrics,
+        _db,
+        _edit_summary,
+        _json_out,
+        _parse_cli_time,
+        _parse_indices_spec,
+        _redact_text_meta,
+        _require_1based_index,
+        _resolve_cli_scope_cues,
+        _tc,
+        auto_checkpoint,
+        clear_pinned_project,
+        media_audio_channels,
+        session_pin_path,
+        table,
+        write_pinned_project,
     )
 except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻结态回退同级导入
     from cli_common import (  # type: ignore[no-redef]
         CliError,
-    Client,
-    _alt_rows,
-    _cue_metrics,
-    _db,
-    _edit_summary,
-    _json_out,
-    _parse_cli_time,
-    _parse_indices_spec,
-    _redact_text_meta,
-    _require_1based_index,
-    _resolve_cli_scope_cues,
-    _tc,
-    auto_checkpoint,
-    media_audio_channels,
-    table,
+        Client,
+        EXIT_USAGE,
+        _alt_rows,
+        _cue_metrics,
+        _db,
+        _edit_summary,
+        _json_out,
+        _parse_cli_time,
+        _parse_indices_spec,
+        _redact_text_meta,
+        _require_1based_index,
+        _resolve_cli_scope_cues,
+        _tc,
+        auto_checkpoint,
+        clear_pinned_project,
+        media_audio_channels,
+        session_pin_path,
+        table,
+        write_pinned_project,
     )
 
 
@@ -54,6 +62,36 @@ def cmd_project(client: Client, args) -> dict:
         if not str(getattr(args, "path", "") or "").strip():
             args.path = str(getattr(args, "target", "") or "").strip()
         return cmd_open(client, args)
+
+    if action == "pin":
+        pid = str(
+            getattr(args, "target", "")
+            or getattr(args, "project", "")
+            or getattr(client, "project_id", "")
+            or ""
+        ).strip()
+        if not pid:
+            raise CliError("请提供要锁定的 project_id，或先在 KikuSub 打开工程")
+        pin_file = write_pinned_project(pid)
+        res = {"pinned": True, "project_id": pid, "pin_file": str(pin_file)}
+        if args.json:
+            _json_out(res)
+            return res
+        print(f"已锁定工程 {pid} -> {pin_file}")
+        return res
+
+    if action == "unpin":
+        removed, pin_file = clear_pinned_project()
+        res = {
+            "unpinned": True,
+            "removed": removed,
+            "pin_file": str(pin_file) if pin_file else "",
+        }
+        if args.json:
+            _json_out(res)
+            return res
+        print(f"已解除工程锁定（{pin_file or '未设置 Pin 文件'}）")
+        return res
 
     if action == "list":
         params: dict[str, object] = {"limit": int(getattr(args, "limit", 50) or 50)}
@@ -141,6 +179,9 @@ def cmd_project(client: Client, args) -> dict:
         if isinstance(item, dict) and item.get("key")
     ]
     payload = {
+        "project_id": str(getattr(client, "project_id", "") or ""),
+        "project_pinned": bool(getattr(client, "project_pinned", False)),
+        "project_source": str(getattr(client, "project_source", "runtime")),
         "app": {
             "version": config.get("version"),
             "url": client.base,
@@ -212,6 +253,12 @@ def cmd_open(client: Client, args) -> dict:
     if not raw_path:
         raise CliError("请提供本地媒体文件路径")
     media_path = str(Path(raw_path).expanduser().resolve())
+    pin_requested = bool(getattr(args, "pin", False))
+    if pin_requested and session_pin_path() is None:
+        raise CliError(
+            "当前环境未设置 KIKUSUB_PROJECT_FILE 或 GEMINI_WORKSPACE_DIR，无法写入会话 Pin 文件；请显式传 --project <id> 或设 KIKUSUB_PROJECT_FILE",
+            EXIT_USAGE,
+        )
     focus_gui = bool(getattr(args, "focus_gui", False))
     bound = client.post("/api/projects/open", {"path": media_path, "focus_gui": focus_gui})
     project_id = str(bound.get("project_id") or "")
@@ -241,6 +288,10 @@ def cmd_open(client: Client, args) -> dict:
         "sensitive": sensitive,
         "env_hint": f"export KIKUSUB_PROJECT={project_id}" if project_id else "",
     }
+    if pin_requested and project_id:
+        pin_file = write_pinned_project(project_id)
+        payload["pinned"] = True
+        payload["pin_file"] = str(pin_file)
     if sensitive:
         payload["redacted"] = True
 
@@ -902,6 +953,8 @@ def cmd_status(client: Client, args) -> dict:
             "background_jobs": background_jobs,
             "workspace": workspace,
         }
+    payload["project_pinned"] = bool(getattr(client, "project_pinned", False))
+    payload["project_source"] = str(getattr(client, "project_source", "runtime"))
     if args.json:
         _json_out(payload)
         return payload
@@ -1076,6 +1129,36 @@ def _resolve_chapter_mark(marks: list[dict], query: str) -> tuple[int, dict]:
 
 def cmd_chapters(client: Client, args) -> dict:
     action = str(getattr(args, "chapters_action", "") or "").strip()
+
+    if action == "pin":
+        pid = str(
+            getattr(args, "target", "")
+            or getattr(args, "project", "")
+            or getattr(client, "project_id", "")
+            or ""
+        ).strip()
+        if not pid:
+            raise CliError("请提供要锁定的 project_id，或先在 KikuSub 打开工程")
+        pin_file = write_pinned_project(pid)
+        res = {"pinned": True, "project_id": pid, "pin_file": str(pin_file)}
+        if args.json:
+            _json_out(res)
+            return res
+        print(f"已锁定工程 {pid} -> {pin_file}")
+        return res
+
+    if action == "unpin":
+        removed, pin_file = clear_pinned_project()
+        res = {
+            "unpinned": True,
+            "removed": removed,
+            "pin_file": str(pin_file) if pin_file else "",
+        }
+        if args.json:
+            _json_out(res)
+            return res
+        print(f"已解除工程锁定（{pin_file or '未设置 Pin 文件'}）")
+        return res
 
     if action == "list":
         payload = client.get("/api/chapters")
@@ -1571,6 +1654,36 @@ def cmd_fillers(client: Client, args) -> dict:
     action = str(getattr(args, "fillers_action", "") or "").strip()
     sensitive = client.is_sensitive()
 
+    if action == "pin":
+        pid = str(
+            getattr(args, "target", "")
+            or getattr(args, "project", "")
+            or getattr(client, "project_id", "")
+            or ""
+        ).strip()
+        if not pid:
+            raise CliError("请提供要锁定的 project_id，或先在 KikuSub 打开工程")
+        pin_file = write_pinned_project(pid)
+        res = {"pinned": True, "project_id": pid, "pin_file": str(pin_file)}
+        if args.json:
+            _json_out(res)
+            return res
+        print(f"已锁定工程 {pid} -> {pin_file}")
+        return res
+
+    if action == "unpin":
+        removed, pin_file = clear_pinned_project()
+        res = {
+            "unpinned": True,
+            "removed": removed,
+            "pin_file": str(pin_file) if pin_file else "",
+        }
+        if args.json:
+            _json_out(res)
+            return res
+        print(f"已解除工程锁定（{pin_file or '未设置 Pin 文件'}）")
+        return res
+
     if action == "list":
         data = client.get("/api/fillers")
         builtin = data.get("builtin") or {}
@@ -1759,6 +1872,36 @@ def cmd_draft(client: Client, args) -> dict:
 def cmd_translate(client: Client, args) -> dict:
     action = str(getattr(args, "translate_action", "") or "").strip()
     sensitive = client.is_sensitive()
+
+    if action == "pin":
+        pid = str(
+            getattr(args, "target", "")
+            or getattr(args, "project", "")
+            or getattr(client, "project_id", "")
+            or ""
+        ).strip()
+        if not pid:
+            raise CliError("请提供要锁定的 project_id，或先在 KikuSub 打开工程")
+        pin_file = write_pinned_project(pid)
+        res = {"pinned": True, "project_id": pid, "pin_file": str(pin_file)}
+        if args.json:
+            _json_out(res)
+            return res
+        print(f"已锁定工程 {pid} -> {pin_file}")
+        return res
+
+    if action == "unpin":
+        removed, pin_file = clear_pinned_project()
+        res = {
+            "unpinned": True,
+            "removed": removed,
+            "pin_file": str(pin_file) if pin_file else "",
+        }
+        if args.json:
+            _json_out(res)
+            return res
+        print(f"已解除工程锁定（{pin_file or '未设置 Pin 文件'}）")
+        return res
 
     if action == "list":
         data = client.get("/api/translations")

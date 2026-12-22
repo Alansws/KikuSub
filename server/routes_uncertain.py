@@ -108,6 +108,7 @@ class UncertainApplyRequest(BaseModel):
     items: list[UncertainApplyItem] = Field(default_factory=list)
     lang: str = "zh-Hans"
     label: str = ""
+    project_id: str | None = None
 
 
 def _index_for_cue_id(session: Session, cue_id: str) -> int:
@@ -237,6 +238,13 @@ def apply_uncertain(
     session: Session = Depends(get_session),
 ) -> dict:
     """全校验原子批改疑难句（原文 + 译文 + 时间轴 + diff + 状态翻绿/红）。"""
+    req_pid = str(payload.project_id or "").strip()
+    sess_pid = str(getattr(session, "project_id", "") or getattr(session, "id", "") or "").strip()
+    if req_pid and sess_pid and req_pid != sess_pid:
+        raise HTTPException(
+            status_code=409,
+            detail=f"工程不匹配：请求针对 {req_pid}，当前路由到 {sess_pid}，已拦截防串写（请传 --project {req_pid}）",
+        )
     raw_items = [item.model_dump(exclude_unset=True) for item in payload.items]
     res = uncertain_ops.apply_uncertain_batch(
         session,

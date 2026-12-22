@@ -134,6 +134,7 @@ def post_qa_triage_adopt(
                 skip_noisy=True,
                 start_s=(scope["start"] if scope is not None else None),
                 end_s=(scope["end"] if scope is not None else None),
+                project_dir=session.project_dir or None,
             )
             latest_qa_text = res.qa_payload or payload_text
             session.set_qa_payload(latest_qa_text)

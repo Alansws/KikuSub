@@ -84,6 +84,8 @@ def apply_action(
     review_cues,
     media_file=None,
     qa_payload: str | None = None,
+    *,
+    project_dir: str | Path | None = None,
 ) -> QaActionResult:
     """处理质检队列里的一次点击：标记 / 删除 / 恢复原句 / 定位编辑。
 
@@ -294,7 +296,7 @@ def apply_action(
         scanned=payload.get("scanned") or {},
         transcribed_at=payload.get("transcribed_at") or 0.0,
     )
-    write_audit_payload(media_file, new_payload)
+    write_audit_payload(media_file, new_payload, project_dir=project_dir)
 
     if cues_changed or force_table_sync:
         log.info(
@@ -349,6 +351,7 @@ def reconcile_qa_range(
     kinds: set[str] | None = None,
     tol: float = 0.15,
     cue_count: int | None = None,
+    project_dir: str | Path | None = None,
 ) -> tuple[str, int]:
     """将与 ``[start, end]`` 时间重叠的 ``pending`` 质检项自动标记为指定状态。
 
@@ -405,7 +408,7 @@ def reconcile_qa_range(
         transcribed_at=payload.get("transcribed_at") or 0.0,
     )
     if media_file:
-        write_audit_payload(media_file, new_payload)
+        write_audit_payload(media_file, new_payload, project_dir=project_dir)
     return new_payload, updated
 
 
@@ -422,6 +425,7 @@ def batch_adopt_or_mark(
     skip_noisy: bool = False,
     start_s: float | None = None,
     end_s: float | None = None,
+    project_dir: str | Path | None = None,
 ) -> tuple[QaActionResult, dict]:
     """批量操作质检队列（单步历史、零正文泄漏友好）：
 
@@ -598,7 +602,7 @@ def batch_adopt_or_mark(
         transcribed_at=payload.get("transcribed_at") or 0.0,
     )
     if media_file:
-        write_audit_payload(media_file, new_payload)
+        write_audit_payload(media_file, new_payload, project_dir=project_dir)
 
     return (
         _result(existing, msg, ok=True, changed=cues_changed, payload=new_payload, previous=previous, sync=cues_changed),

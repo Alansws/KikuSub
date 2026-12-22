@@ -91,10 +91,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _allows_no_project(args) -> bool:
     cmd = str(getattr(args, "command", "") or "")
-    if cmd in {"open", "status", "lexicon", "style", "prompts", "system", "diag", "batch", "local-llm", "anki"}:
+    if cmd in {"open", "status", "lexicon", "style", "prompts", "system", "diag", "batch", "anki"}:
         return True
+    if cmd == "local-llm":
+        return str(getattr(args, "local_llm_action", "") or "") in {"status", "load", "cancel", "wait", "traces"}
     if cmd == "project":
-        return str(getattr(args, "project_action", "") or "status") in {"list", "open", "reset", "delete", "purge"}
+        act = str(getattr(args, "project_action", "") or "status")
+        if act in {"list", "open", "pin", "unpin"}:
+            return True
+        if act in {"reset", "delete", "purge"}:
+            return bool(getattr(args, "path", "") or getattr(args, "target", ""))
     return False
 
 
@@ -102,6 +108,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if getattr(args, "command", "") == "project" and getattr(args, "project_action", "") == "unpin":
+            args.func(None, args)
+            return 0
         client = connect(
             args.runtime,
             project_id=getattr(args, "project", None),

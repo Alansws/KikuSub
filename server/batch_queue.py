@@ -847,6 +847,7 @@ class BatchQueueManager:
                 media_id=session.media_id,
                 engine_key=engine_key,
                 export_dir=self._output_dir,
+                project_dir=str(getattr(session, "project_dir", "") or ""),
                 persist_files=False,
             )
             self._wait_job(

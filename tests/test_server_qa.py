@@ -210,7 +210,10 @@ def test_qa_payload_survives_reload(ctx):
     """动作写盘后重新读 /api/qa 应该看到同一份状态（跨请求一致）。"""
     client, media, _ = ctx
     client.post("/api/qa/action", headers=AUTH, json={"id": "missed:1000:2000", "action": "skip"})
-    reloaded = json.loads((Path(str(media)).parent / f"{Path(str(media)).stem}.qa.json").read_text(encoding="utf-8"))
+    proj_id = getattr(client.app.state.projects, "active_project_id", "")
+    proj = client.app.state.projects.peek(proj_id) if proj_id else None
+    qa_file = Path(proj.project_dir) / "qa.json" if proj and proj.project_dir else (Path(str(media)).parent / f"{Path(str(media)).stem}.qa.json")
+    reloaded = json.loads(qa_file.read_text(encoding="utf-8"))
     assert reloaded["statuses"]["missed:1000:2000"]["status"] == "skipped"
     assert client.get("/api/qa", headers=AUTH).json()["counts"]["skipped"] == 1
 

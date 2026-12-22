@@ -358,6 +358,7 @@ def _build_request(
         output_format=payload.output_format,
         save_beside=payload.save_beside,
         export_dir=export_dir,
+        project_dir=str(getattr(session, "project_dir", "") or ""),
         start_s=payload.start,
         end_s=payload.end,
         media_duration_s=float(info.duration or 0.0),

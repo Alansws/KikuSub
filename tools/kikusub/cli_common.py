@@ -96,6 +96,48 @@ def read_runtime(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def session_pin_path() -> Path | None:
+    pin_file = os.environ.get("KIKUSUB_PROJECT_FILE", "").strip()
+    if pin_file:
+        return Path(pin_file).expanduser()
+    ws_dir = os.environ.get("GEMINI_WORKSPACE_DIR", "").strip()
+    if ws_dir:
+        return Path(ws_dir).expanduser() / ".kikusub_project"
+    return None
+
+
+def read_pinned_project() -> str:
+    path = session_pin_path()
+    if path is None or not path.is_file():
+        return ""
+    try:
+        lines = path.read_text("utf-8").splitlines()
+    except (OSError, ValueError):
+        return ""
+    return lines[0].strip() if lines else ""
+
+
+def write_pinned_project(project_id: str) -> Path:
+    pid = str(project_id or "").strip()
+    path = session_pin_path()
+    if not pid or path is None:
+        raise CliError(
+            "当前环境未设置 KIKUSUB_PROJECT_FILE 或 GEMINI_WORKSPACE_DIR，无法写入会话 Pin 文件；请显式传 --project <id> 或设 KIKUSUB_PROJECT_FILE",
+            EXIT_USAGE,
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{pid}\n", encoding="utf-8")
+    return path
+
+
+def clear_pinned_project() -> tuple[bool, Path | None]:
+    path = session_pin_path()
+    if path is not None and path.exists():
+        path.unlink()
+        return True, path
+    return False, path
+
+
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
@@ -113,6 +155,8 @@ class Client:
         self.port = int(runtime.get("port") or 0)
         self.token = str(runtime.get("token") or "")
         self.project_id = str(runtime.get("active_project_id") or runtime.get("session_id") or "")
+        self.project_pinned: bool = False
+        self.project_source: str = "runtime"
         self.pid = int(runtime.get("pid") or 0)
         self.version = str(runtime.get("api_version") or "")
         self.actor = str(actor or os.environ.get("KIKUSUB_ACTOR") or "cli").strip() or "cli"
@@ -259,7 +303,17 @@ def connect(
     project_id: str | None = None,
     require_project: bool = False,
 ) -> Client:
-    override_pid = str(project_id if project_id is not None else os.environ.get("KIKUSUB_PROJECT") or "").strip()
+    arg_pid = str(project_id or "").strip()
+    env_pid = os.environ.get("KIKUSUB_PROJECT", "").strip()
+    pin_pid = read_pinned_project()
+    if arg_pid:
+        override_pid, project_source, project_pinned = arg_pid, "arg", True
+    elif env_pid:
+        override_pid, project_source, project_pinned = env_pid, "env", True
+    elif pin_pid:
+        override_pid, project_source, project_pinned = pin_pid, "pin_file", True
+    else:
+        override_pid, project_source, project_pinned = "", "runtime", False
     tried: list[str] = []
     for path in runtime_candidates(explicit):
         if not path.exists():
@@ -273,6 +327,8 @@ def connect(
             tried.append(f"{path}（pid {pid} 已退出，是旧文件）")
             continue
         client = Client(data)
+        client.project_source = project_source
+        client.project_pinned = project_pinned
         if override_pid:
             client.project_id = override_pid
         try:
@@ -280,6 +336,12 @@ def connect(
         except CliError as exc:
             tried.append(f"{path}（{exc}）")
             continue
+        strict_env = os.environ.get("KIKUSUB_REQUIRE_PROJECT", "").strip().lower() in {"1", "true", "yes"}
+        if require_project and strict_env and not client.project_pinned:
+            raise CliError(
+                "已启用 KIKUSUB_REQUIRE_PROJECT 防漂移门禁：请显式传 --project <id>、设 KIKUSUB_PROJECT，或先执行 `kikusub project pin <id>`。",
+                EXIT_USAGE,
+            )
         if require_project and not client.project_id:
             raise CliError(
                 "KikuSub 正在运行，但尚未打开任何工程。请先在界面打开影片，或运行 `kikusub open <路径>` / `kikusub project list`。",

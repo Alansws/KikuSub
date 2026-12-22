@@ -538,6 +538,7 @@ def sync_qa_after_range(
             resolution=resolution,
             cue_count=len(session.review_cues),
             kinds={"coverage", "missed", "ensemble"},
+            project_dir=session.project_dir or None,
         )
         if synced > 0:
             session.set_qa_payload(new_qa, bump=True)

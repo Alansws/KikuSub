@@ -676,3 +676,79 @@ def test_uncertain_list_include_rules_returns_profile_term_prefs_and_examples(
     sens = tc.get("/api/cues/uncertain?include_rules=1", headers=AUTH).json()
     assert sens["redacted"] is True
     assert "style_rules" not in sens
+
+
+def test_uncertain_apply_project_id_mismatch_returns_409(tmp_path, monkeypatch, capsys):
+    from tools.kikusub import cmd_uncertain
+
+    app, tc, _media, cues = _setup_app(tmp_path)
+    sid = tc.get("/api/session", headers=AUTH).json()["id"]
+    sess = app.state.sessions.get(sid)
+    expected_pid = str(getattr(sess, "project_id", "") or sess.id)
+    target_cue = cues[1]
+
+    # 1. GET /api/cues/uncertain 与 CLI uncertain list 均返回非空 project_id（含敏感模式）
+    tc.post("/api/cues/uncertain", headers=AUTH, json={"index": 1, "on": True, "note": "核对"})
+    http_list = tc.get("/api/cues/uncertain", headers=AUTH).json()
+    assert http_list["project_id"] == expected_pid
+    assert _run_cli(monkeypatch, tc, ["uncertain", "list", "--json"]) == 0
+    cli_list = json.loads(capsys.readouterr().out)
+    assert cli_list["project_id"] == expected_pid
+
+    tc.post("/api/session/mode", headers=AUTH, json={"mode": MODE_SENSITIVE})
+    sens_list = tc.get("/api/cues/uncertain", headers=AUTH).json()
+    assert sens_list["project_id"] == expected_pid
+    tc.post("/api/session/mode", headers=AUTH, json={"mode": "standard"})
+
+    # 2. POST /api/cues/uncertain/apply 传入错误 project_id 返回 HTTP 409 且原字幕/疑难句无损
+    bad_resp = tc.post(
+        "/api/cues/uncertain/apply",
+        headers=CLI_AUTH,
+        json={
+            "project_id": "proj_other_wrong",
+            "items": [{"cue_id": target_cue["id"], "ja_after": "改坏了", "status": "reviewed"}],
+        },
+    )
+    assert bad_resp.status_code == 409
+    assert tc.get("/api/cues", headers=AUTH).json()["cues"][1]["text"] == "聞き取れない"
+    assert tc.get("/api/cues/uncertain", headers=AUTH).json()["by_status"]["open"] == 1
+
+    # 3. CLI uncertain apply 前置拦截：不触发 auto_checkpoint（零孤儿里程碑）、返回 EXIT_USAGE
+    checkpoint_calls = 0
+
+    def _spy_checkpoint(*_args, **_kwargs):
+        nonlocal checkpoint_calls
+        checkpoint_calls += 1
+
+    monkeypatch.setattr(cmd_uncertain, "auto_checkpoint", _spy_checkpoint)
+    bad_file = tmp_path / "bad_apply.json"
+    bad_file.write_text(
+        json.dumps(
+            {
+                "project_id": "proj_other_wrong",
+                "items": [{"cue_id": target_cue["id"], "ja_after": "改坏了", "status": "reviewed"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    rc_bad = _run_cli(monkeypatch, tc, ["uncertain", "apply", "--file", str(bad_file), "--json"])
+    assert rc_bad == kikusub.EXIT_USAGE
+    assert checkpoint_calls == 0
+    assert tc.get("/api/cues", headers=AUTH).json()["cues"][1]["text"] == "聞き取れない"
+    capsys.readouterr()
+
+    # 4. 改为正确 project_id 后成功写回
+    good_file = tmp_path / "good_apply.json"
+    good_file.write_text(
+        json.dumps(
+            {
+                "project_id": expected_pid,
+                "items": [{"cue_id": target_cue["id"], "ja_after": "聞き取れた", "status": "reviewed"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    rc_good = _run_cli(monkeypatch, tc, ["uncertain", "apply", "--file", str(good_file), "--json"])
+    assert rc_good == 0
+    assert checkpoint_calls == 1
+    assert tc.get("/api/cues", headers=AUTH).json()["cues"][1]["text"] == "聞き取れた"
