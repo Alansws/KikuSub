@@ -79,7 +79,8 @@ export function isDomainBusy(domain: AssetDomain): boolean {
       Boolean(styleMemory.drawerId) ||
       styleMemory.importOpen ||
       styleMemory.harvestOpen ||
-      styleMemory.distillOpen
+      styleMemory.distillOpen ||
+      (app.view === 'style' && isEditingTextControl())
     );
   }
   if (domain === 'prompts') {

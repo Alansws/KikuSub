@@ -104,6 +104,10 @@ interface StyleState {
   examples: StyleExample[];
   term_prefs: StyleTermPref[];
   active: string;
+  viewing: string;
+  activeTab: 'examples' | 'rules';
+  projectBoundProfile: string;
+  projectBoundCollectionName: string;
   stats: StyleStats;
   /** 顶部三列快速录入。 */
   quick: StyleDraft;
@@ -192,6 +196,10 @@ export const styleMemory = $state<StyleState>({
   examples: [],
   term_prefs: [],
   active: 'default',
+  viewing: 'default',
+  activeTab: 'examples',
+  projectBoundProfile: '',
+  projectBoundCollectionName: '',
   stats: { ...EMPTY_STATS },
   quick: emptyDraft(),
   captureOpen: false,
@@ -256,7 +264,7 @@ export const styleMemory = $state<StyleState>({
  * （批量条「移到分组」），或者给分组打开 `inherit_default`（召回侧的口径）。
  */
 export function activeExamples(): StyleExample[] {
-  return styleMemory.examples.filter((row) => row.profile === styleMemory.active);
+  return styleMemory.examples.filter((row) => row.profile === styleMemory.viewing);
 }
 
 /**
@@ -286,11 +294,34 @@ export function setStyleQuery(query: string): void {
 }
 
 export function activeTermPrefs(): StyleTermPref[] {
-  return styleMemory.term_prefs.filter((row) => row.profile === styleMemory.active);
+  return styleMemory.term_prefs.filter((row) => row.profile === styleMemory.viewing);
 }
 
 export function activeProfileName(): string {
-  return styleMemory.profiles.find((row) => row.id === styleMemory.active)?.name ?? '通用默认';
+  return styleMemory.profiles.find((row) => row.id === styleMemory.viewing)?.name ?? '通用默认';
+}
+
+export function setStyleTab(tab: 'examples' | 'rules'): void {
+  if (styleMemory.activeTab === tab) return;
+  styleMemory.activeTab = tab;
+  if (tab === 'rules') {
+    closeStyleDrawer();
+    if (styleMemory.selecting) toggleStyleSelecting(false);
+  }
+}
+
+export function viewingProfile(): StyleProfile | undefined {
+  return styleMemory.profiles.find((row) => row.id === styleMemory.viewing);
+}
+
+export function inheritedTermPrefs(): StyleTermPref[] {
+  if (styleMemory.viewing === 'default' || !viewingProfile()?.inherit_default) return [];
+  return styleMemory.term_prefs.filter((row) => row.profile === 'default');
+}
+
+export function inheritedBannedZh(): string[] {
+  if (styleMemory.viewing === 'default' || !viewingProfile()?.inherit_default) return [];
+  return styleMemory.profiles.find((row) => row.id === 'default')?.banned_zh ?? [];
 }
 
 function applyPayload(data: {
@@ -305,6 +336,9 @@ function applyPayload(data: {
   if (data.examples) styleMemory.examples = data.examples;
   if (data.term_prefs) styleMemory.term_prefs = data.term_prefs;
   if (data.active_profile) styleMemory.active = data.active_profile;
+  if (!styleMemory.profiles.some((row) => row.id === styleMemory.viewing)) {
+    styleMemory.viewing = styleMemory.active || 'default';
+  }
   if (data.stats) styleMemory.stats = data.stats;
   if (data.history) styleMemory.history = data.history;
 }
@@ -314,15 +348,15 @@ export async function loadStyleMemory(force = false): Promise<void> {
   styleMemory.loading = true;
   try {
     const wasLoaded = styleMemory.loaded;
-    const previousActive = styleMemory.active;
     const data = await api.styleMemory();
     styleMemory.profiles = data.profiles;
     styleMemory.examples = data.examples;
     styleMemory.term_prefs = data.term_prefs;
-    if (!wasLoaded) {
-      styleMemory.active = data.active_profile || 'default';
-    } else if (!data.profiles.some((row) => row.id === previousActive)) {
-      styleMemory.active = data.active_profile || 'default';
+    styleMemory.active = data.active_profile || 'default';
+    styleMemory.projectBoundProfile = data.project_bound_profile || '';
+    styleMemory.projectBoundCollectionName = data.project_bound_collection_name || '';
+    if (!wasLoaded || !data.profiles.some((row) => row.id === styleMemory.viewing)) {
+      styleMemory.viewing = data.active_profile || 'default';
     }
     styleMemory.stats = data.stats;
     styleMemory.history = data.history ?? styleMemory.history;
@@ -334,17 +368,31 @@ export async function loadStyleMemory(force = false): Promise<void> {
   }
 }
 
-export function setActiveStyleProfile(id: string): void {
+export function setViewingStyleProfile(id: string): void {
   if (!id) return;
-  const changed = styleMemory.active !== id;
-  styleMemory.active = id;
+  styleMemory.viewing = id;
   // 选中集合是按「上一个分组的可见列表」勾出来的：切组后必须清空，
   // 否则批量删除 / 移动会作用到已经看不见的样本上（T2/T4）。
   styleMemory.selectedIds = [];
   styleMemory.lastSelectedId = '';
   styleMemory.drawerId = '';
   styleMemory.selecting = false;
-  if (changed) void api.setActiveStyleProfile(id).catch(() => {});
+}
+
+export function setActiveStyleProfile(id: string): void {
+  if (!id) return;
+  const previous = styleMemory.active;
+  if (previous === id) return;
+  styleMemory.active = id;
+  void api
+    .setActiveStyleProfile(id)
+    .then(() => {
+      toast(`已将「${profileNameOf(id)}」设为默认生效分组`);
+    })
+    .catch((err) => {
+      styleMemory.active = previous;
+      toast((err as Error).message, 'error');
+    });
 }
 
 function toCard(draft: StyleDraft): Partial<StyleExample> {
@@ -360,7 +408,7 @@ function toCard(draft: StyleDraft): Partial<StyleExample> {
     terms,
     pinned: draft.pinned,
     source: draft.source.trim(),
-    profile: draft.profile || styleMemory.active,
+    profile: draft.profile || styleMemory.viewing,
   };
   if (draft.id) card.id = draft.id;
   return card;
@@ -413,7 +461,7 @@ export async function saveStyleEntry(draft: StyleDraft): Promise<StyleSaveResult
 export async function submitStyleQuick(): Promise<boolean> {
   const saved = await saveStyleEntry(styleMemory.quick);
   if (!saved) return false;
-  styleMemory.quick = emptyDraft(styleMemory.active);
+  styleMemory.quick = emptyDraft(styleMemory.viewing);
   toast(saved.action === 'updated' ? '已更新已有样本' : '已收录 1 条对比样本');
   return true;
 }
@@ -431,7 +479,7 @@ function fillEditDraft(row: StyleExample): void {
     terms: (row.terms || []).join(', '),
     pinned: Boolean(row.pinned),
     source: row.source ?? '',
-    profile: row.profile || styleMemory.active,
+    profile: row.profile || styleMemory.viewing,
   };
 }
 
@@ -453,7 +501,7 @@ export function openStyleDrawer(row: StyleExample): void {
 
 /** 打开右侧悬浮新建抽屉。 */
 export function openStyleNew(): void {
-  styleMemory.edit = emptyDraft(styleMemory.active);
+  styleMemory.edit = emptyDraft(styleMemory.viewing);
   styleMemory.drawerId = '__new__';
   if (styleMemory.selecting) toggleStyleSelecting(false);
 }
@@ -477,7 +525,7 @@ export async function saveStyleEdit(): Promise<boolean> {
   if (!saved) return false;
   styleMemory.editOpen = false;
   if (wasDrawer) {
-    if (saved.example.profile === styleMemory.active) openStyleDrawer(saved.example);
+    if (saved.example.profile === styleMemory.viewing) openStyleDrawer(saved.example);
     else closeStyleDrawer();
   }
   toast(saved.action === 'updated' ? '已更新这条样本' : '已收录 1 条对比样本');
@@ -567,7 +615,7 @@ let profileSaving = false;
 
 async function createStyleProfileItem(
   name: string,
-  activate = true,
+  activate = false,
   inheritDefault?: boolean,
 ): Promise<StyleProfile | null> {
   const value = String(name || '').trim();
@@ -602,16 +650,19 @@ export async function createStyleProfile(
   name: string,
   inheritDefault?: boolean,
 ): Promise<boolean> {
-  const created = await createStyleProfileItem(name, true, inheritDefault);
-  return Boolean(created);
+  const created = await createStyleProfileItem(name, false, inheritDefault);
+  if (!created) return false;
+  styleMemory.viewing = created.id;
+  styleMemory.selectedIds = [];
+  styleMemory.lastSelectedId = '';
+  return true;
 }
 
 /** 单句收录弹窗行内 `+ 新建分组`：新建后立即成为本次与后续单句收录的目标分组。 */
 export async function createCaptureProfile(name: string): Promise<boolean> {
-  const created = await createStyleProfileItem(name, true);
+  const created = await createStyleProfileItem(name, false);
   if (!created) return false;
   styleMemory.capture.profile = created.id;
-  styleMemory.active = created.id;
   toast(`已新建分组「${created.name}」，本次与后续单句收录将默认进这里`);
   return true;
 }
@@ -688,6 +739,7 @@ export async function removeStyleProfile(id: string): Promise<void> {
       row.profile === id ? { ...row, profile: 'default' } : row,
     );
     if (styleMemory.active === id) styleMemory.active = 'default';
+    if (styleMemory.viewing === id) styleMemory.viewing = 'default';
     styleMemory.stats = data.stats;
     closeStyleDrawer();
     styleMemory.selecting = false;
@@ -699,6 +751,7 @@ export async function removeStyleProfile(id: string): Promise<void> {
 /** 词偏好：`jp → prefer（不用：avoid…）`。 */
 export async function saveStyleTermPref(input: {
   id?: string;
+  profile?: string;
   jp: string;
   prefer: string;
   avoid?: string;
@@ -716,10 +769,12 @@ export async function saveStyleTermPref(input: {
         .split(/[,，、/]+/)
         .map((item) => item.trim())
         .filter(Boolean),
-      profile: styleMemory.active,
+      profile: input.profile || styleMemory.viewing,
     });
     styleMemory.term_prefs = data.term_prefs;
     styleMemory.stats = data.stats;
+    if (data.history) styleMemory.history = data.history;
+    toast(input.id ? '已更新术语规则' : '已新增术语规则');
     return true;
   } catch (err) {
     toast((err as Error).message, 'error');
@@ -732,8 +787,49 @@ export async function removeStyleTermPref(id: string): Promise<void> {
     const data = await api.deleteStyleTermPref(id);
     styleMemory.term_prefs = data.term_prefs;
     styleMemory.stats = data.stats;
+    if (data.history) styleMemory.history = data.history;
+    toast('已删除 1 条术语规则');
   } catch (err) {
     toast((err as Error).message, 'error');
+  }
+}
+
+export async function saveProfileBannedZh(
+  profileId: string,
+  bannedZh: string[],
+): Promise<boolean> {
+  const profile = styleMemory.profiles.find((row) => row.id === profileId);
+  if (!profile) return false;
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of bannedZh) {
+    const word = String(raw || '').trim();
+    if (!word || seen.has(word)) continue;
+    seen.add(word);
+    cleaned.push(word);
+    if (cleaned.length >= 60) break;
+  }
+  const prev = profile.banned_zh ?? [];
+  if (prev.length === cleaned.length && prev.every((item, idx) => item === cleaned[idx])) {
+    return false;
+  }
+  try {
+    const data = await api.saveStyleProfile({
+      id: profile.id,
+      name: profile.name,
+      description: profile.description,
+      max_inject: profile.max_inject,
+      max_pinned: profile.max_pinned,
+      inherit_default: profile.inherit_default,
+      banned_zh: cleaned,
+    });
+    styleMemory.profiles = data.profiles;
+    if (data.stats) styleMemory.stats = data.stats;
+    if (data.history) styleMemory.history = data.history;
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
   }
 }
 
@@ -828,8 +924,6 @@ export async function saveStyleCapture(): Promise<boolean> {
   styleMemory.captureOpen = false;
   const target = saved.example.profile || styleMemory.capture.profile || 'default';
   styleMemory.capture.profile = target;
-  // 之后在核对台连续单句添加都自动落在刚选 / 刚建的分组里
-  if (target !== styleMemory.active) setActiveStyleProfile(target);
   if (saved.action === 'updated') toast('已更新已有样本');
   else if (target === 'default') toast('已记入风格库');
   else toast(`已记入「${profileNameOf(target)}」`);
@@ -966,7 +1060,7 @@ export async function saveStyleHarvest(): Promise<number> {
     }
     await loadStyleMemory(true);
     // 收割完直接停在这个分组：用户接下来要置顶 / 改备注 / 提炼规则。
-    setActiveStyleProfile(styleMemory.harvestProfile);
+    setViewingStyleProfile(styleMemory.harvestProfile);
     styleMemory.harvestOpen = false;
     const skipped = data.skipped ? ` · 跳过 ${data.skipped} 条重复` : '';
     toast(
@@ -1051,7 +1145,7 @@ export async function importHarvestCurated(rawText: string): Promise<number> {
       }
     }
     await loadStyleMemory(true);
-    setActiveStyleProfile(styleMemory.harvestProfile);
+    setViewingStyleProfile(styleMemory.harvestProfile);
     styleMemory.harvestOpen = false;
     if (data.imported === 0 && data.skipped > 0) {
       toast('这几条已在分组中，已跳过');
@@ -1109,7 +1203,7 @@ export const DISTILL_NO_TEMPLATE = '__none__';
 export async function openStyleDistill(basePrompt = '', templateId = ''): Promise<void> {
   styleMemory.distillOpen = true;
   styleMemory.distillBusy = true;
-  styleMemory.distillProfile = styleMemory.active || 'default';
+  styleMemory.distillProfile = styleMemory.viewing || 'default';
   styleMemory.distillIncludeDefault = false;
   styleMemory.distillBaseContent = '';
   // 先读模板库再定「基准模板」：`promptSelectedId()` 在库还没加载时返回空串，
@@ -1127,7 +1221,7 @@ export async function openStyleDistill(basePrompt = '', templateId = ''): Promis
  * 提示词变成「只输出可追加的规则正文」那一支——这正是「不想动现有模板」的用法。
  */
 export async function reloadStyleDistill(basePrompt = ''): Promise<void> {
-  const pid = styleMemory.distillProfile || styleMemory.active || 'default';
+  const pid = styleMemory.distillProfile || styleMemory.viewing || 'default';
   const attachBase = styleMemory.distillTemplateId !== DISTILL_NO_TEMPLATE;
   styleMemory.distillBusy = true;
   try {
@@ -1280,7 +1374,7 @@ export async function transferExamples(
     }
     if (
       mode === 'move' &&
-      profile !== styleMemory.active &&
+      profile !== styleMemory.viewing &&
       ids.includes(styleMemory.drawerId)
     ) {
       closeStyleDrawer();
@@ -1441,7 +1535,7 @@ export async function runStyleDistillLocal(): Promise<void> {
   styleMemory.distillLocalBusy = true;
   styleMemory.distillError = '';
   try {
-    const data = await api.styleDistillLocal({ profile: styleMemory.active });
+    const data = await api.styleDistillLocal({ profile: styleMemory.viewing });
     styleMemory.distillPrefs = data.term_prefs;
     styleMemory.distillRules = data.rules;
   } catch (err) {
@@ -1459,7 +1553,7 @@ export async function saveDistilledPrefs(): Promise<number> {
   let saved = 0;
   for (const row of styleMemory.distillPrefs) {
     const data = await api.saveStyleTermPref({
-      profile: styleMemory.active || 'default',
+      profile: styleMemory.viewing || 'default',
       jp: row.jp,
       prefer: row.prefer,
       avoid: row.avoid,
@@ -1577,7 +1671,7 @@ export async function importStyleTriplets(): Promise<void> {
   }
   styleMemory.importing = true;
   try {
-    const data = await api.importStyleTriplets({ text: body, profile: styleMemory.active });
+    const data = await api.importStyleTriplets({ text: body, profile: styleMemory.viewing });
     await loadStyleMemory(true);
     styleMemory.importText = '';
     styleMemory.importOpen = false;

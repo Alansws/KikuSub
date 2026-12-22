@@ -37,7 +37,7 @@
   let rowCreating = $state(false);
 
   const profiles = $derived(styleMemory.profiles);
-  const otherProfiles = $derived(profiles.filter((row) => row.id !== styleMemory.active));
+  const otherProfiles = $derived(profiles.filter((row) => row.id !== styleMemory.viewing));
   const selectState = $derived(
     selectAllState(
       examples.map((row) => row.id),

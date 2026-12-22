@@ -17,7 +17,7 @@
   let bulkNewGroup = $state('');
   let bulkCreating = $state(false);
 
-  const otherProfiles = $derived(styleMemory.profiles.filter((row) => row.id !== styleMemory.active));
+  const otherProfiles = $derived(styleMemory.profiles.filter((row) => row.id !== styleMemory.viewing));
   const transferOptions = [
     { value: 'move', label: '移动（原组移除）' },
     { value: 'copy', label: '复制（原组保留）' },
