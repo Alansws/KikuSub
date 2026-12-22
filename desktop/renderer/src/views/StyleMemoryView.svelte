@@ -40,6 +40,7 @@
   let profileModalMode = $state<'create' | 'edit'>('create');
   let editingProfileId = $state('');
   let editingProfileName = $state('');
+  let editingProfileInherit = $state(false);
   let sourceFilter = $state('');
 
   const allActive = $derived(activeExamples());
@@ -93,14 +94,16 @@
     profileModalMode = 'create';
     editingProfileId = '';
     editingProfileName = '';
+    editingProfileInherit = false;
     profileModalOpen = true;
   }
 
-  function openEditProfileModal(id: string, name: string) {
+  function openEditProfileModal(id: string, name: string, inheritDefault = false) {
     if (id === 'default') return;
     profileModalMode = 'edit';
     editingProfileId = id;
     editingProfileName = name;
+    editingProfileInherit = Boolean(inheritDefault);
     profileModalOpen = true;
   }
 </script>
@@ -149,13 +152,16 @@
               role="tab"
               aria-selected={isActive}
               class="profile-tab"
-              title={profile.id !== 'default' && isActive ? '双击编辑分组' : profile.name}
+              title={(profile.id !== 'default' && isActive ? '双击编辑分组' : profile.name) +
+                (profile.id !== 'default' && profile.inherit_default ? ' · 已继承通用默认' : '')}
               onclick={() => {
                 setActiveStyleProfile(profile.id);
                 sourceFilter = '';
               }}
               ondblclick={() => {
-                if (profile.id !== 'default') openEditProfileModal(profile.id, profile.name);
+                if (profile.id !== 'default') {
+                  openEditProfileModal(profile.id, profile.name, Boolean(profile.inherit_default));
+                }
               }}
             >
               <span class="profile-name">{profile.name}</span>
@@ -167,7 +173,8 @@
                 class="profile-edit"
                 title="编辑分组"
                 aria-label="编辑分组"
-                onclick={() => openEditProfileModal(profile.id, profile.name)}
+                onclick={() =>
+                  openEditProfileModal(profile.id, profile.name, Boolean(profile.inherit_default))}
               >
                 <Icon name="pencil" size={10} />
               </button>
@@ -288,6 +295,7 @@
   mode={profileModalMode}
   profileId={editingProfileId}
   initialName={editingProfileName}
+  initialInheritDefault={editingProfileInherit}
   sampleCount={countByProfile[editingProfileId] ?? 0}
 />
 

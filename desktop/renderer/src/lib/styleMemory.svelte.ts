@@ -568,13 +568,16 @@ let profileSaving = false;
 async function createStyleProfileItem(
   name: string,
   activate = true,
+  inheritDefault?: boolean,
 ): Promise<StyleProfile | null> {
   const value = String(name || '').trim();
   if (!value) return null;
   if (profileSaving) return null;
   profileSaving = true;
   try {
-    const data = await api.saveStyleProfile({ name: value, activate });
+    const body: Parameters<typeof api.saveStyleProfile>[0] = { name: value, activate };
+    if (inheritDefault !== undefined) body.inherit_default = Boolean(inheritDefault);
+    const data = await api.saveStyleProfile(body);
     styleMemory.profiles = data.profiles;
     styleMemory.stats = data.stats;
     if (data.history) styleMemory.history = data.history;
@@ -595,8 +598,11 @@ async function createStyleProfileItem(
   }
 }
 
-export async function createStyleProfile(name: string): Promise<boolean> {
-  const created = await createStyleProfileItem(name, true);
+export async function createStyleProfile(
+  name: string,
+  inheritDefault?: boolean,
+): Promise<boolean> {
+  const created = await createStyleProfileItem(name, true, inheritDefault);
   return Boolean(created);
 }
 
@@ -610,35 +616,54 @@ export async function createCaptureProfile(name: string): Promise<boolean> {
   return true;
 }
 
-export async function renameStyleProfile(id: string, name: string): Promise<boolean> {
+export async function updateStyleProfile(
+  id: string,
+  patch: { name?: string; inheritDefault?: boolean },
+): Promise<boolean> {
   if (!id || id === 'default') return false;
-  const trimmed = String(name || '').trim();
-  if (!trimmed) return false;
   const current = styleMemory.profiles.find((row) => row.id === id);
-  if (!current || current.name === trimmed) return false;
-  const targetNorm = normalizeForMatch(trimmed);
-  if (
-    styleMemory.profiles.some(
-      (row) => row.id !== id && normalizeForMatch(row.name) === targetNorm,
-    )
-  ) {
-    toast('已有同名分组', 'warn');
-    return false;
+  if (!current) return false;
+  const nextName = patch.name !== undefined ? String(patch.name).trim() : current.name;
+  if (!nextName) return false;
+  const nextInherit =
+    patch.inheritDefault !== undefined
+      ? Boolean(patch.inheritDefault)
+      : Boolean(current.inherit_default);
+  const nameChanged = nextName !== current.name;
+  const inheritChanged = nextInherit !== Boolean(current.inherit_default);
+  if (!nameChanged && !inheritChanged) return false;
+  if (nameChanged) {
+    const targetNorm = normalizeForMatch(nextName);
+    if (
+      styleMemory.profiles.some(
+        (row) => row.id !== id && normalizeForMatch(row.name) === targetNorm,
+      )
+    ) {
+      toast('已有同名分组', 'warn');
+      return false;
+    }
   }
   if (profileSaving) return false;
   profileSaving = true;
   try {
     const data = await api.saveStyleProfile({
       id,
-      name: trimmed,
+      name: nextName,
       description: current.description,
       max_inject: current.max_inject,
       max_pinned: current.max_pinned,
+      inherit_default: nextInherit,
     });
     styleMemory.profiles = data.profiles;
     if (data.stats) styleMemory.stats = data.stats;
     if (data.history) styleMemory.history = data.history;
-    toast(`已重命名为「${trimmed}」`);
+    if (nameChanged && inheritChanged) {
+      toast(`已保存分组「${nextName}」设置`);
+    } else if (nameChanged) {
+      toast(`已重命名为「${nextName}」`);
+    } else {
+      toast(nextInherit ? '已开启继承「通用默认」规则' : '已关闭继承「通用默认」规则');
+    }
     return true;
   } catch (err) {
     toast((err as Error).message, 'error');
@@ -646,6 +671,10 @@ export async function renameStyleProfile(id: string, name: string): Promise<bool
   } finally {
     profileSaving = false;
   }
+}
+
+export async function renameStyleProfile(id: string, name: string): Promise<boolean> {
+  return updateStyleProfile(id, { name });
 }
 
 export async function removeStyleProfile(id: string): Promise<void> {
