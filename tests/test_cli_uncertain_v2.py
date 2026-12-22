@@ -993,11 +993,14 @@ def test_uncertain_export_clips_smart_channels_auto_and_override(
     from core import audio_clip
 
     _app, tc, _media, _ = _setup_app(tmp_path)
-    cues = tc.post(
-        "/api/cues",
-        headers=AUTH,
-        json={"cues": [{"start": 1.0, "end": 2.5, "text": "テスト"}], "label": "1条"},
-    ).json()["cues"]
+    assert (
+        tc.post(
+            "/api/cues",
+            headers=AUTH,
+            json={"cues": [{"start": 1.0, "end": 2.5, "text": "テスト"}], "label": "1条"},
+        ).status_code
+        == 200
+    )
     assert (
         tc.post(
             "/api/cues/uncertain",
