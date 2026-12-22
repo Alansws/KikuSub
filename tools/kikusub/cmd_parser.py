@@ -119,6 +119,7 @@ def build_parser(
     job_wait.add_argument("--timeout", type=float, default=job_timeout, help="最长等待秒数")
     job_wait.add_argument("--interval", type=float, default=0.5, help="轮询间隔秒数（默认 0.5）")
     job_wait.add_argument("--quiet", action="store_true", help="静默，不向 stderr 打印实时进度")
+    job_wait.add_argument("--soft-timeout", action="store_true", help="超时不报错，以退出码 0 返回 timed_out:true 与当前进度 JSON（适合短超时 MCP 轮询）")
     job_wait.set_defaults(func=cmds["cmd_job"])
 
     job_cancel = job_sub.add_parser("cancel", parents=[child], help="安全取消指定或当前活跃任务")
@@ -193,7 +194,7 @@ def build_parser(
     qa.add_argument("--kind", default="", help="list/timeline 时只显示某一类（timeline 支持逗号分隔多类，如 glossary,untranslated）")
     qa.add_argument("--status", default="", help="list 时按状态筛选（pending/done/skipped）；mark 时设为目标状态")
     qa.add_argument("--limit", type=int, default=0, help="最多显示多少条（0 = 全部）")
-    qa.add_argument("--ids", action="append", default=[], help="批量操作条目标识（支持逗号分隔或重复传入）")
+    qa.add_argument("--ids", nargs="+", action="extend", default=[], help="批量操作条目标识（支持空格分隔、逗号分隔或重复传入）")
     qa.add_argument("--resolution", default="", help="mark 时的解决标签（filled / kept / not-speech / checked / handoff）")
     qa.add_argument("--include-weak", action="store_true", help="adopt 时放宽质量过滤（默认仅采纳 clean）")
     qa.add_argument("--skip-noisy", action="store_true", help="adopt 时顺便将纯拟声/复读的 ensemble 项标为 not-speech")

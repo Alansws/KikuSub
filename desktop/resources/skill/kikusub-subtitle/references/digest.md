@@ -20,6 +20,7 @@ def source_digest(texts: list[str]) -> str:
 - 行间用 `\n` 连接，**末尾不加换行**；
 - 整体按 UTF-8 编码后取 sha256，小写十六进制；
 - 分批切片提交（带 `source.range`）时，`source.digest` 必须对当前切片的 `items[].before` **重新从 1 开始编号（1..N）**计算 sha256，而 `items[].i` 仍填 1-based 全局条号。
+  - 标准示例：`"source": {"count": 55, "digest": "<sha256>", "range": {"from": 1, "to": 55}}`（禁止写成数组 `[1, 55]`）。
 
 ## 自测向量
 

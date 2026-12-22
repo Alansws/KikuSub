@@ -627,3 +627,68 @@ def test_handoff_add_warns_when_stereo_without_rescue(server, tmp_path, capsys):
     assert "warning" not in out2
 
 
+def test_qa_mark_ids_space_and_comma_mixed(server, tmp_path, capsys):
+    seen: list[dict] = []
+
+    def handle_qa_batch(headers, body):
+        _assert_auth(headers)
+        seen.append(body)
+        return 200, {"ok": True, "updated": len(body.get("ids") or []), "action": body.get("action")}
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("POST", "/api/qa/batch"): handle_qa_batch,
+    }
+    path = _runtime(tmp_path, server)
+
+    # Space-separated --ids
+    assert (
+        kikusub.main(
+            [
+                "qa",
+                "mark",
+                "--ids",
+                "id1",
+                "id2",
+                "--status",
+                "skipped",
+                "--resolution",
+                "not-speech",
+                "--json",
+                "--runtime",
+                str(path),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert seen[-1]["ids"] == ["id1", "id2"]
+    assert seen[-1]["status"] == "skipped"
+    assert seen[-1]["resolution"] == "not-speech"
+
+    # Mixed comma + space-separated --ids
+    assert (
+        kikusub.main(
+            [
+                "qa",
+                "mark",
+                "--ids",
+                "id1,id2",
+                "id3",
+                "--status",
+                "skipped",
+                "--resolution",
+                "not-speech",
+                "--json",
+                "--runtime",
+                str(path),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert seen[-1]["ids"] == ["id1", "id2", "id3"]
+
+
+

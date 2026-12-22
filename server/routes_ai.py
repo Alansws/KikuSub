@@ -35,6 +35,7 @@ from core import prompts as prompt_store
 from core import relay as relay_store
 from core import sensitive as sensitive_mode
 from core import settings as settings_store
+from core.translation_style import DEFAULT_MAX_CPL
 from core.textio import write_text_atomic
 from core.subtitles import cues_to_srt
 
@@ -772,6 +773,7 @@ def get_manual_prompt(
             "glossary_count": len(glossary_entries),
             "style_count": style_count,
             "style_profile": resolved_style,
+            "max_cpl": DEFAULT_MAX_CPL,
             "mode": "single",
             "from": sparse[0],
             "to": sparse[-1],
@@ -867,6 +869,7 @@ def get_manual_prompt(
         "glossary_count": len(glossary_entries),
         "style_count": style_count,
         "style_profile": resolved_style,
+        "max_cpl": DEFAULT_MAX_CPL,
         "mode": "single",
         "from": start,
         "to": end,

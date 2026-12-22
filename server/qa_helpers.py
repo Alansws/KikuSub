@@ -397,7 +397,7 @@ def compute_final_bundle_for_session(
             request, session, "auto", empty_means_off=False
         )
         lint_res = translation_style.lint_translation_items(
-            lint_items, profile=effective_profile, max_cpl=14
+            lint_items, profile=effective_profile, max_cpl=translation_style.DEFAULT_MAX_CPL
         )
         style_summary = {
             "warning_count": int(lint_res.get("warning_count") or 0),

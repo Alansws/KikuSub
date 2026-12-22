@@ -16,6 +16,12 @@ def register_cues_extra_parser(
     ci.add_argument("path", help="字幕文件路径（SRT/VTT）")
     ci.set_defaults(func=cmds["cmd_cues_import"])
 
+    cp = sub.add_parser("cues-patch", parents=[child], help="从 JSON 文件批量执行合并、删除与插入（仅占 1 步撤销）")
+    cp.add_argument("--file", required=True, help="JSON 文件路径（{\"ops\": [...]} 或直接数组 [...]）")
+    cp.add_argument("--dry-run", action="store_true", help="仅预演校验，不落盘不压撤销栈")
+    cp.add_argument("--label", default="", help="可选撤销栈说明")
+    cp.set_defaults(func=cmds["cmd_cues_patch"])
+
     ra = sub.add_parser("replace-all", parents=[child], help="全片字幕查找替换（默认 dry-run 预览）")
     ra.add_argument("--find", required=True, help="查找文本或正则")
     ra.add_argument("--replace", required=True, help="替换为文本")

@@ -932,6 +932,49 @@ def cmd_insert(client: Client, args) -> dict:
     return payload
 
 
+def cmd_cues_patch(client: Client, args) -> dict:
+    path = Path(args.file)
+    try:
+        raw_text = path.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise CliError(f"无法读取 patch 文件 {path}：{exc}") from exc
+    try:
+        raw = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise CliError(f"patch 文件不是合法 JSON（{path}）：{exc}") from exc
+
+    expected_digest = ""
+    if isinstance(raw, list):
+        ops = raw
+    elif isinstance(raw, dict) and isinstance(raw.get("ops"), list):
+        ops = raw["ops"]
+        expected_digest = str(raw.get("expected_digest") or "").strip()
+    else:
+        raise CliError("patch JSON 必须为包含 ops 数组的对象或直接为操作数组")
+
+    body: dict = {
+        "ops": ops,
+        "dry_run": bool(getattr(args, "dry_run", False)),
+        "label": str(getattr(args, "label", "") or "").strip(),
+    }
+    if expected_digest:
+        body["expected_digest"] = expected_digest
+
+    res = client.post("/api/cues/batch-ops", body)
+    if args.json:
+        _json_out(res)
+        return res
+    prefix = "[dry-run] 预演完成" if res.get("dry_run") else "批量结构修订完成"
+    qa_tag = " · 已同步消项 QA" if res.get("qa_synced") else ""
+    print(
+        f"{prefix}  {res.get('count_before')} → {res.get('count_after')} 条"
+        f"（合并 {res.get('merged', 0)} · 删除 {res.get('deleted', 0)} · 插入 {res.get('inserted', 0)}）{qa_tag}"
+    )
+    if not res.get("dry_run") and res.get("can_undo"):
+        print(f"  提示：可用 kikusub undo 一步撤回（{res.get('undo_label') or '批量结构修订'}）")
+    return res
+
+
 def cmd_status(client: Client, args) -> dict:
     payload = client.get("/api/proposals/status")
     workspace = None

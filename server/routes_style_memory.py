@@ -88,7 +88,7 @@ class ProfileRequest(BaseModel):
 class LintItemsRequest(BaseModel):
     items: list[dict] = Field(default_factory=list)
     profile: str = Field(default="auto", max_length=40)
-    max_cpl: int = Field(default=14, ge=0, le=80)
+    max_cpl: int = Field(default=style_store.DEFAULT_MAX_CPL, ge=0, le=80)
 
 
 class ActiveProfileRequest(BaseModel):
