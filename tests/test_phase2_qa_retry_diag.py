@@ -304,7 +304,7 @@ def test_draft_restore_then_dual_replace_range_qa_attached_and_chapter_scoped_ad
             }
         )
     updated_qa = json.dumps(cur_qa_data, ensure_ascii=False)
-    audit.write_audit_payload(str(media), updated_qa)
+    audit.write_audit_payload(str(media), updated_qa, project_dir=getattr(session, "project_dir", None) or None)
     session.set_qa_payload(updated_qa)
 
     # 4) 章节二一键 adopt --skip-noisy：只采纳章节二 45 条干净补漏，跳过 5 条拟声，绝不碰章节一

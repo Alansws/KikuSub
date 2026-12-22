@@ -96,7 +96,7 @@ def post_qa_triage_adopt(
     if detached:
         auto_stats["skipped_reason"] = "detached" if mpath else "no_media"
     else:
-        payload_text = load_audit_payload(mpath)
+        payload_text = load_audit_payload(mpath, project_dir=session.project_dir or None)
         parsed = _parse(payload_text)
         items = list(parsed.get("items") or [])
         if scope is not None:

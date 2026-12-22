@@ -147,7 +147,8 @@ def test_second_job_is_rejected_while_one_runs(make_client, tmp_path):
     assert first.status_code == 201
     second = client.post("/api/jobs", headers=AUTH, json={"media_id": media_id})
     assert second.status_code == 409
-    assert "已有任务在运行" in second.json()["detail"]
+    assert "正在运行" in second.json()["detail"]
+    assert "episode.mkv" in second.json()["detail"]
 
 
 def test_cancel_marks_job_cancelled(make_client, tmp_path):

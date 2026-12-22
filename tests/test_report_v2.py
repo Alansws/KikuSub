@@ -331,10 +331,11 @@ def test_api_report_import_restart_and_legacy_job_id(tmp_path: Path):
         out_filename="ep01.srt",
         out_path=str(out_dir / "ep01.srt"),
     )
-    report_v2.save_run_receipt(out_dir, media, receipt)
+    pdir = out_dir / "projects" / c1.app.state.projects.active_project_id
+    report_v2.save_run_receipt(out_dir, media, receipt, project_dir=pdir)
 
     # 添加一条 pending handoff，确认重启报告能正确读出 HandoffItem dataclass
-    handoff_store.add_handoff(out_dir, media, start=0.5, end=1.5, reason="人耳复核")
+    handoff_store.add_handoff(out_dir, media, start=0.5, end=1.5, reason="人耳复核", project_dir=pdir)
 
     app2 = create_app(ServerConfig(token=TOKEN, output_dir=out_dir))
     c2 = TestClient(app2)
@@ -394,7 +395,7 @@ def test_api_report_import_restart_and_legacy_job_id(tmp_path: Path):
         _time.sleep(0.05)
 
     # 磁盘回执未被 replace_range 覆写
-    disk_after = report_v2.load_run_receipt(out_dir, media)
+    disk_after = report_v2.load_run_receipt(out_dir, media, project_dir=pdir)
     assert disk_after is not None
     assert disk_after["job_id"] == "disk-job-1"
 

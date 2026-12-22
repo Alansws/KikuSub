@@ -282,10 +282,11 @@ def test_api_qa_timeline_sensitive_mode_redacts_all_text(api_ctx):
     media = tmp_path / "secret.mkv"
     media.write_bytes(b"x")
     media_id = client.post("/api/media", headers=AUTH, json={"path": str(media)}).json()["id"]
-    client.post("/api/session/bind", headers=AUTH, json={"media_id": media_id})
-    session.mode = "sensitive"
-    session.replace_review([_cue(1.0, 2.0, secret_jp, cue_id="s1")], label="seed")
-    session.set_translation(TranslationTrack(lang="zh-Hans", texts=[secret_zh], base=[secret_jp]))
+    bind_res = client.post("/api/session/bind", headers=AUTH, json={"media_id": media_id}).json()
+    prj_sess = client.app.state.projects.get(bind_res["project_id"])
+    prj_sess.mode = "sensitive"
+    prj_sess.replace_review([_cue(1.0, 2.0, secret_jp, cue_id="s1")], label="seed")
+    prj_sess.set_translation(TranslationTrack(lang="zh-Hans", texts=[secret_zh], base=[secret_jp]))
 
     resp = client.get("/api/qa/timeline", headers=AUTH)
     assert resp.status_code == 200, resp.text

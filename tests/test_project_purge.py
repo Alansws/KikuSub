@@ -302,3 +302,46 @@ def test_purge_removes_single_dot_ai_sidecars_and_keeps_series_glossary(tmp_path
         assert series_glossary.exists(), "不应误删系列共享词表"
 
 
+
+
+def test_purge_project_dir_reset_and_delete(tmp_path: Path) -> None:
+    from core.project_purge import purge_project
+
+    out = tmp_path / "outputs"
+    pdir = out / "projects" / "prj_112233445566"
+    (pdir / "proposals").mkdir(parents=True)
+    media = tmp_path / "movie.mp4"
+    media.write_bytes(b"video-content")
+    export_srt = out / "movie.srt"
+    export_srt.parent.mkdir(parents=True, exist_ok=True)
+    export_srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
+
+    # 全局 rescue/ 文件不应被 project_dir 模式删掉
+    from core import sidecar
+    key = sidecar.media_identity(media)
+    rescue_file = out / "rescue" / f"{key}_tok.wav"
+    rescue_file.parent.mkdir(parents=True, exist_ok=True)
+    rescue_file.write_bytes(b"wav")
+
+    for name in ("project.json", "monitor.json", "mode.json", "workspace.json", "qa.json"):
+        (pdir / name).write_text("{}", encoding="utf-8")
+    (pdir / "proposals" / "polish.json").write_text("{}", encoding="utf-8")
+
+    res_reset = purge_project(out, media, mode="reset", project_dir=pdir)
+    assert res_reset["removed"] >= 3
+    assert (pdir / "project.json").is_file()
+    assert (pdir / "monitor.json").is_file()
+    assert (pdir / "mode.json").is_file()
+    assert not (pdir / "workspace.json").exists()
+    assert not (pdir / "qa.json").exists()
+    assert not (pdir / "proposals" / "polish.json").exists()
+    assert rescue_file.is_file()
+    assert export_srt.is_file()
+    assert media.is_file()
+
+    res_delete = purge_project(out, media, mode="delete", delete_exports=False, project_dir=pdir)
+    assert res_delete["errors"] == []
+    assert not pdir.exists()
+    assert rescue_file.is_file()
+    assert export_srt.is_file()
+    assert media.is_file()

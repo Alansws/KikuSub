@@ -116,7 +116,13 @@ def _audit_media_stem(media_file) -> str:
     return re.sub(r"(\.autosave_draft|\.reviewed|\.clean|\.part_cancelled)$", "", stem)
 
 
-def audit_state_path(media_file) -> Path | None:
+def audit_state_path(
+    media_file,
+    *,
+    project_dir: str | Path | None = None,
+) -> Path | None:
+    if project_dir:
+        return Path(project_dir) / "qa.json"
     stem = _audit_media_stem(media_file)
     return OUTPUT_DIR / f"{stem}.qa.json" if stem else None
 
@@ -791,9 +797,14 @@ def _parse_audit_payload(text) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def write_audit_payload(media_file, payload_text: str) -> Path | None:
-    """把队列与处理进度落到媒体同名 .qa.json；失败不阻断主流程。"""
-    path = audit_state_path(media_file)
+def write_audit_payload(
+    media_file,
+    payload_text: str,
+    *,
+    project_dir: str | Path | None = None,
+) -> Path | None:
+    """把队列与处理进度落到媒体同名 .qa.json 或 project_dir/qa.json；失败不阻断主流程。"""
+    path = audit_state_path(media_file, project_dir=project_dir)
     if path is None:
         return None
     text_to_write = payload_text
@@ -803,6 +814,7 @@ def write_audit_payload(media_file, payload_text: str) -> Path | None:
             parsed["media_identity"] = sidecar.media_identity(media_file)
             text_to_write = json.dumps(parsed, ensure_ascii=False)
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
         write_text_atomic(path, text_to_write)
     except OSError:
         log.debug("质检队列落盘失败 | %s", path, exc_info=True)
@@ -810,9 +822,18 @@ def write_audit_payload(media_file, payload_text: str) -> Path | None:
     return path
 
 
-def load_audit_payload(media_file) -> str:
+def load_audit_payload(
+    media_file,
+    *,
+    project_dir: str | Path | None = None,
+) -> str:
     """读取同名媒体的历史质检队列；没有/损坏/同名异片时返回空队列。"""
-    path = audit_state_path(media_file)
+    path = audit_state_path(media_file, project_dir=project_dir)
+    if project_dir and (path is None or not path.exists()):
+        legacy_path = audit_state_path(media_file, project_dir=None)
+        if legacy_path is not None and legacy_path.exists():
+            path = legacy_path
+            project_dir = None
     if path is None:
         log.info("质检队列路径不可用 | media=%s", media_file)
         return empty_audit_payload()
@@ -829,16 +850,17 @@ def load_audit_payload(media_file) -> str:
         return empty_audit_payload()
     expected_id = sidecar.media_identity(media_file) if media_file else ""
     stored_id = str(data.get("media_identity") or "").strip()
-    if stored_id and expected_id:
-        if stored_id != expected_id:
-            log.info("质检队列媒体指纹不匹配（同名异片），已隔离 | %s", path.name)
-            return empty_audit_payload()
-    else:
-        stored_media = str(data.get("media") or "").strip()
-        expected_media = Path(media_file).name if media_file else ""
-        if stored_media and expected_media and stored_media != expected_media:
-            log.info("质检队列媒体名不匹配，已隔离 | %s", path.name)
-            return empty_audit_payload()
+    if not project_dir:
+        if stored_id and expected_id:
+            if stored_id != expected_id:
+                log.info("质检队列媒体指纹不匹配（同名异片），已隔离 | %s", path.name)
+                return empty_audit_payload()
+        else:
+            stored_media = str(data.get("media") or "").strip()
+            expected_media = Path(media_file).name if media_file else ""
+            if stored_media and expected_media and stored_media != expected_media:
+                log.info("质检队列媒体名不匹配，已隔离 | %s", path.name)
+                return empty_audit_payload()
     data.setdefault("statuses", {})
     data.setdefault("revision", 0)
     data.setdefault("latest_cue_count", 0)

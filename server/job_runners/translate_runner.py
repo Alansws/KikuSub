@@ -64,6 +64,7 @@ def _emit_proposals_changed(manager: JobManagerBase, job: JobRecord, kind: str) 
             {
                 "type": "proposals_changed",
                 "session_id": job.session_id,
+                "project_id": job.project_id,
                 "kind": kind,
                 "ts": time.time(),
             }
@@ -120,6 +121,7 @@ def run_ai_generation(
         user_glossary_entries = glossary_store.load_entities(
             getattr(config, "output_dir", out_path.parent),
             getattr(session, "media_path", "") or "",
+            project_dir=getattr(session, "project_dir", "") or None,
         )
         user_glossary = [entry.to_dict() for entry in user_glossary_entries]
         # 2026-12-11：个人词库已退出提示词注入链路（不再是「润色参考」的一部分）。

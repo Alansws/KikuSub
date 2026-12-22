@@ -10,7 +10,6 @@ import pytest
 
 from tools.kikusub import kikusub
 from tests.cli_test_helpers import (
-    SESSION,
     _Handler,
     _assert_auth,
     _cues,
@@ -280,17 +279,19 @@ def test_open_imports_binds_and_redacts_sensitive_bookmark(server, tmp_path, cap
             "duration": 1425.0,
         }
 
-    def post_bind(headers, body):
+    def post_open(headers, body):
         _assert_auth(headers)
-        seen.append(("bind", body))
+        seen.append(("open", body))
         return 200, {
-            "id": SESSION,
+            "id": "prj_test00000001",
+            "project_id": "prj_test00000001",
             "media": {
                 "id": "m-42",
                 "name": "episode01.mp4",
                 "path": str(media_file.resolve()),
                 "duration": 1425.0,
             },
+            "workspace": {"cues": 12},
             "review_cleared": True,
             "alt_review": {"has": True, "count": 120, "engine": "qwen"},
             "bookmark": {"time": 32.5, "cue_index": 5, "text": "秘密台词不应该泄露"},
@@ -300,8 +301,7 @@ def test_open_imports_binds_and_redacts_sensitive_bookmark(server, tmp_path, cap
 
     _Handler.routes = {
         ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
-        ("POST", "/api/media"): post_media,
-        ("POST", "/api/session/bind"): post_bind,
+        ("POST", "/api/projects/open"): post_open,
     }
     rt = _runtime(tmp_path, server)
 
@@ -310,14 +310,14 @@ def test_open_imports_binds_and_redacts_sensitive_bookmark(server, tmp_path, cap
     raw_out = capsys.readouterr().out
     assert "秘密台词不应该泄露" not in raw_out
     out = json.loads(raw_out)
+    assert out["project_id"] == "prj_test00000001"
     assert out["media"]["id"] == "m-42"
     assert out["review_cleared"] is True
     assert out["mode"] == "sensitive"
     assert out["redacted"] is True
     assert "text" not in out["bookmark"]
     assert out["bookmark"]["char_count"] == len("秘密台词不应该泄露")
-    assert seen[0] == ("media", {"path": str(media_file.resolve())})
-    assert seen[1] == ("bind", {"media_id": "m-42"})
+    assert seen[0] == ("open", {"path": str(media_file.resolve()), "focus_gui": False})
 
     # 人类可读输出
     assert kikusub.main(["open", str(media_file), "--runtime", str(rt)]) == 0

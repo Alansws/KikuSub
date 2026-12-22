@@ -77,7 +77,9 @@ def load_session_glossary(request: Request, session: Session) -> list[glossary_s
     if scope_name not in glossary_store.SCOPES:
         scope_name = "series"
     mpath = resolve_media_path(request, session)
-    return glossary_store.load_entities(_output_dir(request), mpath, scope=scope_name)
+    return glossary_store.load_entities(
+        _output_dir(request), mpath, scope=scope_name, project_dir=session.project_dir or None
+    )
 
 
 def load_session_glossary_summary(request: Request, session: Session) -> dict:
@@ -171,7 +173,9 @@ def load_handoff_items(
     if not mpath:
         return []
     try:
-        items = handoff_store.load_handoffs(_output_dir(request), mpath)
+        items = handoff_store.load_handoffs(
+            _output_dir(request), mpath, project_dir=session.project_dir or None
+        )
     except Exception:  # noqa: BLE001
         return []
     out: list[dict] = []
@@ -324,7 +328,11 @@ def compute_triage_for_session(
     detached = (not mpath) or is_detached(session, mpath)
     qa_dict: dict | None = None
     if not detached:
-        text = qa_payload_text if qa_payload_text is not None else load_audit_payload(mpath)
+        text = (
+            qa_payload_text
+            if qa_payload_text is not None
+            else load_audit_payload(mpath, project_dir=session.project_dir or None)
+        )
         parsed = _parse(text)
         if scope is not None:
             parsed = {

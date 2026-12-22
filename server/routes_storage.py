@@ -169,6 +169,10 @@ class ProjectPurgeRequest(BaseModel):
         default=None,
         description="可选会话 ID（省略时自动使用当前会话）",
     )
+    project_id: str | None = Field(
+        default=None,
+        description="可选工程 ID（优先按 project_id 寻址）",
+    )
 
 
 def _norm_path(raw: str) -> str:
@@ -181,62 +185,105 @@ def _norm_path(raw: str) -> str:
         return text
 
 
-def _resolve_purge_target(payload: ProjectPurgeRequest, request: Request) -> str:
+def _resolve_purge_target(payload: ProjectPurgeRequest, request: Request) -> tuple[str, str]:
+    reg = getattr(request.app.state, "project_registry", None)
+    pid = (payload.project_id or request.headers.get("x-kikusub-project") or "").strip()
+    if pid and reg is not None:
+        entry = reg.get(pid)
+        if entry is not None:
+            return (entry.media_path, pid)
     direct = payload.media_path.strip()
     if direct:
-        return direct
+        entry = reg.find_by_media_path(direct) if reg is not None else None
+        return (direct, entry.project_id if entry is not None else "")
     sessions = getattr(request.app.state, "sessions", None)
     if sessions is not None:
         sid = (payload.session_id or request.headers.get("x-kikusub-session") or "").strip()
         if sid:
             sess = sessions.peek(sid)
             if sess is not None and str(getattr(sess, "media_path", "") or "").strip():
-                return str(sess.media_path)
+                return (str(sess.media_path), str(getattr(sess, "project_id", "") or ""))
         actor = (request.headers.get("x-kikusub-actor") or "").strip()
         runtime = getattr(request.app.state, "runtime", None)
+        runtime_pid = str(getattr(runtime, "active_project_id", "") or "").strip() if runtime is not None else ""
         runtime_sid = str(getattr(runtime, "_session_id", "") or "").strip() if runtime is not None else ""
         # 外部 CLI 或携带独立 session_id 的空会话严禁兜底遍历 sessions.all()，防止误删 GUI 当前工程。
         if actor or (sid and runtime_sid and sid != runtime_sid) or (sid and not runtime_sid):
-            return ""
+            return ("", "")
+        if runtime_pid:
+            sess = sessions.peek(runtime_pid)
+            if sess is not None and str(getattr(sess, "media_path", "") or "").strip():
+                return (str(sess.media_path), runtime_pid)
         for sess in sessions.all():
             mp = str(getattr(sess, "media_path", "") or "").strip()
             if mp:
-                return mp
-    return ""
+                return (mp, str(getattr(sess, "project_id", "") or ""))
+    return ("", "")
+
+
+def _is_target_project_busy(request: Request, target_pid: str, target_norm: str) -> bool:
+    jobs = getattr(request.app.state, "jobs", None)
+    active = jobs.active() if jobs is not None else None
+    if active is not None and getattr(active, "kind", "") in PROJECT_BUSY_KINDS:
+        job_pid = str(getattr(active, "project_id", "") or "")
+        job_mp = str(getattr(active, "media_path", "") or "")
+        if target_pid and job_pid:
+            if job_pid == target_pid:
+                return True
+        elif target_norm and job_mp:
+            if _norm_path(job_mp) == target_norm:
+                return True
+        elif not job_pid and not job_mp:
+            return True
+    lb = active_local_batch(request.app)
+    if isinstance(lb, dict):
+        lb_pid = str(lb.get("project_id") or "")
+        lb_mp = str(lb.get("media_path") or "")
+        if target_pid and lb_pid:
+            if lb_pid == target_pid:
+                return True
+        elif target_norm and lb_mp:
+            if _norm_path(lb_mp) == target_norm:
+                return True
+        elif not lb_pid and not lb_mp:
+            return True
+    return False
 
 
 @router.post("/api/projects/purge")
 def purge_project_route(payload: ProjectPurgeRequest, request: Request) -> dict:
     """重置单个工程的字幕进度，或彻底删除该工程在输出目录里的所有派生文件（绝不删原媒体）。"""
-    running = _running_kinds(request)
-    if (running & PROJECT_BUSY_KINDS) or active_local_batch(request.app) is not None:
-        raise ApiError(
-            "JOB_BUSY",
-            message="当前有转写 / 导出 / 代理 / 本机 AI 批处理任务正在运行，暂不能重置或删除工程",
-            hint="请先等待任务结束或取消任务，再重试。",
-        )
-
-    target_path = _resolve_purge_target(payload, request)
+    target_path, target_pid = _resolve_purge_target(payload, request)
     if not target_path:
         raise ApiError(
             "SESSION_NO_MEDIA",
             message="未指定要清理的工程路径，且当前会话未打开媒体",
-            hint="请传入 media_path 或先打开一个工程。",
+            hint="请传入 media_path / project_id 或先打开一个工程。",
             status=400,
         )
 
     output_dir = _output_dir(request)
     target_norm = _norm_path(target_path)
+    if _is_target_project_busy(request, target_pid, target_norm):
+        raise ApiError(
+            "JOB_BUSY",
+            message="目标工程有转写 / 导出 / 代理 / 本机 AI 批处理任务正在运行，暂不能重置或删除",
+            hint="请先等待任务结束或取消任务，再重试。",
+        )
+
+    reg = getattr(request.app.state, "project_registry", None)
+    pdir = reg.project_dir(target_pid) if (reg is not None and target_pid) else None
 
     # 先找出所有正打开这部片的会话，停掉它们的自动落盘计时器，避免删盘后防抖定时器把旧字幕写回来。
     sessions_store = getattr(request.app.state, "sessions", None)
     matched_sessions = []
     if sessions_store is not None:
         for sess in sessions_store.all():
+            sess_pid = str(getattr(sess, "project_id", "") or "").strip()
             sess_path = str(getattr(sess, "media_path", "") or "").strip()
-            if not sess_path:
-                continue
-            if sess_path == target_path or _norm_path(sess_path) == target_norm:
+            if (target_pid and sess_pid == target_pid) or (
+                sess_path and (sess_path == target_path or _norm_path(sess_path) == target_norm)
+            ):
                 matched_sessions.append(sess)
                 persister = getattr(sess, "persister", None)
                 if persister is not None:
@@ -248,12 +295,13 @@ def purge_project_route(payload: ProjectPurgeRequest, request: Request) -> dict:
         target_path,
         mode=payload.mode,
         delete_exports=payload.delete_exports,
+        project_dir=pdir,
     )
 
     for sess in matched_sessions:
         sess.reset_for_media()
         if payload.mode == "reset":
-            sess.persister = WorkspacePersister(sess, output_dir)
+            sess.persister = WorkspacePersister(sess, output_dir, registry=reg)
         else:
             with sess.lock:
                 sess.media_id = None
@@ -264,6 +312,15 @@ def purge_project_route(payload: ProjectPurgeRequest, request: Request) -> dict:
                 sess.uncertain_dir = ""
                 sess.mode_dir = ""
                 sess.bump("cues", "translations", "qa", "chapters", "glossary", "alt")
+
+    if payload.mode == "delete" and target_pid:
+        if reg is not None:
+            reg.remove(target_pid)
+        if sessions_store is not None and hasattr(sessions_store, "drop"):
+            sessions_store.drop(target_pid)
+        runtime = getattr(request.app.state, "runtime", None)
+        if runtime is not None and getattr(runtime, "active_project_id", "") == target_pid:
+            runtime.note_active_project("")
 
     log.info(
         "工程清理 | mode=%s delete_exports=%s removed=%s freed=%s sessions=%s path=%s",
@@ -285,10 +342,18 @@ def _caller_session(request: Request):
     sessions = getattr(request.app.state, "sessions", None)
     if sessions is None:
         return None
+    pid = (request.headers.get("x-kikusub-project") or "").strip()
+    if pid:
+        return sessions.peek(pid)
     sid = (request.headers.get("x-kikusub-session") or "").strip()
     if sid:
         return sessions.peek(sid)
     runtime = getattr(request.app.state, "runtime", None)
+    runtime_pid = str(getattr(runtime, "active_project_id", "") or "").strip() if runtime is not None else ""
+    if runtime_pid:
+        sess = sessions.peek(runtime_pid)
+        if sess is not None:
+            return sess
     runtime_sid = str(getattr(runtime, "_session_id", "") or "").strip() if runtime is not None else ""
     if runtime_sid:
         sess = sessions.peek(runtime_sid)
@@ -312,8 +377,36 @@ def list_projects_route(
     caller_sess = _caller_session(request)
     current_path = str(getattr(caller_sess, "media_path", "") or "").strip() if caller_sess is not None else ""
     current_norm = _norm_path(current_path) if current_path else ""
+    runtime = getattr(request.app.state, "runtime", None)
+    active_pid = str(getattr(runtime, "active_project_id", "") or "") if runtime is not None else ""
+    jobs_mgr = getattr(request.app.state, "jobs", None)
+    active_job = jobs_mgr.active() if jobs_mgr is not None else None
+    running_job_pid = str(getattr(active_job, "project_id", "") or "") if active_job is not None else ""
+    running_job_kind = str(getattr(active_job, "kind", "") or "") if active_job is not None else ""
 
     by_norm: dict[str, dict] = {}
+    reg = getattr(request.app.state, "project_registry", None)
+    if reg is not None:
+        for entry in reg.list_entries():
+            norm = entry.media_path_norm or _norm_path(entry.media_path)
+            source = Path(entry.media_path).expanduser()
+            by_norm[norm] = {
+                "project_id": entry.project_id,
+                "legacy": False,
+                "media_path": entry.media_path,
+                "name": entry.media_name or source.name,
+                "dir": str(source.parent),
+                "exists": source.is_file(),
+                "is_audio": entry.is_audio,
+                "is_current": bool((active_pid and entry.project_id == active_pid) or (current_norm and norm == current_norm)),
+                "mode": entry.mode or "standard",
+                "cue_count": entry.cue_count,
+                "translations": {lang: 0 for lang in entry.translation_langs},
+                "translation_langs": list(entry.translation_langs),
+                "chapter_count": entry.chapter_count,
+                "saved_at": entry.updated_at,
+                "running_job_kind": running_job_kind if (running_job_pid and running_job_pid == entry.project_id) else "",
+            }
 
     if output_dir.is_dir():
         for ws_file in output_dir.glob("*.workspace.json"):
@@ -326,6 +419,8 @@ def list_projects_route(
             if not media_path:
                 continue
             norm = _norm_path(media_path)
+            if norm in by_norm and not by_norm[norm].get("legacy", True):
+                continue
             try:
                 mtime = ws_file.stat().st_mtime
             except OSError:
@@ -357,6 +452,8 @@ def list_projects_route(
 
             chapters = snap.get("chapters") or []
             by_norm[norm] = {
+                "project_id": "",
+                "legacy": True,
                 "media_path": media_path,
                 "name": source.name,
                 "dir": str(source.parent),
@@ -391,19 +488,23 @@ def list_projects_route(
                 chapter_count = len(chapters)
             existing = by_norm.get(norm)
             saved_at = max(float(existing.get("saved_at") or 0.0), time.time()) if existing else time.time()
+            sess_pid = str(getattr(sess, "project_id", "") or "")
             by_norm[norm] = {
+                "project_id": sess_pid or (existing.get("project_id", "") if existing else ""),
+                "legacy": False if sess_pid else (existing.get("legacy", False) if existing else False),
                 "media_path": mp,
                 "name": source.name,
                 "dir": str(source.parent),
                 "exists": source.is_file(),
                 "is_audio": source.suffix.lower() in _AUDIO_SUFFIXES,
-                "is_current": bool(current_norm and norm == current_norm),
+                "is_current": bool((active_pid and sess_pid == active_pid) or (current_norm and norm == current_norm)),
                 "mode": sess_mode,
                 "cue_count": cue_count,
                 "translations": tr_map,
                 "translation_langs": sorted(tr_map.keys()),
                 "chapter_count": chapter_count,
                 "saved_at": saved_at,
+                "running_job_kind": running_job_kind if (running_job_pid and running_job_pid == sess_pid) else "",
             }
 
     q_norm = _nfc_lower(query.strip())
@@ -423,6 +524,7 @@ def list_projects_route(
     return {
         "total": total,
         "count": len(sliced),
+        "active_project_id": active_pid,
         "current_media_path": current_path,
         "items": sliced,
     }

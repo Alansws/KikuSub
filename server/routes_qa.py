@@ -144,7 +144,7 @@ def get_qa(
     path = _media_path(request, session)
     if _is_detached(session, path):
         return _detached_payload(session, path)
-    payload_text = load_audit_payload(path)
+    payload_text = load_audit_payload(path, project_dir=session.project_dir or None)
     # 缓存到会话：之后任何一步字幕 / 译文 / 导出操作的工作区快照都要带上
     # 当时的质检状态，⌘Z 才能把「删除此句」和它的待核状态一起退回。
     session.set_qa_payload(payload_text)
@@ -183,7 +183,7 @@ def post_qa_action(
             status_code=409,
             detail=_detached_reason(session) or "当前字幕不是转写结果，质检队列不可用",
         )
-    payload_text = load_audit_payload(path)
+    payload_text = load_audit_payload(path, project_dir=session.project_dir or None)
     # 基线必须包含动作之前的队列；否则第一次质检动作会把「空队列」当成
     # 起始状态，撤销时把 .qa.json 写空。
     session.set_qa_payload(payload_text)
@@ -249,7 +249,7 @@ def post_qa_batch(
         to_time=payload.end,
         all_scopes=payload.all_scopes,
     )
-    payload_text = load_audit_payload(path)
+    payload_text = load_audit_payload(path, project_dir=session.project_dir or None)
     session.set_qa_payload(payload_text)
     session.ensure_baseline()
 

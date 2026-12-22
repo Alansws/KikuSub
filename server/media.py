@@ -14,6 +14,7 @@ import logging
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from core import audio_cache, export_container, proxy, thumbnails, video_export
 from core.paths import OUTPUT_DIR, ffprobe_bin
@@ -253,12 +254,26 @@ class _PeaksEntry:
 class MediaStore:
     """进程内媒体表。线程安全：所有读写都走同一把锁。"""
 
-    def __init__(self, max_peaks_entries: int = 16, output_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        max_peaks_entries: int = 16,
+        output_dir: Path | None = None,
+        project_registry: Any = None,
+    ) -> None:
         self._lock = threading.RLock()
         self._output_dir = Path(output_dir) if output_dir else OUTPUT_DIR
+        self._project_registry = project_registry
         self._items: dict[str, MediaInfo] = {}
         self._peaks: dict[tuple[str, int], _PeaksEntry] = {}
         self._max_peaks_entries = max_peaks_entries
+
+    def _project_dir_for(self, media_path: Path) -> Path | None:
+        if self._project_registry is None:
+            return None
+        entry = self._project_registry.find_by_media_path(media_path)
+        if entry is None:
+            return None
+        return self._project_registry.project_dir(entry.project_id)
 
     # -- 注册 ---------------------------------------------------------------
 
@@ -286,10 +301,11 @@ class MediaStore:
                 size=path.stat().st_size,
             )
             self._probe(info)
+            pdir = self._project_dir_for(info.path)
             if (
                 not info.has_video
                 and info.path.suffix.lower() not in VIDEO_SUFFIXES
-                and proxy.read_monitor_meta(info.path, self._output_dir) is None
+                and proxy.read_monitor_meta(info.path, self._output_dir, project_dir=pdir) is None
             ):
                 sibling = proxy.find_sibling_cover_meta(
                     info.path,
@@ -304,6 +320,7 @@ class MediaStore:
                             self._output_dir,
                             visual="image",
                             fit=sibling["fit"],
+                            project_dir=pdir,
                         )
                     except (OSError, ValueError) as exc:
                         log.info("同目录封面自动继承失败 | %s | %s", info.path, exc)
@@ -380,7 +397,11 @@ class MediaStore:
         没有才是 None（前端继续播原片）。指针每次都重读：它是**唯一的**外部画面
         记录，缓存它会让「清除监看覆盖」永远不生效。
         """
-        external = proxy.read_monitor_source(info.path, self._output_dir)
+        external = proxy.read_monitor_source(
+            info.path,
+            self._output_dir,
+            project_dir=self._project_dir_for(info.path),
+        )
         info.external_source = external
         if external is not None:
             return external
@@ -396,7 +417,11 @@ class MediaStore:
         所以所有依赖它的判定必须同时看 `monitor_visual`，否则会把封面图
         当成「代理已就绪」的可播视频（`lib/videoFallback.ts` 已按这条改）。
         """
-        meta = proxy.read_monitor_meta(info.path, self._output_dir)
+        meta = proxy.read_monitor_meta(
+            info.path,
+            self._output_dir,
+            project_dir=self._project_dir_for(info.path),
+        )
         info.external_source = meta["source"] if meta else None
         info.monitor_visual = meta["visual"] if meta else "video"
         info.monitor_fit = meta["fit"] if meta else "contain"
@@ -463,7 +488,13 @@ class MediaStore:
                 f"监看画面必须是视频或图片：{suffix or '（无扩展名）'}"
             )
         try:
-            proxy.write_monitor_source(info.path, source, self._output_dir, fit=fit)
+            proxy.write_monitor_source(
+                info.path,
+                source,
+                self._output_dir,
+                fit=fit,
+                project_dir=self._project_dir_for(info.path),
+            )
         except (OSError, ValueError) as exc:
             raise MediaError(f"切换监看画面失败：{exc}") from exc
         self._refresh_proxy(info)
@@ -475,7 +506,11 @@ class MediaStore:
         只删指针 json：`web_proxies/` 的缓存与用户的原片 / 外部视频都不动。
         """
         info = self.get(media_id)
-        proxy.clear_monitor_source(info.path, self._output_dir)
+        proxy.clear_monitor_source(
+            info.path,
+            self._output_dir,
+            project_dir=self._project_dir_for(info.path),
+        )
         self._refresh_proxy(info)
         return info
 

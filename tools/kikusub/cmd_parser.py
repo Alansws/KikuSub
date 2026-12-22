@@ -40,12 +40,12 @@ def build_parser(
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", help="输出机器可读 JSON（agent 默认用它）")
     common.add_argument("--runtime", default=None, help="runtime.json 路径（默认自动发现）")
-    common.add_argument("--session", default=None, help="覆盖会话 ID（隔离后台 CLI；也可设环境变量 KIKUSUB_SESSION）")
+    common.add_argument("--project", default=None, help="目标工程 ID（也可设环境变量 KIKUSUB_PROJECT）")
 
     child = argparse.ArgumentParser(add_help=False)
     child.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     child.add_argument("--runtime", default=argparse.SUPPRESS)
-    child.add_argument("--session", default=argparse.SUPPRESS)
+    child.add_argument("--project", default=argparse.SUPPRESS)
 
     parser = argparse.ArgumentParser(
         prog="kikusub",
@@ -54,13 +54,9 @@ def build_parser(
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sess_p = sub.add_parser("session", parents=[child], help="管理 CLI 独立隔离会话（不抢占 GUI）")
-    sess_sub = sess_p.add_subparsers(dest="session_action", required=True)
-    sess_new = sess_sub.add_parser("new", parents=[child], help="本地生成一个独立 CLI 会话 ID（cli-<12位hex>）")
-    sess_new.set_defaults(func=cmds["cmd_session"])
-
-    open_p = sub.add_parser("open", parents=[child], help="导入并绑定媒体（触发 GUI 自动同步打开）")
+    open_p = sub.add_parser("open", parents=[child], help="打开/绑定工程（默认后台打开；加 --focus-gui 切 GUI 视口）")
     open_p.add_argument("path", help="本地媒体文件路径")
+    open_p.add_argument("--focus-gui", action="store_true", help="同时将 GUI 视口切到该工程")
     open_p.set_defaults(func=cmds["cmd_open"])
 
     transcribe_p = sub.add_parser("transcribe", parents=[child], help="发起整片/区间/双引擎/人声分离转写")
@@ -130,15 +126,18 @@ def build_parser(
     job_resume.add_argument("job_id", nargs="?", default="", help="可选：任务 ID（省略则恢复当前活跃任务）")
     job_resume.set_defaults(func=cmds["cmd_job"])
 
-    project = sub.add_parser("project", parents=[child], help="工程概览 / 列表 / 重置进度 / 删除工程")
+    project = sub.add_parser("project", parents=[child], help="工程概览 / 列表 / 打开 / 重置进度 / 删除工程")
     project.add_argument(
         "project_action",
         nargs="?",
-        choices=["status", "list", "reset", "delete"],
+        choices=["status", "list", "open", "reset", "delete", "purge"],
         default="status",
-        help="子动作（默认 status=工程概览；list=列出导入页已知工程；reset=清空字幕与边车进度；delete=彻底删除工程数据）",
+        help="子动作（默认 status=工程概览；list=列出已知工程；open=打开工程；reset/delete/purge=清理或删除工程）",
     )
-    project.add_argument("--yes", action="store_true", help="reset / delete 时确认执行（防止误清）")
+    project.add_argument("target", nargs="?", default="", help="open 时可传媒体文件路径")
+    project.add_argument("--focus-gui", action="store_true", help="仅 open 生效：同时将 GUI 视口切到该工程")
+    project.add_argument("--mode", choices=["reset", "delete"], default="reset", help="仅 purge 生效：清理模式")
+    project.add_argument("--yes", action="store_true", help="reset / delete / purge 时确认执行（防止误清）")
     project.add_argument(
         "--delete-exports",
         action="store_true",

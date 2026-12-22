@@ -425,8 +425,8 @@ def test_mono_source_yields_two_candidates(tmp_path, client):
     assert ids == ["M_lvl", "M"]
 
 
-def test_rescue_files_cleared_on_media_change(client, media, tmp_path: Path):
-    """换媒体时清掉**属于上一部片**的候选（方案 §2.6 生命周期）。"""
+def test_rescue_files_preserved_on_media_change(client, media, tmp_path: Path):
+    """工程中心化模式下切换媒体不再误清全局 rescue/ 切片。"""
     _bind(client, media)
     store.write_wav(media, 0.0, 1.0, "L", __import__("numpy").zeros(1600, dtype="float32"), 16000)
     assert any(store.rescue_dir().iterdir())
@@ -436,4 +436,4 @@ def test_rescue_files_cleared_on_media_change(client, media, tmp_path: Path):
     assert res.status_code == 200
     res = client.post("/api/session/bind", headers=AUTH, json={"media_id": res.json()["id"]})
     assert res.status_code == 200
-    assert not list(store.rescue_dir().glob("*.wav"))
+    assert list(store.rescue_dir().glob("*.wav"))

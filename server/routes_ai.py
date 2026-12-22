@@ -250,7 +250,7 @@ def _validate_scoped(
 
 def _path_for(request: Request, session: Session, kind: str, lang: str) -> Path:
     stem = _media_stem(request, session) or "subtitles"
-    return proposals.proposal_path(_output_dir(request), stem, kind, lang)
+    return proposals.proposal_path(_output_dir(request), stem, kind, lang, project_dir=session.project_dir or None)
 
 
 def _rejected(check: proposals.ProposalCheck) -> JSONResponse:
@@ -386,8 +386,7 @@ def export_relay(
     glossary_entries = [
         entry.to_dict()
         for entry in glossary_store.load_entities(
-            _output_dir(request),
-            session.media_path,
+            _output_dir(request), session.media_path, project_dir=session.project_dir or None,
         )
     ]
     media_name = Path(session.media_path).name if session.media_path else ""
@@ -604,7 +603,7 @@ async def create_ai_job(
             raise HTTPException(status_code=409, detail="当前没有第二版字幕：先在转写页把另一引擎的稿放进双引擎复核，或到双引擎复核页导入一份已有字幕")
 
     stem = _media_stem(request, session) or "subtitles"
-    out_path = proposals.proposal_path(_output_dir(request), stem, kind, dst_lang)
+    out_path = proposals.proposal_path(_output_dir(request), stem, kind, dst_lang, project_dir=session.project_dir or None)
     default_chunk = int(
         settings.get("ai_translate_chunk_cues" if kind == "translate" else "ai_max_chunk_cues") or 0
     )
@@ -709,8 +708,7 @@ def get_manual_prompt(
     full = (first, last) == (1, total)
     content_full = (start, end) == (first, last)
     glossary_entries = glossary_store.load_entities(
-        _output_dir(request),
-        session.media_path,
+        _output_dir(request), session.media_path, project_dir=session.project_dir or None,
     )
     glossary_block = glossary_store.format_prompt_block(glossary_entries, kind=kind)
     # 翻译风格记忆库：只服务翻译出口（润色不注入——串题材的代价比收益大）。
@@ -1056,7 +1054,7 @@ def save_proposal(
     path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(path, proposals.dump_proposal(data))
     session.bump()
-    emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "kind": kind})
+    emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "project_id": session.project_id, "kind": kind})
     note_actor_activity(
         request,
         session,
@@ -1089,7 +1087,7 @@ def delete_proposal(
         raise HTTPException(status_code=500, detail=f"删除提案失败：{exc}") from exc
     if removed:
         session.bump()
-        emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "kind": kind})
+        emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "project_id": session.project_id, "kind": kind})
         note_actor_activity(request, session, f"删除 AI {kind} 提案")
     return {"removed": removed, "path": str(path)}
 
@@ -1130,7 +1128,7 @@ def import_proposal(
     dest.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(dest, proposals.dump_proposal(data))
     session.bump()
-    emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "kind": kind})
+    emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "project_id": session.project_id, "kind": kind})
     note_actor_activity(
         request,
         session,

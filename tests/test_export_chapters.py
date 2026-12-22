@@ -278,5 +278,5 @@ def test_chapter_undo_restores_list_and_disk(ctx, tmp_path: Path) -> None:
     # 边车文件也要回到撤销后的版本（重启 / 换会话都能读到）
     from core import chapters as chapter_store
 
-    stored = chapter_store.load_marks(tmp_path, media["path"])
+    stored = chapter_store.load_marks(tmp_path, media["path"], project_dir=tmp_path / "projects" / client.app.state.projects.active_project_id)
     assert [m.title for m in stored] == ALL_TITLES

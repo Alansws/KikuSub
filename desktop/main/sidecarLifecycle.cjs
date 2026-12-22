@@ -191,7 +191,7 @@ function createSidecarLifecycle({
                 try {
                   const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
                   log(
-                    `[quit] flush ok sessions=${parsed.flushed_sessions ?? 0} total_cues=${parsed.total_cues ?? parsed.cues ?? 0}`,
+                    `[quit] flush ok projects=${parsed.flushed_projects ?? parsed.flushed_sessions ?? 0} total_cues=${parsed.total_cues ?? parsed.cues ?? 0}`,
                   );
                 } catch {
                   /* 忽略解析失败 */

@@ -12,7 +12,7 @@ from core.rescue import store as rescue_store
 from server.app import create_app
 from server.config import ServerConfig
 from server.runtime_file import RuntimeFile
-from tools.kikusub import cli_common, kikusub
+from tools.kikusub import cli_common
 
 
 def test_session_isolation_runtime_and_purge_guard(tmp_path: Path):
@@ -89,27 +89,20 @@ def test_bind_media_skips_rescue_clear_when_other_session_uses_it(tmp_path: Path
         mock_clear.assert_not_called()
 
 
-def test_cli_session_new_and_override(tmp_path: Path, capsys, monkeypatch):
-    rc = kikusub.main(["session", "new", "--json"])
-    assert rc == 0
-    out = json.loads(capsys.readouterr().out)
-    assert out["session_id"].startswith("cli-")
-    assert len(out["session_id"]) == 16
-    assert out["env_hint"] == f"export KIKUSUB_SESSION={out['session_id']}"
-
+def test_cli_project_override(tmp_path: Path, monkeypatch):
     rt = tmp_path / "runtime.json"
     rt.write_text(
-        json.dumps({"port": 12345, "token": "t", "session_id": "", "pid": 1}),
+        json.dumps({"port": 12345, "token": "t", "active_project_id": "", "pid": 1}),
         encoding="utf-8",
     )
-    monkeypatch.setenv("KIKUSUB_SESSION", "cli-env123456")
+    monkeypatch.setenv("KIKUSUB_PROJECT", "prj_env123456")
     with patch.object(cli_common, "_pid_alive", return_value=True), patch.object(
         cli_common.Client, "get", return_value={"ok": True}
     ):
         c_env = cli_common.connect(str(rt))
-        assert c_env.session_id == "cli-env123456"
-        c_arg = cli_common.connect(str(rt), session_id="cli-arg999999")
-        assert c_arg.session_id == "cli-arg999999"
+        assert c_env.project_id == "prj_env123456"
+        c_arg = cli_common.connect(str(rt), project_id="prj_arg999999")
+        assert c_arg.project_id == "prj_arg999999"
 
 
 def test_glossary_list_missing_target_warning(capsys):

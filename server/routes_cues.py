@@ -210,7 +210,9 @@ def _cache_disk_qa(session: Session) -> None:
     """导入 / 恢复草稿会换整张表；先把磁盘上的质检队列读进会话缓存，
     这样撤销这次导入时还能把原来的待核状态一起带回来。"""
     if session.media_path:
-        session.set_qa_payload(load_audit_payload(session.media_path))
+        session.set_qa_payload(
+            load_audit_payload(session.media_path, project_dir=session.project_dir or None)
+        )
 
 
 def _cue_from(item: Cue) -> SubtitleCue:
@@ -226,15 +228,14 @@ def _validate(start: float, end: float) -> None:
 
 
 def _draft_path(request: Request, session: Session) -> Path:
-    """工作区快照的落盘路径：`{output_dir}/{stem}.{media_cache_key}.workspace.json`。
-
-    按媒体指纹分段，是因为旧草稿只用 `{stem}`：两个文件夹里的 `01.mp4` 会
-    直接互相覆盖字幕和译文（清单 §3.1 缺陷 5）。未绑定媒体时退回旧命名，
-    保证「还没导入片子」这类边缘情况不会拿到一个空路径。
-    """
+    """工作区快照的落盘路径：优先 `{project_dir}/workspace.json`，否则按媒体指纹分段。"""
     stem = _draft_stem(_media_stem(request, session))
     key = str(session.media_key or "")
     output_dir = Path(request.app.state.config.output_dir)
+    if session.project_dir:
+        return workspace_store.workspace_path(
+            output_dir, session.media_path or stem, key, project_dir=session.project_dir
+        )
     if not key:
         return output_dir / f"{stem}.autosave_draft.srt"
     return workspace_store.workspace_path(output_dir, session.media_path or stem, key)
@@ -467,7 +468,7 @@ def save_draft(request: Request, session: Session = Depends(get_session)) -> dic
     if not session.review_cues:
         raise HTTPException(status_code=409, detail="当前没有可暂存的字幕")
     output_dir = request.app.state.config.output_dir
-    if not session.media_key:
+    if not session.media_key and not session.project_dir:
         # 还没绑定媒体：没有指纹可分段，退回「纯 SRT 草稿」这唯一一种能写的形态。
         # 这不是真源路径——一旦绑定了片子，保存立刻切到 `.workspace.json`。
         path = workspace_store.write_compat_srt(session, output_dir)

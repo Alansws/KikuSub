@@ -197,7 +197,9 @@ def deserialize_history_state(data: dict[str, Any]) -> HistoryState:
     translations: dict[str, TranslationTrack] = {}
     for lang, raw_track in (data.get("translations") or {}).items():
         if isinstance(raw_track, dict):
-            translations[str(lang)] = TranslationTrack.from_dict(raw_track, str(lang))
+            translations[str(lang)] = TranslationTrack.from_dict(
+                {**raw_track, "lang": raw_track.get("lang") or str(lang)}
+            )
     chapters: list[ChapterMark] = []
     for raw_m in data.get("chapters") or []:
         if not isinstance(raw_m, dict):
@@ -305,8 +307,9 @@ def _save_branch_backup_if_needed(session: Session, tip: HistoryState) -> None:
         uncertain=tip.uncertain,
         chapters=tip.chapters,
     )
+    pdir = getattr(session, "project_dir", "") or None
     try:
-        latest = latest_branch_backup(output_dir, session.media_path, session.media_key)
+        latest = latest_branch_backup(output_dir, session.media_path, session.media_key, project_dir=pdir)
         if latest is not None:
             if tip.seq > 0 and int(latest.get("source_seq") or 0) == tip.seq:
                 return
@@ -324,6 +327,7 @@ def _save_branch_backup_if_needed(session: Session, tip: HistoryState) -> None:
             summary=f"{len(tip.cues)} 条 · #{digest[:8]}",
             source_seq=tip.seq,
             snapshot=build_milestone_snapshot_from_state(session, tip),
+            project_dir=pdir,
         )
     except Exception as exc:  # noqa: BLE001 - 分支备份失败不能阻断正常编辑
         log.debug("自动分支存档失败 | %s", exc)
@@ -535,7 +539,8 @@ def compute_timeline_snapshot(
 
 
 def save_persisted_history(session: Session, output_dir: str | Path) -> bool:
-    if not (output_dir and session.media_path and session.media_key):
+    pdir = getattr(session, "project_dir", "") or None
+    if not pdir and not (output_dir and session.media_path and session.media_key):
         return False
     with session.lock:
         if not session.history:
@@ -561,6 +566,7 @@ def save_persisted_history(session: Session, output_dir: str | Path) -> bool:
         next_seq=next_seq,
         cursor=tail_cursor,
         items=serialized,
+        project_dir=pdir,
     )
     with session.lock:
         session._last_persisted_history_seq = cur_seq
@@ -569,9 +575,12 @@ def save_persisted_history(session: Session, output_dir: str | Path) -> bool:
 
 
 def load_persisted_history(session: Session, output_dir: str | Path) -> bool:
-    if not (output_dir and session.media_path and session.media_key):
+    pdir = getattr(session, "project_dir", "") or None
+    if not pdir and not (output_dir and session.media_path and session.media_key):
         return False
-    doc = load_history_tail(output_dir, session.media_path, session.media_key)
+    doc = load_history_tail(
+        output_dir, session.media_path, session.media_key, project_dir=pdir
+    )
     if doc is None or not doc.get("items"):
         return False
     items = [deserialize_history_state(raw) for raw in doc["items"]]

@@ -1,0 +1,95 @@
+/**
+ * 跨工程后台任务状态（Phase 4 · Step 4.4）。
+ *
+ * 仅记录非当前 GUI 活跃工程（`project_id !== getActiveProjectId()`）正在执行的
+ * 后台长任务，供底部 `StatusBar.svelte` 展示紧凑胶囊并支持一键切回。
+ */
+
+import { getActiveProjectId } from './projectApi';
+
+export interface BackgroundJobItem {
+  id: string;
+  project_id: string;
+  media_name: string;
+  media_path: string;
+  kind: string;
+  status: string;
+  percent: number;
+  stage: string;
+  eta_s?: number | null;
+}
+
+export const backgroundJobs = $state<{ items: BackgroundJobItem[] }>({
+  items: [],
+});
+
+const TERMINAL_STATUSES = new Set(['done', 'error', 'cancelled']);
+
+export function upsertBackgroundJob(job: BackgroundJobItem): void {
+  const pid = String(job.project_id || '').trim();
+  const activePid = getActiveProjectId();
+  if (pid && activePid && pid === activePid) {
+    removeBackgroundJob(pid);
+    return;
+  }
+  if (TERMINAL_STATUSES.has(String(job.status || '').toLowerCase())) {
+    removeBackgroundJob(pid || job.id);
+    return;
+  }
+  const key = pid || job.id;
+  const idx = backgroundJobs.items.findIndex(
+    (it) => (pid && it.project_id === pid) || it.id === key,
+  );
+  if (idx >= 0) {
+    backgroundJobs.items[idx] = { ...backgroundJobs.items[idx], ...job };
+  } else {
+    backgroundJobs.items = [...backgroundJobs.items, job];
+  }
+}
+
+export function removeBackgroundJob(projectOrJobId: string): void {
+  const key = String(projectOrJobId || '').trim();
+  if (!key) return;
+  const next = backgroundJobs.items.filter(
+    (it) => it.project_id !== key && it.id !== key,
+  );
+  if (next.length !== backgroundJobs.items.length) {
+    backgroundJobs.items = next;
+  }
+}
+
+export function syncBackgroundJobsFromStatus(
+  raw: Array<Record<string, any>> | undefined,
+): void {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    if (backgroundJobs.items.length > 0) backgroundJobs.items = [];
+    return;
+  }
+  const activePid = getActiveProjectId();
+  const next: BackgroundJobItem[] = [];
+  for (const it of raw) {
+    if (!it || typeof it !== 'object') continue;
+    const pid = String(it.project_id || '');
+    if (pid && activePid && pid === activePid) continue;
+    const status = String(it.status || 'running');
+    if (TERMINAL_STATUSES.has(status.toLowerCase())) continue;
+    next.push({
+      id: String(it.job_id || it.id || ''),
+      project_id: pid,
+      media_name: String(it.media_name || ''),
+      media_path: String(it.media_path || ''),
+      kind: String(it.kind || ''),
+      status,
+      percent: Number(it.percent ?? 0),
+      stage: String(it.stage || ''),
+      eta_s: typeof it.eta_s === 'number' ? it.eta_s : null,
+    });
+  }
+  backgroundJobs.items = next;
+}
+
+export function resetBackgroundJobs(): void {
+  if (backgroundJobs.items.length > 0) {
+    backgroundJobs.items = [];
+  }
+}

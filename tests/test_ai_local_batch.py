@@ -610,13 +610,10 @@ def test_local_batch_structure_route_zero_leak_single_undo_and_preserves_other_c
     ]
     client.post("/api/cues", headers=AUTH, json={"cues": orig_cues})
     # 给第 1 条（第一章）挂上译文，第二章（#2–#4）留空：第二章结构合并不能破坏第一章译文
-    session = next(iter(app.state.sessions._sessions.values()))
-    from server.sessions import TranslationTrack
-
-    session.translations["zh-Hans"] = TranslationTrack(
-        lang="zh-Hans",
-        texts=["第一章译文", "", "", ""],
-        base=["CH1_SECRET_LINE", "CH2_SECRET_の", "音", "CH2_SLIVER_SECRET"],
+    client.post(
+        "/api/translations",
+        headers=AUTH,
+        json={"lang": "zh-Hans", "texts": ["第一章译文", "", "", ""]},
     )
     client.post("/api/session/mode", headers=AUTH, json={"mode": "sensitive", "remember": False})
 

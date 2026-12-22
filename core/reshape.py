@@ -56,8 +56,15 @@ class ReshapeError(ValueError):
     """粘贴内容不可用；调用方把 ``str(exc)`` 直接给用户看。"""
 
 
-def proposal_path(output_dir: Path | str, stem: str) -> Path:
+def proposal_path(
+    output_dir: Path | str,
+    stem: str,
+    *,
+    project_dir: Path | str | None = None,
+) -> Path:
     """断句重排提案文件：与润色/结构并列，但文件名独立。"""
+    if project_dir:
+        return Path(project_dir) / "proposals" / "reshape.json"
     base = str(stem or "").strip() or "subtitles"
     return Path(output_dir) / f"{base}.ai-reshape.json"
 

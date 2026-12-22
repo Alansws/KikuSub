@@ -9,7 +9,8 @@
   import Icon from './Icon.svelte';
   import DraftDock from './DraftDock.svelte';
   import { Badge } from './ui';
-  import { app, exporter, qa, setView, toggleQaPanel } from '../lib/store.svelte';
+  import { app, exporter, openMedia, qa, setView, toggleQaPanel } from '../lib/store.svelte';
+  import { backgroundJobs } from '../lib/backgroundJobs.svelte';
   import { telemetryOf } from '../lib/exportProgress';
   import { etaChipText, percentText } from '../lib/exportTelemetryText';
   import { handoff } from '../lib/handoff.svelte';
@@ -225,6 +226,25 @@
     </button>
   {/if}
 
+  {#if backgroundJobs.items.length > 0}
+    {@const bgJob = backgroundJobs.items[0]}
+    <button
+      class="st-action activity running"
+      data-testid="background-job-capsule"
+      title={`后台工程「${bgJob.media_name || bgJob.project_id}」正在${agentTaskLabel(bgJob.kind)}（${Math.round(bgJob.percent)}%），点击切回`}
+      onclick={() => { if (bgJob.media_path) void openMedia(bgJob.media_path); }}
+    >
+      <i class="act-dot live" aria-hidden="true"></i>
+      <span class="act-text">
+        后台：{bgJob.media_name || bgJob.project_id} · {Math.round(bgJob.percent)}%
+      </span>
+      <span
+        class="act-progress"
+        style:width={`${Math.max(4, Math.min(100, bgJob.percent))}%`}
+        aria-hidden="true"
+      ></span>
+    </button>
+  {/if}
   {#if showSeparateJobBadge && app.job}
     <!--
       长任务胶囊（2026-12-13 E1）：导出时显示「小数百分比 · 剩余时间」并可点回对应工作页。

@@ -77,7 +77,7 @@ def test_from_json_saves_and_previews(ctx):
     assert body["source"]["digest"]
     assert body["summary"]["conflicts"] == 0
     assert [op["op"] for op in body["ops"]] == ["merge", "replace_text", "insert"]
-    assert (root / "episode.ai-structure.json").exists()
+    assert (root / "projects" / client.app.state.projects.active_project_id / "proposals" / "structure.json").exists()
 
     loaded = client.get("/api/ai/structure", headers=HEADERS)
     assert loaded.status_code == 200, loaded.text
@@ -258,7 +258,7 @@ def test_prompt_endpoint_has_ops_contract(ctx):
 def test_empty_ops_clears_previous_proposal(ctx):
     client, root = ctx
     assert _ops(client, [{"op": "delete", "i": 1}]).status_code == 200
-    path = root / "episode.ai-structure.json"
+    path = root / "projects" / client.app.state.projects.active_project_id / "proposals" / "structure.json"
     assert path.exists()
     res = _ops(client, [])
     assert res.status_code == 200, res.text

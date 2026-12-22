@@ -37,7 +37,7 @@ def _detect_placeholders(content: str) -> list[str]:
 
 
 def _record_prompt_render_state(client: Client, payload: dict) -> None:
-    """将最近一次 prompts render 元信息按 (port, session_id) 隔离落盘，供 propose 做新鲜度提醒。"""
+    """将最近一次 prompts render 元信息按 (port, project_id) 隔离落盘，供 propose 做新鲜度提醒。"""
     try:
         kind = str(payload.get("category") or "").strip()
         # normalize category -> CLI kind slot
@@ -49,7 +49,7 @@ def _record_prompt_render_state(client: Client, payload: dict) -> None:
             slot = kind or "translate"
         state_path = (
             Path(tempfile.gettempdir())
-            / f"kikusub_prompt_state_{client.port}_{client.session_id}.json"
+            / f"kikusub_prompt_state_{client.port}_{client.project_id or 'default'}.json"
         )
         existing: dict = {}
         if state_path.exists():

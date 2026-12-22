@@ -183,6 +183,7 @@ def get_reshape_prompt(
     glossary_entries = glossary_store.load_entities(
         _output_dir(request),
         session.media_path,
+        project_dir=session.project_dir or None,
     )
     glossary_block = glossary_store.format_prompt_block(glossary_entries, kind="reshape")
     if glossary_block:
@@ -318,11 +319,11 @@ def save_reshape_proposal(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     stem = _media_stem(request, session) or "subtitles"
-    path = reshape.proposal_path(_output_dir(request), stem)
+    path = reshape.proposal_path(_output_dir(request), stem, project_dir=session.project_dir or None)
     data = _proposal_payload(block, cues=cues, start=start, end=end)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-    emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "kind": "reshape"})
+    emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "project_id": session.project_id, "kind": "reshape"})
     return {"path": str(path), "count": len(block), "range": {"from": start, "to": end}}
 
 
@@ -344,7 +345,7 @@ def get_reshape_proposal(
     if not cues:
         raise ApiError("SESSION_NO_CUES")
     stem = _media_stem(request, session) or "subtitles"
-    path = reshape.proposal_path(_output_dir(request), stem)
+    path = reshape.proposal_path(_output_dir(request), stem, project_dir=session.project_dir or None)
     data = _load_reshape(path)
     if data is None:
         raise HTTPException(
@@ -387,7 +388,7 @@ def delete_reshape_proposal(
     request: Request, session: Session = Depends(get_session)
 ) -> dict:
     stem = _media_stem(request, session) or "subtitles"
-    path = reshape.proposal_path(_output_dir(request), stem)
+    path = reshape.proposal_path(_output_dir(request), stem, project_dir=session.project_dir or None)
     removed = False
     try:
         if path.exists():

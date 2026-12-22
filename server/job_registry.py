@@ -61,6 +61,9 @@ class JobRecord:
     paused: bool = False
     silent_finish: bool = False
     session_id: str = ""
+    project_id: str = ""
+    media_name: str = ""
+    media_path: str = ""
     _seg_key: str = field(default="", repr=False)
     _seg_samples: deque = field(default_factory=lambda: deque(maxlen=10), repr=False)
     token: CancelToken | None = None
@@ -104,6 +107,10 @@ class JobRecord:
             ),
             "paused": bool(self.paused),
             "silent_finish": bool(self.silent_finish),
+            "session_id": self.session_id,
+            "project_id": self.project_id,
+            "media_name": self.media_name,
+            "media_path": self.media_path,
             "result": self.result,
         }
 
@@ -152,6 +159,9 @@ class JobManagerBase:
         scope_label: str = "",
         model: str = "",
         silent_finish: bool = False,
+        project_id: str = "",
+        media_name: str = "",
+        media_path: str = "",
     ) -> JobRecord:
         # 先释放 TTS 再占单槽：即使后面 JobBusy 失败，提前卸载也不会有副作用。
         if self._on_heavy_job is not None and kind in {
@@ -167,8 +177,24 @@ class JobManagerBase:
             except Exception:  # noqa: BLE001 —— 释放失败不能挡住真正的任务
                 log.warning("释放 TTS 模型失败", exc_info=True)
         try:
-            token = self._registry.start(session_id or "api", label=label)
+            token = self._registry.start(session_id or project_id or "api", label=label)
         except JobBusy as exc:
+            cur = self.active()
+            if cur is not None:
+                proj_name = cur.media_name or cur.project_id or "另一工程"
+                kind_map = {
+                    "transcribe": "语音转写",
+                    "dual": "双引擎转写",
+                    "export": "成片导出",
+                    "proxy": "代理生成",
+                    "compare": "多引擎比对",
+                    "ai_polish": "AI 润色",
+                    "ai_translate": "AI 翻译",
+                }
+                klabel = kind_map.get(cur.kind, cur.kind)
+                raise JobConflict(
+                    f"「{proj_name}」正在运行{klabel}（{cur.percent}%），请等待完成或取消后再试"
+                ) from exc
             raise JobConflict(str(exc)) from exc
         job = JobRecord(
             id=uuid.uuid4().hex[:12],
@@ -179,6 +205,9 @@ class JobManagerBase:
             model=model,
             silent_finish=bool(silent_finish),
             session_id=session_id,
+            project_id=project_id,
+            media_name=media_name,
+            media_path=media_path,
         )
         with self._lock:
             self._jobs[job.id] = job
@@ -335,6 +364,9 @@ class JobManagerBase:
                 {
                     "type": "job_progress",
                     "session_id": job.session_id,
+                    "project_id": job.project_id,
+                    "media_name": job.media_name,
+                    "media_path": job.media_path,
                     "job_id": job.id,
                     "kind": job.kind,
                     "status": job.status,

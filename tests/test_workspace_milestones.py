@@ -74,8 +74,9 @@ def test_milestones_and_history_persist_across_restart_with_bak_fallback(tmp_pat
     assert flushed.status_code == 200
 
     # 故意写坏主 .milestones.json 与 .history.json，但保留先前的 .bak
-    ms_file = milestones_path(out_dir, media_file, mkey)
-    hist_file = history_path(out_dir, media_file, mkey)
+    pdir = out_dir / "projects" / c1.app.state.projects.active_project_id
+    ms_file = milestones_path(out_dir, media_file, mkey, project_dir=pdir)
+    hist_file = history_path(out_dir, media_file, mkey, project_dir=pdir)
     assert ms_file.is_file() and hist_file.is_file()
     # 再写入一次以生成 .bak，然后破坏主文件
     c1.post("/api/cues/milestones", headers=AUTH, json={"title": "临时触发bak", "kind": "auto"})
@@ -104,7 +105,8 @@ def test_reconcile_when_workspace_newer_than_history(tmp_path: Path) -> None:
     c1.post("/api/session/flush", headers=AUTH, json={"reason": "test", "stop": True})
 
     # 模拟崩溃：.workspace.json 比 .history.json 更新
-    ws_file = workspace_path(out_dir, media_file, mkey)
+    pdir = out_dir / "projects" / c1.app.state.projects.active_project_id
+    ws_file = workspace_path(out_dir, media_file, mkey, project_dir=pdir)
     ws_doc = json.loads(ws_file.read_text(encoding="utf-8"))
     ws_doc["cues"][0]["text"] = "崩前最新台词"
     ws_file.write_text(json.dumps(ws_doc, ensure_ascii=False), encoding="utf-8")
@@ -248,10 +250,11 @@ def test_purge_and_relink_and_sensitive_mode(tmp_path: Path) -> None:
     assert "敏感台词正文" not in ms.get("summary", "")
 
     client.post("/api/session/flush", headers=AUTH, json={"reason": "test", "stop": False})
-    assert milestones_path(out_dir, media_file, mkey).is_file()
-    assert history_path(out_dir, media_file, mkey).is_file()
+    pdir = out_dir / "projects" / client.app.state.projects.active_project_id
+    assert milestones_path(out_dir, media_file, mkey, project_dir=pdir).is_file()
+    assert history_path(out_dir, media_file, mkey, project_dir=pdir).is_file()
 
-    # relink 迁移到新路径
+    # relink 迁移到新路径（O(1) 保持同 project_id 与 project_dir）
     new_media = tmp_path / "renamed_ep.mp4"
     new_media.write_bytes(b"renamed-media")
     rel = client.post(
@@ -260,11 +263,10 @@ def test_purge_and_relink_and_sensitive_mode(tmp_path: Path) -> None:
         json={"old_path": str(media_file), "new_path": str(new_media)},
     )
     assert rel.status_code == 200
-    new_key = media_cache_key(str(new_media))
-    assert milestones_path(out_dir, new_media, new_key).is_file()
-    assert history_path(out_dir, new_media, new_key).is_file()
+    assert milestones_path(out_dir, new_media, mkey, project_dir=pdir).is_file()
+    assert history_path(out_dir, new_media, mkey, project_dir=pdir).is_file()
 
-    # purge_project 清理旧工程的 .milestones.json 和 .history.json
-    purge_project(out_dir, media_file, mode="reset")
-    assert not milestones_path(out_dir, media_file, mkey).exists()
-    assert not history_path(out_dir, media_file, mkey).exists()
+    # purge_project 清理工程的 milestones.json 和 history.json
+    purge_project(out_dir, new_media, mode="reset", project_dir=pdir)
+    assert not milestones_path(out_dir, new_media, mkey, project_dir=pdir).exists()
+    assert not history_path(out_dir, new_media, mkey, project_dir=pdir).exists()

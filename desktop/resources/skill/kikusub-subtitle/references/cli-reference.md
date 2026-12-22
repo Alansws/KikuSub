@@ -4,7 +4,7 @@
 
 - `--json`：输出机器可读 JSON（Agent 默认携带）
 - `--runtime <path>`：显式指定 `runtime.json` 路径（默认自动发现运行中的 App）
-- `--session <id>`：覆盖会话 ID（也可设环境变量 `KIKUSUB_SESSION`）；用于多工程隔离后台 CLI，不抢占 GUI 当前窗口
+- `--project <id>`：锁定目标工程 ID（也可设环境变量 `KIKUSUB_PROJECT`）；用于多工程并行作业，不抢占 GUI 当前窗口
 
 所有请求自动附带 `X-Kikusub-Actor: cli`，写操作触发 GUI 1.5–2 秒内增量实时刷新与底栏动态提示。
 **所有时间参数（`--from` / `--to` / `--start` / `--end` / `--at`）均原生支持 `MM:SS(.mmm)`（兼容 `MM >= 60` 自动进位）、`HH:MM:SS(.mmm)` 与浮点秒数**（例如 `--from 00:10.656 --to 14:05.930`）。
@@ -13,14 +13,13 @@
 
 | 命令 | 常用参数 | 说明 | `sensitive` 模式行为 |
 | :--- | :--- | :--- | :--- |
-| `kikusub session` | `new [--json]` | 本地生成独立 CLI 会话 ID（`cli-<12位hex>`）并给出 `export KIKUSUB_SESSION=<id>` 提示，不强依赖 GUI 会话已存在 | 正常返回（零正文） |
-| `kikusub project` | `[status\|list\|reset --yes\|delete --yes] [--query Q] [--limit N] [--only-existing] [--path P] [--delete-exports] [--json]` | 工程概览（默认 `status`）；`list` 列出导入页已知工程（`media_path`/`name`/`exists`/`is_current`/`mode`/`cue_count`/`translations`/`chapter_count`，兼容 macOS NFD/NFC 关键词筛选）；`reset --yes` 清空草稿进度；`delete --yes` 彻底删派生文件 | 正常返回（物理零正文） |
+| `kikusub project` | `[status\|list\|open\|reset --yes\|delete --yes\|purge --yes] [--query Q] [--limit N] [--only-existing] [--path P] [--focus-gui] [--delete-exports] [--json]` | 工程概览（默认 `status`）；`list` 列出已知工程；`open` 打开工程并返回 `project_id`；`reset --yes` 清空草稿进度；`delete --yes` 彻底删派生文件 | 正常返回（物理零正文） |
 | `kikusub status` | `--json` | 工作区版本号、活跃任务（含 `active_job` / `active_local_batch` ETA 与速率）、`active_scope`、`agent_timeline`、`trace_html`、译文轨覆盖统计（`translations` 含 `missing`/`stale`）、`last_anomaly_scan` | 正常返回（零正文） |
 | `kikusub scope` | `{set --chapter C \| set --from T1 --to T2 [--label L] \| show \| clear}` | 锁定/查看/解除会话级活跃作用域；锁定后 `scan-gaps`/`qa`/`diff`/`cues`/`local-llm`/`handoff` 默认聚焦该章 | 正常返回（零正文） |
 | `kikusub job` | `{status [ID] \| wait [ID] [--timeout S] [--interval S] \| cancel [ID]}` | 查看、单路阻塞等待（stderr 实时输出速率与 ETA）或取消后台长任务（**严禁多路 `sleep` 轮询**） | 脱敏剥离 `cues`，零正文 |
 | `kikusub diag` | `[--run latest\|NAME] [--day] [--list] [--anomalies] [--events]` | 面向 Agent 复盘的结构化运行诊断摘要（默认按当前场次隔离，`--day` 聚合全天同片；含耗时拆解、吞吐与反模式告警） | 物理零正文，全模式可读 |
 | `kikusub mode` | `[standard\|sensitive] [--no-remember]` | 查询或切换安全模式（默认按媒体指纹记忆） | 物理隔离开关 |
-| `kikusub open` | `<media_path>` | 导入并绑定媒体（同步 GUI 切过去） | 书签备注脱敏 |
+| `kikusub open` | `<media_path> [--focus-gui]` | 打开/绑定工程并返回 `project_id`（默认后台打开不抢占 GUI；加 `--focus-gui` 切 GUI 视口） | 书签备注脱敏 |
 | `kikusub transcribe` | `[--engine E] [--dual E2] [--chapter C] [--from T1 --to T2] [--preset P] [--param K=V]... [--separate [vad_only\|to_asr]] [--apply replace\|append\|replace_range] [--async] [--alt-review] [--label L] [--timeout S]` | 发起整片/分章/双引擎转写（默认关闭 Demucs，stderr 输出实测速率与 ETA；`--async` 立即返回 `job_id` 供 `job wait` 等待；返回含 `start_tc`/`end_tc`/`range_tc`） | 仅回统计数字，零正文 |
 
 ## 2. 全片防漏、探查与重识

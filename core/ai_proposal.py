@@ -67,8 +67,21 @@ def source_digest(texts: list[str]) -> str:
 # --------------------------------------------------------------------------- 路径
 
 
-def proposal_path(output_dir: Path | str, stem: str, kind: str, lang: str = "") -> Path:
+def proposal_path(
+    output_dir: Path | str,
+    stem: str,
+    kind: str,
+    lang: str = "",
+    *,
+    project_dir: Path | str | None = None,
+) -> Path:
     """提案文件位置（文档 §3.3）。润色与翻译用不同后缀，互不覆盖。"""
+    if project_dir:
+        pdir = Path(project_dir) / "proposals"
+        if kind == "translate":
+            code = str(lang or "").strip() or "und"
+            return pdir / f"{code}.translate.json"
+        return pdir / "polish.json"
     base = str(stem or "").strip() or "subtitles"
     root = Path(output_dir)
     if kind == "translate":

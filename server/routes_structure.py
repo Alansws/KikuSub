@@ -43,7 +43,7 @@ class ApplyStructureRequest(BaseModel):
 
 def _path(request: Request, session: Session) -> Path:
     stem = _media_stem(request, session) or "subtitles"
-    return structure.structure_path(_output_dir(request), stem)
+    return structure.structure_path(_output_dir(request), stem, project_dir=session.project_dir or None)
 
 
 def _translation_langs(session: Session) -> list[str]:
@@ -234,7 +234,7 @@ def structure_from_json(
     data = structure.build_proposal(cues, ops, revision=uuid.uuid4().hex)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(path, structure.dump_proposal(data))
-    emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "kind": "structure"})
+    emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "project_id": session.project_id, "kind": "structure"})
     return {
         "exists": True,
         "path": str(path),

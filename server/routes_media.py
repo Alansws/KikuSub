@@ -186,7 +186,10 @@ def get_media_thumb(
         raise HTTPException(status_code=404, detail="不是支持的媒体文件")
     output_dir = _output_dir(request)
     cache_dir = output_dir / "thumbnails"
-    meta = proxy.read_monitor_meta(source, output_dir)
+    reg = getattr(request.app.state, "project_registry", None)
+    entry = reg.find_by_media_path(source) if reg is not None else None
+    pdir = reg.project_dir(entry.project_id) if (reg is not None and entry is not None) else None
+    meta = proxy.read_monitor_meta(source, output_dir, project_dir=pdir)
     thumb: Path | None = None
     if meta is not None and meta["visual"] == "image":
         try:
@@ -257,6 +260,7 @@ def recent_status(payload: RecentStatusRequest, request: Request) -> dict:
     """批量探测「最近打开」媒体的存在性与草稿/译文/第二版/章节进度。"""
     output_dir = _output_dir(request)
     lib_dir = _lib_dir(request)
+    reg = getattr(request.app.state, "project_registry", None)
     items: dict[str, dict] = {}
     for raw in payload.paths[:50]:
         raw_str = str(raw or "").strip()
@@ -266,12 +270,14 @@ def recent_status(payload: RecentStatusRequest, request: Request) -> dict:
         exists = source.is_file()
         stem = _draft_stem(source.stem)
         key = media_cache_key(source)
+        entry = reg.find_by_media_path(source) if reg is not None else None
+        pdir = reg.project_dir(entry.project_id) if (reg is not None and entry is not None) else None
         draft_count = 0
         draft_saved_at = 0.0
         translation_langs: list[str] = []
         draft_source = "none"
-        # 新格式优先：单文件、无损、按媒体指纹分段。
-        snapshot = load_workspace(workspace_path(output_dir, source, key))
+        # 新格式优先：工程自包含目录或单文件快照
+        snapshot = load_workspace(workspace_path(output_dir, source, key, project_dir=pdir))
         if snapshot is not None:
             draft_source = "workspace"
             draft_count = len(snapshot.get("cues") or [])
@@ -297,10 +303,14 @@ def recent_status(payload: RecentStatusRequest, request: Request) -> dict:
                     tracks = _load_companion_i18n(i18n_path, draft_count)
                     translation_langs = sorted(t.lang for t in tracks)
 
-        alt_exists = (output_dir / f"{stem}.{key}.autosave_draft.alt.json").is_file()
+        alt_exists = (
+            (pdir / "alt.json").is_file()
+            if pdir is not None
+            else (output_dir / f"{stem}.{key}.autosave_draft.alt.json").is_file()
+        )
         chapter_count = 0
         try:
-            chapter_count = len(load_marks(output_dir, source))
+            chapter_count = len(load_marks(output_dir, source, project_dir=pdir))
         except Exception:
             chapter_count = 0
         # 纯音频工程的封面图绑定：缩略图 URL 要靠它做版本号，否则换了封面
@@ -309,7 +319,7 @@ def recent_status(payload: RecentStatusRequest, request: Request) -> dict:
         has_cover = False
         cover_path = ""
         cover_fit = ""
-        meta = proxy.read_monitor_meta(source, output_dir) if exists else None
+        meta = proxy.read_monitor_meta(source, output_dir, project_dir=pdir) if exists else None
         if meta is not None and meta["visual"] == "image":
             try:
                 stat = meta["source"].stat()
@@ -403,6 +413,7 @@ def bind_media_cover(payload: MediaCoverRequest, request: Request) -> dict:
             siblings = []
         targets.extend(siblings)
     seen: set[str] = set()
+    reg = getattr(request.app.state, "project_registry", None)
     for media in targets:
         dedup_key = proxy.normalized_media_key(media)
         if dedup_key in seen:
@@ -410,7 +421,9 @@ def bind_media_cover(payload: MediaCoverRequest, request: Request) -> dict:
         seen.add(dedup_key)
         key = str(media)
         try:
-            proxy.write_monitor_source(media, cover, output_dir, visual="image", fit=fit)
+            entry = reg.find_by_media_path(media) if reg is not None else None
+            pdir = reg.project_dir(entry.project_id) if (reg is not None and entry is not None) else None
+            proxy.write_monitor_source(media, cover, output_dir, visual="image", fit=fit, project_dir=pdir)
             written.append(key)
         except (OSError, ValueError) as exc:
             log.info("写封面指针失败 | %s | %s", key, exc)
@@ -529,6 +542,26 @@ def _relink_media_files(old_p: Path, new_p: Path, output_dir: Path) -> list[str]
     return migrated
 
 
+def _relink_or_copy(request: Request, old_p: Path, new_p: Path, output_dir: Path) -> list[str]:
+    reg = getattr(request.app.state, "project_registry", None)
+    entry = reg.find_by_media_path(old_p) if reg is not None else None
+    if reg is not None and entry is not None:
+        reg.relink(entry.project_id, new_p)
+        projects = getattr(request.app.state, "projects", None)
+        sess = projects.peek(entry.project_id) if projects is not None else None
+        if sess is not None:
+            with sess.lock:
+                sess.media_path = str(new_p)
+                sess.media_key = media_cache_key(new_p)
+                try:
+                    info = request.app.state.media.register(new_p)
+                    sess.media_id = info.id
+                except Exception:  # noqa: BLE001
+                    pass
+        return ["registry:relink"]
+    return _relink_media_files(old_p, new_p, output_dir)
+
+
 @router.post("/api/media/relink", dependencies=[Depends(require_token)])
 def relink_media(payload: RelinkRequest, request: Request) -> dict:
     """媒体移动或重命名后，把旧路径的草稿、译文与边车进度安全复制到新路径。"""
@@ -548,7 +581,7 @@ def relink_media(payload: RelinkRequest, request: Request) -> dict:
 
     old_p = Path(payload.old_path).expanduser()
     output_dir = _output_dir(request)
-    migrated = _relink_media_files(old_p, new_p, output_dir)
+    migrated = _relink_or_copy(request, old_p, new_p, output_dir)
     return {"ok": True, "old_path": str(old_p), "new_path": str(new_p), "migrated": migrated}
 
 
@@ -581,7 +614,7 @@ def consolidate_media(payload: ConsolidateRequest, request: Request) -> dict:
 
     migrated: list[str] = []
     if new_p != resolved_old:
-        migrated = _relink_media_files(resolved_old, new_p, output_dir)
+        migrated = _relink_or_copy(request, resolved_old, new_p, output_dir)
     return {
         "ok": True,
         "old_path": str(resolved_old),

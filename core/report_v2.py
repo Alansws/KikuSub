@@ -37,8 +37,15 @@ def _clip_text(text: str, limit: int = 48) -> str:
 # ---------------------------------------------------------------------------
 
 
-def receipt_path(output_dir: str | Path, media_path: str | Path) -> Path:
-    """返回 `{output_dir}/reports/{stem}.{media_identity}.report.json`。"""
+def receipt_path(
+    output_dir: str | Path,
+    media_path: str | Path,
+    *,
+    project_dir: str | Path | None = None,
+) -> Path:
+    """返回 `{project_dir}/report.json` 或 `{output_dir}/reports/{stem}.{media_identity}.report.json`。"""
+    if project_dir:
+        return Path(project_dir) / "report.json"
     return sidecar.sidecar_path(
         output_dir,
         media_path,
@@ -172,26 +179,39 @@ def save_run_receipt(
     output_dir: str | Path,
     media_path: str | Path,
     receipt: Mapping[str, Any],
+    *,
+    project_dir: str | Path | None = None,
 ) -> Path | None:
     """原子落盘转写回执；空媒体路径直接返回 None，防止污染 cwd 指纹。"""
     raw = str(media_path or "").strip()
-    if not raw:
+    if not raw and not project_dir:
         return None
-    target = receipt_path(output_dir, raw)
+    target = receipt_path(output_dir, raw, project_dir=project_dir)
     target.parent.mkdir(parents=True, exist_ok=True)
     payload = dict(receipt)
-    payload.setdefault("media_identity", sidecar.media_identity(raw))
-    payload.setdefault("media_path", raw)
+    if raw:
+        payload.setdefault("media_identity", sidecar.media_identity(raw))
+        payload.setdefault("media_path", raw)
     write_text_atomic(target, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     return target
 
 
-def load_run_receipt(output_dir: str | Path, media_path: str | Path) -> dict[str, Any] | None:
-    """读取并校验媒体指纹；不存在、损坏或指纹不匹配时返回 None。"""
+def load_run_receipt(
+    output_dir: str | Path,
+    media_path: str | Path,
+    *,
+    project_dir: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """读取并校验媒体指纹（`project_dir` 模式跳过 `media_identity` 校验）。"""
     raw = str(media_path or "").strip()
-    if not raw:
+    if not raw and not project_dir:
         return None
-    target = receipt_path(output_dir, raw)
+    target = receipt_path(output_dir, raw, project_dir=project_dir)
+    if project_dir and not target.is_file() and raw:
+        legacy_target = receipt_path(output_dir, raw, project_dir=None)
+        if legacy_target.is_file():
+            target = legacy_target
+            project_dir = None
     if not target.is_file():
         return None
     try:
@@ -200,7 +220,7 @@ def load_run_receipt(output_dir: str | Path, media_path: str | Path) -> dict[str
         return None
     if not isinstance(data, dict):
         return None
-    if data.get("media_identity") != sidecar.media_identity(raw):
+    if not project_dir and data.get("media_identity") != sidecar.media_identity(raw):
         return None
     return data
 

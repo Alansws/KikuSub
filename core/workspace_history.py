@@ -31,13 +31,29 @@ def _media_stem(media_path: str | Path) -> str:
     return Path(str(media_path or "")).stem or "subtitles"
 
 
-def milestones_path(output_dir: str | Path, media_path: str | Path, media_key: str) -> Path:
-    """``{output_dir}/{stem}.{media_key}.milestones.json``。"""
+def milestones_path(
+    output_dir: str | Path,
+    media_path: str | Path,
+    media_key: str,
+    *,
+    project_dir: str | Path | None = None,
+) -> Path:
+    """``{project_dir}/milestones.json`` 或 ``{output_dir}/{stem}.{media_key}.milestones.json``。"""
+    if project_dir:
+        return Path(project_dir) / "milestones.json"
     return Path(output_dir) / f"{_media_stem(media_path)}.{media_key}.milestones.json"
 
 
-def history_path(output_dir: str | Path, media_path: str | Path, media_key: str) -> Path:
-    """``{output_dir}/{stem}.{media_key}.history.json``。"""
+def history_path(
+    output_dir: str | Path,
+    media_path: str | Path,
+    media_key: str,
+    *,
+    project_dir: str | Path | None = None,
+) -> Path:
+    """``{project_dir}/history.json`` 或 ``{output_dir}/{stem}.{media_key}.history.json``。"""
+    if project_dir:
+        return Path(project_dir) / "history.json"
     return Path(output_dir) / f"{_media_stem(media_path)}.{media_key}.history.json"
 
 
@@ -76,9 +92,13 @@ def _strip_snapshot(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_milestones_doc(
-    output_dir: str | Path, media_path: str | Path, media_key: str
+    output_dir: str | Path,
+    media_path: str | Path,
+    media_key: str,
+    *,
+    project_dir: str | Path | None = None,
 ) -> dict[str, Any]:
-    path = milestones_path(output_dir, media_path, media_key)
+    path = milestones_path(output_dir, media_path, media_key, project_dir=project_dir)
     payload = _read_json_with_bak(path, "items")
     if payload is None:
         return {
@@ -95,26 +115,39 @@ def load_milestones_doc(
 
 
 def list_milestones(
-    output_dir: str | Path, media_path: str | Path, media_key: str
+    output_dir: str | Path,
+    media_path: str | Path,
+    media_key: str,
+    *,
+    project_dir: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     """返回剥离 snapshot 正文后的里程碑元信息列表（按 at 倒序）。"""
-    doc = load_milestones_doc(output_dir, media_path, media_key)
+    doc = load_milestones_doc(output_dir, media_path, media_key, project_dir=project_dir)
     items = [_strip_snapshot(item) for item in doc["items"]]
     items.sort(key=lambda item: float(item.get("at") or 0.0), reverse=True)
     return items
 
 
 def count_milestones(
-    output_dir: str | Path, media_path: str | Path, media_key: str
+    output_dir: str | Path,
+    media_path: str | Path,
+    media_key: str,
+    *,
+    project_dir: str | Path | None = None,
 ) -> int:
-    doc = load_milestones_doc(output_dir, media_path, media_key)
+    doc = load_milestones_doc(output_dir, media_path, media_key, project_dir=project_dir)
     return len(doc["items"])
 
 
 def get_milestone(
-    output_dir: str | Path, media_path: str | Path, media_key: str, milestone_id: str
+    output_dir: str | Path,
+    media_path: str | Path,
+    media_key: str,
+    milestone_id: str,
+    *,
+    project_dir: str | Path | None = None,
 ) -> dict[str, Any] | None:
-    doc = load_milestones_doc(output_dir, media_path, media_key)
+    doc = load_milestones_doc(output_dir, media_path, media_key, project_dir=project_dir)
     for item in doc["items"]:
         if item.get("id") == milestone_id:
             return item
@@ -122,9 +155,13 @@ def get_milestone(
 
 
 def latest_branch_backup(
-    output_dir: str | Path, media_path: str | Path, media_key: str
+    output_dir: str | Path,
+    media_path: str | Path,
+    media_key: str,
+    *,
+    project_dir: str | Path | None = None,
 ) -> dict[str, Any] | None:
-    doc = load_milestones_doc(output_dir, media_path, media_key)
+    doc = load_milestones_doc(output_dir, media_path, media_key, project_dir=project_dir)
     backups = [item for item in doc["items"] if item.get("category") == "branch_backup"]
     if not backups:
         return None
@@ -145,6 +182,7 @@ def create_milestone(
     source_seq: int = 0,
     snapshot: dict[str, Any] | None = None,
     at: float | None = None,
+    project_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """创建并持久化一条里程碑记录，返回不含 snapshot 的元信息。"""
     norm_kind = "auto" if kind == "auto" else "manual"
@@ -157,7 +195,7 @@ def create_milestone(
     snap = dict(snapshot or {})
     cue_count = len(snap.get("cues") or [])
 
-    doc = load_milestones_doc(output_dir, media_path, media_key)
+    doc = load_milestones_doc(output_dir, media_path, media_key, project_dir=project_dir)
     items: list[dict[str, Any]] = doc["items"]
 
     if norm_kind == "manual":
@@ -188,19 +226,28 @@ def create_milestone(
 
     doc["media_path"] = str(media_path or doc.get("media_path") or "")
     doc["items"] = items
-    _write_json_with_bak(milestones_path(output_dir, media_path, media_key), doc)
+    _write_json_with_bak(
+        milestones_path(output_dir, media_path, media_key, project_dir=project_dir), doc
+    )
     return _strip_snapshot(record)
 
 
 def delete_milestone(
-    output_dir: str | Path, media_path: str | Path, media_key: str, milestone_id: str
+    output_dir: str | Path,
+    media_path: str | Path,
+    media_key: str,
+    milestone_id: str,
+    *,
+    project_dir: str | Path | None = None,
 ) -> bool:
-    doc = load_milestones_doc(output_dir, media_path, media_key)
+    doc = load_milestones_doc(output_dir, media_path, media_key, project_dir=project_dir)
     before = len(doc["items"])
     doc["items"] = [item for item in doc["items"] if item.get("id") != milestone_id]
     if len(doc["items"]) == before:
         return False
-    _write_json_with_bak(milestones_path(output_dir, media_path, media_key), doc)
+    _write_json_with_bak(
+        milestones_path(output_dir, media_path, media_key, project_dir=project_dir), doc
+    )
     return True
 
 
@@ -212,6 +259,7 @@ def save_history_tail(
     next_seq: int,
     cursor: int,
     items: list[dict[str, Any]],
+    project_dir: str | Path | None = None,
 ) -> Path:
     tail = list(items[-HISTORY_PERSIST_TAIL:])
     payload = {
@@ -221,13 +269,22 @@ def save_history_tail(
         "cursor": max(-1, min(int(cursor), len(tail) - 1)) if tail else -1,
         "items": tail,
     }
-    return _write_json_with_bak(history_path(output_dir, media_path, media_key), payload)
+    return _write_json_with_bak(
+        history_path(output_dir, media_path, media_key, project_dir=project_dir),
+        payload,
+    )
 
 
 def load_history_tail(
-    output_dir: str | Path, media_path: str | Path, media_key: str
+    output_dir: str | Path,
+    media_path: str | Path,
+    media_key: str,
+    *,
+    project_dir: str | Path | None = None,
 ) -> dict[str, Any] | None:
-    payload = _read_json_with_bak(history_path(output_dir, media_path, media_key), "items")
+    payload = _read_json_with_bak(
+        history_path(output_dir, media_path, media_key, project_dir=project_dir), "items"
+    )
     if payload is None:
         return None
     items = [item for item in payload.get("items", []) if isinstance(item, dict)]

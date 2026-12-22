@@ -54,6 +54,12 @@ class RuntimeFile:
         self._lock = threading.Lock()
         self._payload: dict = {}
         self._session_id = ""
+        self._active_project_id = ""
+
+    @property
+    def active_project_id(self) -> str:
+        with self._lock:
+            return self._active_project_id
 
     def write(self, *, port: int, token: str, version: str, output_dir: Path | str) -> None:
         with self._lock:
@@ -67,8 +73,24 @@ class RuntimeFile:
                 "started_at": round(time.time(), 3),
                 "output_dir": str(output_dir),
                 "session_id": self._session_id,
+                "active_project_id": self._active_project_id,
             }
             _atomic_write(self.path, self._payload)
+
+    def note_active_project(self, project_id: str) -> None:
+        """记录 GUI 当前活跃工程 ID（允许传空串清空）。"""
+        pid = str(project_id or "").strip()
+        with self._lock:
+            if pid == self._active_project_id:
+                return
+            self._active_project_id = pid
+            if pid and not self._session_id:
+                self._session_id = pid
+            if self._payload:
+                self._payload["active_project_id"] = pid
+                if pid and not self._payload.get("session_id"):
+                    self._payload["session_id"] = pid
+                _atomic_write(self.path, self._payload)
 
     def note_session(self, session_id: str) -> None:
         """记住渲染层正在用的会话 id。

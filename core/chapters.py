@@ -144,20 +144,32 @@ def _safe_float(value) -> float:
     return number if number == number else 0.0  # NaN → 0
 
 
-def store_path(output_dir: str | Path, media_path: str | Path) -> Path:
-    """标记边车文件：`{output_dir}/chapters/{stem}.{key}.chapters.json`。
+def store_path(
+    output_dir: str | Path,
+    media_path: str | Path,
+    *,
+    project_dir: str | Path | None = None,
+) -> Path:
+    """标记边车文件：`{project_dir}/chapters.json` 或 `{output_dir}/chapters/{stem}.{key}.chapters.json`。
 
     按「路径 + 大小 + mtime」分段：同一部片换版本（重新压制）时不会把旧章节
     套到新片上，也不会因为另一个同名文件而互相覆盖。指纹实现在 `core/sidecar.py`。
     """
+    if project_dir:
+        return Path(project_dir) / "chapters.json"
     return sidecar.sidecar_path(
         output_dir, media_path, subdir="chapters", suffix="chapters.json"
     )
 
 
-def load_marks(output_dir: str | Path, media_path: str | Path) -> list[ChapterMark]:
+def load_marks(
+    output_dir: str | Path,
+    media_path: str | Path,
+    *,
+    project_dir: str | Path | None = None,
+) -> list[ChapterMark]:
     """读标记；文件不存在 / 损坏都返回空列表（章节是可选增强）。"""
-    path = store_path(output_dir, media_path)
+    path = store_path(output_dir, media_path, project_dir=project_dir)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -177,10 +189,14 @@ def load_marks(output_dir: str | Path, media_path: str | Path) -> list[ChapterMa
 
 
 def save_marks(
-    output_dir: str | Path, media_path: str | Path, marks: Iterable[ChapterMark]
+    output_dir: str | Path,
+    media_path: str | Path,
+    marks: Iterable[ChapterMark],
+    *,
+    project_dir: str | Path | None = None,
 ) -> Path:
     """原子写入标记文件（先写临时文件再 rename）。返回落盘路径。"""
-    path = store_path(output_dir, media_path)
+    path = store_path(output_dir, media_path, project_dir=project_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "version": CHAPTERS_VERSION,

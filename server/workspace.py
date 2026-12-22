@@ -45,11 +45,12 @@ DEBOUNCE_SECONDS = 0.5
 class WorkspacePersister:
     """一个 `Session` 的自动保存器：防抖写、同步 Flush、退场停写。"""
 
-    __slots__ = ("_session", "_output_dir", "_timer", "_lock", "_dirty", "_stopped", "_last_error")
+    __slots__ = ("_session", "_output_dir", "_registry", "_timer", "_lock", "_dirty", "_stopped", "_last_error")
 
-    def __init__(self, session: "Session", output_dir: str | Path) -> None:
+    def __init__(self, session: "Session", output_dir: str | Path, *, registry: Any = None) -> None:
         self._session = session
         self._output_dir = Path(output_dir)
+        self._registry = registry
         self._timer: threading.Timer | None = None
         self._lock = threading.RLock()
         self._dirty = False
@@ -59,8 +60,11 @@ class WorkspacePersister:
     # -- 路径 ---------------------------------------------------------------
 
     def path(self) -> Path | None:
-        """当前快照路径；没绑定媒体 / 没有输出目录时返回 None。"""
+        """当前快照路径；优先走 `session.project_dir`，否则按媒体指纹落盘。"""
         session = self._session
+        pdir = str(getattr(session, "project_dir", "") or "")
+        if pdir:
+            return Path(pdir) / "workspace.json"
         media_path = str(session.media_path or "")
         if not media_path or not str(self._output_dir):
             return None
@@ -142,6 +146,18 @@ class WorkspacePersister:
                 return False
             save_workspace(target, payload)
             self._last_error = ""
+            pid = str(getattr(self._session, "project_id", "") or "")
+            if self._registry is not None and pid:
+                try:
+                    self._registry.update_meta(
+                        pid,
+                        cue_count=len(payload.get("cues") or []),
+                        translation_langs=sorted((payload.get("translations") or {}).keys()),
+                        chapter_count=len(payload.get("chapters") or []),
+                        mode=str(payload.get("mode") or "standard"),
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
         except Exception as exc:  # noqa: BLE001 - 见 docstring
             self._last_error = str(exc)
             log.warning("工作区快照落盘失败 | %s", exc)
@@ -188,6 +204,11 @@ class WorkspacePersister:
 
 def locate_for_media(session: "Session", output_dir: str | Path) -> tuple[dict, Path] | None:
     """读当前媒体的快照，返回 `(payload, path)`；没有就返回 None。"""
+    pdir = str(getattr(session, "project_dir", "") or "")
+    if pdir:
+        target = workspace_path(output_dir, session.media_path or "", session.media_key or "", project_dir=pdir)
+        payload = load_workspace(target)
+        return (payload, target) if payload is not None else None
     media_path = str(session.media_path or "")
     key = str(session.media_key or "")
     if not media_path or not key or not str(output_dir):
@@ -234,6 +255,7 @@ def load_for_session(session: "Session", output_dir: str | Path) -> dict:
     """
     media_path = str(session.media_path or "")
     key = str(session.media_key or "")
+    pdir = str(getattr(session, "project_dir", "") or "")
     report: dict[str, Any] = {
         "restored": False,
         "cues": 0,
@@ -242,7 +264,19 @@ def load_for_session(session: "Session", output_dir: str | Path) -> dict:
         "dropped": [],
         "source": "none",
     }
-    if not str(output_dir):
+    if not str(output_dir) and not pdir:
+        return report
+    if pdir:
+        target = workspace_path(output_dir, media_path, key, project_dir=pdir)
+        payload = load_workspace(target)
+        if payload is not None:
+            report.update(_apply_payload(session, payload))
+            report["source"] = "workspace"
+            return report
+        if media_path:
+            legacy_srt = Path(str(output_dir)) / f"{Path(media_path).stem}{LEGACY_SRT_SUFFIX}"
+            if legacy_srt.is_file():
+                return _restore_legacy_srt(session, legacy_srt, report)
         return report
     if not media_path or not key:
         # 还没绑定媒体（例如只在核对台里手敲了几行）：没有指纹路径，只能读旧 SRT 草稿。
