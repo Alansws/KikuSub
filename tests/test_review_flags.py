@@ -695,3 +695,44 @@ def test_cluster_flag_windows_pads_clamps_and_merges():
     assert len(windows) == 2
     assert windows[0] == {"start": 0.0, "end": 3.5, "cue_ids": ["c1", "c2"], "indices": [1, 2]}
     assert windows[1] == {"start": 19.5, "end": 21.2, "cue_ids": ["c3"], "indices": [3]}
+
+
+def test_build_context_windows_sparse_dense_contiguous_and_edges():
+    # 1. 稀疏不重叠
+    sparse = review_flags.build_context_windows([15, 280], 300, radius=10)
+    assert sparse == [
+        {"window_index": 1, "from": 5, "to": 25, "flagged_indices": [15]},
+        {"window_index": 2, "from": 270, "to": 290, "flagged_indices": [280]},
+    ]
+
+    # 2. 密集重叠合并为单窗
+    dense = review_flags.build_context_windows([152, 153, 160, 169], 330, radius=10)
+    assert dense == [
+        {"window_index": 1, "from": 142, "to": 179, "flagged_indices": [152, 153, 160, 169]},
+    ]
+
+    # 3. 紧邻无缝（[1, 10] 与 [11, 21] 相接）合并
+    contiguous = review_flags.build_context_windows([5, 16], 30, radius=5)
+    assert contiguous == [
+        {"window_index": 1, "from": 1, "to": 21, "flagged_indices": [5, 16]},
+    ]
+
+    # 4. 混合分布（密集块 + 远端孤立点）
+    mixed = review_flags.build_context_windows([3, 6, 25], 30, radius=2)
+    assert mixed == [
+        {"window_index": 1, "from": 1, "to": 8, "flagged_indices": [3, 6]},
+        {"window_index": 2, "from": 23, "to": 27, "flagged_indices": [25]},
+    ]
+
+    # 5. 边界与异常输入
+    assert review_flags.build_context_windows([5], 30, radius=0) == []
+    assert review_flags.build_context_windows([], 30, radius=5) == []
+    assert review_flags.build_context_windows([5], 0, radius=5) == []
+    assert review_flags.build_context_windows([0, 31], 30, radius=5) == []
+
+    # 重复、乱序、越界混入 + 首尾夹取
+    clamped = review_flags.build_context_windows([30, 1, 1, 0, 99, 29], 30, radius=3)
+    assert clamped == [
+        {"window_index": 1, "from": 1, "to": 4, "flagged_indices": [1]},
+        {"window_index": 2, "from": 26, "to": 30, "flagged_indices": [29, 30]},
+    ]

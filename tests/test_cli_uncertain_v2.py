@@ -128,7 +128,18 @@ def test_uncertain_list_mark_note_apply_undo_and_accept_reviewed(tmp_path, monke
     assert listed["by_status"] == {"open": 2, "reviewed": 0, "needs_human": 0}
     assert len(listed["items"]) == 2
     assert listed["items"][0]["note"] == "帮听第二字"
-    assert listed["items"][0]["context_before"][0]["text"] == "前文"
+    assert "context_before" not in listed["items"][0]
+    assert "context_after" not in listed["items"][0]
+    assert listed["items"][0]["window_index"] == 1
+    assert listed["items"][1]["window_index"] == 1
+    assert len(listed["context_windows"]) == 1
+    w0 = listed["context_windows"][0]
+    assert w0["window_index"] == 1
+    assert w0["from"] == 1
+    assert w0["to"] == 4
+    assert w0["flagged_indices"] == [2, 3]
+    assert w0["cues"][0] == {"i": 1, "text": "前文", "translation": "前文译", "flagged": False}
+    assert w0["cues"][1]["flagged"] is True
     assert listed["glossary"][0]["src"] == "桜"
     assert "style_rules" in listed
 
@@ -568,6 +579,8 @@ def test_uncertain_list_with_context_omits_redundant_uncertain_key(tmp_path, mon
     assert _run_cli(monkeypatch, tc, ["uncertain", "list", "--with-context", "1", "--json"]) == 0
     cli_ctx = json.loads(capsys.readouterr().out)
     assert "uncertain" not in cli_ctx
+    assert "context_windows" in cli_ctx
+    assert "context_before" not in cli_ctx["items"][0]
     assert len(cli_ctx["items"]) == 1
 
     assert _run_cli(monkeypatch, tc, ["uncertain", "list", "--json"]) == 0
@@ -576,6 +589,7 @@ def test_uncertain_list_with_context_omits_redundant_uncertain_key(tmp_path, mon
 
     http_ctx = tc.get("/api/cues/uncertain?with_context=1", headers=AUTH).json()
     assert "uncertain" in http_ctx
+    assert "context_windows" in http_ctx
     assert "items" in http_ctx
 
 
@@ -806,3 +820,101 @@ def test_uncertain_apply_project_id_mismatch_returns_409(tmp_path, monkeypatch, 
     assert rc_good == 0
     assert checkpoint_calls == 1
     assert tc.get("/api/cues", headers=AUTH).json()["cues"][1]["text"] == "聞き取れた"
+
+
+def test_uncertain_list_context_windows_sparse_dense_empty_and_sensitive(
+    tmp_path, monkeypatch, capsys
+):
+    from server.translation_track import TranslationTrack
+
+    app, tc, _media, _ = _setup_app(tmp_path)
+    cues_payload = [
+        {"start": float(k), "end": float(k) + 0.8, "text": f"台詞{k + 1}"}
+        for k in range(30)
+    ]
+    cues_res = tc.post("/api/cues", headers=AUTH, json={"cues": cues_payload, "label": "30条"}).json()
+    cues30 = cues_res["cues"]
+    sid = tc.get("/api/session", headers=AUTH).json()["id"]
+    sess = app.state.sessions.get(sid)
+    sess.translations["zh-Hans"] = TranslationTrack(
+        lang="zh-Hans",
+        texts=[f"译文{k + 1}" for k in range(30)],
+        base=[f"台詞{k + 1}" for k in range(30)],
+    )
+
+    # 6. 无命中标旗时 with_context=5 返回 context_windows == []
+    assert _run_cli(monkeypatch, tc, ["uncertain", "list", "--with-context", "5", "--json"]) == 0
+    empty_res = json.loads(capsys.readouterr().out)
+    assert empty_res["items"] == []
+    assert empty_res["context_windows"] == []
+
+    # 打标：密集组 (4, 6) + 稀疏远端 (25)；其中 6 标为 reviewed
+    resp = tc.post(
+        "/api/cues/uncertain/batch",
+        headers=AUTH,
+        json={"cue_ids": [cues30[3]["id"], cues30[5]["id"], cues30[24]["id"]], "on": True},
+    )
+    assert resp.status_code == 200
+    assert (
+        tc.post(
+            "/api/cues/uncertain",
+            headers=AUTH,
+            json={"index": 5, "on": True, "status": "reviewed"},
+        ).status_code
+        == 200
+    )
+
+    # 1 & 2. 密集合并去重 + 稀疏多窗 + window_index 精确对应
+    assert _run_cli(monkeypatch, tc, ["uncertain", "list", "--with-context", "2", "--json"]) == 0
+    all_res = json.loads(capsys.readouterr().out)
+    assert len(all_res["context_windows"]) == 2
+    w1, w2 = all_res["context_windows"]
+    assert (w1["window_index"], w1["from"], w1["to"], w1["flagged_indices"]) == (1, 2, 8, [4, 6])
+    assert (w2["window_index"], w2["from"], w2["to"], w2["flagged_indices"]) == (2, 23, 27, [25])
+    # 每条字幕在 context_windows 中仅出现 1 次
+    seen_i = [c["i"] for w in all_res["context_windows"] for c in w["cues"]]
+    assert len(seen_i) == len(set(seen_i))
+    by_i_item = {it["i"]: it for it in all_res["items"]}
+    assert by_i_item[4]["window_index"] == 1
+    assert by_i_item[6]["window_index"] == 1
+    assert by_i_item[25]["window_index"] == 2
+    assert all("context_before" not in it and "context_after" not in it for it in all_res["items"])
+
+    # 3. --status open 筛选时，同窗内 reviewed 的第 6 句在 cues[] 中 flagged 为 False
+    assert (
+        _run_cli(monkeypatch, tc, ["uncertain", "list", "--status", "open", "--with-context", "2", "--json"])
+        == 0
+    )
+    open_res = json.loads(capsys.readouterr().out)
+    assert [it["i"] for it in open_res["items"]] == [4, 25]
+    assert open_res["context_windows"][0]["flagged_indices"] == [4]
+    cues_w1 = {c["i"]: c for c in open_res["context_windows"][0]["cues"]}
+    assert cues_w1[4]["flagged"] is True
+    assert cues_w1[6]["flagged"] is False
+
+    # 5. with_context=0 不带 context_windows 与 window_index
+    assert _run_cli(monkeypatch, tc, ["uncertain", "list", "--json"]) == 0
+    plain_res = json.loads(capsys.readouterr().out)
+    assert "context_windows" not in plain_res
+    assert all("window_index" not in it for it in plain_res["items"])
+
+    # 4. 无译文轨时 with_context=2 不崩溃且 translation == ""
+    sess.translations.clear()
+    assert _run_cli(monkeypatch, tc, ["uncertain", "list", "--with-context", "2", "--json"]) == 0
+    no_tr_res = json.loads(capsys.readouterr().out)
+    assert all(c["translation"] == "" for w in no_tr_res["context_windows"] for c in w["cues"])
+
+    # 7. 敏感模式下 HTTP 与 CLI 调用 with_context=5：不含 context_windows、不含 window_index、零正文泄露
+    tc.post("/api/session/mode", headers=AUTH, json={"mode": MODE_SENSITIVE})
+    http_sens = tc.get("/api/cues/uncertain?with_context=5", headers=AUTH).json()
+    assert http_sens["redacted"] is True
+    assert "context_windows" not in http_sens
+    assert all("window_index" not in it and "text" not in it for it in http_sens["items"])
+    assert "台詞" not in json.dumps(http_sens, ensure_ascii=False)
+
+    assert _run_cli(monkeypatch, tc, ["uncertain", "list", "--with-context", "5", "--json"]) == 0
+    cli_sens = json.loads(capsys.readouterr().out)
+    assert cli_sens["redacted"] is True
+    assert "context_windows" not in cli_sens
+    assert all("window_index" not in it and "text" not in it for it in cli_sens["items"])
+    assert "台詞" not in json.dumps(cli_sens, ensure_ascii=False)
