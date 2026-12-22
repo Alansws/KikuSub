@@ -1034,3 +1034,133 @@ def export_uncertain_clips(
         "count": len(matching),
         "window_count": len(clips_out),
     }
+
+
+def _fmt_mmss(sec: float) -> str:
+    total = max(0, int(round(float(sec))))
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
+
+
+def export_audio_windows(
+    session,
+    media_path: str | Path,
+    duration: float,
+    *,
+    out_dir: str | Path,
+    from_time: float = 0.0,
+    to_time: float | None = None,
+    window: float = 25.0,
+    overlap: float = 0.5,
+    count: int = 3,
+    channels: str = "auto",
+    with_b: bool = True,
+    lang: str = "",
+) -> dict:
+    """按连续时间窗分批导出归一化单/双声道 WAV 与当窗字幕（敏感模式 403 硬拒）。"""
+    if getattr(session, "mode", "standard") == MODE_SENSITIVE:
+        raise HTTPException(status_code=403, detail="敏感模式下禁止导出连续听音音频窗口")
+
+    dur = max(0.0, float(duration or 0.0))
+    start_bound = max(0.0, min(float(from_time or 0.0), dur))
+    end_bound = dur if to_time is None else max(start_bound, min(float(to_time), dur))
+    win_len = max(5.0, min(float(window or 25.0), 60.0))
+    ov = max(0.0, min(float(overlap or 0.0), 5.0))
+    max_cnt = max(1, min(int(count or 3), 10))
+
+    with session.lock:
+        cues = list(session.review_cues)
+        if lang and getattr(session, "translations", None) and lang in session.translations:
+            tr_track = session.translations[lang]
+            tr_lang = lang
+        else:
+            tr_track = _primary_track(session)
+            tr_lang = tr_track.lang if tr_track is not None else (lang or "")
+        tr_texts = list(tr_track.texts) if tr_track is not None else []
+
+    if end_bound <= start_bound + 0.05:
+        return {
+            "duration": round(dur, 3),
+            "from_time": round(start_bound, 3),
+            "to_time": round(end_bound, 3),
+            "window_count": 0,
+            "has_more": False,
+            "next_from_time": None,
+            "next_from_tc": None,
+            "translation_lang": tr_lang,
+            "windows": [],
+        }
+
+    dest_dir = Path(out_dir).expanduser()
+    windows_out: list[dict] = []
+    cursor = start_bound
+    w_idx = 0
+    while cursor < end_bound - 0.05 and w_idx < max_cnt:
+        step_end = min(end_bound, cursor + win_len)
+        clip_end = min(end_bound, step_end + ov)
+        try:
+            clip = plan_clip_range(cursor, clip_end, dur, pad=0.0)
+        except AudioClipError:
+            clip = ClipRange(start=cursor, end=max(cursor + 0.05, clip_end), pad=0.0)
+
+        stem = f"win_{int(round(cursor)):05d}_{secrets.token_hex(3)}"
+        try:
+            files = extract_wav_variants(
+                media_path,
+                clip,
+                dest_dir,
+                stem,
+                split_lr=True,
+                channel_mode=channels,
+                normalize=True,
+            )
+        except AudioClipError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        win_cues: list[dict] = []
+        for idx0, cue in enumerate(cues):
+            if float(cue.start) < step_end and float(cue.end) > cursor:
+                item: dict[str, Any] = {
+                    "i": idx0 + 1,
+                    "id": cue.id,
+                    "start": round(float(cue.start), 3),
+                    "end": round(float(cue.end), 3),
+                    "text": cue.text,
+                }
+                if with_b:
+                    bt = _b_text_for_range(session, float(cue.start), float(cue.end))
+                    if bt:
+                        item["b_text"] = bt
+                if tr_texts and idx0 < len(tr_texts):
+                    item["translation"] = tr_texts[idx0]
+                win_cues.append(item)
+
+        cue_range = [win_cues[0]["i"], win_cues[-1]["i"]] if win_cues else []
+        windows_out.append({
+            "window_index": w_idx + 1,
+            "start": round(clip.start, 3),
+            "end": round(clip.end, 3),
+            "step_end": round(step_end, 3),
+            "range_tc": f"{format_srt_timestamp(clip.start)} --> {format_srt_timestamp(clip.end)}",
+            "channel_mode": "lr" if len(files) == 2 else "mono",
+            "files": [str(p) for p in files],
+            "cue_range": cue_range,
+            "cues": win_cues,
+        })
+        cursor = step_end
+        w_idx += 1
+
+    has_more = cursor < end_bound - 0.05
+    next_from = round(cursor, 3) if has_more else None
+    return {
+        "duration": round(dur, 3),
+        "from_time": round(start_bound, 3),
+        "to_time": round(end_bound, 3),
+        "window_count": len(windows_out),
+        "has_more": has_more,
+        "next_from_time": next_from,
+        "next_from_tc": _fmt_mmss(next_from) if next_from is not None else None,
+        "translation_lang": tr_lang,
+        "windows": windows_out,
+    }

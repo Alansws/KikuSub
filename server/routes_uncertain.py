@@ -72,6 +72,20 @@ class UncertainExportClipsRequest(BaseModel):
     max_window: float = Field(default=15.0, ge=1.0, le=60.0)
 
 
+class ExportWindowsRequest(BaseModel):
+    """按连续时间窗分批导出归一化单/双声道 WAV 与当窗字幕。"""
+
+    out_dir: str = ""
+    from_time: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    to_time: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+    window: float = Field(default=25.0, ge=5.0, le=60.0)
+    overlap: float = Field(default=0.5, ge=0.0, le=5.0)
+    count: int = Field(default=3, ge=1, le=10)
+    channels: Literal["auto", "lr", "mono"] = "auto"
+    with_b: bool = True
+    lang: str = ""
+
+
 class UncertainSplitSegment(BaseModel):
     """原地拆句后的单段（禁止未知字段）。"""
 
@@ -229,6 +243,38 @@ def export_uncertain_clips(
         pad=payload.pad,
         merge_gap=payload.merge_gap,
         max_window=payload.max_window,
+    )
+
+
+@router.post("/api/cues/export-windows")
+def export_audio_windows(
+    payload: ExportWindowsRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """按连续时间窗分批导出归一化单/双声道 WAV 与当窗字幕（敏感模式 403）。"""
+    bound = str(getattr(session, "media_id", "") or "")
+    if not bound:
+        raise HTTPException(status_code=409, detail="还没有导入媒体，无法导出音频片段")
+    info = _info_or_400(request, bound)
+    if not Path(str(info.path)).is_file():
+        raise HTTPException(status_code=404, detail=f"媒体文件已经不在了：{info.path}")
+    out_dir = str(payload.out_dir or "").strip() or str(
+        Path(request.app.state.config.output_dir) / "clips"
+    )
+    return uncertain_ops.export_audio_windows(
+        session,
+        info.path,
+        info.duration,
+        out_dir=out_dir,
+        from_time=payload.from_time,
+        to_time=payload.to_time,
+        window=payload.window,
+        overlap=payload.overlap,
+        count=payload.count,
+        channels=payload.channels,
+        with_b=payload.with_b,
+        lang=payload.lang,
     )
 
 
