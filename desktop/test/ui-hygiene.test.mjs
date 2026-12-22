@@ -219,6 +219,10 @@ const STRUCTURAL_CLASSES = [
   'ungrouped-term', // 未归组词条行的词名点击区（打开详情抽屉）
   'discover-toggle', // 词族页「潜在词族建议」整行折叠触发头
   'ungrouped-head', // 词族页「未归组词条」整行折叠触发头
+  'ctx-backdrop', // 右键菜单透明点击关闭遮罩层（无可见图形，同 ins-scrim / unc-pop-backdrop 豁免）
+  'col-toggle', // 导入页作品文件夹卡片整行折叠触发头（同 discover-toggle / ungrouped-head）
+  'col-member-btn', // 作品文件夹成员列表整行可点击项（同 op-row / sb-item）
+  'col-modal-opt', // 作品文件夹风格/移动弹层的整行可点击选项（同 attach-item / op-row）
 ];
 
 function bareActionButtons() {
