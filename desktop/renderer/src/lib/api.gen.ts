@@ -1421,10 +1421,11 @@ export interface UncertainBatchRequest {
   label?: string;
 }
 
-/** 批量聚窗切出疑难句归一化 L/R WAV。 */
+/** 批量聚窗切出疑难句归一化单/双声道 WAV。 */
 export interface UncertainExportClipsRequest {
   out_dir?: string;
   status?: string;
+  channels?: string;
   pad?: number;
   merge_gap?: number;
   max_window?: number;
