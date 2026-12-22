@@ -180,3 +180,28 @@ def cmd_uncertain(client: Client, args) -> dict:
         return payload
 
     raise CliError(f"未知的 uncertain 子命令：{action}")
+
+
+def cmd_export_windows(client: Client, args) -> dict:
+    """按连续时间窗分批导出听音 WAV 与当窗字幕。"""
+    out_dir = str(Path(args.out).expanduser().resolve())
+    body: dict[str, object] = {
+        "out_dir": out_dir,
+        "from_time": float(getattr(args, "from_time", 0.0) or 0.0),
+        "window": float(getattr(args, "window", 25.0) or 25.0),
+        "overlap": float(getattr(args, "overlap", 0.5)),
+        "count": int(getattr(args, "count", 3) or 3),
+        "channels": str(getattr(args, "channels", "auto") or "auto"),
+        "with_b": not bool(getattr(args, "no_b", False)),
+        "lang": str(getattr(args, "lang", "") or ""),
+    }
+    to_time = getattr(args, "to_time", None)
+    if to_time is not None:
+        body["to_time"] = float(to_time)
+    payload = client.post("/api/cues/export-windows", body, timeout=120)
+    if args.json:
+        _json_out(payload)
+    else:
+        nxt = payload.get("next_from_tc") or "已到末尾"
+        print(f"已导出 {payload.get('window_count', 0)} 个连续听音窗（下一游标：{nxt}）")
+    return payload

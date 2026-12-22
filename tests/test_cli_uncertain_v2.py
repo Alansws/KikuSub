@@ -1098,3 +1098,112 @@ def test_uncertain_export_clips_smart_channels_auto_and_override(
     assert res4["clips"][0]["channel_mode"] == "mono"
     assert len(res4["clips"][0]["files"]) == 1
     assert res4["clips"][0]["files"][0].endswith("_M.wav")
+
+
+def test_export_windows_pagination_channels_and_sensitive_block(tmp_path, monkeypatch, capsys):
+    """kikusub export-windows 分批切窗游标、当窗字幕附带、声道模式与敏感模式 403 硬拦截。"""
+    from server.translation_track import TranslationTrack
+
+    app, tc, _media, _cues = _setup_app(tmp_path)
+    sid = tc.get("/api/session", headers=AUTH).json()["id"]
+    session = app.state.sessions.get(sid)
+    app.state.media.get(session.media_id).duration = 65.0
+    cues_payload = [
+        {"start": idx * 10.0 + 1.0, "end": idx * 10.0 + 5.0, "text": f"台詞{idx + 1}"}
+        for idx in range(6)
+    ]
+    assert tc.post("/api/cues", headers=AUTH, json={"cues": cues_payload, "label": "6条"}).status_code == 200
+    session.translations["zh-Hans"] = TranslationTrack(
+        lang="zh-Hans",
+        texts=[f"译文{idx + 1}" for idx in range(6)],
+        base=[f"台詞{idx + 1}" for idx in range(6)],
+    )
+
+    def _fake_extract(media_path, clip, dest_dir, stem, *, split_lr=True, channel_mode="auto", normalize=True):
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        if channel_mode == "lr":
+            p_l = dest_dir / f"{stem}_L.wav"
+            p_r = dest_dir / f"{stem}_R.wav"
+            p_l.write_bytes(b"RIFF")
+            p_r.write_bytes(b"RIFF")
+            return [p_l, p_r]
+        p_m = dest_dir / f"{stem}_M.wav"
+        p_m.write_bytes(b"RIFF")
+        return [p_m]
+
+    monkeypatch.setattr("server.uncertain_ops.extract_wav_variants", _fake_extract)
+
+    out1 = tmp_path / "win_batch1"
+    assert (
+        _run_cli(
+            monkeypatch,
+            tc,
+            [
+                "export-windows",
+                "--out",
+                str(out1),
+                "--from-time",
+                "00:00",
+                "--window",
+                "25",
+                "--overlap",
+                "0.5",
+                "--count",
+                "2",
+                "--json",
+            ],
+        )
+        == 0
+    )
+    res1 = json.loads(capsys.readouterr().out)
+    assert res1["window_count"] == 2
+    assert res1["has_more"] is True
+    assert res1["next_from_time"] == 50.0
+    assert res1["next_from_tc"] == "00:50"
+    assert res1["windows"][0]["channel_mode"] == "mono"
+    assert res1["windows"][0]["files"][0].endswith("_M.wav")
+    assert [c["i"] for c in res1["windows"][0]["cues"]] == [1, 2, 3]
+    assert [c["i"] for c in res1["windows"][1]["cues"]] == [4, 5]
+    assert "translation" in res1["windows"][0]["cues"][0]
+
+    # 第二批从游标 00:50 继续，传 --channels lr 强制双声道
+    out2 = tmp_path / "win_batch2"
+    assert (
+        _run_cli(
+            monkeypatch,
+            tc,
+            [
+                "export-windows",
+                "--out",
+                str(out2),
+                "--from-time",
+                "00:50",
+                "--window",
+                "25",
+                "--overlap",
+                "0.5",
+                "--count",
+                "3",
+                "--channels",
+                "lr",
+                "--json",
+            ],
+        )
+        == 0
+    )
+    res2 = json.loads(capsys.readouterr().out)
+    assert res2["window_count"] == 1
+    assert res2["has_more"] is False
+    assert res2["next_from_time"] is None
+    assert res2["windows"][0]["channel_mode"] == "lr"
+    assert len(res2["windows"][0]["files"]) == 2
+    assert [c["i"] for c in res2["windows"][0]["cues"]] == [6]
+
+    # 敏感模式物理 403 拦截
+    assert tc.post("/api/session/mode", headers=AUTH, json={"mode": MODE_SENSITIVE}).status_code == 200
+    r_sens = tc.post(
+        "/api/cues/export-windows",
+        headers=CLI_AUTH,
+        json={"out_dir": str(tmp_path / "win_sens"), "from_time": 0.0, "count": 1},
+    )
+    assert r_sens.status_code == 403

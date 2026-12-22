@@ -72,6 +72,23 @@ def register_cues_extra_parser(
     u_cl.add_argument("--only-reviewed", action="store_true", help="仅验收清除已复核（reviewed）绿旗")
     u_cl.set_defaults(func=cmds["cmd_uncertain"])
 
+    ew_p = sub.add_parser("export-windows", parents=[child], help="按连续时间窗分批导出听音 WAV 与当窗字幕")
+    ew_p.add_argument("--out", required=True, help="导出目录（建议 $GEMINI_WORKSPACE_DIR）")
+    ew_p.add_argument("--from-time", dest="from_time", type=parse_timecode, default=0.0, help="起始时间（MM:SS / HH:MM:SS / 秒，默认 0）")
+    ew_p.add_argument("--to-time", dest="to_time", type=parse_timecode, default=None, help="结束时间（默认到媒体末尾）")
+    ew_p.add_argument("--window", type=float, default=25.0, help="单窗时长秒数（默认 25s）")
+    ew_p.add_argument("--overlap", type=float, default=0.5, help="相邻窗重叠秒数（默认 0.5s）")
+    ew_p.add_argument("--count", type=int, default=3, help="本次导出连续窗数量（默认 3，上限 10）")
+    ew_p.add_argument(
+        "--channels",
+        choices=["auto", "lr", "mono"],
+        default="auto",
+        help="声道模式（默认 auto：居中单轨，偏耳/双耳拆 L,R）",
+    )
+    ew_p.add_argument("--no-b", action="store_true", help="不附带 B 轨文本")
+    ew_p.add_argument("--lang", default="", help="指定随附译文语种（默认自动选主译文轨）")
+    ew_p.set_defaults(func=cmds["cmd_export_windows"])
+
     dr_p = sub.add_parser("draft", parents=[child], help="字幕草稿状态、保存与恢复")
     dsub = dr_p.add_subparsers(dest="draft_action", required=True)
     dsub.add_parser("status", parents=[child], help="查看草稿状态").set_defaults(func=cmds["cmd_draft"])
