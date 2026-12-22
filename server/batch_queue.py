@@ -803,7 +803,20 @@ class BatchQueueManager:
 
     def _bind_batch_session(self, media_path: Path, session_id: str = ""):
         if hasattr(self._sessions, "open_project"):
-            session, _ = self._sessions.open_project(media_path, media_store=self._media)
+            busy_pids: set[str] = set()
+            active_jobs_fn = getattr(self._jobs, "active_jobs", None)
+            if callable(active_jobs_fn):
+                for j in active_jobs_fn():
+                    jpid = str(getattr(j, "project_id", "") or "")
+                    if jpid:
+                        busy_pids.add(jpid)
+            active_pid = str(getattr(self._sessions, "active_project_id", "") or "")
+            session, _ = self._sessions.open_project(
+                media_path,
+                media_store=self._media,
+                active_project_id=active_pid,
+                busy_project_ids=busy_pids,
+            )
             return session
         from .sessions import media_cache_key
         from .workspace import WorkspacePersister, load_for_session
@@ -880,6 +893,7 @@ class BatchQueueManager:
             self._output_dir.mkdir(parents=True, exist_ok=True)
             out_path = self._output_dir / f"{session.id}_batch_polish.json"
             chunk_cues = int(saved.get("ai_max_chunk_cues") or saved.get("ai_chunk_cues") or 40)
+            out_path.unlink(missing_ok=True)
             try:
                 self._wait_job(
                     lambda: self._jobs.start_ai_polish(
@@ -887,25 +901,24 @@ class BatchQueueManager:
                         config=cfg,
                         chunk_cues=chunk_cues,
                         context_cues=int(saved.get("ai_context_cues") or 5),
-                        lang=item.target_lang,
+                        lang="ja",
                         source_path=str(media_path),
                         out_path=out_path,
                         session_id=session.id,
                     )
                 )
-            except _BatchPausedAbort:
+                if out_path.exists():
+                    proposal = proposals.load_proposal(out_path)
+                    cues = list(getattr(session, "review_cues", None) or [])
+                    new_cues, changed = proposals.apply_polish_range(
+                        cues,
+                        list(proposal.get("items") or []),
+                        None,
+                    )
+                    if changed > 0:
+                        session.replace_review(new_cues, label=f"批量队列润色（{changed} 处）")
+            finally:
                 out_path.unlink(missing_ok=True)
-                raise
-            if out_path.exists():
-                proposal = proposals.load_proposal(out_path)
-                cues = list(getattr(session, "review_cues", None) or [])
-                new_cues, changed = proposals.apply_polish_range(
-                    cues,
-                    list(proposal.get("items") or []),
-                    None,
-                )
-                if changed > 0:
-                    session.replace_review(new_cues, label=f"批量队列润色（{changed} 处）")
             save_now(session, self._output_dir)
             return {"session_id": session.id}
 
@@ -919,6 +932,7 @@ class BatchQueueManager:
             cfg = self._build_ai_config(saved)
             self._output_dir.mkdir(parents=True, exist_ok=True)
             out_path = self._output_dir / f"{session.id}_batch_translate.json"
+            out_path.unlink(missing_ok=True)
             try:
                 self._wait_job(
                     lambda: self._jobs.start_ai_translate(
@@ -932,38 +946,37 @@ class BatchQueueManager:
                         session_id=session.id,
                     )
                 )
-            except _BatchPausedAbort:
+                if out_path.exists():
+                    proposal = proposals.load_proposal(out_path)
+                    cues = list(getattr(session, "review_cues", None) or [])
+                    updates = {
+                        int(it["i"]) - 1: str(it.get("after") or "")
+                        for it in proposal.get("items") or []
+                        if isinstance(it, dict) and isinstance(it.get("i"), int)
+                    }
+                    if updates and cues:
+                        track = session.translations.get(item.target_lang)
+                        merged_texts, merged_base, _changed, _kept = merge_translation_texts(
+                            [c.text for c in cues],
+                            track.texts if track is not None else None,
+                            track.base if track is not None else None,
+                            updates,
+                            skip_empty=True,
+                            sync_unchanged_base=True,
+                        )
+                        session.set_translation(
+                            TranslationTrack(
+                                lang=item.target_lang,
+                                texts=merged_texts,
+                                base=merged_base,
+                                created_at=track.created_at if track is not None else time.time(),
+                                entry="ai",
+                            ),
+                            label=f"批量队列翻译 {item.target_lang}（{len(updates)} 条）",
+                            ai_indices=set(updates.keys()),
+                        )
+            finally:
                 out_path.unlink(missing_ok=True)
-                raise
-            if out_path.exists():
-                proposal = proposals.load_proposal(out_path)
-                cues = list(getattr(session, "review_cues", None) or [])
-                updates = {
-                    int(it["i"]) - 1: str(it.get("after") or "")
-                    for it in proposal.get("items") or []
-                    if isinstance(it, dict) and isinstance(it.get("i"), int)
-                }
-                if updates and cues:
-                    track = session.translations.get(item.target_lang)
-                    merged_texts, merged_base, _changed, _kept = merge_translation_texts(
-                        [c.text for c in cues],
-                        track.texts if track is not None else None,
-                        track.base if track is not None else None,
-                        updates,
-                        skip_empty=True,
-                        sync_unchanged_base=True,
-                    )
-                    session.set_translation(
-                        TranslationTrack(
-                            lang=item.target_lang,
-                            texts=merged_texts,
-                            base=merged_base,
-                            created_at=track.created_at if track is not None else time.time(),
-                            entry="ai",
-                        ),
-                        label=f"批量队列翻译 {item.target_lang}（{len(updates)} 条）",
-                        ai_indices=set(updates.keys()),
-                    )
             save_now(session, self._output_dir)
             return {"session_id": session.id}
 

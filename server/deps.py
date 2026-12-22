@@ -64,7 +64,7 @@ def get_session(request: Request, response: Response) -> Session:
     if pid:
         found = store.get(pid)
         if found is None:
-            raise ApiError(404, "PROJECT_NOT_FOUND", f"工程不存在或未登记：{pid}")
+            raise ApiError("PROJECT_NOT_FOUND", message=f"工程不存在或未登记：{pid}")
         request.state.session = found
         return found
 

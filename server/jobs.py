@@ -275,7 +275,7 @@ class JobManager(JobManagerBase):
         source_path: str,
         out_path: Path,
         cue_span: tuple[int, int] | None = None,
-        indices: list[int] | None = None,
+        indices: list[int] | None = None, style_profile: str = "",
         session_id: str = "",
         loop: asyncio.AbstractEventLoop | None = None,
     ) -> JobRecord:
@@ -293,7 +293,7 @@ class JobManager(JobManagerBase):
                 "context_cues": context_cues,
                 "source_path": source_path,
                 "cue_span": cue_span,
-                "indices": list(indices) if indices else None,
+                "indices": list(indices) if indices else None, "style_profile": str(style_profile or ""),
             },
             out_path,
         )

@@ -110,7 +110,8 @@ class AiJobRequest(BaseModel):
     from_index: int = 1
     to_index: int | None = None
     # 补译范围：仅翻译指定的全片 1 基条号，不覆盖 *.ai-translate.json。
-    indices: list[int] | None = None
+    indices: list[int] | str | None = None
+    style_profile: str = ""
 
 
 class PasteSrtRequest(BaseModel):
@@ -627,6 +628,7 @@ async def create_ai_job(
 
     try:
         if kind == "translate":
+            resolved_style = _eff_style(request, session, payload.style_profile, empty_means_off=True)
             job = request.app.state.jobs.start_ai_translate(
                 session=session,
                 config=config,
@@ -641,6 +643,7 @@ async def create_ai_job(
                 out_path=out_path,
                 cue_span=cue_span,
                 indices=gap_indices,
+                style_profile=resolved_style,
                 session_id=session.id,
                 loop=asyncio.get_running_loop(),
             )

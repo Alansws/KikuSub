@@ -16,6 +16,7 @@ import copy
 import logging
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -101,33 +102,35 @@ class WorkspacePersister:
     def snapshot(self) -> dict | None:
         """把当前状态编成快照字典（不落盘）。"""
         session = self._session
-        if not session.review_cues and not session.translations:
-            target = self.path()
-            has_existing = target is not None and (
-                target.is_file() or target.with_name(f"{target.name}.bak").is_file()
+        lock = getattr(session, "lock", None)
+        with (lock if lock is not None else nullcontext()):
+            if not session.review_cues and not session.translations:
+                target = self.path()
+                has_existing = target is not None and (
+                    target.is_file() or target.with_name(f"{target.name}.bak").is_file()
+                )
+                if not has_existing and not session.export_ui and not session.ai_draft:
+                    # 从未落盘且内存全空：没有值得保存的东西。
+                    # 若磁盘上已有快照，则说明用户主动清空了字幕，必须写空快照覆盖以防重启复活。
+                    return None
+            translations = {
+                lang: track.to_dict() for lang, track in (session.translations or {}).items()
+            }
+            return build_snapshot(
+                cues=session.review_cues,
+                translations=translations,
+                media_path=str(session.media_path or ""),
+                media_key=str(session.media_key or ""),
+                review_source=session.review_source,
+                track_pref=dict(getattr(session, "track_pref", {}) or {}),
+                playhead=float(getattr(session, "playhead", 0.0) or 0.0),
+                mode=str(session.mode or "standard"),
+                chapters=session.chapters,
+                bookmark=session.bookmark,
+                uncertain=session.uncertain,
+                export_ui=session.export_ui,
+                ai_draft=session.ai_draft,
             )
-            if not has_existing and not session.export_ui and not session.ai_draft:
-                # 从未落盘且内存全空：没有值得保存的东西。
-                # 若磁盘上已有快照，则说明用户主动清空了字幕，必须写空快照覆盖以防重启复活。
-                return None
-        translations = {
-            lang: track.to_dict() for lang, track in (session.translations or {}).items()
-        }
-        return build_snapshot(
-            cues=session.review_cues,
-            translations=translations,
-            media_path=str(session.media_path or ""),
-            media_key=str(session.media_key or ""),
-            review_source=session.review_source,
-            track_pref=dict(getattr(session, "track_pref", {}) or {}),
-            playhead=float(getattr(session, "playhead", 0.0) or 0.0),
-            mode=str(session.mode or "standard"),
-            chapters=session.chapters,
-            bookmark=session.bookmark,
-            uncertain=session.uncertain,
-            export_ui=session.export_ui,
-            ai_draft=session.ai_draft,
-        )
 
     def flush(self) -> bool:
         """立刻落盘。返回是否真的写了文件。**永不抛**：保存失败不能炸掉请求。"""

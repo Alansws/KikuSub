@@ -118,8 +118,9 @@ def run_ai_generation(
     try:
         if not texts:
             raise ai_client.AiError("当前没有可处理的字幕")
+        glossary_root = getattr(config, "output_dir", None) or getattr(manager, "_output_dir", None) or out_path.parent
         user_glossary_entries = glossary_store.load_entities(
-            getattr(config, "output_dir", out_path.parent),
+            glossary_root,
             getattr(session, "media_path", "") or "",
             project_dir=getattr(session, "project_dir", "") or None,
             collection_id=str(getattr(session, "collection_id", "") or ""),

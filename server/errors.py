@@ -82,6 +82,7 @@ ERRORS: dict[str, ErrorSpec] = {
         _spec("PROPOSAL_INVALID", 422, "提案结构不合法"),
         _spec("TRANSLATION_STALE", 409, "译文轨已过期", "重新对齐或重新翻译"),
         # ---- 工程 / 设置 ----
+        _spec("PROJECT_NOT_FOUND", 404, "工程不存在或未登记", "请刷新工程列表或重新打开影片"),
         _spec("WORKSPACE_SAVE_FAILED", 500, "工程保存失败", "检查磁盘空间与目录权限", True),
         _spec("SETTINGS_INVALID", 422, "设置项不合法"),
         _spec("TTS_MODEL_MISSING", 424, "TTS 模型未安装", "到设置 → 语音里下载"),
