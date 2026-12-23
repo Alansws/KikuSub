@@ -27,27 +27,7 @@
   import ReviewVoiceDialog from '../components/review/ReviewVoiceDialog.svelte';
   import { api, logEvent } from '../lib/api';
   import { monitorVisual } from '../lib/monitorSource';
-  import {
-    app,
-    applyCueTimes,
-    closeFind,
-    deleteCue,
-    deleteCues,
-    findState,
-    focusRange,
-    isTranslationStale,
-    play,
-    previewRange,
-    seekTo,
-    qa,
-    setTrackMode,
-    // 视图切换入口；本文件里另有一个同名的「改视窗」局部函数，故起别名。
-    setView as switchView,
-    startProxyJob,
-    toast,
-    translationAt,
-    transcribeRange,
-  } from '../lib/store.svelte';
+  import { app, applyCueTimes, closeFind, deleteCue, deleteCues, findState, isTranslationStale, play, previewRange, seekTo, qa, setTrackMode, setView as switchView, startProxyJob, toast, translationAt, transcribeRange } from '../lib/store.svelte';
   import { chapters, loadChapters, seekToMark } from '../lib/chapters.svelte';
   import { switchMonitorVideo } from '../lib/proxySwitch.svelte';
   import { cueMarks } from '../lib/reviewMargin';
@@ -56,7 +36,7 @@
   import { scrollRowFor, tableProjection } from '../lib/reviewFlagTable';
   import { scrollRowIntoView } from '../lib/reviewScroll';
   import { resolveBookmarkIndex } from '../lib/reviewBookmark';
-  import { jobBusy, proxyJobBusy } from '../lib/jobState';
+  import { proxyJobBusy } from '../lib/jobState';
   import { tcShort } from '../lib/time';
   import { isTypingTarget } from '../lib/typing';
   import { flushCueDraftForCanvas } from '../lib/cueDraftCommit';
@@ -65,45 +45,11 @@
   import { takeCanvasFocus } from '../lib/reviewFocus';
   import { videoGateState } from '../lib/videoFallback';
   import { useBlankFrameWatch } from '../lib/blankFrameWatch.svelte';
-  import {
-    type CueBlock,
-    clampCueDrag,
-    cueBlockAtX,
-    cueDragTimes,
-    planCueDrag,
-    cueDragMoved,
-    cueIndexAtTime,
-    cueRange,
-    deleteTargets,
-    indicesForLaneKeys,
-    keysInRangeTolerant,
-    laneKey,
-    mergeTargetsFor,
-    nextRangeAnchor,
-    rangeSelection,
-    selectionForLaneKeys,
-    stepIndexAfterDelete,
-    stepSelection,
-    waveHitZone,
-  } from '../lib/selection';
-  import {
-    CLICK_SLOP,
-    CUE_EDGE as EDGE,
-    FOCUS_ZOOM,
-    HIT_ZONES,
-    LANE_H,
-    MIN_SPAN,
-    RESIZE_H,
-    RULER_H,
-  } from '../lib/reviewConstants';
+  import { type CueBlock, type CueDragState, clampCueDrag, cueDragTimes, planCueDrag, cueDragMoved, cueIndexAtTime, cueRange, deleteTargets, indicesForLaneKeys, keysInRangeTolerant, laneKey, mergeTargetsFor, nextRangeAnchor, rangeSelection, selectionForLaneKeys, stepIndexAfterDelete, stepSelection, waveHitZone } from '../lib/selection';
+  import { CLICK_SLOP, CUE_EDGE as EDGE, FOCUS_ZOOM, HIT_ZONES, LANE_H, MIN_SPAN, RESIZE_H, RULER_H } from '../lib/reviewConstants';
   import { reviewDragPrefs } from '../lib/reviewDragPrefs.svelte';
-  import {
-    captionLinesAt,
-    clampMenuPoint,
-    cueDisplayText,
-    cueHoverTip,
-    cueIndexAtTimeExclusive,
-  } from '../lib/reviewCues';
+  import { captionLinesAt, clampMenuPoint, cueDisplayText, cueIndexAtTimeExclusive } from '../lib/reviewCues';
+  import { type CueRollDragState, type CueSeam, ROLL_DRAG_SLOP, applyCueDragLive, applyRollDragLive, planRollDrag, resolveWaveHover, resolveWaveLaneHover, rollDragChanges, rollDragMoved, rollbackCueDrag, rollbackRollDrag, seamDragTip, stepRollDrag } from '../lib/cueRoll';
   import { collectSnapTargets, snapCueTimes, snapThreshold } from '../lib/cueSnap';
   import { createScrubber, createScrubPan } from '../lib/scrub';
   import { createSeekGate } from '../lib/seekGate';
@@ -124,38 +70,14 @@
     resetRate,
     togglePlayback,
   } from '../lib/transport.svelte';
-  import {
-    clampTimelineView,
-    focusTimelineSpan,
-    revealTimelineView,
-    sliderToSpan,
-    spanToSlider,
-    toggleFitView,
-    zoomTimelineView,
-  } from '../lib/timelineView';
-  import { roundRect } from '../lib/waveformDraw';
+  import { clampTimelineView, focusTimelineSpan, revealTimelineView, sliderToSpan, spanToSlider, toggleFitView, zoomTimelineView } from '../lib/timelineView';
   import { binsForWidth, createFrameScheduler, paintReviewCanvas } from '../lib/waveformCanvas';
   import { appearance } from '../lib/appearanceState.svelte';
-  import {
-    cachedPeaks,
-    peakCacheKey,
-    planViewportRestore,
-    readViewportForRestore,
-    rememberViewport,
-    resolveCueIndex,
-    snapshotOf,
-    storePeaks,
-    takeExplicitJump,
-  } from '../lib/reviewViewport';
+  import { cachedPeaks, peakCacheKey, planViewportRestore, readViewportForRestore, rememberViewport, resolveCueIndex, snapshotOf, storePeaks, takeExplicitJump } from '../lib/reviewViewport';
   import { claimTranslationDefault, planInitialReviewView } from '../lib/reviewStart';
   import { createReviewFind } from '../lib/reviewFind.svelte';
-  import { revealScrollTop, rowHeightFor, virtualWindow } from '../lib/reviewTable';
-  import {
-    clampStageHeight,
-    readStageHeight,
-    saveStageHeight,
-    stageMaxHeight,
-  } from '../lib/stagePrefs';
+  import { rowHeightFor, virtualWindow } from '../lib/reviewTable';
+  import { clampStageHeight, readStageHeight, saveStageHeight, stageMaxHeight } from '../lib/stagePrefs';
 
   let { engine = $bindable('whisper') }: { engine?: string } = $props();
 
@@ -210,6 +132,7 @@
   let waveCursor = $state('crosshair');
   let hoverKey = $state('');
   let dragKey = $state('');
+  let seamTime = $state<number | null>(null);
   let cueTip = $state<{ x: number; label: string } | null>(null);
   /** 音轨/字幕表右键菜单；`mergeBlocked` = 选中不连续时菜单里的说明文字。 */
   let contextMenu = $state<{
@@ -392,6 +315,8 @@
     peaksSpan = 0;
     hoverKey = '';
     dragKey = '';
+    seamTime = null;
+    rollDrag = null;
     cueTip = null;
     prevFlagFiltered = false; lastRevealed = -1; resetFlagFilter();
   });
@@ -468,6 +393,8 @@
       dragKey,
       laneSelection,
       snapGuide,
+      seamTime,
+      seamActive: dragMode === 'cue-roll',
       rulerH: RULER_H,
       laneH: LANE_H,
       resizeH: RESIZE_H,
@@ -489,6 +416,7 @@
     void app.theme, appearance.palette;
     void waveW;
     void snapGuide;
+    void seamTime;
     void play.time;
     drawScheduler.schedule();
   });
@@ -625,7 +553,7 @@
 
   function onResizeMove(e: PointerEvent) {
     if (!resizeStart) return;
-    const next = Math.max(110, Math.min(300, resizeStart.h + (e.clientY - resizeStart.y)));
+    const next = Math.max(72, Math.min(300, resizeStart.h + (e.clientY - resizeStart.y)));
     waveHeight = next;
   }
 
@@ -741,6 +669,7 @@
     | 'cue-move'
     | 'cue-l'
     | 'cue-r'
+    | 'cue-roll'
     | 'resize-l'
     | 'resize-r';
 
@@ -752,20 +681,8 @@
   let panStartX = 0;
   let panStartView = 0;
 
-  let cueDrag: {
-    indices: number[];
-    start: number;
-    end: number;
-    edge: 'move' | 'start' | 'end';
-    anchorT: number;
-    curStart: number | null;
-    curEnd: number | null;
-    /** 本次拖动开始时冻结的吸附候选（含当时播放头）。 */
-    snapTargets: number[];
-    /** 本次拖动开始时冻结的前后邻居边界（0ms 贴齐，不越界）。 */
-    bounds: { prevEnd: number; nextStart: number };
-    activeGuide: number | null;
-  } | null = null;
+  let cueDrag: CueDragState | null = null;
+  let rollDrag: CueRollDragState | null = null;
 
   // 播放 / 暂停的动作层在 `lib/transport.svelte.ts`（本文件只剩别名，省行数预算）。
   const togglePlay = togglePlayback;
@@ -882,25 +799,18 @@
 
   // 命中哪一端、吸附候选与邻句边界都在 lib 里算（纯函数、可单测）；
   // 全景视图里很短的一句两端抓手会重叠，那里已经把它当「移动」处理。
-  function beginCueDrag(e: PointerEvent, block: CueBlock, x: number) {
-    const plan = planCueDrag(
-      app.cues,
-      block,
-      x,
-      xOf,
-      timeAt(e.clientX),
-      play.time,
-      duration,
-      EDGE,
-      collectSnapTargets(app.cues, block.indices, play.time, duration),
-    );
+  function beginCueDrag(e: PointerEvent, block: CueBlock, x: number, forcedEdge?: 'move' | 'start' | 'end') {
+    const targets = collectSnapTargets(app.cues, block.indices, play.time, duration);
+    const plan = planCueDrag(app.cues, block, x, xOf, timeAt(e.clientX), play.time, duration, EDGE, targets);
     cueDrag = plan.drag;
     dragMode = plan.mode as typeof dragMode;
-    dragKey = block.key;
-    hoverKey = block.key;
-    waveCursor = plan.cursor;
+    dragKey = block.key; hoverKey = block.key; seamTime = null; waveCursor = plan.cursor;
+    if (forcedEdge && forcedEdge !== plan.edge) {
+      plan.drag.edge = forcedEdge;
+      dragMode = forcedEdge === 'move' ? 'cue-move' : forcedEdge === 'start' ? 'cue-l' : 'cue-r';
+      waveCursor = forcedEdge === 'move' ? 'grabbing' : 'ew-resize';
+    }
     selection = null;
-    // 检查器与表格跟着正在调整的这句走
     if (block.indices.length) { clearDeleteAnchor(); play.selected = block.indices[0]; }
   }
 
@@ -932,13 +842,7 @@
     if (drag.curStart === start && drag.curEnd === end) return;
     drag.curStart = start;
     drag.curEnd = end;
-    for (const i of drag.indices) {
-      const cue = app.cues[i];
-      if (cue) {
-        cue.start = start;
-        cue.end = end;
-      }
-    }
+    applyCueDragLive(app.cues, drag.indices, start, end);
     const mid = (start + end) / 2;
     cueTip = {
       x: Math.max(44, Math.min(Math.max(44, waveW - 44), xOf(mid))),
@@ -969,40 +873,57 @@
     void applyCueTimes(drag.indices.map((index) => ({ index, start, end })));
   }
 
+  function beginRollDrag(e: PointerEvent, seam: CueSeam) {
+    const targets = collectSnapTargets(app.cues, [...seam.left.indices, ...seam.right.indices], play.time, duration);
+    rollDrag = planRollDrag(seam, timeAt(e.clientX), targets);
+    dragMode = 'cue-roll'; dragKey = seam.left.key; hoverKey = seam.left.key;
+    seamTime = seam.seamTime; waveCursor = 'col-resize'; selection = null;
+    clearDeleteAnchor(); play.selected = seam.left.indices[0]; rangeAnchor = seam.left.indices[0];
+  }
+
+  function updateRollDrag(t: number, clientX: number, clientY: number) {
+    if (!rollDrag) return;
+    if (!rollDrag.moved && Math.hypot(clientX - downX, clientY - downY) < ROLL_DRAG_SLOP) return;
+    rollDrag.moved = true;
+    const res = stepRollDrag(rollDrag, t, snapThreshold(waveW, viewSpan), duration, snapPrefs.enabled);
+    rollDrag.activeGuide = res.guide; snapGuide = res.guide; seamTime = res.time;
+    if (rollDrag.curTime === res.time) return;
+    rollDrag.curTime = res.time;
+    applyRollDragLive(app.cues, rollDrag, res.time);
+    cueTip = seamDragTip(res.time, xOf, waveW);
+    drawScheduler.schedule();
+  }
+
+  function finishRollDrag() {
+    const drag = rollDrag;
+    rollDrag = null; dragMode = 'none'; dragKey = ''; seamTime = null; cueTip = null; snapGuide = null; waveCursor = 'crosshair';
+    if (!drag) return;
+    if (!rollDragMoved(drag)) {
+      rollbackRollDrag(app.cues, drag); drawScheduler.schedule(); seek(drag.initialSeam); return;
+    }
+    const t = drag.curTime as number;
+    laneSelection = [`${drag.left.start}:${t}`];
+    void applyCueTimes(rollDragChanges(drag), '联动调整相邻字幕接缝');
+  }
+
+  function onWavePointerCancel(e: PointerEvent) {
+    try { (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId); } catch { /* ignore */ }
+    if (cueDrag) { rollbackCueDrag(app.cues, cueDrag); cueDrag = null; }
+    if (rollDrag) { rollbackRollDrag(app.cues, rollDrag); rollDrag = null; }
+    if (dragMode === 'playhead') { scrub.cancel(); scrubPan.reset(); }
+    dragMode = 'none'; dragKey = ''; seamTime = null; cueTip = null; snapGuide = null; waveCursor = 'crosshair';
+    drawScheduler.schedule();
+  }
+
   function updateHover(e: PointerEvent) {
     if (!waveWrap) return;
     const pt = wavePoint(e);
     const zone = waveHitZone(pt, xOf(play.time), HIT_ZONES);
-    if (zone === 'ruler' || zone === 'playhead') {
-      if (hoverKey) hoverKey = '';
-      waveCursor = 'ew-resize';
-      return;
-    }
-    if (zone === 'lane') {
-      const block = cueBlockAtX(app.cues, pt.x, xOf);
-      if (!block) {
-        if (hoverKey) hoverKey = '';
-        cueTip = null;
-        waveCursor = 'crosshair';
-        return;
-      }
-      if (hoverKey !== block.key) hoverKey = block.key;
-      const midX = (xOf(block.start) + xOf(block.end)) / 2;
-      cueTip = {
-        x: Math.max(72, Math.min(Math.max(72, waveW - 72), midX)),
-        label: cueHoverTip(app.cues, block),
-      };
-      const pixelWidth = Math.abs(xOf(block.end) - xOf(block.start));
-      const onEdge =
-        pixelWidth >= EDGE * 3 &&
-        (Math.abs(pt.x - xOf(block.start)) <= EDGE ||
-          Math.abs(pt.x - xOf(block.end)) <= EDGE);
-      waveCursor = onEdge ? 'ew-resize' : 'grab';
-      return;
-    }
-    if (hoverKey) hoverKey = '';
-    if (dragMode === 'none') cueTip = null;
-    waveCursor = 'crosshair';
+    const next = resolveWaveHover(zone, app.cues, pt.x, xOf, waveW, EDGE);
+    if (hoverKey !== next.hoverKey) hoverKey = next.hoverKey;
+    if (seamTime !== next.seamTime) seamTime = next.seamTime;
+    waveCursor = next.cursor;
+    cueTip = next.cueTip;
   }
 
   function onWavePointerDown(e: PointerEvent) {
@@ -1038,24 +959,16 @@
       return;
     }
 
-    // 2) 底部字幕轨道：拖块体移动整句，拖两端改时间戳
+    // 2) 底部字幕轨道：接缝中心 ±4px 联动 Roll Edit，外缘/块体单侧裁剪或整体移动
     if (zone === 'lane') {
-      const block = cueBlockAtX(app.cues, pt.x, xOf);
-      if (block) {
-        // ⌘ 单击 = 多选（再按一次取消）；⇧ 单击 = 从锚点连选。
-        if (e.metaKey || e.ctrlKey) {
-          metaSelect(block.indices[0]);
-          dragMode = 'none';
-          return;
-        }
-        if (e.shiftKey) {
-          rangeSelectTo(block.indices[0]);
-          dragMode = 'none';
-          return;
-        }
-        laneSelection = [block.key];
-        rangeAnchor = block.indices[0];
-        beginCueDrag(e, block, pt.x);
+      const hit = resolveWaveLaneHover(app.cues, pt.x, xOf, EDGE);
+      if (hit.kind !== 'empty') {
+        const targetIdx = hit.kind === 'seam' ? hit.seam.left.indices[0] : hit.block.indices[0];
+        if (e.metaKey || e.ctrlKey) { metaSelect(targetIdx); dragMode = 'none'; return; }
+        if (e.shiftKey) { rangeSelectTo(targetIdx); dragMode = 'none'; return; }
+        if (hit.kind === 'seam') { beginRollDrag(e, hit.seam); return; }
+        laneSelection = [hit.block.key]; rangeAnchor = targetIdx;
+        beginCueDrag(e, hit.block, pt.x, hit.edge);
         return;
       }
       if (laneSelection.length) {
@@ -1116,6 +1029,10 @@
     }
     if (dragMode === 'cue-move' || dragMode === 'cue-l' || dragMode === 'cue-r') {
       updateCueDrag(t);
+      return;
+    }
+    if (dragMode === 'cue-roll') {
+      updateRollDrag(t, e.clientX, e.clientY);
       return;
     }
     if (!selection) return;
@@ -1222,6 +1139,10 @@
     }
     if (mode === 'cue-move' || mode === 'cue-l' || mode === 'cue-r') {
       finishCueDrag();
+      return;
+    }
+    if (mode === 'cue-roll') {
+      finishRollDrag();
       return;
     }
     if (mode === 'pending') {
@@ -1611,9 +1532,11 @@
       onpointerdown={onWavePointerDown}
       onpointermove={onWavePointerMove}
       onpointerup={onWavePointerUp}
+      onpointercancel={onWavePointerCancel}
       onpointerleave={(e) => {
         if (dragMode === 'none') {
           hoverKey = '';
+          seamTime = null;
           cueTip = null;
           waveCursor = 'crosshair';
         }
@@ -1623,7 +1546,13 @@
       onseekmark={(id) => seekToMark(id)}
       onview={(start) => setView(start, viewSpan)}
       onselectionresize={(edge, e) => {
+        if (e.button !== 0) return;
         e.stopPropagation();
+        e.preventDefault();
+        canvasFocus(e);
+        contextMenu = null;
+        cueTip = null;
+        try { waveWrap?.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
         dragMode = edge === 'l' ? 'resize-l' : 'resize-r';
       }}
       onfocusplayhead={focusPlayhead}

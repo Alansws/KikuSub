@@ -358,6 +358,14 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
     note: '当前字幕；服务端一步历史，⌘Z 可撤回',
   },
   {
+    id: 'review.rollSeamToPlayhead',
+    label: '相邻接缝对齐播放头',
+    group: '字幕与时间轴编辑',
+    scope: 'review',
+    def: 'r',
+    note: '相邻两句已连上时，同时把前句出点与后句入点挪到播放头；⌘Z 可撤回',
+  },
+  {
     id: 'review.splitAtPlayhead',
     label: '在播放头切割当前字幕',
     group: '字幕与时间轴编辑',

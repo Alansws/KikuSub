@@ -9,6 +9,7 @@ import {
   paintCueWash,
   paintPeakBars,
   paintRuler,
+  paintSeamHandle,
   paintSelectedCueWash,
   type Waveform2DContext,
 } from './waveformDraw';
@@ -50,6 +51,8 @@ export interface WaveformFramePayload {
   dragKey: string;
   laneSelection: string[];
   snapGuide: number | null;
+  seamTime: number | null;
+  seamActive: boolean;
   rulerH: number;
   laneH: number;
   resizeH: number;
@@ -140,5 +143,11 @@ export function renderWaveformFrame(
     accent: colors.accentUi,
     xOf,
   });
+  if (frame.seamTime !== null) {
+    const sx = xOf(frame.seamTime);
+    if (sx >= -4 && sx <= w + 4) {
+      paintSeamHandle(ctx, sx, laneTop, laneH, colors.accentUi, frame.seamActive);
+    }
+  }
   if (frame.snapGuide !== null) drawSnapGuide(ctx, xOf(frame.snapGuide), h, colors.accentUi);
 }

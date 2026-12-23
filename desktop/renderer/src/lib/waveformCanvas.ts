@@ -32,6 +32,8 @@ export interface WaveformPaintInput {
   dragKey: string;
   laneSelection: string[];
   snapGuide: number | null;
+  seamTime?: number | null;
+  seamActive?: boolean;
   /** 顶部刻度条高度；底部轨道高度。由组件持有（命中判定共用同一组常量）。 */
   rulerH: number;
   laneH: number;
@@ -85,6 +87,8 @@ export function paintReviewCanvas(input: WaveformPaintInput): void {
     dragKey: input.dragKey,
     laneSelection: Array.from(input.laneSelection),
     snapGuide: input.snapGuide,
+    seamTime: input.seamTime ?? null,
+    seamActive: Boolean(input.seamActive),
     rulerH: input.rulerH,
     laneH: input.laneH,
     resizeH: input.resizeH,
