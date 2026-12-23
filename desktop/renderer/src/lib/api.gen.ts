@@ -1324,6 +1324,9 @@ export interface SubtitleStylePayload {
   secondary_scale?: number;
   secondary_fill?: string;
   secondary_font?: string;
+  glow?: boolean;
+  glow_color?: string;
+  glow_radius?: number;
 }
 
 export interface SynthesizeRequest {

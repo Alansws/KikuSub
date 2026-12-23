@@ -118,10 +118,16 @@ def cues_to_ass(
     outline_hex = str(_style_attr(style, "outline_color", "#000000"))
     sec_scale = float(_style_attr(style, "secondary_scale", 0.78))
     sec_fill_hex = str(_style_attr(style, "secondary_fill", "#E6E6E6"))
+    glow_enabled = bool(_style_attr(style, "glow", False))
+    glow_color_hex = str(_style_attr(style, "glow_color", "#CC22C8"))
+    glow_radius = float(_style_attr(style, "glow_radius", 1.0))
+    glow_on = glow_enabled and glow_radius > 0.0
 
     font_px = max(16, int(round(res_h * 0.054 * size_mult)))
     outline_px = round(font_px * 0.085 * outline_mult, 1)
     shadow_px = round(font_px * 0.05, 1) if shadow_on else 0.0
+    glow_spread = round(font_px * 0.11 * glow_radius, 1) if glow_on else 0.0
+    glow_blur = round(font_px * 0.115 * glow_radius, 1) if glow_on else 0.0
     margin_v = max(8, int(round(res_h * margin_pct / 100.0)))
     margin_lr = max(20, int(round(res_w * 0.025)))
     alignment = 8 if position == "top" else 2
@@ -137,6 +143,7 @@ def cues_to_ass(
         f"PlayResY: {res_h}",
         "WrapStyle: 0",
         "ScaledBorderAndShadow: yes",
+        "YCbCr Matrix: TV.709",
         "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
@@ -145,6 +152,12 @@ def cues_to_ass(
         f"Style: Default,{font},{font_px},{primary_color},{primary_color},{outline_color},{back_color},"
         f"{bold_flag},0,0,0,100,100,0,0,1,{outline_px},{shadow_px},{alignment},{margin_lr},{margin_lr},{margin_v},1",
     ]
+    if glow_on:
+        glow_ass_color = hex_to_ass_color(glow_color_hex)
+        lines.append(
+            f"Style: DefaultGlow,{font},{font_px},{glow_ass_color},{glow_ass_color},{glow_ass_color},&H00000000,"
+            f"{bold_flag},0,0,0,100,100,0,0,1,{glow_spread},0,{alignment},{margin_lr},{margin_lr},{margin_v},1"
+        )
 
     if track == "both":
         sec_key = fonts.secondary_key(primary_key, str(_style_attr(style, "secondary_font", "auto")))
@@ -157,8 +170,23 @@ def cues_to_ass(
             f"Style: Secondary,{sec_font},{sec_px},{sec_color},{sec_color},{outline_color},{back_color},"
             f"{bold_flag},0,0,0,100,100,0,0,1,{sec_outline},{sec_shadow},{alignment},{margin_lr},{margin_lr},{margin_v},1"
         )
+        if glow_on:
+            sec_glow_spread = round(sec_px * 0.11 * glow_radius, 1)
+            glow_ass_color = hex_to_ass_color(glow_color_hex)
+            lines.append(
+                f"Style: SecondaryGlow,{sec_font},{sec_px},{glow_ass_color},{glow_ass_color},{glow_ass_color},&H00000000,"
+                f"{bold_flag},0,0,0,100,100,0,0,1,{sec_glow_spread},0,{alignment},{margin_lr},{margin_lr},{margin_v},1"
+            )
 
     lines.extend(["", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"])
+
+    def _emit_dialogue(start_s: str, end_s: str, style_name: str, body: str) -> None:
+        if glow_on:
+            glow_style = "SecondaryGlow" if style_name == "Secondary" else "DefaultGlow"
+            lines.append(f"Dialogue: 0,{start_s},{end_s},{glow_style},,0,0,0,,{{\\blur{glow_blur}}}{body}")
+            lines.append(f"Dialogue: 1,{start_s},{end_s},{style_name},,0,0,0,,{body}")
+        else:
+            lines.append(f"Dialogue: 0,{start_s},{end_s},{style_name},,0,0,0,,{body}")
 
     tr_list = translations or []
     for idx, cue in enumerate(cue_list):
@@ -169,18 +197,18 @@ def cues_to_ass(
 
         if track == "target":
             if tr_text:
-                lines.append(f"Dialogue: 0,{start_s},{end_s},Default,,0,0,0,,{tr_text}")
+                _emit_dialogue(start_s, end_s, "Default", tr_text)
         elif track == "both":
             if tr_text:
                 # 底部为主译文 Default，上方为副原文 Secondary（libass 按同时间戳自动叠加不重叠）
-                lines.append(f"Dialogue: 0,{start_s},{end_s},Default,,0,0,0,,{tr_text}")
+                _emit_dialogue(start_s, end_s, "Default", tr_text)
                 if src_text:
-                    lines.append(f"Dialogue: 0,{start_s},{end_s},Secondary,,0,0,0,,{src_text}")
+                    _emit_dialogue(start_s, end_s, "Secondary", src_text)
             elif src_text:
-                lines.append(f"Dialogue: 0,{start_s},{end_s},Default,,0,0,0,,{src_text}")
+                _emit_dialogue(start_s, end_s, "Default", src_text)
         else:
             if src_text:
-                lines.append(f"Dialogue: 0,{start_s},{end_s},Default,,0,0,0,,{src_text}")
+                _emit_dialogue(start_s, end_s, "Default", src_text)
 
     return "\n".join(lines) + "\n"
 
@@ -220,6 +248,8 @@ def _parse_ass_events(ass_text: str) -> list[tuple[SubtitleCue, str]]:
             if start is None or end is None or not text:
                 continue
             style_name = row.get("style", "Default").strip()
+            if style_name in ("DefaultGlow", "SecondaryGlow"):
+                continue
             events.append((SubtitleCue(start=start, end=end, text=text), style_name))
 
     return events

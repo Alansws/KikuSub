@@ -24,6 +24,10 @@ export const FONT_BASE_RATIO = 0.054;
 export const OUTLINE_RATIO = 0.085;
 /** 与 `SHADOW_RATIO` 一致。 */
 export const SHADOW_RATIO = 0.05;
+/** 与 `GLOW_SPREAD_RATIO` 一致。 */
+export const GLOW_SPREAD_RATIO = 0.11;
+/** 与 `GLOW_BLUR_RATIO` 一致。 */
+export const GLOW_BLUR_RATIO = 0.115;
 
 /**
  * 离线兜底的「后端字体 key → CSS 字体族」。
@@ -118,15 +122,23 @@ export function captionLayout(
   const outlinePx = Math.max(0, Math.round(fontPx * OUTLINE_RATIO * (style.outline ?? 1) * 10) / 10);
   const shadowPx = style.shadow ? Math.max(1, Math.round(fontPx * SHADOW_RATIO)) : 0;
   const shadowBlur = style.shadow ? Math.max(1, Math.round(fontPx * 0.045)) : 0;
+  const shadows: string[] = [];
+  if (style.glow && (style.glow_radius ?? 1) > 0) {
+    const glowRadius = clamp(style.glow_radius ?? 1, 0, 2.4);
+    const glowBlur = Math.max(1, Math.round(fontPx * GLOW_BLUR_RATIO * glowRadius));
+    const glowColor = style.glow_color || '#CC22C8';
+    shadows.push(`0 0 ${glowBlur}px ${glowColor}`, `0 0 ${Math.round(glowBlur * 1.8)}px ${glowColor}`);
+  }
+  if (style.shadow) {
+    shadows.push(`0 ${shadowPx}px ${shadowBlur}px rgba(0, 0, 0, 0.85)`);
+  }
   return {
     fontPx,
     fontWeight: FONT_WEIGHT_CSS[style.weight] ?? 700,
     fontFamily: fontStack(style.font, fonts),
     secondaryFamily: fontStack(secondaryFontKey(style, fonts), fonts),
     outlinePx,
-    textShadow: style.shadow
-      ? `0 ${shadowPx}px ${shadowBlur}px rgba(0, 0, 0, 0.85)`
-      : 'none',
+    textShadow: shadows.length > 0 ? shadows.join(', ') : 'none',
     secondaryScale: clamp(style.secondary_scale ?? 0.78, 0.55, 1.1),
     secondaryFill: style.secondary_fill || '#E6E6E6',
     position: style.position === 'top' ? 'top' : 'bottom',
@@ -164,4 +176,32 @@ export function captionStyleVars(layout: CaptionLayout): string {
 
 function clamp(value: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, Number.isFinite(value) ? value : lo));
+}
+
+function sameNumber(a: number, b: number): boolean {
+  return Math.abs(a - b) < 0.005;
+}
+
+/** 比对当前样式与预设样式是否一致（glow 关闭时不因默认颜色/强度差异导致预设失配）。 */
+export function styleMatches(a: SubtitleStylePayload, b: SubtitleStylePayload): boolean {
+  const glowA = Boolean(a.glow);
+  const glowB = Boolean(b.glow);
+  if (glowA !== glowB) return false;
+  if (glowB) {
+    if ((a.glow_color ?? '#CC22C8').toUpperCase() !== (b.glow_color ?? '#CC22C8').toUpperCase()) {
+      return false;
+    }
+    if (!sameNumber(a.glow_radius ?? 1, b.glow_radius ?? 1)) return false;
+  }
+  return (
+    a.font === b.font &&
+    a.weight === b.weight &&
+    sameNumber(a.size, b.size) &&
+    sameNumber(a.outline, b.outline) &&
+    a.shadow === b.shadow &&
+    a.position === b.position &&
+    sameNumber(a.margin, b.margin) &&
+    a.fill.toUpperCase() === b.fill.toUpperCase() &&
+    a.outline_color.toUpperCase() === b.outline_color.toUpperCase()
+  );
 }

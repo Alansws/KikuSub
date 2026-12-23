@@ -52,6 +52,9 @@ class SubtitleStylePayload(BaseModel):
     secondary_fill: str = Field(default="#E6E6E6", pattern="^#[0-9a-fA-F]{6}$")
     # 双语副行（日文原文）字体：`auto` = 按主字体风格自动配对（Wave 4 / W4-3）。
     secondary_font: str = Field(default="auto", max_length=40)
+    glow: bool = False
+    glow_color: str = Field(default="#CC22C8", pattern="^#[0-9a-fA-F]{6}$")
+    glow_radius: float = Field(default=1.0, ge=0.0, le=2.4)
 
 
 class SegmentPayload(BaseModel):

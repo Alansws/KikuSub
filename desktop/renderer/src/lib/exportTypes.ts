@@ -21,6 +21,9 @@ export interface SubtitleStylePayload {
   secondary_fill?: string;
   /** 双语副行（日文原文）字体；`auto` = 按主字体风格自动配对日文字体。 */
   secondary_font?: string;
+  glow?: boolean;
+  glow_color?: string;
+  glow_radius?: number;
 }
 
 export interface ExportStylePreset {
@@ -62,6 +65,7 @@ export interface ExportStyleOptions {
     outline: [number, number];
     margin: [number, number];
     secondary_scale?: [number, number];
+    glow_radius?: [number, number];
   };
   fonts_ok: boolean;
   font_error: string;

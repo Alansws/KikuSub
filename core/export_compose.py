@@ -71,6 +71,7 @@ def compose_video_filter(
     fit_mode: str = "cover",
     tonemap_hdr: bool = False,
     ensure_yuv420p: bool = True,
+    rgb_input_bt709: bool = False,
     binary: str | None = None,
 ) -> str:
     """生成视频缩放、画幅构图（裁切 / 模糊背景 / 黑边）与色彩空间转换的 filter_complex 段。"""
@@ -78,7 +79,11 @@ def compose_video_filter(
     if tonemap_hdr:
         color_tail = "," + hdr_tonemap_filter(binary)
     elif ensure_yuv420p:
-        color_tail = ",format=yuv420p"
+        color_tail = (
+            ",scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p"
+            if rgb_input_bt709
+            else ",format=yuv420p"
+        )
 
     same_ratio = ratios_close(src_w, src_h, dst_w, dst_h)
     if same_ratio:
@@ -169,15 +174,17 @@ def burn_overlay_chain(
     sprite_scale: float,
     margin_pct: float,
     position: str,
+    rgb_input_bt709: bool = False,
 ) -> tuple[str, int]:
     """硬字幕的完整 ``filter_complex``：主画面 → 字幕流 fps 对齐/缩放 → 单次 overlay。
 
     返回 ``(filter_complex, plan_block)``。字幕层只在尺寸真的不同时才插 ``scale``：
     1:1 时多这一跳纯属白烧一次全帧重采样。
     """
+    rgb_bt709 = rgb_input_bt709 and not tonemap_hdr
     base = compose_video_filter(
         "0:v", "base0", src_w=src_w, src_h=src_h, dst_w=plan_w, dst_h=plan_h,
-        fit_mode=fit_mode, tonemap_hdr=tonemap_hdr, ensure_yuv420p=True,
+        fit_mode=fit_mode, tonemap_hdr=tonemap_hdr, ensure_yuv420p=not rgb_bt709,
     )
     plan_block, overlay_y = burn_geometry(
         plan_h, block_h, sprite_scale, margin_pct=margin_pct, position=position
@@ -186,7 +193,10 @@ def burn_overlay_chain(
     if draw_w != int(plan_w) or int(block_h) != plan_block:
         sub += f",scale={plan_w}:{plan_block}:flags=bilinear"
     sub += ",format=rgba[sub0]"
-    return (
-        ";".join([base, sub, f"[base0][sub0]overlay=0:{overlay_y}:shortest=1:eof_action=pass[vout]"]),
-        plan_block,
+    overlay = (
+        f"[base0][sub0]overlay=0:{overlay_y}:format=rgb:shortest=1:eof_action=pass,"
+        "scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p[vout]"
+        if rgb_bt709
+        else f"[base0][sub0]overlay=0:{overlay_y}:shortest=1:eof_action=pass[vout]"
     )
+    return ";".join([base, sub, overlay]), plan_block

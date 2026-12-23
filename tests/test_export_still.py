@@ -562,3 +562,58 @@ def test_still_burn_reports_full_progress(tmp_path: Path) -> None:
     assert last_extra["eta_s"] == pytest.approx(0.0)
     assert last_extra["target_name"].endswith(".mp4")
 
+
+def test_still_bt709_filter_graph_uses_rgb_overlay_and_tv709() -> None:
+    from core import export_compose
+
+    burn_bt709, _ = export_compose.burn_overlay_chain(
+        src_w=1920,
+        src_h=1080,
+        plan_w=1920,
+        plan_h=1080,
+        fit_mode="cover",
+        tonemap_hdr=False,
+        sub_index=1,
+        concat_fps="10",
+        draw_w=1920,
+        block_h=180,
+        sprite_scale=1.0,
+        margin_pct=4.5,
+        position="bottom",
+        rgb_input_bt709=True,
+    )
+    assert "overlay=0:" in burn_bt709
+    assert "format=rgb:" in burn_bt709
+    assert "scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p[vout]" in burn_bt709
+
+    soft_bt709 = export_compose.compose_video_filter(
+        "0:v",
+        "v",
+        src_w=1920,
+        src_h=1080,
+        dst_w=1920,
+        dst_h=1080,
+        rgb_input_bt709=True,
+    )
+    assert "out_color_matrix=bt709" in soft_bt709
+    assert "out_range=tv" in soft_bt709
+
+    burn_default, _ = export_compose.burn_overlay_chain(
+        src_w=1920,
+        src_h=1080,
+        plan_w=1920,
+        plan_h=1080,
+        fit_mode="cover",
+        tonemap_hdr=False,
+        sub_index=1,
+        concat_fps="30",
+        draw_w=1920,
+        block_h=180,
+        sprite_scale=1.0,
+        margin_pct=4.5,
+        position="bottom",
+        rgb_input_bt709=False,
+    )
+    assert "format=rgb:" not in burn_default
+    assert ",format=yuv420p[base0]" in burn_default
+

@@ -136,3 +136,30 @@ def test_bilingual_burn_preview_renders_with_secondary_style() -> None:
         bilingual=True,
     )
     assert png.startswith(b"\x89PNG")
+
+
+def test_glow_ass_export_and_roundtrip_dedupes_glow_layer() -> None:
+    from core.ass import ass_to_bilingual, ass_to_cues, cues_to_ass
+
+    style = SubtitleStyle.from_mapping(
+        {
+            "glow": True,
+            "glow_color": "#CC22C8",
+            "glow_radius": 1.0,
+            "fill": "#FFF5FC",
+            "outline_color": "#B91AB5",
+        }
+    )
+    ass_text = cues_to_ass(CUES, translations=ZH, track="both", style=style)
+    assert "YCbCr Matrix: TV.709" in ass_text
+    assert "Style: DefaultGlow," in ass_text
+    assert "Style: SecondaryGlow," in ass_text
+    assert "{\\blur" in ass_text
+
+    roundtrip_cues = ass_to_cues(ass_text)
+    assert len(roundtrip_cues) == len(CUES) * 2
+    bilingual = ass_to_bilingual(ass_text)
+    assert bilingual is not None
+    src_cues, tr_texts = bilingual
+    assert len(src_cues) == len(CUES)
+    assert tr_texts == ZH
