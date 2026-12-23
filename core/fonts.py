@@ -139,6 +139,7 @@ class FontFamily:
     # 用户自带字体常常一款一个字重一个文件；内置字体全在同一个 TTC 里。
     weight_files: dict[str, str] | None = None
     ass_name: str = ""
+    stroke_safe: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -569,6 +570,7 @@ FONT_FAMILIES: tuple[FontFamily, ...] = (
         css_family="Yuanti SC",
         script_tags=("zh-Hans",),
         fallback_keys=("pingfang", "hiragino-jp", "symbol"),
+        stroke_safe=False,
     ),
     FontFamily(
         key="songti",
@@ -1161,10 +1163,76 @@ def draw_rows(
     # 分两遍是为了让前一字的填充不被后一字的粗描边吃掉（单遍逐 Run 绘制会留缺口）。
     for row, items, baseline, line_width in placed:
         if row.outline > 0:
-            _paint_row(draw, items, width, baseline, line_width, stroke_fill, row.outline, stroke_fill)
+            if _row_uses_unsafe_stroke(row):
+                _paint_alpha_stroke(layer, items, width, height, baseline, line_width, row.outline, stroke_fill)
+            else:
+                _paint_row(draw, items, width, baseline, line_width, stroke_fill, row.outline, stroke_fill)
     for row, items, baseline, line_width in placed:
         _paint_row(draw, items, width, baseline, line_width, row.fill, 0, stroke_fill)
     return layer
+
+
+def _row_uses_unsafe_stroke(row: Row) -> bool:
+    for face, _chunk in row.runs:
+        family = family_for(face.key)
+        if family is not None and not family.stroke_safe:
+            return True
+    return False
+
+
+def _paint_alpha_stroke(
+    layer,
+    items: Sequence[tuple[object, str]],
+    out_w: int,
+    out_h: int,
+    baseline: float,
+    line_width: float,
+    radius: int,
+    stroke_fill: tuple[int, int, int, int],
+) -> None:
+    """用纯 Pillow 圆形 Alpha 膨胀代替 FreeType stroke_width，规避 AAT 复合轮廓破损。"""
+    import math
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter
+
+    if radius <= 0:
+        return
+    mask = Image.new("L", (out_w, out_h), 0)
+    mask_draw = ImageDraw.Draw(mask)
+    x = (out_w - line_width) / 2.0
+    for font, chunk in items:
+        mask_draw.text((x, baseline), chunk, font=font, fill=255, anchor="ls", stroke_width=0)
+        x += float(font.getlength(chunk))
+    bbox = mask.getbbox()
+    if bbox is None:
+        return
+
+    r = float(radius)
+    r_int = int(math.ceil(r))
+    pad = r_int + 3
+    x0 = max(0, bbox[0] - pad)
+    y0 = max(0, bbox[1] - pad)
+    x1 = min(out_w, bbox[2] + pad)
+    y1 = min(out_h, bbox[3] + pad)
+    sub = mask.crop((x0, y0, x1, y1))
+
+    dilated = sub.copy()
+    r2 = r * r
+    step = 1 if r_int <= 12 else 2
+    for dy in range(-r_int, r_int + 1, step):
+        dy2 = dy * dy
+        for dx in range(-r_int, r_int + 1, step):
+            if (dx == 0 and dy == 0) or dx * dx + dy2 > r2:
+                continue
+            shifted = Image.new("L", sub.size, 0)
+            shifted.paste(sub, (dx, dy))
+            dilated = ImageChops.lighter(dilated, shifted)
+
+    dilated = dilated.filter(ImageFilter.GaussianBlur(0.6))
+    sa = stroke_fill[3]
+    dilated = dilated.point(lambda p, a=sa: (min(255, int(round(p * 1.15))) * a) // 255)
+    colored = Image.new("RGBA", sub.size, (stroke_fill[0], stroke_fill[1], stroke_fill[2], 0))
+    colored.putalpha(dilated)
+    layer.alpha_composite(colored, dest=(x0, y0))
 
 
 def _paint_row(

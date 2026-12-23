@@ -392,3 +392,36 @@ def test_secondary_pairs_cover_every_selectable_font() -> None:
     for item in fonts.font_catalog():
         assert item["key"] in pairs
         assert pairs[item["key"]] in {font["key"] for font in fonts.font_catalog()}
+
+
+@needs_fonts
+def test_yuanti_stroke_has_no_broken_radicals_or_green_artifact() -> None:
+    face = fonts.face_for("yuanti", "bold")
+    if face is None:
+        pytest.skip("Yuanti SC Bold not available")
+    chain = fonts.chain_for("yuanti", "bold")
+    fill = (255, 46, 136, 255)
+    stroke_fill = (38, 0, 34, 245)
+    for text in ("好久不见了呢", "是指精神方面哦"):
+        runs = tuple(fonts.segment_runs(text, chain))
+        no_stroke = fonts.draw_rows(
+            out_w=640,
+            block_h=140,
+            rows=[fonts.Row(runs=runs, size=64, fill=fill, outline=0)],
+        )
+        with_stroke = fonts.draw_rows(
+            out_w=640,
+            block_h=140,
+            rows=[fonts.Row(runs=runs, size=64, fill=fill, outline=6)],
+            stroke_fill=stroke_fill,
+        )
+        no_stroke_pixels = [p for p in no_stroke.getdata() if p[3] > 20]
+        stroke_pixels = list(with_stroke.getdata())
+        non_transparent = [p for p in stroke_pixels if p[3] > 20]
+        green_artifacts = [p for p in non_transparent if p[1] > p[0] + 20 and p[1] > p[2] + 20]
+        assert not green_artifacts, f"{text!r} 出现绿色抗锯齿杂边: {green_artifacts[:5]}"
+        stroke_color_pixels = [
+            p for p in non_transparent if p[0] < 90 and p[1] < 50 and p[2] < 90
+        ]
+        assert len(stroke_color_pixels) > 0
+        assert len(non_transparent) > len(no_stroke_pixels)
