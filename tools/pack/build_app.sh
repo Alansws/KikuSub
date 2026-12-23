@@ -278,6 +278,7 @@ fi
 # 随包的 Agent 技能（设置页「一键配置」从这里复制到 ~/.agents/skills/）
 if [ -d "desktop/resources/skill" ]; then
   cp -R desktop/resources "$APP/Contents/Resources/app/resources"
+  find "$APP/Contents/Resources/app/resources" \( -name '.DS_Store' -o -name '._*' \) -delete 2>/dev/null || true
 else
   echo "⚠️ 缺少 desktop/resources/skill，一键配置按钮会不可用" >&2
 fi

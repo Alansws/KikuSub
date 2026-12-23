@@ -5,11 +5,12 @@
   import { onMount } from 'svelte';
   import { InsetGroup, InsetRow, MacButton, PathDisplay } from '../../ui';
   import { openPath, reveal } from '../../../lib/settings/paths.svelte';
-  import { app, toast } from '../../../lib/store.svelte';
+  import { app } from '../../../lib/store.svelte';
   import {
     cliState,
     cliStatusLabel,
     cliStatusOk,
+    configureCliPath,
     installCli,
     loadCli,
     uninstallCli,
@@ -17,6 +18,8 @@
   import {
     installSkill,
     loadSkill,
+    skillIsProtected,
+    skillNeedsUpdate,
     skillState,
     skillStatusLabel,
     skillStatusOk,
@@ -26,6 +29,7 @@
   const cliOk = $derived(cliStatusOk(cliState.info));
   const skillStatus = $derived(skillStatusLabel(skillState.info));
   const skillOk = $derived(skillStatusOk(skillState.info));
+  const skillProtected = $derived(skillIsProtected(skillState.info));
   const allOk = $derived(cliOk && skillOk);
   const busy = $derived(cliState.busy || skillState.busy);
   const anyInstalled = $derived(Boolean(cliState.info?.installed || skillState.info?.installed));
@@ -33,42 +37,40 @@
   const hint = $derived(cliState.info?.hint ?? null);
   const showHint = $derived(Boolean(cliState.info?.installed && !cliState.info?.inPath));
 
+  let confirmOverwrite = $state(false);
+
   onMount(() => {
     void loadCli();
     void loadSkill();
   });
 
+  function currentPaths() {
+    return {
+      output_dir: app.config?.output_dir || '',
+      export_dir: app.config?.export_dir || '',
+    };
+  }
+
   async function syncAll() {
     if (busy) return;
-    if (!cliOk) await installCli();
-    if (!skillOk) {
-      await installSkill({
-        output_dir: app.config?.output_dir || '',
-        export_dir: app.config?.export_dir || '',
-      });
-    }
-    if (cliOk && skillOk) {
-      await installCli();
-      await installSkill({
-        output_dir: app.config?.output_dir || '',
-        export_dir: app.config?.export_dir || '',
-      });
-    }
+    const paths = currentPaths();
+    const shouldSyncCli = !cliOk || allOk;
+    const shouldSyncSkill =
+      skillNeedsUpdate(skillState.info) || (allOk && !skillIsProtected(skillState.info));
+    if (shouldSyncCli) await installCli();
+    if (shouldSyncSkill) await installSkill(paths);
+  }
+
+  async function confirmRestoreSkill() {
+    if (busy) return;
+    confirmOverwrite = false;
+    await installSkill(currentPaths(), { force: true });
   }
 
   async function refreshAll() {
     if (busy) return;
+    confirmOverwrite = false;
     await Promise.all([loadCli(), loadSkill()]);
-  }
-
-  async function copyHint() {
-    if (!hint) return;
-    try {
-      const done = await window.kikusub.writeClipboard(hint.command);
-      toast(done ? '已复制；贴进终端执行后重开终端' : '复制失败，请手动选中命令', done ? 'info' : 'warn');
-    } catch (err) {
-      toast((err as Error).message, 'error');
-    }
   }
 </script>
 
@@ -104,6 +106,15 @@
         copyable
         onOpen={cliState.info?.linkPath ? () => reveal(cliState.info!.linkPath!) : undefined}
       />
+      {#if cliState.info?.installed && !cliState.info?.upToDate}
+        {#if cliState.info.brokenLink}
+          <p class="row-subnote">软链目标已移动或删除，点「一键更新」重新指向当前应用</p>
+        {:else if cliState.info.pointsToOtherKikusub}
+          <p class="row-subnote">
+            当前指向另一位置的应用（{cliState.info.rawTarget}），点「一键更新」切换至当前应用
+          </p>
+        {/if}
+      {/if}
     {/snippet}
   </InsetRow>
 
@@ -112,7 +123,46 @@
     labelClass="set-row-title"
     info="安装至 ~/.agents/skills/kikusub-subtitle，支持双模式流程。"
   >
-    <span class="skill-state" class:ok={skillOk}>{skillStatus}</span>
+    <span
+      class="skill-state"
+      class:ok={skillOk && !skillProtected}
+      class:neutral={skillProtected}
+    >
+      {skillStatus}
+    </span>
+    {#if skillProtected}
+      {#if confirmOverwrite}
+        <MacButton
+          variant="secondary"
+          size="sm"
+          onclick={() => void confirmRestoreSkill()}
+          disabled={busy}
+        >
+          确认覆盖（自动备份）
+        </MacButton>
+        <MacButton
+          variant="ghost"
+          size="sm"
+          onclick={() => {
+            confirmOverwrite = false;
+          }}
+          disabled={busy}
+        >
+          取消
+        </MacButton>
+      {:else}
+        <MacButton
+          variant="secondary"
+          size="sm"
+          onclick={() => {
+            confirmOverwrite = true;
+          }}
+          disabled={busy}
+        >
+          恢复随包版
+        </MacButton>
+      {/if}
+    {/if}
     {#snippet below()}
       <PathDisplay
         path={skillState.info?.targetDir || '~/.agents/skills/kikusub-subtitle'}
@@ -121,6 +171,15 @@
         copyable
         onOpen={skillState.info?.targetDir ? () => openPath(skillState.info!.targetDir!) : undefined}
       />
+      {#if skillState.info?.state === 'customized'}
+        <p class="row-subnote">
+          检测到本地修改，一键更新不会覆盖它{skillState.info.updateAvailable ? '（随包有新版）' : ''}
+        </p>
+      {:else if skillState.info?.state === 'newer_installed'}
+        <p class="row-subnote">
+          本机技能版本（v{skillState.info.installedAppVersion}）高于当前应用（v{skillState.info.appVersion}）
+        </p>
+      {/if}
     {/snippet}
   </InsetRow>
 
@@ -135,6 +194,14 @@
       label="PATH 配置"
       info="将 ~/.local/bin 写入 ~/.zshrc 后重开终端生效。"
     >
+      <MacButton
+        variant="secondary"
+        size="sm"
+        onclick={() => void configureCliPath()}
+        disabled={busy}
+      >
+        写入 ~/.zshrc
+      </MacButton>
       {#snippet below()}
         <PathDisplay path={hint.command} kind="command" variant="well" copyable />
       {/snippet}
@@ -154,6 +221,15 @@
   .cli-state.ok,
   .skill-state.ok {
     color: var(--success);
+  }
+  .skill-state.neutral {
+    color: var(--ink-2);
+  }
+  .row-subnote {
+    margin: var(--sp-1) 0 0;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    line-height: 1.4;
   }
   .warn-msg {
     font-size: var(--fs-label);

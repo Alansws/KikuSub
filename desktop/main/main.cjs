@@ -46,6 +46,7 @@ const { attachRendererConsoleThrottle } = require('./logThrottle.cjs');
 const { filtersForPurpose, importFilters } = require('./mediaFilters.cjs');
 const { registerContextMenuIpc } = require('./contextMenu.cjs');
 const { registerStageFullscreenIpc } = require('./stageFullscreen.cjs');
+const { registerAgentIpc } = require('./agentIpc.cjs');
 
 const DESKTOP_ROOT = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(DESKTOP_ROOT, '..');
@@ -1193,68 +1194,17 @@ ipcMain.handle('dialog:pick-proposal', (_e, defaultDir) => pickProposal(defaultD
 ipcMain.handle('ai-key:set', (_e, text, scope) => setAiKey(text, scope));
 ipcMain.handle('ai-key:get', (_e, scope) => getAiKey(scope));
 ipcMain.handle('ai-key:clear', (_e, scope) => clearAiKey(scope));
-// ---- 外部 CLI（kikusub）----
-function cliTarget() {
-  return cli.targetPath({
-    isPackaged: app.isPackaged,
-    execPath: process.execPath,
-    resourcesPath: process.resourcesPath,
-    repoRoot: REPO_ROOT,
-  });
-}
-
-ipcMain.handle('cli:status', () => {
-  try {
-    return {
-      ok: true,
-      ...cli.status({ home: app.getPath('home'), target: cliTarget(), pathEnv: process.env.PATH }),
-      hint: cli.pathHint({ home: app.getPath('home') }),
-    };
-  } catch (err) {
-    return { ok: false, error: err && err.message ? err.message : String(err) };
-  }
-});
-
-ipcMain.handle('cli:install', () => {
-  try {
-    const result = cli.install({ home: app.getPath('home'), target: cliTarget() });
-    return { ...result, ...cli.status({ home: app.getPath('home'), target: cliTarget() }) };
-  } catch (err) {
-    mainLog(`[cli] 安装失败：${err && err.message ? err.message : err}`);
-    return { ok: false, error: err && err.message ? err.message : String(err) };
-  }
-});
-
-ipcMain.handle('cli:uninstall', () => {
-  try {
-    return cli.uninstall({ home: app.getPath('home'), target: cliTarget() });
-  } catch (err) {
-    return { ok: false, error: err && err.message ? err.message : String(err) };
-  }
-});
-
-ipcMain.handle('skill:status', () => {
-  try {
-    return { ok: true, ...skill.status({ sourceDir: skillSourceDir(), targetDir: skillTargetDir() }) };
-  } catch (err) {
-    return { ok: false, error: err && err.message ? err.message : String(err) };
-  }
-});
-
-ipcMain.handle('skill:install', (_event, paths) => {
-  try {
-    return {
-      ok: true,
-      ...skill.install({
-        sourceDir: skillSourceDir(),
-        targetDir: skillTargetDir(),
-        paths: paths && typeof paths === 'object' ? paths : {},
-      }),
-    };
-  } catch (err) {
-    mainLog(`[skill] 安装失败：${err && err.message ? err.message : err}`);
-    return { ok: false, error: err && err.message ? err.message : String(err) };
-  }
+// ---- 外部 CLI（kikusub）与 Agent 技能 ----
+registerAgentIpc({
+  ipcMain,
+  app,
+  cli,
+  skill,
+  repoRoot: REPO_ROOT,
+  skillSourceDir,
+  skillTargetDir,
+  dataDir,
+  mainLog,
 });
 
 ipcMain.handle('ai-key:status', (_e, scope) => {
