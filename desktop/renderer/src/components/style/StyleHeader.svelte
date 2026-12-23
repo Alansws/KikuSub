@@ -6,8 +6,8 @@
     activeProfileName,
     activeTermPrefs,
     copyVisibleExamples,
+    effectiveInheritedTermPrefs,
     exportStyleMemory,
-    inheritedTermPrefs,
     openStyleDistill,
     openStyleHarvest,
     openStyleImport,
@@ -21,7 +21,7 @@
   const allActive = $derived(activeExamples());
   const pinnedCount = $derived(allActive.filter((row) => row.pinned).length);
   const ownRuleCount = $derived(activeTermPrefs().length);
-  const inheritedRuleCount = $derived(inheritedTermPrefs().length);
+  const inheritedRuleCount = $derived(effectiveInheritedTermPrefs().length);
   const boundProfileName = $derived(
     styleMemory.profiles.find((row) => row.id === styleMemory.projectBoundProfile)?.name ??
       styleMemory.projectBoundProfile,

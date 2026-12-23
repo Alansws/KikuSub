@@ -1231,3 +1231,73 @@ def test_get_style_memory_reports_project_bound_profile(
     assert body2["project_bound_collection_name"] == ""
 
 
+def test_upsert_term_pref_rename_conflict_returns_422(client: TestClient) -> None:
+    r1 = client.post(
+        "/api/style-memory/term-prefs",
+        headers=AUTH,
+        json={"profile": "default", "jp": "先生", "prefer": "老师"},
+    )
+    assert r1.status_code == 200
+    r2 = client.post(
+        "/api/style-memory/term-prefs",
+        headers=AUTH,
+        json={"profile": "default", "jp": "先輩", "prefer": "前辈"},
+    )
+    assert r2.status_code == 200
+    r2_id = r2.json()["item"]["id"]
+
+    conflict = client.post(
+        "/api/style-memory/term-prefs",
+        headers=AUTH,
+        json={"id": r2_id, "profile": "default", "jp": "先生", "prefer": "前辈"},
+    )
+    assert conflict.status_code == 422
+
+
+def test_distill_prompt_dedupes_overridden_term_prefs(client: TestClient) -> None:
+    prof_res = client.post(
+        "/api/style-memory/profiles",
+        headers=AUTH,
+        json={"id": "pf_distill_ov", "name": "蒸馏覆写组", "inherit_default": True},
+    )
+    assert prof_res.status_code == 200
+
+    assert (
+        client.post(
+            "/api/style-memory/term-prefs",
+            headers=AUTH,
+            json={"profile": "default", "jp": "チャームボイス", "prefer": "魅惑之声"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/style-memory/term-prefs",
+            headers=AUTH,
+            json={"profile": "default", "jp": "先生", "prefer": "老师"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/style-memory/term-prefs",
+            headers=AUTH,
+            json={"profile": "pf_distill_ov", "jp": "ちゃーむぼいす", "prefer": "魅音"},
+        ).status_code
+        == 200
+    )
+
+    res = client.post(
+        "/api/style-memory/distill-prompt",
+        headers=AUTH,
+        json={"profile": "pf_distill_ov", "include_default": True, "include_base_prompt": False},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["term_pref_count"] == 2
+    assert "魅音" in body["prompt"]
+    assert "魅惑之声" not in body["prompt"]
+    assert "老师" in body["prompt"]
+
+
+

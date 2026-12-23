@@ -32,6 +32,7 @@ from core.subtitles import SubtitleCue, format_srt_timestamp
 from core.translation_style import (
     load_store as load_style_store,
     profiles_in_scope,
+    resolve_scoped_term_prefs,
     select_for_batch,
 )
 
@@ -356,8 +357,7 @@ def _active_style_summary(cue_texts: Sequence[str] = (), *, profile_id: str | No
             "prefer": str(row.get("prefer") or ""),
             "avoid": list(row.get("avoid") or []),
         }
-        for row in (store.get("term_prefs") or [])
-        if row.get("profile") in scope
+        for row in resolve_scoped_term_prefs(store, resolved_id)
     ]
     selection = select_for_batch(
         list(cue_texts),

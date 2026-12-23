@@ -745,6 +745,19 @@ def test_uncertain_list_include_rules_inherit_default(tmp_path, monkeypatch, cap
     assert len(rules_inh["banned_zh"]) == 3
     assert {t["jp"] for t in rules_inh["term_prefs"]} == {"先生", "先輩"}
 
+    # 3. 本组新增同 jp 覆写规则 -> 仅输出本组规则，不再双发 default 旧规则
+    ts.upsert_term_pref(
+        {"profile": "pf_child", "jp": "先生", "prefer": "医师", "avoid": ["老师"]},
+        path=style_path,
+    )
+    res_ov = tc.get("/api/cues/uncertain?include_rules=1", headers=AUTH)
+    assert res_ov.status_code == 200
+    prefs_ov = res_ov.json()["style_rules"]["term_prefs"]
+    assert [t["jp"] for t in prefs_ov] == ["先輩", "先生"]
+    ov_entry = next(t for t in prefs_ov if t["jp"] == "先生")
+    assert ov_entry["prefer"] == "医师"
+    assert ov_entry["avoid"] == ["老师"]
+
 
 def test_uncertain_apply_project_id_mismatch_returns_409(tmp_path, monkeypatch, capsys):
     from tools.kikusub import cmd_uncertain

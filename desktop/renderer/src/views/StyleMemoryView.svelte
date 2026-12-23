@@ -19,8 +19,8 @@
     activeExamples,
     activeTermPrefs,
     closeStyleDrawer,
+    effectiveInheritedTermPrefs,
     inheritedBannedZh,
-    inheritedTermPrefs,
     loadStyleMemory,
     openStyleDrawer,
     setActiveStyleProfile,
@@ -84,7 +84,7 @@
   ).map((key) => ({ value: key, label: STYLE_SORT_LABELS[key] }));
   const rulesBadgeCount = $derived(
     activeTermPrefs().length +
-      inheritedTermPrefs().length +
+      effectiveInheritedTermPrefs().length +
       (viewingProfile()?.banned_zh?.length ?? 0) +
       inheritedBannedZh().length,
   );
