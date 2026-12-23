@@ -9,6 +9,7 @@ import { wsUrl } from './api';
 
 export type WorkspaceEventType =
   | 'workspace_changed'
+  | 'agent_activity'
   | 'proposals_changed'
   | 'job_progress'
   | 'batch_changed'

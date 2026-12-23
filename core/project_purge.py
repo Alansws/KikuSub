@@ -31,7 +31,7 @@ from core.handoff import store_path as handoff_store_path
 from core.review_bookmark import store_path as bookmark_store_path
 from core.review_flags import store_path as flags_store_path
 from core.sensitive import store_path as sensitive_store_path
-from core.workspace_history import history_path, milestones_path
+from core.workspace_history import agent_timeline_path, history_path, milestones_path
 from core.workspace_snapshot import workspace_path
 
 PurgeMode = Literal["reset", "delete"]
@@ -156,11 +156,12 @@ def plan_project_purge(
     if not out_dir.is_dir():
         return groups
 
-    # 1. 工作区快照（.workspace.json / .bak）、里程碑与近期历史（.milestones.json / .history.json）与第二版参考稿
+    # 1. 工作区快照（.workspace.json / .bak）、里程碑与近期历史（.milestones.json / .history.json / .agent_timeline.json）与第二版参考稿
     for path_fn, suffix in (
         (workspace_path, ".workspace.json"),
         (milestones_path, ".milestones.json"),
         (history_path, ".history.json"),
+        (agent_timeline_path, ".agent_timeline.json"),
     ):
         exact = path_fn(out_dir, media_p, key)
         matches = _collect_json_matches(out_dir, stems, key, suffix, match_paths)

@@ -35,6 +35,7 @@ const PLAYHEAD_SYNC_INTERVAL_MS = 2500;
 
 let bridge: ProjectLifecycleBridge | null = null;
 const resetHooks: Array<() => void> = [];
+const hydrateHooks: Array<() => void> = [];
 let lastSyncedPlayhead = -1;
 let lastPlayheadSyncAt = 0;
 
@@ -46,12 +47,26 @@ export function registerProjectResetHook(fn: () => void): void {
   if (!resetHooks.includes(fn)) resetHooks.push(fn);
 }
 
+export function registerProjectHydrateHook(fn: () => void): void {
+  if (!hydrateHooks.includes(fn)) hydrateHooks.push(fn);
+}
+
 export function runProjectResetHooks(): void {
   for (const fn of resetHooks) {
     try {
       fn();
     } catch {
       // 单个子 Store 清理异常不阻断后续状态重置
+    }
+  }
+}
+
+export function runProjectHydrateHooks(): void {
+  for (const fn of hydrateHooks) {
+    try {
+      fn();
+    } catch {
+      // 单个子 Store 水合回调异常不阻断工程切换
     }
   }
 }
@@ -105,6 +120,7 @@ export function hydrateAfterProjectBind(bindRes: Record<string, any> | null | un
   }
   lastSyncedPlayhead = Number.isFinite(d.play.time) ? Math.max(0, Number(d.play.time)) : 0;
   lastPlayheadSyncAt = Date.now();
+  runProjectHydrateHooks();
 }
 
 /** 节流同步播放头与轨偏好到后端（每 2.5s 最多一次，暂停/跳转时可 immediate 立即落盘）。 */

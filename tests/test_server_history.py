@@ -311,3 +311,55 @@ def test_replace_all_original_and_translation_is_one_history_step(client: TestCl
         "一译新",
         "二译新",
     ]
+
+
+def test_history_items_include_focus_anchors(client: TestClient) -> None:
+    client.post(
+        "/api/cues",
+        headers=auth(),
+        json={
+            "cues": [
+                {"start": 1.2, "end": 2.0, "text": "第一句"},
+                {"start": 3.4, "end": 4.5, "text": "第二句"},
+            ]
+        },
+    )
+    client.post(
+        "/api/translations",
+        headers=auth(),
+        json={"lang": "zh-Hans", "texts": ["译一", "译二"]},
+    )
+
+    assert client.patch("/api/cues/0", headers=auth(), json={"text": "改第一句"}).status_code == 200
+    assert (
+        client.patch("/api/translations/zh-Hans/1", headers=auth(), json={"text": "改译二"}).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/cues/1/insert",
+            headers=auth(),
+            json={"index": 1, "start": 2.2, "end": 2.8, "text": "插句"},
+        ).status_code
+        == 200
+    )
+    assert client.delete("/api/cues/0", headers=auth()).status_code == 200
+
+    items = client.get("/api/cues/history", headers=auth()).json()["items"]
+    by_label = {item["label"]: item for item in items}
+
+    patch_cue = by_label["修改第 1 条文本"]
+    assert patch_cue["focus_index"] == 0
+    assert patch_cue["focus_time"] == pytest.approx(1.2)
+
+    patch_tr = by_label["修改 zh-Hans 译文第 2 条"]
+    assert patch_tr["focus_index"] == 1
+    assert patch_tr["focus_time"] == pytest.approx(3.4)
+
+    ins = by_label["插入第 2 条"]
+    assert ins["focus_index"] == 1
+    assert ins["focus_time"] == pytest.approx(2.2)
+
+    deleted = by_label["删除第 1 条"]
+    assert deleted["focus_index"] == 0
+    assert deleted["focus_time"] == pytest.approx(1.2)

@@ -19,6 +19,7 @@ from typing import Any
 from core.audit import load_audit_payload
 from core.project_migration import migrate_legacy_project_if_needed
 from core.project_registry import ProjectEntry, ProjectRegistry
+from core.workspace_history import agent_timeline_path, load_agent_timeline
 
 from .sessions import Session, media_cache_key
 from .workspace import WorkspacePersister, load_for_session
@@ -68,6 +69,7 @@ class ProjectStore:
         self._idle_evict_s = float(idle_evict_s)
         self._projects: dict[str, Session] = {}
         self._ephemeral: dict[str, Session] = {}
+        self._timeline_disk_cache: dict[str, tuple[int, int, list[dict[str, Any]]]] = {}
         self.legacy_session_to_project: dict[str, str] = {}
         self.active_project_id: str = ""
 
@@ -360,3 +362,130 @@ class ProjectStore:
                     persister.stop(flush=False)
                 evicted.append(pid)
         return evicted
+
+    def global_agent_feed(
+        self,
+        *,
+        limit: int = 80,
+        active_project_id: str = "",
+        job_manager: Any = None,
+        local_batch: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """聚合所有已加载工程与近期磁盘边车的 Agent 动态及活跃任务（零台词正文）。"""
+        cap = max(1, min(120, int(limit or 80)))
+        with self._lock:
+            loaded_items = list(self._projects.items())
+
+        loaded_pids: set[str] = set()
+        project_ids_seen: set[str] = set()
+        all_entries: list[dict[str, Any]] = []
+
+        for pid, sess in loaded_items:
+            loaded_pids.add(pid)
+            rows = sess.timeline_snapshot(limit=cap)
+            if not rows:
+                continue
+            project_ids_seen.add(pid)
+            mpath = str(sess.media_path or "")
+            mname = Path(mpath).name if mpath else pid
+            for row in rows:
+                item = dict(row)
+                item["project_id"] = pid
+                item["media_name"] = mname
+                item["media_path"] = mpath
+                all_entries.append(item)
+
+        unloaded_entries = [
+            e for e in self._registry.list_entries() if e.project_id not in loaded_pids
+        ][:8]
+        for entry in unloaded_entries:
+            pdir = self._registry.project_dir(entry.project_id)
+            tl_path = agent_timeline_path(
+                self._output_dir, entry.media_path, "", project_dir=pdir
+            )
+            if not tl_path.is_file():
+                self._timeline_disk_cache.pop(entry.project_id, None)
+                continue
+            try:
+                st = tl_path.stat()
+                sig = (int(st.st_mtime_ns), int(st.st_size))
+            except OSError:
+                continue
+            cached = self._timeline_disk_cache.get(entry.project_id)
+            if cached is not None and cached[0] == sig[0] and cached[1] == sig[1]:
+                raw_items = cached[2]
+            else:
+                doc = load_agent_timeline(
+                    self._output_dir, entry.media_path, "", project_dir=pdir
+                )
+                raw_items = list(doc.get("items") or []) if doc else []
+                self._timeline_disk_cache[entry.project_id] = (sig[0], sig[1], raw_items)
+            if not raw_items:
+                continue
+            project_ids_seen.add(entry.project_id)
+            mpath = str(entry.media_path or "")
+            mname = Path(mpath).name if mpath else entry.project_id
+            for raw in raw_items[-cap:]:
+                item = {k: v for k, v in raw.items() if not str(k).startswith("_")}
+                item["can_rollback"] = False
+                item["undone"] = False
+                item["project_id"] = entry.project_id
+                item["media_name"] = mname
+                item["media_path"] = mpath
+                all_entries.append(item)
+
+        all_entries.sort(
+            key=lambda e: (
+                float(e.get("at") or 0.0),
+                str(e.get("project_id") or ""),
+                int(e.get("id") or 0),
+            )
+        )
+        merged = all_entries[-cap:]
+
+        active_jobs: list[dict[str, Any]] = []
+        seen_job_ids: set[str] = set()
+        if job_manager is not None:
+            for job in job_manager.active_jobs():
+                snap = job.snapshot()
+                jid = str(snap.get("id") or "")
+                if jid and jid in seen_job_ids:
+                    continue
+                if jid:
+                    seen_job_ids.add(jid)
+                active_jobs.append(
+                    {
+                        "id": jid,
+                        "project_id": snap.get("project_id", ""),
+                        "media_name": snap.get("media_name", ""),
+                        "media_path": snap.get("media_path", ""),
+                        "kind": snap.get("kind", ""),
+                        "status": snap.get("status", "running"),
+                        "percent": snap.get("percent", 0),
+                        "stage": snap.get("stage", ""),
+                        "eta_s": snap.get("eta_s"),
+                        "slot": snap.get("slot", "compute"),
+                        "elapsed_s": snap.get("elapsed_s", snap.get("elapsed", 0.0)),
+                    }
+                )
+                if snap.get("project_id"):
+                    project_ids_seen.add(str(snap["project_id"]))
+
+        if isinstance(local_batch, dict) and str(local_batch.get("status") or "") in {
+            "running",
+            "cancelling",
+        }:
+            lb_id = str(local_batch.get("id") or "")
+            if not (lb_id and lb_id in seen_job_ids):
+                if lb_id:
+                    seen_job_ids.add(lb_id)
+                active_jobs.append(dict(local_batch))
+                if local_batch.get("project_id"):
+                    project_ids_seen.add(str(local_batch["project_id"]))
+
+        return {
+            "active_project_id": active_project_id or self.active_project_id,
+            "entries": merged,
+            "active_jobs": active_jobs,
+            "project_count": len(project_ids_seen),
+        }

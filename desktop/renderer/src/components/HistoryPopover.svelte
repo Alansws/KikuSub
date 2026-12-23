@@ -12,6 +12,7 @@
     toggleCueHistory,
   } from '../lib/historyStore.svelte';
   import { loadChapters } from '../lib/chapters.svelte';
+  import { focusTimelineEntry } from '../lib/workspaceSync.svelte';
 
   let showCreateInput = $state(false);
   let milestoneTitle = $state('');
@@ -26,6 +27,7 @@
   }
 
   const cueSteps = $derived(Math.max(0, cueHistory.items.length - 1));
+  const hasUndoneBranch = $derived(cueHistory.items.some((it) => it.state === 'undone'));
 
   const filteredHistoryRows = $derived.by(() => {
     const rows = cueHistory.items
@@ -175,34 +177,51 @@
             </div>
           {/if}
           {#each filteredHistoryRows as row (row.item.seq || row.index)}
-            <button
-              class="hist-item"
+            <div
+              class="hist-item-row"
               class:current={row.item.state === 'current'}
               class:undone={row.item.state === 'undone'}
-              onclick={() => {
-                void jumpCueHistory(row.item.id).then(() => loadChapters(true));
-              }}
-              title={row.item.state === 'current'
-                ? '当前状态'
-                : row.item.state === 'undone'
-                  ? '点击重做到这一步'
-                  : '点击回到这一步'}
             >
-              <span class="hist-icon">
-                {#if row.item.state === 'current'}
-                  <Icon name="check" size={11} />
-                {:else if row.item.state === 'undone'}
-                  <Icon name="redo" size={11} />
-                {:else}
-                  <Icon name="undo" size={11} />
+              <button
+                class="hist-item"
+                onclick={() => {
+                  void jumpCueHistory(row.item.id).then(() => loadChapters(true));
+                }}
+                title={row.item.state === 'current'
+                  ? '当前状态'
+                  : row.item.state === 'undone'
+                    ? '点击重做到这一步'
+                    : '点击回到这一步'}
+              >
+                <span class="hist-icon">
+                  {#if row.item.state === 'current'}
+                    <Icon name="check" size={11} />
+                  {:else if row.item.state === 'undone'}
+                    <Icon name="redo" size={11} />
+                  {:else}
+                    <Icon name="undo" size={11} />
+                  {/if}
+                </span>
+                {#if row.item.actor === 'agent'}
+                  <span class="hist-actor-badge">Agent</span>
                 {/if}
-              </span>
-              {#if row.item.actor === 'agent'}
-                <span class="hist-actor-badge">Agent</span>
+                <span class="hist-label">{row.item.label}</span>
+                <span class="hist-time">{clock(row.item.at)}</span>
+              </button>
+              {#if (row.item.focus_index != null || row.item.focus_time != null) && row.item.state !== 'undone'}
+                <IconButton
+                  label="定位到修改位置"
+                  size="sm"
+                  onclick={() =>
+                    focusTimelineEntry({
+                      focus_index: row.item.focus_index ?? null,
+                      focus_time: row.item.focus_time ?? null,
+                    })}
+                >
+                  <Icon name="target" size={11} />
+                </IconButton>
               {/if}
-              <span class="hist-label">{row.item.label}</span>
-              <span class="hist-time">{clock(row.item.at)}</span>
-            </button>
+            </div>
           {/each}
         </div>
       {:else}
@@ -259,7 +278,13 @@
         </div>
       {/if}
 
-      <div class="hist-foot">已自动保存 · 跳回并新编辑会自动留存原分支</div>
+      <div class="hist-foot">
+        {#if hasUndoneBranch}
+          当前处于历史回退态：此时继续编辑会自动将后续步骤备份到『里程碑』中
+        {:else}
+          已自动保存 · 跳回并新编辑会自动留存原分支
+        {/if}
+      </div>
     </div>
   {/snippet}
 </PopoverControl>
@@ -343,13 +368,34 @@
     gap: 2px;
     min-height: 80px;
   }
+  .hist-item-row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    border-radius: var(--rad-xs);
+    padding-right: 3px;
+  }
+  .hist-item-row:hover {
+    background: var(--row-hover);
+  }
+  .hist-item-row.current {
+    background: var(--accent-soft);
+  }
+  .hist-item-row.current .hist-label {
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+  .hist-item-row.undone {
+    opacity: 0.55;
+  }
   .hist-item {
     appearance: none;
     border: 0;
     background: transparent;
     color: var(--ink);
     font: inherit;
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -358,19 +404,8 @@
     text-align: left;
     cursor: pointer;
   }
-  .hist-item:hover {
-    background: var(--row-hover);
-  }
-  .hist-item.current {
-    background: var(--accent-soft);
+  .hist-item-row.current .hist-item {
     cursor: default;
-  }
-  .hist-item.current .hist-label {
-    color: var(--accent-text);
-    font-weight: 600;
-  }
-  .hist-item.undone {
-    opacity: 0.55;
   }
   .hist-icon {
     width: 16px;
@@ -379,7 +414,7 @@
     place-items: center;
     color: var(--ink-3);
   }
-  .hist-item.current .hist-icon {
+  .hist-item-row.current .hist-icon {
     color: var(--accent);
   }
   .hist-actor-badge {

@@ -12,6 +12,7 @@ from core.project_purge import purge_project
 from core.workspace_history import (
     AUTO_MILESTONE_LIMIT,
     MANUAL_MILESTONE_LIMIT,
+    agent_timeline_path,
     history_path,
     milestones_path,
 )
@@ -270,3 +271,70 @@ def test_purge_and_relink_and_sensitive_mode(tmp_path: Path) -> None:
     purge_project(out_dir, new_media, mode="reset", project_dir=pdir)
     assert not milestones_path(out_dir, new_media, mkey, project_dir=pdir).exists()
     assert not history_path(out_dir, new_media, mkey, project_dir=pdir).exists()
+
+
+def test_history_persists_up_to_100_steps_and_agent_timeline_survives_restart(tmp_path: Path) -> None:
+    c1 = _make_client(tmp_path)
+    _, media_file = _bind_media(c1, tmp_path, "long_hist.mp4")
+    out_dir = tmp_path / "outputs"
+    mkey = media_cache_key(str(media_file))
+
+    c1.post(
+        "/api/cues",
+        headers=AUTH,
+        json={"cues": [{"start": 0.0, "end": 1.0, "text": "初始句"}]},
+    )
+    cli_headers = {**AUTH, "X-Kikusub-Actor": "cli"}
+    for i in range(105):
+        # 跳过合并窗口：用 insert 写入独立历史步
+        resp = c1.post(
+            "/api/cues/0/insert",
+            headers=cli_headers if i == 104 else AUTH,
+            json={"index": 0, "start": float(i), "end": float(i) + 0.5, "text": f"步{i}"},
+        )
+        assert resp.status_code == 200, resp.text
+
+    c1.post("/api/session/flush", headers=AUTH, json={"reason": "test", "stop": True})
+    pdir = out_dir / "projects" / c1.app.state.projects.active_project_id
+    tl_file = agent_timeline_path(out_dir, media_file, mkey, project_dir=pdir)
+    assert tl_file.is_file()
+
+    # 重启新 TestClient 绑定同一部片：历史尾段应保留 100 步，agent_timeline 完整恢复且 id 单调递增
+    c2 = _make_client(tmp_path)
+    _bind_media(c2, tmp_path, "long_hist.mp4")
+    hist = c2.get("/api/cues/history", headers=AUTH).json()
+    assert len(hist["items"]) == 100
+
+    st1 = c2.get("/api/workspace/status", headers=AUTH).json()
+    assert len(st1["agent_timeline"]) >= 1
+    prev_id = st1["agent_timeline"][-1]["id"]
+    resp2 = c2.post(
+        "/api/cues/0/insert",
+        headers=cli_headers,
+        json={"index": 0, "start": 200.0, "end": 201.0, "text": "重启后追加"},
+    )
+    assert resp2.status_code == 200, resp2.text
+    st2 = c2.get("/api/workspace/status", headers=AUTH).json()
+    assert st2["agent_timeline"][-1]["id"] > prev_id
+
+    # 空字幕工程只做 CLI note_activity（history 为空、payload is None）经 flush 与重启后依然恢复
+    c3 = _make_client(tmp_path)
+    _, empty_media = _bind_media(c3, tmp_path, "empty_audit.mp4")
+    empty_mkey = media_cache_key(str(empty_media))
+    empty_pdir = out_dir / "projects" / c3.app.state.projects.active_project_id
+    sess3 = c3.app.state.sessions.get(c3.cookies.get("kikusub_sid") or "")
+    assert sess3 is not None
+    sess3.note_activity(source="cli", label="只读审计：检查时间轴", category="audit")
+    flushed = c3.post("/api/session/flush", headers=AUTH, json={"reason": "test", "stop": True})
+    assert flushed.status_code == 200
+    assert agent_timeline_path(out_dir, empty_media, empty_mkey, project_dir=empty_pdir).is_file()
+
+    c4 = _make_client(tmp_path)
+    _bind_media(c4, tmp_path, "empty_audit.mp4")
+    st4 = c4.get("/api/workspace/status", headers=AUTH).json()
+    assert len(st4["agent_timeline"]) == 1
+    assert st4["agent_timeline"][0]["label"] == "只读审计：检查时间轴"
+
+    # purge_project(mode="reset") 后 agent_timeline.json 被彻底清理
+    purge_project(out_dir, empty_media, mode="reset", project_dir=empty_pdir)
+    assert not agent_timeline_path(out_dir, empty_media, empty_mkey, project_dir=empty_pdir).exists()

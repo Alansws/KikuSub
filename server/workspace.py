@@ -34,6 +34,8 @@ from core.workspace_snapshot import (
     workspace_path,
 )
 
+from .session_history import save_persisted_agent_timeline
+
 if TYPE_CHECKING:  # pragma: no cover - 仅类型
     from .sessions import Session
 
@@ -145,11 +147,25 @@ class WorkspacePersister:
         started = time.perf_counter()
         try:
             payload = self.snapshot()
-            if payload is None:
-                return False
-            save_workspace(target, payload)
-            self._last_error = ""
             pid = str(getattr(self._session, "project_id", "") or "")
+            if payload is None:
+                timeline_saved = False
+                try:
+                    timeline_saved = save_persisted_agent_timeline(self._session, self._output_dir)
+                except Exception:  # noqa: BLE001
+                    timeline_saved = False
+                if timeline_saved and self._registry is not None and pid:
+                    try:
+                        self._registry.update_meta(pid)
+                    except Exception:  # noqa: BLE001
+                        pass
+                return timeline_saved
+            save_workspace(target, payload)
+            try:
+                save_persisted_agent_timeline(self._session, self._output_dir)
+            except Exception:  # noqa: BLE001
+                pass
+            self._last_error = ""
             if self._registry is not None and pid:
                 try:
                     self._registry.update_meta(

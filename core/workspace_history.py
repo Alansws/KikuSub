@@ -24,7 +24,8 @@ log = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 AUTO_MILESTONE_LIMIT = 30
 MANUAL_MILESTONE_LIMIT = 50
-HISTORY_PERSIST_TAIL = 30
+HISTORY_PERSIST_TAIL = 100
+AGENT_TIMELINE_PERSIST_LIMIT = 80
 
 
 def _media_stem(media_path: str | Path) -> str:
@@ -55,6 +56,19 @@ def history_path(
     if project_dir:
         return Path(project_dir) / "history.json"
     return Path(output_dir) / f"{_media_stem(media_path)}.{media_key}.history.json"
+
+
+def agent_timeline_path(
+    output_dir: str | Path,
+    media_path: str | Path,
+    media_key: str,
+    *,
+    project_dir: str | Path | None = None,
+) -> Path:
+    """``{project_dir}/agent_timeline.json`` 或 ``{output_dir}/{stem}.{media_key}.agent_timeline.json``。"""
+    if project_dir:
+        return Path(project_dir) / "agent_timeline.json"
+    return Path(output_dir) / f"{_media_stem(media_path)}.{media_key}.agent_timeline.json"
 
 
 def _write_json_with_bak(target: Path, payload: dict[str, Any]) -> Path:
@@ -293,5 +307,60 @@ def load_history_tail(
         "media_path": str(payload.get("media_path") or media_path or ""),
         "next_seq": int(payload.get("next_seq") or 0),
         "cursor": int(payload.get("cursor") if payload.get("cursor") is not None else -1),
+        "items": items,
+    }
+
+
+def save_agent_timeline(
+    output_dir: str | Path,
+    media_path: str | Path,
+    media_key: str,
+    *,
+    next_seq: int,
+    items: list[dict[str, Any]],
+    project_dir: str | Path | None = None,
+) -> Path:
+    """持久化 Agent 动态时间线尾段（过滤内部键与瞬态计算键），原子写 + .bak。"""
+    tail: list[dict[str, Any]] = []
+    for raw in items[-AGENT_TIMELINE_PERSIST_LIMIT:]:
+        if not isinstance(raw, dict):
+            continue
+        cleaned = {
+            k: v
+            for k, v in raw.items()
+            if not k.startswith("_") and k not in ("can_rollback", "undone")
+        }
+        tail.append(cleaned)
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "media_path": str(media_path or ""),
+        "next_seq": int(next_seq),
+        "items": tail,
+    }
+    return _write_json_with_bak(
+        agent_timeline_path(output_dir, media_path, media_key, project_dir=project_dir),
+        payload,
+    )
+
+
+def load_agent_timeline(
+    output_dir: str | Path,
+    media_path: str | Path,
+    media_key: str,
+    *,
+    project_dir: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """读取 Agent 动态时间线边车，主文件损坏时自动回退 .bak。"""
+    payload = _read_json_with_bak(
+        agent_timeline_path(output_dir, media_path, media_key, project_dir=project_dir),
+        "items",
+    )
+    if payload is None:
+        return None
+    items = [item for item in payload.get("items", []) if isinstance(item, dict)]
+    return {
+        "schema_version": int(payload.get("schema_version") or SCHEMA_VERSION),
+        "media_path": str(payload.get("media_path") or media_path or ""),
+        "next_seq": int(payload.get("next_seq") or 0),
         "items": items,
     }

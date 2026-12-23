@@ -91,14 +91,13 @@
       : null,
   );
   const activeTask = $derived(activeBatch ?? (agentRunning ? workspaceSync.activeJob : null));
-  const showAgentCapsule = $derived(
-    Boolean(
-      agentRunning ||
-        workspaceSync.drawerOpen ||
-        workspaceSync.timeline.length > 0 ||
-        workspaceSync.activeScope ||
-        (workspaceSync.activity && workspaceSync.activityVisible),
-    ),
+  const showAgentCapsule = $derived(app.connected);
+  const agentIdle = $derived(
+    !agentRunning &&
+      !activeTask &&
+      workspaceSync.otherProjectsActivityCount === 0 &&
+      effectiveTimelineEntries(workspaceSync.timeline).length === 0 &&
+      !workspaceSync.activeScope,
   );
 
   const capsuleText = $derived.by(() => {
@@ -116,6 +115,9 @@
       const etaPart = eta ? ` · 剩 ~${eta}` : '';
       return `${scopePrefix}${name}${batchPart}${pctPart}${etaPart}`;
     }
+    if (workspaceSync.otherProjectsActivityCount > 0) {
+      return `Agent · 其他工程 +${workspaceSync.otherProjectsActivityCount}`;
+    }
     const effective = effectiveTimelineEntries(workspaceSync.timeline);
     const count = effective.length;
     if (count > 1) {
@@ -130,17 +132,20 @@
     if (workspaceSync.activeScope?.label) {
       return `Agent：锁定 ${workspaceSync.activeScope.label}`;
     }
-    return 'Agent 动态';
+    return 'Agent';
   });
 
   const capsuleTitle = $derived.by(() => {
     if (activeTask) {
       return `${activeTask.stage || capsuleText}（点击展开 Agent 监视抽屉）`;
     }
+    if (workspaceSync.otherProjectsActivityCount > 0) {
+      return `其他工程有 ${workspaceSync.otherProjectsActivityCount} 条新 Agent 动态（点击查看全部工程）`;
+    }
     if (workspaceSync.activity) {
       return `最近操作：${workspaceSync.activity.label}（点击展开 Agent 监视抽屉）`;
     }
-    return '点击展开 Agent 监视抽屉';
+    return '打开 Agent 动态（当前工程 / 全部工程）';
   });
 
   const showSeparateJobBadge = $derived(
@@ -208,13 +213,14 @@
     <button
       class="st-action activity"
       class:running={agentRunning}
+      class:idle={agentIdle}
       class:open={workspaceSync.drawerOpen}
       onclick={() => toggleAgentDrawer()}
       aria-expanded={workspaceSync.drawerOpen}
       data-testid="agent-status-capsule"
       title={capsuleTitle}
     >
-      <i class="act-dot" class:live={agentRunning} aria-hidden="true"></i>
+      <i class="act-dot" class:live={agentRunning} class:idle={agentIdle} aria-hidden="true"></i>
       <span class="act-text">{capsuleText}</span>
       {#if activeTask}
         <span
@@ -374,12 +380,26 @@
   .st-action.activity.open {
     background: color-mix(in srgb, var(--accent-ui) 16%, transparent);
   }
+  .st-action.activity.idle {
+    background: transparent;
+    border-color: var(--line);
+    color: var(--ink-3);
+  }
+  .st-action.activity.idle:hover,
+  .st-action.activity.idle.open {
+    background: var(--fill);
+    color: var(--ink-2);
+  }
   .act-dot {
     width: 5px;
     height: 5px;
     border-radius: 50%;
     background: var(--accent);
     flex: 0 0 5px;
+  }
+  .act-dot.idle {
+    background: var(--ink-3);
+    opacity: 0.55;
   }
   .act-dot.live {
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);

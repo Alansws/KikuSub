@@ -243,3 +243,28 @@ test('workspaceSync & handoff: qaAdvanced/换片接入 refreshHandoff，且并�
     'refreshHandoff 并发重入必须置 queued = true 而非静默丢弃',
   );
 });
+
+test('Agent 驾驶舱常驻、切工程防串片与历史面板分工静态守卫', () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const syncSrc = fs.readFileSync(
+    path.join(dir, '../renderer/src/lib/workspaceSync.svelte.ts'),
+    'utf8',
+  );
+  const drawerSrc = fs.readFileSync(
+    path.join(dir, '../renderer/src/components/AgentMonitorDrawer.svelte'),
+    'utf8',
+  );
+  const statusSrc = fs.readFileSync(
+    path.join(dir, '../renderer/src/components/StatusBar.svelte'),
+    'utf8',
+  );
+
+  assert.match(syncSrc, /registerProjectHydrateHook\(/);
+  assert.match(syncSrc, /pollEpoch/);
+  assert.match(syncSrc, /if\s*\(\s*epoch\s*!==\s*pollEpoch\s*\)\s*return;/);
+
+  assert.doesNotMatch(drawerSrc, /openHistoryPanel/);
+  assert.doesNotMatch(drawerSrc, /查看全部历史/);
+
+  assert.match(statusSrc, /const\s+showAgentCapsule\s*=\s*\$derived\(\s*app\.connected\s*\)/);
+});

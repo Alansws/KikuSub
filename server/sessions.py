@@ -58,6 +58,7 @@ from .session_history import (
     compute_timeline_snapshot,
     history_items_payload,
     jump_history_state,
+    record_agent_activity,
     load_persisted_history as _load_persisted_history,
     record_history_state,
     save_persisted_history as _save_persisted_history,
@@ -387,6 +388,7 @@ class Session:
         default_factory=lambda: deque(maxlen=AGENT_TIMELINE_LIMIT), repr=False
     )
     _timeline_seq: int = 0
+    _last_persisted_timeline_seq: int = -1
     # 会话级活跃作用域锁：{kind, chapter_id, label, start, end, start_tc, end_tc, range_tc}
     active_scope: dict | None = None
     # 本轮诊断场次 ID（换片或切换 active_scope 时轮转，防止不同任务混桶）
@@ -473,60 +475,23 @@ class Session:
         milestone_id: str = "",
     ) -> dict:
         """记录外部 CLI / Agent 的有效操作，同步追加到环形时间线（零台词正文）。"""
-        clean_label = " ".join(str(label or "").split()).strip()[:120] or "外部操作"
-        clean_delta = " ".join(str(delta or "").split()).strip()[:48]
-        cat, stg = infer_activity_category(
-            clean_label,
+        return record_agent_activity(
+            self,
+            source=source,
+            label=label,
+            category=category,
+            stage=stage,
+            scope_label=scope_label,
+            delta=delta,
             path=path,
-            explicit_category=category,
-            explicit_stage=stage,
+            replace_key=replace_key,
+            focus_index=focus_index,
+            focus_time=focus_time,
+            history_seq=history_seq,
+            pre_history_seq=pre_history_seq,
+            milestone_id=milestone_id,
+            infer_category_fn=infer_activity_category,
         )
-        with self.lock:
-            eff_scope = str(scope_label or "").strip()[:80]
-            if not eff_scope and isinstance(self.active_scope, dict):
-                eff_scope = str(self.active_scope.get("label") or "").strip()[:80]
-            self._timeline_seq += 1
-            public_item = {
-                "id": self._timeline_seq,
-                "at": round(time.time(), 3),
-                "source": str(source or "cli").strip()[:32] or "cli",
-                "category": cat,
-                "label": clean_label,
-                "stage": stg,
-                "scope_label": eff_scope,
-                "delta": clean_delta,
-                "focus_index": int(focus_index) if focus_index is not None else None,
-                "focus_time": round(float(focus_time), 3) if focus_time is not None else None,
-                "history_seq": int(history_seq) if history_seq is not None else None,
-                "pre_history_seq": int(pre_history_seq) if pre_history_seq is not None else None,
-                "milestone_id": str(milestone_id or ""),
-            }
-            stored = dict(public_item)
-            if replace_key:
-                stored["_replace_key"] = str(replace_key)
-                prev = self.agent_timeline[-1] if self.agent_timeline else None
-                same_key = prev is not None and prev.get("_replace_key") == stored["_replace_key"]
-                distinct_step = prev is not None and (
-                    (
-                        prev.get("history_seq") is not None
-                        and stored.get("history_seq") is not None
-                        and prev.get("history_seq") != stored.get("history_seq")
-                    )
-                    or (
-                        bool(prev.get("milestone_id"))
-                        and bool(stored.get("milestone_id"))
-                        and prev.get("milestone_id") != stored.get("milestone_id")
-                    )
-                )
-                if same_key and not distinct_step:
-                    self.agent_timeline[-1] = stored
-                else:
-                    self.agent_timeline.append(stored)
-            else:
-                self.agent_timeline.append(stored)
-            self.agent_activity = dict(public_item)
-            self.updated_at = time.time()
-            return dict(public_item)
 
     def timeline_snapshot(
         self,
@@ -703,6 +668,8 @@ class Session:
         actor: str = "user",
         category: str = "",
         milestone_id: str = "",
+        focus_index: int | None = None,
+        focus_time: float | None = None,
     ) -> HistoryState:
         """把当前全部可编辑状态拍成一份快照。调用方必须已持有锁。"""
         return HistoryState(
@@ -721,6 +688,8 @@ class Session:
             actor=actor,
             category=category,
             milestone_id=milestone_id,
+            focus_index=focus_index,
+            focus_time=focus_time,
         )
 
     def _ensure_baseline(self) -> None:
@@ -750,6 +719,8 @@ class Session:
         *,
         category: str = "",
         milestone_id: str = "",
+        focus_index: int | None = None,
+        focus_time: float | None = None,
     ) -> None:
         with self.lock:
             record_history_state(
@@ -758,6 +729,8 @@ class Session:
                 coalesce=coalesce,
                 category=category,
                 milestone_id=milestone_id,
+                focus_index=focus_index,
+                focus_time=focus_time,
                 history_limit=HISTORY_LIMIT,
             )
 
@@ -1219,7 +1192,12 @@ class Session:
             )
             self._rebuild_uncertain()
             rebased = self.rebase_translation_base()
-            self._record(label or f"修改第 {index + 1} 条", coalesce=f"cue:{self.review_cues[index].id}")
+            self._record(
+                label or f"修改第 {index + 1} 条",
+                coalesce=f"cue:{self.review_cues[index].id}",
+                focus_index=index,
+                focus_time=round(float(start), 3),
+            )
             if self.translations:
                 self.bump("cues", "translations")
             else:
@@ -1233,13 +1211,18 @@ class Session:
                 return False
             self._ensure_baseline()
             gone = self.review_cues[index].id
+            deleted_start = self.review_cues[index].start
             del self.review_cues[index]
             self._remove_translation_at(index)
             self._drop_translation_undo()
             # 删掉的那句话没了：指向它的疑难标记一并消失（不留悬空 id）。
             self.uncertain = drop_flags(self.uncertain, [gone])
             self._persist_uncertain()
-            self._record(label or f"删除第 {index + 1} 条")
+            self._record(
+                label or f"删除第 {index + 1} 条",
+                focus_index=min(index, len(self.review_cues) - 1) if self.review_cues else None,
+                focus_time=round(float(deleted_start), 3),
+            )
             if self.translations:
                 self.bump("cues", "translations")
             else:
@@ -1312,7 +1295,11 @@ class Session:
                 if 0 <= index < len(track.base):
                     track.base[index] = str(item.get("base", track.texts[index]))
             self._drop_translation_undo()
-            self._record(label or f"插入第 {index + 1} 条")
+            self._record(
+                label or f"插入第 {index + 1} 条",
+                focus_index=index,
+                focus_time=round(float(start), 3),
+            )
             if self.translations:
                 self.bump("cues", "translations")
             else:
@@ -1367,7 +1354,11 @@ class Session:
                     track.ai_initial_base[index] = ""
                 track.ai_initial_base.insert(index + 1, "")
             self._drop_translation_undo()
-            self._record(f"切割第 {index + 1} 条字幕")
+            self._record(
+                f"切割第 {index + 1} 条字幕",
+                focus_index=index,
+                focus_time=round(float(cue.start), 3),
+            )
             if self.translations:
                 self.bump("cues", "translations")
             else:
@@ -1416,7 +1407,11 @@ class Session:
                 track.ai_initial[first:last + 1] = [""]
                 track.ai_initial_base[first:last + 1] = [""]
             self._drop_translation_undo()
-            self._record(f"合并 {count} 条字幕")
+            self._record(
+                f"合并 {count} 条字幕",
+                focus_index=first,
+                focus_time=round(float(merged.start), 3),
+            )
             if self.translations:
                 self.bump("cues", "translations")
             else:
@@ -1476,6 +1471,8 @@ class Session:
             self._history_seq = 0
             self._last_persisted_history_seq = -1
             self._last_persisted_history_cursor = -1
+            self._timeline_seq = 0
+            self._last_persisted_timeline_seq = -1
             self._pending_auto_milestone = None
             self.bump("cues", "translations", "qa", "chapters", "glossary", "alt")
 
@@ -1967,7 +1964,13 @@ class Session:
                 track.ai_initial_base.append("")
             if 0 <= index < len(self.review_cues):
                 track.base[index] = self.review_cues[index].text
-            self._record(label or f"修改 {lang} 译文第 {index + 1} 条")
+            self._record(
+                label or f"修改 {lang} 译文第 {index + 1} 条",
+                focus_index=index,
+                focus_time=round(float(self.review_cues[index].start), 3)
+                if 0 <= index < len(self.review_cues)
+                else None,
+            )
             self.bump("translations")
             return True
 
