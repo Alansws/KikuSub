@@ -42,6 +42,7 @@
     onpointerdown,
     onpointermove,
     onpointerup,
+    onpointercancel,
     onpointerleave,
     onwheel,
     oncontextmenu,
@@ -76,6 +77,7 @@
     onpointerdown: (e: PointerEvent) => void;
     onpointermove: (e: PointerEvent) => void;
     onpointerup: (e: PointerEvent) => void;
+    onpointercancel?: (e: PointerEvent) => void;
     onpointerleave: (e: PointerEvent) => void;
     onwheel: (e: WheelEvent) => void;
     oncontextmenu: (e: MouseEvent) => void;
@@ -120,6 +122,7 @@
   {onpointerdown}
   {onpointermove}
   {onpointerup}
+  {onpointercancel}
   {onpointerleave}
   {onwheel}
   {oncontextmenu}

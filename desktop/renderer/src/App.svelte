@@ -140,6 +140,7 @@
     alignSelectedCueEnd,
     alignSelectedCueStart,
     auditionSelectedCue,
+    rollSeamToPlayhead,
     splitSelectedAtPlayhead,
   } from './lib/cueEditActions';
 
@@ -758,6 +759,9 @@
       case 'review.outPoint':
         void alignSelectedCueEnd();
         return;
+      case 'review.rollSeamToPlayhead':
+        void rollSeamToPlayhead();
+        return;
       case 'review.chapterStart':
         if (app.view === 'review' && app.media) setChapterDraftEdge('start', play.time);
         return;
@@ -915,6 +919,7 @@
   const NO_REPEAT_ACTIONS = new Set([
     'review.inPoint',
     'review.outPoint',
+    'review.rollSeamToPlayhead',
     'review.chapterStart',
     'review.chapterEnd',
     'review.addChapterPoint',

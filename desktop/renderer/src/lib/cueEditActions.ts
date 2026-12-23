@@ -7,8 +7,9 @@
  * - `previewRange()` → 播到句末由 `tick()` 自动暂停。
  */
 
-import { app, play, previewRange, splitCueAt, toast, updateCue } from './store.svelte';
+import { app, applyCueTimes, play, previewRange, splitCueAt, toast, updateCue } from './store.svelte';
 import { alignCueEnd, alignCueStart, canSplitAt, MIN_CUE_LENGTH } from './cueEdit';
+import { planRollSeamToPlayhead } from './cueRoll';
 
 function selectedCue() {
   return app.cues[play.selected] ?? null;
@@ -48,6 +49,25 @@ export async function alignSelectedCueEnd(): Promise<void> {
   }
   if (Math.abs(result.time - cue.end) < 1e-6) return;
   await updateCue(play.selected, { end: result.time });
+}
+
+/** 快捷键 R：将当前选中字幕最近的有效相连接缝滚动对齐到播放头。 */
+export async function rollSeamToPlayhead(): Promise<void> {
+  const plan = planRollSeamToPlayhead(app.cues, play.selected, play.time, mediaDuration());
+  if (!plan.ok) {
+    toast(plan.reason, 'warn');
+    return;
+  }
+  const unchanged = plan.changes.every((ch) => {
+    const cue = app.cues[ch.index];
+    return (
+      cue &&
+      Math.abs(ch.start - cue.start) < 1e-6 &&
+      Math.abs(ch.end - cue.end) < 1e-6
+    );
+  });
+  if (unchanged) return;
+  await applyCueTimes(plan.changes, '接缝对齐播放头');
 }
 
 /** 在播放头切割当前字幕；与右键切割共用 0.05 秒边距。 */

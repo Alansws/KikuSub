@@ -305,3 +305,29 @@ export function paintPeakBars(ctx: Waveform2DContext, input: PeakBarsInput) {
   }
   ctx.globalAlpha = 1;
 }
+
+/**
+ * 绘制相邻字幕接缝的双侧联动把手（1 条中心竖线 + 2 条对称抓耳）。
+ */
+export function paintSeamHandle(
+  ctx: Waveform2DContext,
+  x: number,
+  laneTop: number,
+  laneHeight: number,
+  color: string,
+  active: boolean,
+): void {
+  if (!Number.isFinite(x) || laneHeight <= 6) return;
+  const blockY = laneTop + 3;
+  const blockH = laneHeight - 6;
+  const cx = Math.round(x);
+  ctx.fillStyle = color;
+  ctx.globalAlpha = active ? 1 : 0.9;
+  const lineW = active ? 2.5 : 2;
+  ctx.fillRect(cx - lineW / 2, blockY - 1, lineW, blockH + 2);
+  const gripH = Math.max(3, blockH - 6);
+  const gripY = blockY + (blockH - gripH) / 2;
+  ctx.fillRect(cx - 4.5, gripY, 1.5, gripH);
+  ctx.fillRect(cx + 3, gripY, 1.5, gripH);
+  ctx.globalAlpha = 1;
+}
