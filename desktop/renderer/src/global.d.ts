@@ -160,15 +160,31 @@ declare global {
           targetDir: string;
           installed: boolean;
           upToDate: boolean;
+          state?: 'not_installed' | 'up_to_date' | 'outdated' | 'customized' | 'newer_installed';
+          changedFiles?: string[];
+          updateAvailable?: boolean;
+          installedAppVersion?: string;
+          appVersion?: string;
           fileCount: number;
           installedAt: number;
         }>;
-        install(paths: { output_dir: string; export_dir: string }): Promise<{
+        install(
+          paths: { output_dir: string; export_dir: string },
+          opts?: { force?: boolean },
+        ): Promise<{
           ok: boolean;
           error?: string;
           targetDir: string;
           installed: boolean;
           upToDate: boolean;
+          state?: 'not_installed' | 'up_to_date' | 'outdated' | 'customized' | 'newer_installed';
+          changedFiles?: string[];
+          updateAvailable?: boolean;
+          installedAppVersion?: string;
+          appVersion?: string;
+          needsConfirm?: boolean;
+          reason?: string;
+          backupPath?: string;
           fileCount: number;
         }>;
       };
@@ -184,6 +200,12 @@ declare global {
           installed: boolean;
           upToDate: boolean;
           inPath: boolean;
+          pathConfigured?: boolean;
+          pathSource?: string;
+          rawTarget?: string;
+          resolvedTarget?: string;
+          brokenLink?: boolean;
+          pointsToOtherKikusub?: boolean;
           conflict: boolean;
           hint?: { binDir: string; line: string; command: string; note: string };
         }>;
@@ -195,8 +217,23 @@ declare global {
           installed?: boolean;
           upToDate?: boolean;
           inPath?: boolean;
+          pathConfigured?: boolean;
+          pathSource?: string;
+          rawTarget?: string;
+          resolvedTarget?: string;
+          brokenLink?: boolean;
+          pointsToOtherKikusub?: boolean;
         }>;
         uninstall(): Promise<{ ok: boolean; removed?: boolean; error?: string }>;
+        configurePath(): Promise<{
+          ok: boolean;
+          alreadyConfigured?: boolean;
+          file?: string;
+          error?: string;
+          inPath?: boolean;
+          pathConfigured?: boolean;
+          pathSource?: string;
+        }>;
       };
       aiKey: {
         set(text: string, scope?: 'global' | 'arbitrate'): Promise<{ ok: boolean; reason?: string }>;

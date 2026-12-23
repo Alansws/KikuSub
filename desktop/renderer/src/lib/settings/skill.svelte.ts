@@ -6,10 +6,22 @@
  */
 import { toast } from '../store.svelte';
 
+export type SkillStateKind =
+  | 'not_installed'
+  | 'up_to_date'
+  | 'outdated'
+  | 'customized'
+  | 'newer_installed';
+
 export interface SkillInfo {
   targetDir: string;
   installed: boolean;
   upToDate: boolean;
+  state?: SkillStateKind;
+  changedFiles?: string[];
+  updateAvailable?: boolean;
+  installedAppVersion?: string;
+  appVersion?: string;
   fileCount: number;
   installedAt: number;
   error?: string;
@@ -32,32 +44,78 @@ export async function loadSkill() {
   }
 }
 
-export async function installSkill(paths: { output_dir: string; export_dir: string }) {
-  if (skillState.busy) return;
+export async function installSkill(
+  paths: { output_dir: string; export_dir: string },
+  opts?: { force?: boolean },
+) {
+  if (skillState.busy) return null;
   skillState.busy = true;
   try {
-    const res = await window.kikusub.skill.install(paths);
+    const res = await window.kikusub.skill.install(paths, opts);
+    if (res?.needsConfirm) {
+      return res;
+    }
     if (!res?.ok) {
       toast(res?.error || '技能配置失败', 'error');
-      return;
+      return res;
     }
     // 安装接口不回 installedAt：重新拉一次 status 才是完整状态
     await loadSkill();
-    toast(`已配置到 ${res.targetDir}`);
+    if (res.backupPath) {
+      toast('已恢复随包技能（旧版已备份）');
+    } else {
+      toast(`已配置到 ${res.targetDir}`);
+    }
+    return res;
   } catch (err) {
     toast((err as Error).message, 'error');
+    return null;
   } finally {
     skillState.busy = false;
   }
 }
 
-export type SkillStatusLabel = '已配置' | '需更新' | '未配置';
+export type SkillStatusLabel = '已配置' | '有新版' | '已自定义' | '本机较新' | '未配置';
 
 export function skillStatusLabel(info: SkillInfo | null): SkillStatusLabel {
-  if (!info?.installed) return '未配置';
-  return info.upToDate ? '已配置' : '需更新';
+  if (!info) return '未配置';
+  switch (info.state) {
+    case 'not_installed':
+      return '未配置';
+    case 'up_to_date':
+      return '已配置';
+    case 'outdated':
+      return '有新版';
+    case 'customized':
+      return '已自定义';
+    case 'newer_installed':
+      return '本机较新';
+    default:
+      if (!info.installed) return '未配置';
+      return info.upToDate ? '已配置' : '有新版';
+  }
 }
 
 export function skillStatusOk(info: SkillInfo | null): boolean {
-  return Boolean(info?.installed && info?.upToDate);
+  if (!info) return false;
+  if (info.state) {
+    return (
+      info.state === 'up_to_date' ||
+      info.state === 'customized' ||
+      info.state === 'newer_installed'
+    );
+  }
+  return Boolean(info.installed && info.upToDate);
+}
+
+export function skillNeedsUpdate(info: SkillInfo | null): boolean {
+  if (!info) return false;
+  if (info.state) {
+    return info.state === 'not_installed' || info.state === 'outdated';
+  }
+  return !info.installed || !info.upToDate;
+}
+
+export function skillIsProtected(info: SkillInfo | null): boolean {
+  return info?.state === 'customized' || info?.state === 'newer_installed';
 }

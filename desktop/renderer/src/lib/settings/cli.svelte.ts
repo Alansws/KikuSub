@@ -24,6 +24,12 @@ export interface CliInfo {
   installed: boolean;
   upToDate: boolean;
   inPath: boolean;
+  pathConfigured?: boolean;
+  pathSource?: string;
+  rawTarget?: string;
+  resolvedTarget?: string;
+  brokenLink?: boolean;
+  pointsToOtherKikusub?: boolean;
   conflict: boolean;
   hint?: CliHint;
 }
@@ -74,6 +80,24 @@ export async function uninstallCli() {
     }
     await loadCli();
     toast(res?.removed ? '已移除 ~/.local/bin/kikusub' : '本来就没有安装');
+  } catch (err) {
+    toast((err as Error).message, 'error');
+  } finally {
+    cliState.busy = false;
+  }
+}
+
+export async function configureCliPath() {
+  if (cliState.busy) return;
+  cliState.busy = true;
+  try {
+    const res = await window.kikusub.cli.configurePath();
+    if (!res?.ok) {
+      toast(res?.error || '写入 ~/.zshrc 失败', 'error');
+      return;
+    }
+    await loadCli();
+    toast(res.alreadyConfigured ? '~/.zshrc 已包含该路径' : '已写入 ~/.zshrc，新开终端生效');
   } catch (err) {
     toast((err as Error).message, 'error');
   } finally {
