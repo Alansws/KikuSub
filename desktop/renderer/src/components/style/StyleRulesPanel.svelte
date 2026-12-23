@@ -1,11 +1,14 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
   import { Badge, EmptyState, IconButton, MacButton, TagChip } from '../ui';
   import { confirmSheet } from '../../lib/confirmSheet.svelte';
+  import { foldJpKey } from '../../lib/styleList';
   import {
     activeTermPrefs,
+    effectiveInheritedTermPrefs,
     inheritedBannedZh,
-    inheritedTermPrefs,
+    overriddenInheritedTermPrefs,
     removeStyleTermPref,
     saveProfileBannedZh,
     saveStyleTermPref,
@@ -21,19 +24,25 @@
   let bannedInput = $state('');
   let bannedSaving = $state(false);
 
-  let formOpen = $state(false);
+  let addFormOpen = $state(false);
   let editingId = $state('');
+  let overrideHint = $state('');
   let formJp = $state('');
   let formPrefer = $state('');
   let formAvoid = $state('');
   let formSaving = $state(false);
+  let preferInputEl = $state<HTMLInputElement | null>(null);
 
   const profile = $derived(viewingProfile());
   const ownBanned = $derived(profile?.banned_zh ?? []);
   const inheritedBanned = $derived(inheritedBannedZh());
 
   const ownPrefs = $derived(activeTermPrefs());
-  const inheritedPrefs = $derived(inheritedTermPrefs());
+  const effectiveInherited = $derived(effectiveInheritedTermPrefs());
+  const overriddenInherited = $derived(overriddenInheritedTermPrefs());
+  const showOverrideHint = $derived(
+    Boolean(overrideHint) && foldJpKey(formJp) === foldJpKey(overrideHint),
+  );
 
   const needle = $derived(query.trim().toLowerCase());
 
@@ -45,12 +54,18 @@
   }
 
   const ownFiltered = $derived(ownPrefs.filter((row) => matchesQuery(row, needle)));
-  const inheritedFiltered = $derived(inheritedPrefs.filter((row) => matchesQuery(row, needle)));
+  const inheritedActiveFiltered = $derived(
+    effectiveInherited.filter((row) => matchesQuery(row, needle)),
+  );
+  const inheritedOverriddenFiltered = $derived(
+    overriddenInherited.filter((row) => matchesQuery(row, needle)),
+  );
 
   $effect(() => {
     void styleMemory.viewing;
-    formOpen = false;
+    addFormOpen = false;
     editingId = '';
+    overrideHint = '';
     bannedInput = '';
   });
 
@@ -87,23 +102,39 @@
 
   function openAddForm(): void {
     editingId = '';
+    overrideHint = '';
     formJp = '';
     formPrefer = '';
     formAvoid = '';
-    formOpen = true;
+    addFormOpen = true;
   }
 
   function openEditForm(row: StyleTermPref): void {
+    addFormOpen = false;
+    overrideHint = '';
     editingId = row.id;
     formJp = row.jp;
     formPrefer = row.prefer;
     formAvoid = (row.avoid || []).join('，');
-    formOpen = true;
+  }
+
+  function openOverrideForm(row: StyleTermPref): void {
+    editingId = '';
+    addFormOpen = true;
+    formJp = row.jp;
+    formPrefer = row.prefer;
+    formAvoid = (row.avoid || []).join('，');
+    overrideHint = row.jp;
+    void tick().then(() => {
+      preferInputEl?.focus();
+      preferInputEl?.select();
+    });
   }
 
   function cancelForm(): void {
-    formOpen = false;
+    addFormOpen = false;
     editingId = '';
+    overrideHint = '';
     formJp = '';
     formPrefer = '';
     formAvoid = '';
@@ -231,7 +262,7 @@
       <div class="card-title-wrap">
         <h2>术语偏好规则</h2>
         <span class="card-sub">
-          本组 {ownPrefs.length} 条{#if inheritedPrefs.length} · 继承通用默认 {inheritedPrefs.length} 条{/if}
+          本组 {ownPrefs.length} 条{#if effectiveInherited.length || overriddenInherited.length} · 继承通用默认生效 {effectiveInherited.length} 条{#if overriddenInherited.length}（另有 {overriddenInherited.length} 条已由本组覆写）{/if}{/if}
         </span>
       </div>
       <MacButton
@@ -245,7 +276,7 @@
       </MacButton>
     </div>
 
-    {#if formOpen}
+    {#if addFormOpen}
       <div class="rule-form" data-sty-rule-form>
         <input
           class="field-input"
@@ -261,6 +292,7 @@
         <input
           class="field-input"
           type="text"
+          bind:this={preferInputEl}
           bind:value={formPrefer}
           data-sty-rule-prefer
           placeholder="推荐译法"
@@ -296,11 +328,14 @@
             保存
           </MacButton>
         </div>
+        {#if showOverrideHint}
+          <div class="override-hint">将在当前分组新建覆写规则，不影响通用默认</div>
+        {/if}
       </div>
     {/if}
 
     <div class="rules-scroll">
-      {#if !ownFiltered.length && !inheritedFiltered.length}
+      {#if !ownFiltered.length && !inheritedActiveFiltered.length && !inheritedOverriddenFiltered.length}
         <EmptyState
           size="panel"
           icon={needle ? 'search' : 'list'}
@@ -323,41 +358,100 @@
         {#if ownFiltered.length}
           <div class="rule-list" data-sty-own-rules>
             {#each ownFiltered as row (row.id)}
-              <div class="rule-row" class:editing={editingId === row.id}>
-                <div class="col-jp">{row.jp}</div>
-                <div class="col-prefer">
+              {#if editingId === row.id}
+                <div class="rule-form inline-edit-form" data-sty-rule-inline-form>
+                  <input
+                    class="field-input"
+                    type="text"
+                    bind:value={formJp}
+                    data-sty-rule-jp
+                    placeholder="日语原词"
+                    autocomplete="off"
+                    spellcheck="false"
+                    onkeydown={handleFormKeydown}
+                  />
                   <span class="arrow" aria-hidden="true">→</span>
-                  <span>{row.prefer}</span>
-                </div>
-                <div class="col-avoid">
-                  {#if row.avoid?.length}
-                    <span class="avoid-pill">避开：{row.avoid.join('、')}</span>
-                  {/if}
-                </div>
-                <div class="row-acts">
-                  <IconButton
-                    size="sm"
-                    icon="pencil"
-                    label="编辑规则"
-                    title="编辑规则"
-                    onclick={() => openEditForm(row)}
+                  <input
+                    class="field-input"
+                    type="text"
+                    bind:value={formPrefer}
+                    data-sty-rule-prefer
+                    placeholder="推荐译法"
+                    autocomplete="off"
+                    spellcheck="false"
+                    onkeydown={handleFormKeydown}
                   />
-                  <IconButton
-                    size="sm"
-                    icon="trash"
-                    label="删除规则"
-                    title="删除规则"
-                    onclick={() => void deleteRule(row)}
+                  <input
+                    class="field-input avoid-input"
+                    type="text"
+                    bind:value={formAvoid}
+                    data-sty-rule-avoid
+                    placeholder="避开词（选填，逗号分隔）"
+                    autocomplete="off"
+                    spellcheck="false"
+                    onkeydown={handleFormKeydown}
                   />
+                  <div class="form-acts">
+                    <MacButton
+                      size="sm"
+                      variant="secondary"
+                      onclick={cancelForm}
+                    >
+                      取消
+                    </MacButton>
+                    <MacButton
+                      size="sm"
+                      variant="primary"
+                      data-sty-rule-save
+                      disabled={!formJp.trim() || !formPrefer.trim() || formSaving}
+                      onclick={() => void submitForm()}
+                    >
+                      保存
+                    </MacButton>
+                  </div>
                 </div>
-              </div>
+              {:else}
+                <div class="rule-row">
+                  <div class="col-jp">{row.jp}</div>
+                  <div class="col-prefer">
+                    <span class="arrow" aria-hidden="true">→</span>
+                    <span>{row.prefer}</span>
+                  </div>
+                  <div class="col-avoid">
+                    {#if row.avoid?.length}
+                      <span class="avoid-pill">避开：{row.avoid.join('、')}</span>
+                    {/if}
+                  </div>
+                  <div class="row-acts">
+                    <IconButton
+                      size="sm"
+                      label="编辑规则"
+                      data-sty-rule-edit={row.id}
+                      onclick={() => openEditForm(row)}
+                    >
+                      <Icon name="pencil" size={13} />
+                    </IconButton>
+                    <IconButton
+                      size="sm"
+                      class="rule-del-btn"
+                      label="删除规则"
+                      data-sty-rule-del={row.id}
+                      onclick={() => void deleteRule(row)}
+                    >
+                      <Icon name="trash" size={13} />
+                    </IconButton>
+                  </div>
+                </div>
+              {/if}
             {/each}
           </div>
         {/if}
 
-        {#if inheritedFiltered.length}
+        {#if inheritedActiveFiltered.length || inheritedOverriddenFiltered.length}
           <div class="inherited-head">
-            <span>继承自「通用默认」· {inheritedFiltered.length} 条</span>
+            <span>
+              继承自「通用默认」· 生效 {inheritedActiveFiltered.length} 条{#if inheritedOverriddenFiltered.length} · 已由本组覆写 {inheritedOverriddenFiltered.length} 条{/if}
+            </span>
             <MacButton
               size="sm"
               variant="link"
@@ -368,7 +462,7 @@
             </MacButton>
           </div>
           <div class="rule-list inherited-list" data-sty-inherited-rules>
-            {#each inheritedFiltered as row (row.id)}
+            {#each inheritedActiveFiltered as row (row.id)}
               <div class="rule-row inherited">
                 <div class="col-jp">{row.jp}</div>
                 <div class="col-prefer">
@@ -382,6 +476,31 @@
                 </div>
                 <div class="row-badge">
                   <Badge tone="neutral">继承</Badge>
+                  <MacButton
+                    size="sm"
+                    variant="ghost"
+                    data-sty-rule-override={row.id}
+                    onclick={() => openOverrideForm(row)}
+                  >
+                    本组覆写
+                  </MacButton>
+                </div>
+              </div>
+            {/each}
+            {#each inheritedOverriddenFiltered as row (row.id)}
+              <div class="rule-row inherited overridden">
+                <div class="col-jp">{row.jp}</div>
+                <div class="col-prefer">
+                  <span class="arrow" aria-hidden="true">→</span>
+                  <span>{row.prefer}</span>
+                </div>
+                <div class="col-avoid">
+                  {#if row.avoid?.length}
+                    <span class="avoid-pill">避开：{row.avoid.join('、')}</span>
+                  {/if}
+                </div>
+                <div class="row-badge">
+                  <Badge tone="neutral">已由本组覆写</Badge>
                 </div>
               </div>
             {/each}
@@ -538,11 +657,24 @@
   .rule-row:hover {
     background: var(--fill);
   }
-  .rule-row.editing {
-    background: var(--accent-soft);
-  }
   .rule-row.inherited {
     opacity: 0.86;
+  }
+  .rule-row.inherited.overridden {
+    opacity: 0.55;
+  }
+  .rule-row.inherited.overridden .col-jp,
+  .rule-row.inherited.overridden .col-prefer {
+    text-decoration: line-through;
+    color: var(--ink-3);
+  }
+  .inline-edit-form {
+    margin: 2px 0;
+  }
+  .override-hint {
+    flex-basis: 100%;
+    font-size: var(--fs-label);
+    color: var(--accent-ui);
   }
   .col-jp {
     font-size: 13px;
@@ -579,17 +711,23 @@
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    opacity: 0;
+    opacity: 0.55;
     transition: opacity var(--dur-fast) var(--ease);
   }
   .rule-row:hover .row-acts,
   .rule-row:focus-within .row-acts {
     opacity: 1;
   }
+  .row-acts :global(.rule-del-btn:hover) {
+    color: var(--danger);
+    background: var(--danger-soft);
+  }
   .row-badge {
     display: inline-flex;
     align-items: center;
     justify-content: flex-end;
+    gap: 6px;
+    white-space: nowrap;
   }
   .inherited-head {
     display: flex;

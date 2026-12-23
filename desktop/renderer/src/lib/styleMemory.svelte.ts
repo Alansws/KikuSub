@@ -33,6 +33,7 @@ import {
   buildHarvestCuratePrompt,
   formatStyleExamplesForCopy,
   idsInRange,
+  partitionInheritedTermPrefs,
   normalizeForMatch,
   parseCuratedReply,
   selectAllState,
@@ -317,6 +318,14 @@ export function viewingProfile(): StyleProfile | undefined {
 export function inheritedTermPrefs(): StyleTermPref[] {
   if (styleMemory.viewing === 'default' || !viewingProfile()?.inherit_default) return [];
   return styleMemory.term_prefs.filter((row) => row.profile === 'default');
+}
+
+export function effectiveInheritedTermPrefs(): StyleTermPref[] {
+  return partitionInheritedTermPrefs(activeTermPrefs(), inheritedTermPrefs()).active;
+}
+
+export function overriddenInheritedTermPrefs(): StyleTermPref[] {
+  return partitionInheritedTermPrefs(activeTermPrefs(), inheritedTermPrefs()).overridden;
 }
 
 export function inheritedBannedZh(): string[] {

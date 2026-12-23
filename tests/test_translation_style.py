@@ -1086,3 +1086,158 @@ def test_upsert_term_prefs_batch_atomic_dedupe_and_undo(tmp_path: Path):
     with pytest.raises(ValueError):
         style.upsert_term_prefs_batch([{"jp": "", "prefer": ""}], path=store)
 
+
+def test_resolve_scoped_term_prefs_own_overrides_default(tmp_path: Path):
+    store_path = tmp_path / "style.json"
+    style.upsert_profile(
+        {"id": "pf_child", "name": "子分组", "inherit_default": True}, path=store_path
+    )
+    style.upsert_term_pref(
+        {"profile": "default", "jp": "チャームボイス", "prefer": "魅惑之声", "avoid": ["魔音"]},
+        path=store_path,
+    )
+    style.upsert_term_pref(
+        {"profile": "default", "jp": "先生", "prefer": "老师"},
+        path=store_path,
+    )
+    # 平假名等价覆写 default 的片假名条目
+    style.upsert_term_pref(
+        {"profile": "pf_child", "jp": "ちゃーむぼいす", "prefer": "魅音", "avoid": []},
+        path=store_path,
+    )
+
+    data = style.load_store(store_path)
+    # 模拟 default 中存在历史同 fold(jp) 重复条目（例如 delete_profile 合并遗留）
+    data["term_prefs"].append(
+        {
+            "id": "tp_dup_legacy",
+            "profile": "default",
+            "jp": "先生",
+            "prefer": "先生(旧)",
+            "avoid": [],
+            "updated_at": 1.0,
+        }
+    )
+
+    resolved = style.resolve_scoped_term_prefs(data, "pf_child")
+    assert [r["jp"] for r in resolved] == ["ちゃーむぼいす", "先生"]
+    assert resolved[0]["prefer"] == "魅音"
+    assert resolved[1]["prefer"] == "老师"
+
+    # include_default=False 不包含 default
+    only_own = style.resolve_scoped_term_prefs(data, "pf_child", include_default=False)
+    assert [r["jp"] for r in only_own] == ["ちゃーむぼいす"]
+
+    # default 分组自身同 fold(jp) 历史重复也去重为 1 条
+    default_only = style.resolve_scoped_term_prefs(data, "default")
+    assert [r["jp"] for r in default_only] == ["チャームボイス", "先生"]
+
+
+def test_select_and_lint_and_fixed_prefix_respect_override(tmp_path: Path):
+    store_path = tmp_path / "style.json"
+    style.upsert_profile(
+        {"id": "pf_ov", "name": "覆写分组", "inherit_default": True}, path=store_path
+    )
+    # default 填满 12 条通用规则，第 1 条为要被覆写的 先生
+    style.upsert_term_pref(
+        {"profile": "default", "jp": "先生", "prefer": "老师", "avoid": ["先生"]},
+        path=store_path,
+    )
+    for idx in range(12):
+        style.upsert_term_pref(
+            {"profile": "default", "jp": f"汎用{idx}", "prefer": f"通用{idx}"},
+            path=store_path,
+        )
+    # 本组覆写 先生 -> 医师（不避开“先生”，避开“老师”）
+    style.upsert_term_pref(
+        {"profile": "pf_ov", "jp": "先生", "prefer": "医师", "avoid": ["老师"]},
+        path=store_path,
+    )
+    # 本组另加一条规则，验证不会因 default 满 12 条被挤出固定前缀
+    style.upsert_term_pref(
+        {"profile": "pf_ov", "jp": "処方箋", "prefer": "处方笺"},
+        path=store_path,
+    )
+
+    sel = style.select_for_batch(["先生、処方箋をください"], profile="pf_ov", path=store_path)
+    jps = [r["jp"] for r in sel["term_prefs"]]
+    assert jps == ["先生", "処方箋"]
+    assert sel["term_prefs"][0]["prefer"] == "医师"
+
+    # lint：译文写“先生”不应再触发 default 的 avoid=["先生"] 告警
+    lint_ok = style.lint_translation_items(
+        [{"i": 1, "before": "先生", "after": "先生，请看这里"}],
+        profile="pf_ov",
+        path=store_path,
+    )
+    assert lint_ok["warnings"] == []
+    # 但写“老师”会触发本组 avoid=["老师"]
+    lint_hit = style.lint_translation_items(
+        [{"i": 1, "before": "先生", "after": "老师，请看这里"}],
+        profile="pf_ov",
+        path=store_path,
+    )
+    assert len(lint_hit["warnings"]) == 1
+    assert lint_hit["warnings"][0]["matched"] == "老师"
+
+    # build_fixed_style_prefix：本组规则排在前面，不被 default 的 12 条挤出
+    prefix = style.build_fixed_style_prefix(profile="pf_ov", path=store_path)
+    assert "先生 → 医师" in prefix
+    assert "処方箋 → 处方笺" in prefix
+    assert "先生 → 老师" not in prefix
+
+
+def test_upsert_term_pref_rejects_duplicate_jp_on_rename(tmp_path: Path):
+    store_path = tmp_path / "style.json"
+    _, r1 = style.upsert_term_pref_with_item(
+        {"profile": "default", "jp": "先生", "prefer": "老师", "avoid": ["老湿"]},
+        path=store_path,
+    )
+    _, r2 = style.upsert_term_pref_with_item(
+        {"profile": "default", "jp": "先輩", "prefer": "前辈"},
+        path=store_path,
+    )
+
+    # 带 id 将 r2 的 jp 改成同组已有的“先生” -> 抛出 ValueError
+    with pytest.raises(ValueError, match="已存在"):
+        style.upsert_term_pref_with_item(
+            {"id": r2["id"], "profile": "default", "jp": "先生", "prefer": "前辈"},
+            path=store_path,
+        )
+
+    # 批量接口带 id 改名冲突同样抛出 ValueError
+    with pytest.raises(ValueError, match="已存在"):
+        style.upsert_term_prefs_batch(
+            [{"id": r2["id"], "profile": "default", "jp": "先生", "prefer": "前辈"}],
+            path=store_path,
+        )
+
+    # 原地修改自身 prefer 与清空 avoid=[] 正常成功
+    _, updated = style.upsert_term_pref_with_item(
+        {"id": r1["id"], "profile": "default", "jp": "先生", "prefer": "导师", "avoid": []},
+        path=store_path,
+    )
+    assert updated["prefer"] == "导师"
+    assert updated["avoid"] == []
+
+    # 模拟 default 中存在历史同 fold(jp) 不同 prefer 的两条记录，仅修改其中一条的 prefer 不误报
+    data = style.load_store(store_path)
+    data["term_prefs"].append(
+        {
+            "id": "tp_legacy_same_jp",
+            "profile": "default",
+            "jp": "先生",
+            "prefer": "先生(旧)",
+            "avoid": [],
+            "updated_at": 1.0,
+        }
+    )
+    style.save_store(data, path=store_path)
+
+    _, updated_legacy = style.upsert_term_pref_with_item(
+        {"id": "tp_legacy_same_jp", "profile": "default", "jp": "先生", "prefer": "先生(新)"},
+        path=store_path,
+    )
+    assert updated_legacy["prefer"] == "先生(新)"
+
+

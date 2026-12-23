@@ -43,6 +43,44 @@ export function normalizeForMatch(text: unknown): string {
     .toLowerCase();
 }
 
+/**
+ * 术语原词折叠键：与后端 `core.translation_style.fold()` 口径逐字符对齐
+ * （NFKC + 空白折叠 + 小写 + 片假名 `\u30a1–\u30f6` 转平假名）。
+ */
+export function foldJpKey(text: unknown): string {
+  const base = normalizeForMatch(text);
+  if (!base) return '';
+  let out = '';
+  for (let i = 0; i < base.length; i++) {
+    const code = base.charCodeAt(i);
+    if (code >= 0x30a1 && code <= 0x30f6) {
+      out += String.fromCharCode(code - 0x60);
+    } else {
+      out += base[i];
+    }
+  }
+  return out;
+}
+
+/** 将继承自通用默认的术语规则按是否已被本组覆写拆分为 `active` 与 `overridden`。 */
+export function partitionInheritedTermPrefs<T extends { jp: string }>(
+  own: T[],
+  inherited: T[],
+): { active: T[]; overridden: T[] } {
+  const ownKeys = new Set(own.map((r) => foldJpKey(r.jp)).filter(Boolean));
+  const active: T[] = [];
+  const overridden: T[] = [];
+  for (const row of inherited) {
+    const key = foldJpKey(row.jp);
+    if (key && ownKeys.has(key)) {
+      overridden.push(row);
+    } else {
+      active.push(row);
+    }
+  }
+  return { active, overridden };
+}
+
 /** 一条样本的可搜索文本（原文 / 反例 / 理想 / 备注 / 词锚 / 出处）。 */
 export function searchBlob(row: StyleExample): string {
   return normalizeForMatch(

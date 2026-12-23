@@ -260,6 +260,52 @@ def profiles_in_scope(store: dict, pid: str) -> set[str]:
     return {pid}
 
 
+def resolve_scoped_term_prefs(
+    store: dict,
+    pid: str,
+    *,
+    include_default: bool | None = None,
+) -> list[dict]:
+    """返回分组 ``pid`` 生效的术语偏好列表（本组优先，按 ``fold(jp)`` 覆写 ``default``）。
+
+    - ``include_default=None``：沿用 ``profiles_in_scope(store, pid)`` 规则；
+    - ``include_default=True/False``：供蒸馏等显式开关场景覆盖是否合并 ``default``；
+    - 排序保证：**本组（``pid``）条目在前，继承自 ``default`` 且未被本组覆写的条目在后**，
+      确保 ``select_for_batch``（上限 8）与 ``build_fixed_style_prefix``（上限 12）
+      不会让通用默认挤掉本组规则。
+    """
+    target_pid = _clip(pid, 40) or "default"
+    if include_default is None:
+        scopes = profiles_in_scope(store, target_pid)
+    else:
+        scopes = (
+            {target_pid}
+            if target_pid == "default"
+            else ({target_pid, "default"} if include_default else {target_pid})
+        )
+    all_prefs = store.get("term_prefs") or []
+    seen_jp: set[str] = set()
+    resolved: list[dict] = []
+    for row in all_prefs:
+        if row.get("profile") != target_pid:
+            continue
+        key = fold(row.get("jp"))
+        if not key or key in seen_jp:
+            continue
+        seen_jp.add(key)
+        resolved.append(row)
+    if "default" in scopes and target_pid != "default":
+        for row in all_prefs:
+            if row.get("profile") != "default":
+                continue
+            key = fold(row.get("jp"))
+            if not key or key in seen_jp:
+                continue
+            seen_jp.add(key)
+            resolved.append(row)
+    return resolved
+
+
 def _profiles_for(store: dict, pid: str) -> set[str]:
     """旧名字（保留：`select_for_batch` / `build_fixed_style_prefix` 在用）。"""
     return profiles_in_scope(store, pid)
@@ -760,6 +806,20 @@ def upsert_term_pref_with_item(
             (i for i, row in enumerate(store["term_prefs"]) if raw_id and row["id"] == raw_id),
             -1,
         )
+        matched_by_id = at >= 0
+        if matched_by_id:
+            prev = store["term_prefs"][at]
+            if prev.get("profile") != profile or fold(prev.get("jp")) != fold(jp):
+                conflict = next(
+                    (
+                        row
+                        for i, row in enumerate(store["term_prefs"])
+                        if i != at and row["profile"] == profile and fold(row["jp"]) == fold(jp)
+                    ),
+                    None,
+                )
+                if conflict is not None:
+                    raise ValueError(f"当前分组已存在「{jp}」的术语规则")
         if at < 0:
             at = next(
                 (
@@ -854,6 +914,22 @@ def upsert_term_prefs_batch(
                 (i for i, row in enumerate(store["term_prefs"]) if raw_id and row["id"] == raw_id),
                 -1,
             )
+            matched_by_id = at >= 0
+            if matched_by_id:
+                prev = store["term_prefs"][at]
+                if prev.get("profile") != row_profile or fold(prev.get("jp")) != fold(jp):
+                    conflict = next(
+                        (
+                            row
+                            for i, row in enumerate(store["term_prefs"])
+                            if i != at
+                            and row["profile"] == row_profile
+                            and fold(row["jp"]) == fold(jp)
+                        ),
+                        None,
+                    )
+                    if conflict is not None:
+                        raise ValueError(f"当前分组已存在「{jp}」的术语规则")
             if at < 0:
                 at = next(
                     (
@@ -1668,11 +1744,9 @@ def select_for_batch(
                     break
         if len(banned_zh) >= 60:
             break
-    # 词级偏好：命中即进（最省 token，且 100% 精准防踩坑）。
+    # 词级偏好：命中即进（最省 token，且 100% 精准防踩坑；本组优先覆写通用默认）。
     term_prefs = []
-    for row in store["term_prefs"]:
-        if row["profile"] not in scopes:
-            continue
+    for row in resolve_scoped_term_prefs(store, pid):
         needle = fold(row["jp"])
         if needle and needle in joined:
             term_prefs.append(row)
@@ -1820,11 +1894,7 @@ def lint_translation_items(
                 seen_banned.add(word)
                 banned_zh.append(word)
 
-    scoped_prefs = [
-        row
-        for row in (store.get("term_prefs") or [])
-        if row.get("profile") in scopes and row.get("jp")
-    ]
+    scoped_prefs = resolve_scoped_term_prefs(store, pid)
 
     warnings: list[dict] = []
     counts: dict[str, int] = {}
@@ -1947,11 +2017,7 @@ def build_fixed_style_prefix(
     pid = _clip(profile, 40) or store.get("active_profile") or "default"
     if pid not in {row["id"] for row in store["profiles"]}:
         pid = "default"
-    prefs = [
-        row
-        for row in store["term_prefs"]
-        if row["profile"] in _profiles_for(store, pid) and str(row.get("jp") or "").strip()
-    ]
+    prefs = resolve_scoped_term_prefs(store, pid)
     pinned = [
         StyleExample.from_mapping(row)
         for row in store["examples"]
@@ -2148,6 +2214,7 @@ __all__ = [
     "default_path",
     "empty_store",
     "profiles_in_scope",
+    "resolve_scoped_term_prefs",
     "sanitize_store",
     "load_store",
     "save_store",

@@ -15,11 +15,13 @@ import {
   diffStylePair,
   extractTimecode,
   filterStyleExamples,
+  foldJpKey,
   formatStyleExamplesForCopy,
   idsInRange,
   nearDuplicates,
   normalizeForMatch,
   parseCuratedReply,
+  partitionInheritedTermPrefs,
   segmentStyleExamples,
   selectAllState,
   siblingCount,
@@ -273,4 +275,31 @@ test('parseCuratedReply：剥离围栏/表格/序号、两列与空反例、去�
     { jp: 'いただきます', bad_zh: '', good_zh: '我开动了', source: 'TRACK1.wav' },
     { jp: 'だめだ', bad_zh: '', good_zh: '别这样', source: 'TRACK1.wav' },
   ]);
+});
+
+// --------------------------------------------------------------------------- 术语偏好折叠与继承分区
+
+test('foldJpKey：片假名/平假名/半角片假名/空白/大小写折叠与后端一致', () => {
+  assert.equal(foldJpKey('チャームボイス'), foldJpKey('ちゃーむぼいす'));
+  assert.equal(foldJpKey('ﾁｬｰﾑ'), foldJpKey('ちゃーむ'));
+  assert.equal(foldJpKey('  やばい　AbC  '), 'やばい abc');
+  assert.equal(foldJpKey(''), '');
+});
+
+test('partitionInheritedTermPrefs：按 foldJpKey 拆分生效与已被本组覆写，保持原序', () => {
+  const own = [{ id: 'o1', jp: 'ちゃーむぼいす' }];
+  const inherited = [
+    { id: 'd1', jp: '先生' },
+    { id: 'd2', jp: 'チャームボイス' },
+    { id: 'd3', jp: '先輩' },
+  ];
+  const res = partitionInheritedTermPrefs(own, inherited);
+  assert.deepEqual(
+    res.active.map((r) => r.id),
+    ['d1', 'd3'],
+  );
+  assert.deepEqual(
+    res.overridden.map((r) => r.id),
+    ['d2'],
+  );
 });

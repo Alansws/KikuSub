@@ -630,7 +630,11 @@ def distill_prompt(
     # `default` 就是通用分组本身；其余分组只有显式要求时才把通用样本一起带上。
     wanted = {pid} if pid == "default" else ({pid, "default"} if payload.include_default else {pid})
     examples = [row for row in store.get("examples") or [] if row.get("profile") in wanted]
-    prefs = [row for row in store.get("term_prefs") or [] if row.get("profile") in wanted]
+    prefs = style_store.resolve_scoped_term_prefs(
+        store,
+        pid,
+        include_default=payload.include_default,
+    )
     profile_row = next((row for row in store["profiles"] if row["id"] == pid), None)
     base_prompt = payload.base_prompt.strip()
     template_name = ""
