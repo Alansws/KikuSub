@@ -626,20 +626,16 @@ def _run_export_one(
             )
             # concat 流是一串静止 PNG 按 duration 排开：先 fps 对齐再缩到输出尺寸，
             # 保证时间戳与主画面同一基准（实测逐帧误差 ≤ 1 帧）。
+            rgb_bt709 = still and not plan.tonemap_hdr
             filter_complex, _plan_block = export_compose.burn_overlay_chain(
-                src_w=plan.width if still else info.width,
-                src_h=plan.height if still else info.height,
-                plan_w=plan.width,
-                plan_h=plan.height,
-                fit_mode=options.fit_mode,
-                tonemap_hdr=plan.tonemap_hdr,
-                sub_index=media_index + 1,
-                concat_fps=concat_fps,
+                src_w=plan.width if still else info.width, src_h=plan.height if still else info.height,
+                plan_w=plan.width, plan_h=plan.height,
+                fit_mode=options.fit_mode, tonemap_hdr=plan.tonemap_hdr,
+                sub_index=media_index + 1, concat_fps=concat_fps,
                 draw_w=export_compose.sprite_draw_width(plan.width, sprite_scale),
-                block_h=block_h,
-                sprite_scale=sprite_scale,
-                margin_pct=options.style.margin,
-                position=options.style.position,
+                block_h=block_h, sprite_scale=sprite_scale,
+                margin_pct=options.style.margin, position=options.style.position,
+                rgb_input_bt709=rgb_bt709,
             )
             map_args = ["-map", "[vout]", *audio_maps]
             stage = "正在烧录字幕并编码…"
@@ -654,15 +650,11 @@ def _run_export_one(
                 stage = "正在零拷贝封装软字幕…"
             else:
                 filter_complex = compose_video_filter(
-                    "0:v",
-                    "v",
-                    src_w=info.width,
-                    src_h=info.height,
-                    dst_w=plan.width,
-                    dst_h=plan.height,
-                    fit_mode=options.fit_mode,
-                    tonemap_hdr=plan.tonemap_hdr,
-                    ensure_yuv420p=not keep_10bit_hdr,
+                    "0:v", "v",
+                    src_w=plan.width if still else info.width, src_h=plan.height if still else info.height,
+                    dst_w=plan.width, dst_h=plan.height,
+                    fit_mode=options.fit_mode, tonemap_hdr=plan.tonemap_hdr,
+                    ensure_yuv420p=not keep_10bit_hdr, rgb_input_bt709=(still and not plan.tonemap_hdr),
                 )
                 map_args = ["-map", "[v]", *audio_maps]
                 if embed_subtitles:
