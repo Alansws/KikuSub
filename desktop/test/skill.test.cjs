@@ -305,3 +305,106 @@ test('忽略源目录与目标目录中的 .DS_Store / ._* 系统元数据文件
   assert.equal(st2.installed, true);
   assert.equal(st2.upToDate, true);
 });
+
+test('SHA-256 检测同字节数改动与目标目录残留多余文件', () => {
+  const root = tmpdir();
+  const srcDir = path.join(root, 'src-skill');
+  const targetDir = path.join(root, 'skills', 'kikusub-subtitle');
+  fs.cpSync(SOURCE, srcDir, { recursive: true });
+
+  const digestPath = path.join(srcDir, 'references', 'digest.md');
+  const orig = fs.readFileSync(digestPath, 'utf8');
+  install({ sourceDir: srcDir, targetDir, paths: {}, appVersion: '1.1.0' });
+
+  // 1. 同字节数替换
+  const targetDigestPath = path.join(targetDir, 'references', 'digest.md');
+  const tweaked = orig.replace('おはよう', 'おやすみ');
+  assert.equal(Buffer.byteLength(tweaked, 'utf8'), Buffer.byteLength(orig, 'utf8'));
+  fs.writeFileSync(targetDigestPath, tweaked, 'utf8');
+
+  const st1 = status({ sourceDir: srcDir, targetDir, appVersion: '1.1.0' });
+  assert.equal(st1.upToDate, false);
+  assert.equal(st1.state, 'customized');
+  assert.ok(st1.changedFiles.includes('references/digest.md'));
+
+  // 2. 恢复一致后写入多余文件
+  fs.writeFileSync(targetDigestPath, orig, 'utf8');
+  fs.writeFileSync(path.join(targetDir, 'references', 'extra.md'), 'extra\n', 'utf8');
+  const st2 = status({ sourceDir: srcDir, targetDir, appVersion: '1.1.0' });
+  assert.equal(st2.upToDate, false);
+  assert.equal(st2.state, 'customized');
+  assert.ok(st2.changedFiles.includes('references/extra.md'));
+});
+
+test('五态完整流转：not_installed -> up_to_date -> outdated -> customized -> newer_installed', () => {
+  const root = tmpdir();
+  const srcDir = path.join(root, 'src-skill');
+  const targetDir = path.join(root, 'skills', 'kikusub-subtitle');
+  fs.cpSync(SOURCE, srcDir, { recursive: true });
+
+  // 1. not_installed
+  assert.equal(status({ sourceDir: srcDir, targetDir, appVersion: '1.1.0' }).state, 'not_installed');
+
+  // 2. up_to_date
+  const stInstalled = install({ sourceDir: srcDir, targetDir, paths: {}, appVersion: '1.1.0' });
+  assert.equal(stInstalled.state, 'up_to_date');
+  assert.equal(stInstalled.upToDate, true);
+
+  // 3. 模拟随包更新 -> outdated
+  fs.appendFileSync(path.join(srcDir, 'SKILL.md'), '\n<!-- bundled v1.2 -->\n');
+  const stOutdated = status({ sourceDir: srcDir, targetDir, appVersion: '1.2.0' });
+  assert.equal(stOutdated.state, 'outdated');
+  assert.equal(stOutdated.updateAvailable, true);
+  assert.ok(stOutdated.changedFiles.includes('SKILL.md'));
+
+  // 4. 模拟本地修改 -> customized（且此时 updateAvailable 为 true）
+  fs.appendFileSync(path.join(targetDir, 'SKILL.md'), '\n<!-- local edit -->\n');
+  const stCustomized = status({ sourceDir: srcDir, targetDir, appVersion: '1.2.0' });
+  assert.equal(stCustomized.state, 'customized');
+  assert.equal(stCustomized.updateAvailable, true);
+
+  // 5. 模拟打开旧版 App（appVersion 1.0.0 < installedAppVersion 1.1.0）-> newer_installed
+  const stNewer = status({ sourceDir: srcDir, targetDir, appVersion: '1.0.0' });
+  assert.equal(stNewer.state, 'newer_installed');
+});
+
+test('保护性覆盖与非污染备份轮转（最多保留 5 份）', () => {
+  const root = tmpdir();
+  const srcDir = path.join(root, 'src-skill');
+  const skillsParent = path.join(root, 'skills');
+  const targetDir = path.join(skillsParent, 'kikusub-subtitle');
+  const backupDir = path.join(root, 'app-data', 'skill-backups');
+  fs.cpSync(SOURCE, srcDir, { recursive: true });
+
+  install({ sourceDir: srcDir, targetDir, paths: { output_dir: '/out' }, appVersion: '1.1.0' });
+  const targetSkill = path.join(targetDir, 'SKILL.md');
+  fs.appendFileSync(targetSkill, '\n<!-- custom note -->\n');
+
+  // force: false 拒绝覆盖且不改磁盘
+  const blocked = install({ sourceDir: srcDir, targetDir, paths: {}, appVersion: '1.1.0', force: false, backupDir });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.needsConfirm, true);
+  assert.equal(blocked.reason, 'customized');
+  assert.ok(fs.readFileSync(targetSkill, 'utf8').includes('<!-- custom note -->'));
+  assert.equal(fs.existsSync(backupDir), false);
+
+  // 连续 force: true 备份 7 次，只保留最近 5 份且 ~/.agents/skills 下无备份目录
+  for (let i = 0; i < 7; i += 1) {
+    fs.appendFileSync(targetSkill, `\n<!-- edit ${i} -->\n`);
+    const res = install({
+      sourceDir: srcDir,
+      targetDir,
+      paths: { output_dir: '/out' },
+      appVersion: '1.1.0',
+      force: true,
+      backupDir,
+    });
+    assert.equal(res.ok, true);
+    assert.ok(res.backupPath && res.backupPath.startsWith(backupDir));
+    assert.equal(fs.existsSync(path.join(res.backupPath, 'SKILL.md')), true);
+  }
+
+  assert.deepEqual(fs.readdirSync(skillsParent), ['kikusub-subtitle']);
+  const backups = fs.readdirSync(backupDir).filter((n) => n.startsWith('kikusub-subtitle-'));
+  assert.equal(backups.length, 5);
+});

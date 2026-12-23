@@ -63,7 +63,7 @@ contextBridge.exposeInMainWorld('kikusub', {
   // Agent 技能：把随包 skill 装到 ~/.agents/skills/（DSH 扫描的用户级根）
   skill: {
     status: () => ipcRenderer.invoke('skill:status'),
-    install: (paths) => ipcRenderer.invoke('skill:install', paths),
+    install: (paths, opts) => ipcRenderer.invoke('skill:install', paths, opts),
   },
 
   // 外部命令行工具：把 app 内的 kikusub 软链到 ~/.local/bin
@@ -71,6 +71,7 @@ contextBridge.exposeInMainWorld('kikusub', {
     status: () => ipcRenderer.invoke('cli:status'),
     install: () => ipcRenderer.invoke('cli:install'),
     uninstall: () => ipcRenderer.invoke('cli:uninstall'),
+    configurePath: () => ipcRenderer.invoke('cli:configure-path'),
   },
 
   // AI 密钥：加解密都在主进程，渲染进程只在发起请求那一刻取用
