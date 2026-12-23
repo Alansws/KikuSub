@@ -30,7 +30,7 @@ description: >
 - **共享 · 多模态原生听觉铁律（Standard 模式适用，Sensitive 物理 403 硬拦截）**：
   - 切片统一落盘 `$GEMINI_WORKSPACE_DIR`（先 `client:list_dir("$GEMINI_WORKSPACE_DIR")` 取 `<ws>`）；一律通过 **`client:view_file`** 试听（**严禁使用 `local-code-mcp:view_file`**，不支持 `.wav`；勿硬编码 `clip.wav` 防误听旧文件）。
   - 并行试听上限 **≤ 3 窗**（单窗 25s 稳定零超时），听完立即删除临时 WAV；读切片超时先重试 1 次，仍失败必须 `handoff add` 闭环，禁静默跳过或仅口头备注。
-  - 默认 `--channels auto`（居中单声道导 `_M.wav`，偏耳/双耳自动拆 `L,R` WAV）；单人独白全片速扫可按需用 `--channels mono` 省半读音，贴耳低语或强 BGM 模糊处切 `--channels lr` 强制双声道，仍不清再补跑 `rescue`。无原生音频读取能力的纯文本 Agent 跳过通道 A，改走通道 C（`handoff add --skip-ear`）或 Sensitive 模式。
+  - 全片速扫（通道 A）默认 `--channels mono`（每窗 1 个 `_M.wav`，3 窗正好 3 文件一轮听完）；仅在贴耳低语、明显偏耳或强 BGM 模糊处单窗切 `--channels lr` 强制双声道，仍不清再补跑 `rescue`（疑难句单点复核用 `--channels auto`）。无原生音频读取能力的纯文本 Agent 跳过通道 A，改走通道 C（`handoff add --skip-ear`）或 Sensitive 模式。
 
 ### 1.1 双引擎转写（会话为空时）
 ```bash
@@ -45,7 +45,7 @@ kikusub transcribe --engine qwen --dual whisper --json
 ```bash
 kikusub checkpoint "全片亲耳听音精校前" --json
 kikusub style status --json && kikusub glossary list --json
-kikusub export-windows --out <ws> --from-time 00:00 --window 25 --overlap 0.5 --count 3 --channels auto --json
+kikusub export-windows --out <ws> --from-time 00:00 --window 25 --overlap 0.5 --count 3 --channels mono --json
 ```
 1. **逐批连续听音（防上下文膨胀）**：每次只切 3 窗（`export-windows` 仅随附当窗 A/B 轨与主译文，不拉全片字幕），并行 `client:view_file` 试听当窗 `files[]` 后即删 WAV，顺带排查句间漏词、双引擎同错与声优语气/演技；下一批直接传返回的 `next_from_tc` 推进直至 `has_more == false`。
 2. **落盘进度账本（防压缩返工）**：每听完 1 窗立即追加写入 `/tmp/kikusub_audit_<project_id>.jsonl`（记录 `window`、条号范围、听音确认日文、语气备注与中文精修）；若遇上下文压缩或中断续跑，直接读账本末行游标接着往下听，绝不返工。
@@ -105,8 +105,12 @@ kikusub cues --with-b --from 1 --to 50 --json        # 硬卡 50 条分片，同
 kikusub clean-punct --chapter "<章名>" --tracks both --apply --json
 # 2) 收尾必跑时间轴自检与 6 项红绿灯总检（全绿方可交付；确认无台词用 qa mark --status skipped --resolution not-speech 销项）
 kikusub qa timeline --json && kikusub qa timeline --align --json && kikusub qa final --json
-# 3) 仅在用户确认参数并要求导出时执行
+# 3) 仅在用户确认参数并要求导出时执行（封面+硬字幕推荐内置 neon-glow 预设，不再绕道外部 ffmpeg）
 kikusub export srt --format SRT --track both --lang zh-Hans --json
+kikusub export video --project <pid> --mode burn --track target --lang zh-Hans \
+  --resolution 1080p --codec h264 --style-preset neon-glow --out-dir ~/Downloads --no-srt --json
+# 如需自定义发光配色，叠加 --style-json '{"glow":true,"glow_color":"#CC22C8","glow_radius":1.0,"fill":"#FFF5FC","outline_color":"#B91AB5"}'
+# 若用户对字幕颜色/风格有主观偏好，先用 --from 00:00 --to 01:30 导出 1–2 分钟单轨短片供验收；最终全轨导出完成后，自动清理旧版全片与临时试看片段，保持下载目录整洁。
 kikusub handoff list --json
 ```
 
@@ -157,4 +161,5 @@ kikusub handoff list --chapter "<章名>" --json && kikusub local-llm traces --l
 
 ## 4. 进阶资产、多轨整包与台本工作流
 - **多轨整包入库与分轨接力**：盘点目录优先选正片（有 SE 版，严禁读封面图）→ `kikusub collection create --name "<作品名>" --root-dir "<正片目录>" --new-style-profile "<作品名>" --inherit-default <track1> <track2> ... --json` → 按序锁定 `project_id`（`project pin`/`--project`，同 §0.1）每次串行精修 1–2 轨即汇报等确认（同目录自动共享 `glossary` 与 `style_profile`；`台本(仮).pdf` 仅作参考不走 `script align`）。
+- **风格校准库孤岛条目全量回填**：每次整理或扩充某 `profile` 时，必须先全量扫描该分组下用户手动添加的历史条目，检查是否存在 `terms`（词锚）为空或 `reason` 为空的「孤岛条目」；发现后先执行 `kikusub backup create --domain style --label "回填孤岛风格条目词锚与理由" --json`，再逐条通过 `kikusub style update <sty_id> --terms "词1,词2" --reason "<改写原因>" --json` 回填，确保历史手动范例都能被翻译检索召回。
 - **详细资产 SOP 见 `references/asset-workflows.md`**：个人词库重构与双语切音（`lexicon export/update/family/tags/capture-clip`）、多风格融合与提示词 V3（`style export/import/batch-move` → `prompts create`）、官方台本对齐与收割（`script parse` → `script align --preset dlsite` → `qa timeline --align` → `qa final`）、以及 `style status|profiles|preview|mine`、`glossary discover|scan|apply|global`、`system memory|release|unload-llm`。

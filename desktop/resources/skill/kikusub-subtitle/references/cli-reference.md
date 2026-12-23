@@ -86,7 +86,12 @@
 | `kikusub glossary` | `{list [--out F] \| add [SRC DST] [--canonical C] [--target T] [--alias A]... [--alias-only] [--note N] \| set --file F \| scan \| apply}` | 读写与应用**本片**专名词表（支持 `--canonical`/`--target` 无位置参数写法与 `--alias-only`；`set --file` 同时兼容 `entities`（允许空 `target`）与 `entries` 并透传 `scope`；`scan` / `apply` 默认面向全片生效，不接受 `--chapter`；敏感模式用 `list --out` 与 `set --file`，禁用 `add`） |
 | `kikusub lexicon` | `search [QUERY] [--kind K] [--limit N] [--out F]` / `add --term T [--reading R] [--romaji R] [--meaning M] [--preferred Z] [--wrong W1,W2] [--example JP] [--example-zh ZH] [--source S] [--kind mishearing\|chunk\|term]` / `add --file F` / `export --out F [--format json\|csv]` / `match [--chapter C] [--from N --to M] [--from-time T1 --to-time T2] [--all] [--file F]` | **跨片**个人词库（可搜、可积累、含例句，是提示不是法条）。`add` 的假名留空会用罗马音自动补；`search` 多字段子串（人翻找），`match` **只认 `term` 与 `wrong_forms`**（给提示词 / Agent，最短 ≥2、ASCII 词边界、Top 30）；`export` 必须给 `--out`，响应只回路径与条数 | `search`/`match`/`export` 只回条数与 id 摘要（`redacted: true`）；`add` 明文参数被拒，只许 `--file` |
 | `kikusub export srt` | `[--chapter C] [--format SRT\|VTT\|TXT\|ASS] [--track source\|target\|both] [--lang zh-Hans] [--from T1 --to T2] [--keep-absolute]` | 导出字幕文件（分章/片段默认归零 `timeline=clip_relative` 配切片视频，加 `--keep-absolute` 保留原片绝对时间轴；敏感模式零正文回显；返回含 `timeline`/`first_cue_tc`/`last_cue_tc`/`start_tc`/`end_tc`/`range_tc`） |
-| `kikusub export video` | `[--plan-only] [--chapter C] [--mode burn\|soft\|copy] [--track source\|target\|both] [--lang zh-Hans] [--preset P] [--resolution R] [--codec h264\|hevc] [--audio-codec auto\|aac192\|aac128\|none] [--style-preset KEY] [--style-json JSON\|@FILE] [--from T1 --to T2]` | 规划或压制带字幕成片（支持内置样式预设与 JSON 微调；导出前若用户未明确关键参数须先确认） |
+| `kikusub export video` | `[--plan-only] [--chapter C] [--mode burn\|soft\|copy] [--track source\|target\|both] [--lang zh-Hans] [--preset P] [--resolution R] [--codec h264\|hevc] [--audio-codec auto\|aac192\|aac128\|none] [--style-preset KEY] [--style-json JSON\|@FILE] [--from T1 --to T2] [--out-dir DIR] [--no-srt] [--no-chapters]` | 规划或压制带字幕成片（支持 `--style-preset neon-glow` 等内置样式预设与 JSON 微调；导出前若用户未明确关键参数须先确认） |
+
+> **导出底层避坑红线**：
+> 1. 切勿使用无 `libass` 的系统 `/opt/homebrew/bin/ffmpeg` 做 ASS 烧录，也切勿在独立 `libass` 中指定 `PingFang SC`（CoreText 专属，fontconfig 下会出 `□□□□` 豆腐块）；
+> 2. 静态封面导出必须保证 RGB 域叠字后一次性按 `full → TV.709` 转 YUV 并与容器 `bt709/tv` 标签一致，否则 QuickTime 亮色发灰、高饱和粉紫发脏；
+> 3. `Yuanti SC` 属于 AAT 复合轮廓字体，依赖 KikuSub 内置 Alpha 膨胀描边（不可直接走原生 FreeType `stroke_width` 厚描边）。
 
 ## 6. 脱敏模式核心命令 `--json` 字段速查（勿猜键名）
 
