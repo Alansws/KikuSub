@@ -1112,6 +1112,9 @@ def draw_rows(
     shadow_blur: int = 0,
     shadow_fill: tuple[int, int, int, int] = (0, 0, 0, 150),
     stroke_fill: tuple[int, int, int, int] = (0, 0, 0, 245),
+    glow_spread: int = 0,
+    glow_blur: int = 0,
+    glow_fill: tuple[int, int, int, int] = (204, 34, 200, 235),
 ):
     """把若干行画成 `out_w × block_h` 的透明图层（整行统一基线 + 两遍绘制）。"""
     from PIL import Image, ImageDraw, ImageFilter
@@ -1148,6 +1151,18 @@ def draw_rows(
         baseline = cursor + ascent
         placed.append((row, items, baseline, line_width))
         cursor += ascent + _descent + line_gap
+
+    if glow_spread > 0 or glow_blur > 0:
+        glow_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        glow_draw = ImageDraw.Draw(glow_layer)
+        for row, items, baseline, line_width in placed:
+            if glow_spread > 0 and _row_uses_unsafe_stroke(row):
+                _paint_alpha_stroke(glow_layer, items, width, height, baseline, line_width, glow_spread, glow_fill)
+            else:
+                _paint_row(glow_draw, items, width, baseline, line_width, glow_fill, glow_spread, glow_fill)
+        if glow_blur > 0:
+            glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(glow_blur))
+        layer.alpha_composite(glow_layer)
 
     if shadow_px > 0:
         shadow = Image.new("RGBA", (width, height), (0, 0, 0, 0))

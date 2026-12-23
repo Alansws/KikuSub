@@ -42,12 +42,15 @@ FONT_BASE_RATIO = 0.054
 # 描边宽度相对字号；旧版 0.055，现在默认更粗，接近组标观感。
 OUTLINE_RATIO = 0.085
 SHADOW_RATIO = 0.05
+GLOW_SPREAD_RATIO = 0.11
+GLOW_BLUR_RATIO = 0.115
 
 STYLE_RANGES = {
     "size": (0.7, 1.6),
     "outline": (0.0, 2.4),
     "margin": (1.0, 14.0),
     "secondary_scale": (0.55, 1.10),
+    "glow_radius": (0.0, 2.4),
 }
 
 
@@ -73,6 +76,9 @@ class SubtitleStyle:
     # 双语副行（日文原文）字体：`auto` = 按主字体风格自动配对日文字体（Wave 4 / W4-3）。
     # 旧配置没有这个字段，`from_mapping` 缺省成 `auto`，行为与以前一致。
     secondary_font: str = "auto"
+    glow: bool = False
+    glow_color: str = "#CC22C8"
+    glow_radius: float = 1.0
 
     def to_dict(self) -> dict:
         return {
@@ -89,6 +95,9 @@ class SubtitleStyle:
             "secondary_scale": round(float(self.secondary_scale), 3),
             "secondary_fill": self.secondary_fill.upper(),
             "secondary_font": self.secondary_font,
+            "glow": bool(self.glow),
+            "glow_color": self.glow_color.upper(),
+            "glow_radius": round(float(self.glow_radius), 3),
         }
 
     @classmethod
@@ -135,6 +144,11 @@ class SubtitleStyle:
         sec_font = str(data.get("secondary_font") or "").strip()
         if sec_font and len(sec_font) <= 40:
             style.secondary_font = sec_font
+        style.glow = bool(data.get("glow", style.glow))
+        glow_color = str(data.get("glow_color") or "").strip()
+        if re.fullmatch(r"#[0-9a-fA-F]{6}", glow_color):
+            style.glow_color = glow_color.upper()
+        style.glow_radius = number("glow_radius", style.glow_radius, *STYLE_RANGES["glow_radius"])
         return style
 
     def validate(self) -> None:
@@ -158,7 +172,10 @@ class SubtitleStyle:
         low, high = STYLE_RANGES["secondary_scale"]
         if not (low <= float(self.secondary_scale) <= high):
             raise _export_error(f"副行字号比例必须在 {low}–{high} 之间")
-        for key in ("fill", "outline_color", "secondary_fill"):
+        low, high = STYLE_RANGES["glow_radius"]
+        if not (low <= float(self.glow_radius) <= high):
+            raise _export_error(f"外发光强度必须在 {low}–{high} 之间")
+        for key in ("fill", "outline_color", "secondary_fill", "glow_color"):
             if not re.fullmatch(r"#[0-9a-fA-F]{6}", getattr(self, key)):
                 raise _export_error(f"{key} 必须是 #RRGGBB 颜色")
 
@@ -243,6 +260,22 @@ STYLE_PRESETS: dict[str, dict] = {
         "fill": "#FFFFFF",
         "outline_color": "#000000",
     },
+    "neon-glow": {
+        "label": "霓虹柔光",
+        "hint": "冬青黑粗体＋粉白字芯＋粉紫柔光外发光，适合音声封面与高饱和画面。",
+        "font": "hiragino",
+        "weight": "bold",
+        "size": 1.08,
+        "outline": 0.52,
+        "shadow": False,
+        "glow": True,
+        "glow_color": "#CC22C8",
+        "glow_radius": 1.0,
+        "position": "bottom",
+        "margin": 4.5,
+        "fill": "#FFF5FC",
+        "outline_color": "#B91AB5",
+    },
 }
 
 
@@ -319,6 +352,8 @@ class StyleMetrics:
     line_gap: int
     block_h: int
     margin_px: int
+    glow_spread_px: int = 0
+    glow_blur_px: int = 0
 
 
 def style_metrics(
@@ -338,10 +373,18 @@ def style_metrics(
     outline_px = max(0, int(round(font_px * OUTLINE_RATIO * float(style.outline))))
     shadow_px = max(1, int(round(font_px * SHADOW_RATIO))) if style.shadow else 0
     shadow_blur = max(1, int(round(font_px * 0.045))) if style.shadow else 0
+    if style.glow and float(style.glow_radius) > 0:
+        glow_spread_px = max(1, int(round(font_px * GLOW_SPREAD_RATIO * float(style.glow_radius))))
+        glow_blur_px = max(1, int(round(font_px * GLOW_BLUR_RATIO * float(style.glow_radius))))
+    else:
+        glow_spread_px = 0
+        glow_blur_px = 0
     line_gap = max(2, int(round(font_px * 0.14)))
     # 行高按 1.16 倍字号估；再加描边和阴影的外扩，避免最下面一行被裁。
     text_h = int(round(font_px * 1.16)) * lines + line_gap * (lines - 1)
     padding = outline_px * 2 + shadow_px * 2 + int(round(font_px * 0.18))
+    if glow_spread_px > 0 or glow_blur_px > 0:
+        padding += (glow_spread_px + glow_blur_px * 2) * 2
     block_h = max(28, text_h + padding)
     margin_px = max(0, int(round(height * float(style.margin) / 100.0)))
     return StyleMetrics(
@@ -352,6 +395,8 @@ def style_metrics(
         line_gap=line_gap,
         block_h=block_h,
         margin_px=margin_px,
+        glow_spread_px=glow_spread_px,
+        glow_blur_px=glow_blur_px,
     )
 
 
@@ -444,6 +489,9 @@ def _text_layer(
                 shadow_px=metrics.shadow_px,
                 shadow_blur=metrics.shadow_blur,
                 stroke_fill=stroke,
+                glow_spread=metrics.glow_spread_px,
+                glow_blur=metrics.glow_blur_px,
+                glow_fill=_hex_rgba(style.glow_color, 235),
             )
         if BILINGUAL_SEP in text:
             # 双语轨中某条缺译文（或仅译文）：剥离控制符后按单语多行正常排版
@@ -467,6 +515,9 @@ def _text_layer(
         shadow_px=metrics.shadow_px,
         shadow_blur=metrics.shadow_blur,
         stroke_fill=stroke,
+        glow_spread=metrics.glow_spread_px,
+        glow_blur=metrics.glow_blur_px,
+        glow_fill=_hex_rgba(style.glow_color, 235),
     )
 
 

@@ -417,7 +417,7 @@ def test_export_styles_lists_presets_and_fonts(ctx) -> None:
     assert "fansub" in keys and "fansub-heavy" in keys
     assert isinstance(body["fonts"], list) and body["fonts"]
     assert body["default"]["font"] and body["default"]["weight"] == "bold"
-    assert set(body["ranges"]) == {"size", "outline", "margin", "secondary_scale"}
+    assert set(body["ranges"]) == {"size", "outline", "margin", "secondary_scale", "glow_radius"}
 
 
 def test_style_preview_returns_png(ctx) -> None:
@@ -661,3 +661,34 @@ def test_export_options_expose_five_tiers_and_engines(ctx) -> None:
     assert band["h264"]["min"] == 25.0 and band["h264"]["max"] == 15.5
     assert band["videotoolbox"]["min"] == 58 and band["videotoolbox"]["max"] == 84
     assert body["quality"]["safe_min"] == 1
+
+
+def test_neon_glow_preset_validation_and_preview(ctx) -> None:
+    client, _, _ = ctx
+    res = client.get("/api/export/styles", headers=AUTH)
+    assert res.status_code == 200
+    presets = {item["key"]: item for item in res.json()["presets"]}
+    assert "neon-glow" in presets
+    neon_style = presets["neon-glow"]["style"]
+    assert neon_style["glow"] is True
+    assert neon_style["glow_color"] == "#CC22C8"
+
+    from core import video_export
+
+    bad_radius = video_export.SubtitleStyle(glow=True, glow_radius=9.9)
+    with pytest.raises(video_export.ExportError):
+        bad_radius.validate()
+    bad_color = video_export.SubtitleStyle(glow=True, glow_color="pink")
+    with pytest.raises(video_export.ExportError):
+        bad_color.validate()
+
+    ok, _ = video_export.font_status()
+    if not ok:
+        pytest.skip("需要 macOS 中文字体（硬字幕预览）")
+    neon = video_export.SubtitleStyle.from_mapping(neon_style)
+    single_png = video_export.render_preview(neon, width=640, height=360, text="柔光测试字幕")
+    bilingual_png = video_export.render_preview(
+        neon, width=640, height=360, text="テスト\n柔光双语测试", bilingual=True
+    )
+    assert single_png.startswith(b"\x89PNG")
+    assert bilingual_png.startswith(b"\x89PNG")
