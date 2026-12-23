@@ -15,6 +15,7 @@
     resetExportStyle,
     updateExportStyle,
   } from '../../lib/store.svelte';
+  import { styleMatches } from '../../lib/exportStyleRender';
 
   let {
     scope = 'burn',
@@ -31,6 +32,7 @@
       outline: [0, 2.4] as [number, number],
       margin: [1, 14] as [number, number],
       secondary_scale: [0.55, 1.1] as [number, number],
+      glow_radius: [0, 2.4] as [number, number],
     },
   );
   let presets = $derived(exporter.styles?.presets ?? []);
@@ -43,6 +45,7 @@
     ],
   );
   let secRange = $derived(ranges.secondary_scale ?? ([0.55, 1.1] as [number, number]));
+  let glowRange = $derived(ranges.glow_radius ?? ([0, 2.4] as [number, number]));
 
   /** 字体下拉的分组顺序与标题都由后端下发（`group` / `group_label`），不在这里另立一份。 */
   const FONT_GROUP_ORDER = ['full', 'japanese', 'user'] as const;
@@ -71,26 +74,9 @@
     { value: 'top', label: '顶部', disabled: exporter.running },
   ]);
 
-  function sameNumber(a: number, b: number): boolean {
-    return Math.abs(a - b) < 0.005;
-  }
-
-  function styleMatches(style: SubtitleStylePayload): boolean {
-    const current = exporter.style;
-    return (
-      current.font === style.font &&
-      current.weight === style.weight &&
-      sameNumber(current.size, style.size) &&
-      sameNumber(current.outline, style.outline) &&
-      current.shadow === style.shadow &&
-      current.position === style.position &&
-      sameNumber(current.margin, style.margin) &&
-      current.fill.toUpperCase() === style.fill.toUpperCase() &&
-      current.outline_color.toUpperCase() === style.outline_color.toUpperCase()
-    );
-  }
-
-  let matchedPreset = $derived(presets.find((preset) => styleMatches(preset.style))?.key ?? '');
+  let matchedPreset = $derived(
+    presets.find((preset) => styleMatches(exporter.style, preset.style))?.key ?? '',
+  );
 </script>
 
 <div class="style-stack" data-scope={scope}>
@@ -255,6 +241,47 @@
         onclick={() => updateExportStyle({ shadow: !exporter.style.shadow })}
       />
     </InsetRow>
+
+    <InsetRow label="外发光" compact nowrap>
+      <ToggleSwitch
+        size="sm"
+        checked={Boolean(exporter.style.glow)}
+        ariaLabel="外发光"
+        onclick={() => updateExportStyle({ glow: !exporter.style.glow })}
+      />
+    </InsetRow>
+
+    {#if exporter.style.glow}
+      <InsetRow label="发光颜色" compact nowrap>
+        <label class="swatch-pair">
+          <input
+            class="color-swatch"
+            type="color"
+            aria-label="发光颜色"
+            value={exporter.style.glow_color ?? '#CC22C8'}
+            oninput={(e) => updateExportStyle({ glow_color: e.currentTarget.value.toUpperCase() })}
+            disabled={exporter.running}
+          />
+          <span class="color-hex mono">{exporter.style.glow_color ?? '#CC22C8'}</span>
+        </label>
+      </InsetRow>
+
+      <div class="slider-line">
+        <span class="slider-label">发光强度</span>
+        <input
+          class="mac-slider"
+          type="range"
+          min={glowRange[0]}
+          max={glowRange[1]}
+          step="0.05"
+          value={exporter.style.glow_radius ?? 1}
+          oninput={(e) => updateExportStyle({ glow_radius: Number(e.currentTarget.value) })}
+          disabled={exporter.running}
+          aria-label="发光强度"
+        />
+        <span class="num mono">{Math.round((exporter.style.glow_radius ?? 1) * 100)}%</span>
+      </div>
+    {/if}
 
     {#if showBilingual}
       <div class="slider-line">

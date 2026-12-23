@@ -90,6 +90,7 @@
     setExportCodec,
     setExportPerformance,
   } from '../lib/exportRateControl.svelte';
+  import { styleMatches } from '../lib/exportStyleRender';
   import {
     reconcileExportLangWith,
     syncExportLangTrack,
@@ -615,6 +616,7 @@ import { estimateState } from '../lib/estimateState.svelte';
       outline: [0, 2.4] as [number, number],
       margin: [1, 14] as [number, number],
       secondary_scale: [0.55, 1.1] as [number, number],
+      glow_radius: [0, 2.4] as [number, number],
     },
   );
   const secScaleRange = $derived(styleRanges.secondary_scale ?? ([0.55, 1.1] as [number, number]));
@@ -623,27 +625,8 @@ import { estimateState } from '../lib/estimateState.svelte';
   const scopeSpan = $derived(clipSpan(app.cues, exporter.clip));
   const scopeLength = $derived(clipLength(exporter.clip, app.media?.duration || 0));
 
-  function sameNumber(a: number, b: number): boolean {
-    return Math.abs(a - b) < 0.005;
-  }
-
-  function styleMatches(style: SubtitleStylePayload): boolean {
-    const current = exporter.style;
-    return (
-      current.font === style.font &&
-      current.weight === style.weight &&
-      sameNumber(current.size, style.size) &&
-      sameNumber(current.outline, style.outline) &&
-      current.shadow === style.shadow &&
-      current.position === style.position &&
-      sameNumber(current.margin, style.margin) &&
-      current.fill.toUpperCase() === style.fill.toUpperCase() &&
-      current.outline_color.toUpperCase() === style.outline_color.toUpperCase()
-    );
-  }
-
   const matchedPreset = $derived(
-    stylePresets.find((preset) => styleMatches(preset.style))?.key ?? '',
+    stylePresets.find((preset) => styleMatches(exporter.style, preset.style))?.key ?? '',
   );
 
   function setWeight(key: string) {

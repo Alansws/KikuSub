@@ -160,6 +160,17 @@ export function describeStyleChange(
           `原文字体 ${styleSecondaryFontLabel(from.secondary_font, styles)} → ${styleSecondaryFontLabel(to.secondary_font, styles)}`,
         );
         break;
+      case 'glow':
+        parts.push(`外发光 ${from.glow ? '开' : '关'} → ${to.glow ? '开' : '关'}`);
+        break;
+      case 'glow_color':
+        parts.push(`发光色 ${from.glow_color ?? '#CC22C8'} → ${to.glow_color ?? '#CC22C8'}`);
+        break;
+      case 'glow_radius':
+        parts.push(
+          `发光强度 ${Math.round((from.glow_radius ?? 1) * 100)}% → ${Math.round((to.glow_radius ?? 1) * 100)}%`,
+        );
+        break;
       case 'preset':
         parts.push('自定义样式');
         break;

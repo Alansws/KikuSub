@@ -24,6 +24,9 @@ export const DEFAULT_EXPORT_STYLE: SubtitleStylePayload = {
   // 双语副行字体：`auto` = 按主字体风格自动配对（Wave 4 / W4-3）。老用户的
   // localStorage 里没有这个键，展开默认值后自然补上，不会读成空字符串。
   secondary_font: 'auto',
+  glow: false,
+  glow_color: '#CC22C8',
+  glow_radius: 1,
 };
 
 export const EXPORT_STYLE_KEY = 'kikusub.exportStyle';

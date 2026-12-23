@@ -8,12 +8,15 @@ import {
   FONT_BASE_RATIO,
   FONT_FAMILY_CSS,
   FONT_WEIGHT_CSS,
+  GLOW_BLUR_RATIO,
+  GLOW_SPREAD_RATIO,
   OUTLINE_RATIO,
   SHADOW_RATIO,
   captionLayout,
   captionStyleVars,
   fontStack,
   secondaryFontKey,
+  styleMatches,
 } from '../renderer/src/lib/exportStyleRender.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -55,10 +58,12 @@ function backendConst(name) {
   return Number(match[1]);
 }
 
-test('字号 / 描边 / 阴影三个比例常量与 core/video_export.py 完全一致', () => {
+test('字号 / 描边 / 阴影 / 外发光比例常量与 core/video_export_render.py 完全一致', () => {
   assert.equal(FONT_BASE_RATIO, backendConst('FONT_BASE_RATIO'));
   assert.equal(OUTLINE_RATIO, backendConst('OUTLINE_RATIO'));
   assert.equal(SHADOW_RATIO, backendConst('SHADOW_RATIO'));
+  assert.equal(GLOW_SPREAD_RATIO, backendConst('GLOW_SPREAD_RATIO'));
+  assert.equal(GLOW_BLUR_RATIO, backendConst('GLOW_BLUR_RATIO'));
 });
 
 test('字体表覆盖后端 core/fonts.py 的全部可选字体 key', () => {
@@ -156,4 +161,34 @@ test('描边写在 -webkit-text-stroke 且保留 paint-order', () => {
   const css = captionStyleVars(captionLayout({ ...STYLE, outline: 1 }, 1280, 720));
   assert.match(css, /-webkit-text-stroke:[0-9.]+px #000000/);
   assert.match(css, /paint-order:stroke fill/);
+});
+
+test('外发光与阴影组合产生正确的 textShadow', () => {
+  const glowOnly = captionLayout(
+    { ...STYLE, shadow: false, glow: true, glow_color: '#CC22C8', glow_radius: 1 },
+    1280,
+    720,
+  );
+  assert.match(glowOnly.textShadow, /0 0 [0-9]+px #CC22C8, 0 0 [0-9]+px #CC22C8/);
+  assert.doesNotMatch(glowOnly.textShadow, /rgba\(0, 0, 0, 0\.85\)/);
+
+  const glowAndShadow = captionLayout(
+    { ...STYLE, shadow: true, glow: true, glow_color: '#CC22C8', glow_radius: 1 },
+    1280,
+    720,
+  );
+  assert.match(glowAndShadow.textShadow, /#CC22C8/);
+  assert.match(glowAndShadow.textShadow, /rgba\(0, 0, 0, 0\.85\)/);
+
+  const neither = captionLayout({ ...STYLE, shadow: false, glow: false }, 1280, 720);
+  assert.equal(neither.textShadow, 'none');
+
+  assert.equal(
+    styleMatches({ ...STYLE, glow: false, glow_color: '#112233' }, { ...STYLE, glow: false, glow_color: '#CC22C8' }),
+    true,
+  );
+  assert.equal(
+    styleMatches({ ...STYLE, glow: true, glow_color: '#112233' }, { ...STYLE, glow: true, glow_color: '#CC22C8' }),
+    false,
+  );
 });
