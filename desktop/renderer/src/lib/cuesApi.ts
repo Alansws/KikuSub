@@ -233,6 +233,8 @@ export interface CueHistoryItem {
   category?: string;
   milestone_id?: string;
   is_milestone?: boolean;
+  focus_index?: number | null;
+  focus_time?: number | null;
 }
 
 export interface CueHistory {

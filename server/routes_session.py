@@ -313,6 +313,45 @@ def workspace_status(
     }
 
 
+@router.get("/api/workspace/agent-feed")
+def workspace_agent_feed(
+    request: Request,
+    session: Session = Depends(get_session),
+    limit: int = Query(default=80, ge=1, le=120),
+) -> dict:
+    """全局 Agent 动态流：聚合所有已加载/近期工程的轻量动态与运行中任务。"""
+    projects = getattr(request.app.state, "projects", None)
+    runtime = getattr(request.app.state, "runtime", None)
+    active_pid = str(
+        (getattr(runtime, "active_project_id", "") if runtime is not None else "")
+        or (getattr(projects, "active_project_id", "") if projects is not None else "")
+        or getattr(session, "project_id", "")
+        or ""
+    )
+    if projects is not None and hasattr(projects, "global_agent_feed"):
+        return projects.global_agent_feed(
+            limit=limit,
+            active_project_id=active_pid,
+            job_manager=getattr(request.app.state, "jobs", None),
+            local_batch=active_local_batch(request.app),
+        )
+    entries = [
+        {
+            **row,
+            "project_id": str(getattr(session, "project_id", "") or session.id),
+            "media_name": Path(session.media_path).name if session.media_path else session.id,
+            "media_path": session.media_path,
+        }
+        for row in session.timeline_snapshot(limit=limit)
+    ]
+    return {
+        "active_project_id": active_pid,
+        "entries": entries,
+        "active_jobs": [],
+        "project_count": 1 if entries else 0,
+    }
+
+
 def _workspace_saved_at(session: Session) -> float:
     persister = getattr(session, "persister", None)
     ws_path = persister.path() if persister is not None else None

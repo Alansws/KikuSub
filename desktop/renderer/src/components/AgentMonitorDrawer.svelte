@@ -11,10 +11,13 @@
    * 全部视觉严格走 app.css 设计令牌，不写主题分支、不主动抢焦点。
    */
   import Icon from './Icon.svelte';
-  import { MacButton } from './ui';
+  import { MacButton, SegmentedControl } from './ui';
   import type { AgentCategory, AgentTimelineEntry } from '../lib/api';
+  import { backgroundJobs } from '../lib/backgroundJobs.svelte';
   import { handoff, openHandoffPanel, refreshHandoff } from '../lib/handoff.svelte';
-  import { openHistoryPanel, rollbackAgentEntry } from '../lib/historyStore.svelte';
+  import { rollbackAgentEntry } from '../lib/historyStore.svelte';
+  import { getActiveProjectId } from '../lib/projectApi';
+  import { app, openMedia } from '../lib/store.svelte';
   import { effectiveTimelineEntries, hasActivePipelineStage } from '../lib/workspaceSyncHelpers';
   import {
     agentTaskLabel,
@@ -23,6 +26,7 @@
     formatDurationShort,
     isAgentTaskRunning,
     openLatestTraceHtml,
+    setAgentDrawerScope,
     toggleAgentDrawer,
     workspaceSync,
   } from '../lib/workspaceSync.svelte';
@@ -101,8 +105,26 @@
     });
   });
 
-  const effectiveTimeline = $derived(effectiveTimelineEntries(workspaceSync.timeline));
-  const showPipelineStepper = $derived(hasActivePipelineStage(effectiveTimeline, activeTask));
+  const isAllScope = $derived(workspaceSync.drawerScope === 'all');
+  const scopeOptions = $derived([
+    { value: 'current', label: '当前工程' },
+    {
+      value: 'all',
+      label: '全部工程',
+      badge:
+        workspaceSync.otherProjectsActivityCount > 0
+          ? workspaceSync.otherProjectsActivityCount
+          : undefined,
+      badgeTone: 'accent' as const,
+    },
+  ]);
+
+  const effectiveTimeline = $derived(
+    effectiveTimelineEntries(isAllScope ? workspaceSync.globalTimeline : workspaceSync.timeline),
+  );
+  const showPipelineStepper = $derived(
+    !isAllScope && hasActivePipelineStage(effectiveTimeline, activeTask),
+  );
 
   const reversedTimeline = $derived.by(() => {
     const list = effectiveTimeline;
@@ -112,6 +134,46 @@
     }
     return out;
   });
+
+  const allRunningJobs = $derived.by(() => {
+    if (!isAllScope) return [];
+    const merged = new Map<string, Record<string, any>>();
+    const activePid = getActiveProjectId();
+    if (activeTask) {
+      const id = String(activeTask.id || `${activePid}:${activeTask.kind}`);
+      merged.set(id, {
+        ...activeTask,
+        id,
+        project_id: activePid,
+        media_name: app.media?.name || activePid || '当前工程',
+        media_path: app.media?.path || '',
+      });
+    }
+    for (const bg of backgroundJobs.items) {
+      const id = String(bg.id || `${bg.project_id}:${bg.kind}`);
+      if (!merged.has(id)) merged.set(id, { ...bg, id });
+    }
+    for (const gj of workspaceSync.globalActiveJobs) {
+      const id = String(gj.id || `${gj.project_id}:${gj.kind}`);
+      if (!merged.has(id)) merged.set(id, { ...gj, id });
+    }
+    return Array.from(merged.values());
+  });
+
+  async function handleTimelineClick(item: AgentTimelineEntry): Promise<void> {
+    const isOther = Boolean(isAllScope && item.project_id && item.project_id !== getActiveProjectId());
+    const hasFocus = item.focus_index !== null || item.focus_time !== null;
+    if (isOther && item.media_path) {
+      await openMedia(item.media_path);
+      if (getActiveProjectId() === item.project_id && hasFocus) {
+        focusTimelineEntry(item);
+      }
+      return;
+    }
+    if (hasFocus) {
+      focusTimelineEntry(item);
+    }
+  }
 
   function categoryIcon(cat: AgentCategory): string {
     switch (cat) {
@@ -228,7 +290,17 @@
       </button>
     </header>
 
-    {#if workspaceSync.activeScope}
+    <div class="ad-seg-wrap">
+      <SegmentedControl
+        value={workspaceSync.drawerScope}
+        options={scopeOptions}
+        onchange={(v) => setAgentDrawerScope(v as 'current' | 'all')}
+        size="sm"
+        ariaLabel="切换动态范围"
+      />
+    </div>
+
+    {#if !isAllScope && workspaceSync.activeScope}
       <div class="ad-scope">
         <Icon name="lock" size={11} />
         <span class="ad-scope-label">
@@ -252,13 +324,56 @@
           </span>
         {/each}
       </div>
-    {:else if reversedTimeline.length > 0}
+    {:else if !isAllScope && reversedTimeline.length > 0}
       <div class="ad-summary-strip">
         最近已完成 {reversedTimeline.length} 项操作 · 可直接回退
       </div>
     {/if}
 
-    {#if activeTask}
+    {#if isAllScope && allRunningJobs.length > 0}
+      <section class="ad-all-jobs" aria-label="全部工程运行中任务">
+        {#each allRunningJobs as job (job.id)}
+          {@const isOtherJob = Boolean(job.project_id && job.project_id !== getActiveProjectId())}
+          {@const canSwitchJob = Boolean(isOtherJob && job.media_path)}
+          {#if canSwitchJob}
+            <button
+              class="ad-job-card clickable"
+              data-row-hit
+              onclick={() => { if (job.media_path) void openMedia(String(job.media_path)); }}
+              title={`点击切到工程「${job.media_name || job.project_id}」`}
+            >
+              <div class="ad-task-top">
+                <span class="ad-proj-pill">{job.media_name || job.project_id}</span>
+                <span class="ad-task-name">{agentTaskLabel(String(job.kind || ''))}</span>
+                <span class="ad-task-pct">{Math.round(Number(job.percent ?? 0))}%</span>
+              </div>
+              <div class="ad-bar" role="progressbar" aria-valuenow={Number(job.percent ?? 0)} aria-valuemin={0} aria-valuemax={100}>
+                <div class="ad-bar-fill" style:width={`${Math.max(2, Math.min(100, Number(job.percent ?? 0)))}%`}></div>
+              </div>
+              {#if job.stage}
+                <div class="ad-task-stage">{job.stage}</div>
+              {/if}
+            </button>
+          {:else}
+            <div class="ad-job-card">
+              <div class="ad-task-top">
+                <span class="ad-proj-pill">{job.media_name || job.project_id || '当前工程'}</span>
+                <span class="ad-task-name">{agentTaskLabel(String(job.kind || ''))}</span>
+                <span class="ad-task-pct">{Math.round(Number(job.percent ?? 0))}%</span>
+              </div>
+              <div class="ad-bar" role="progressbar" aria-valuenow={Number(job.percent ?? 0)} aria-valuemin={0} aria-valuemax={100}>
+                <div class="ad-bar-fill" style:width={`${Math.max(2, Math.min(100, Number(job.percent ?? 0)))}%`}></div>
+              </div>
+              {#if job.stage}
+                <div class="ad-task-stage">{job.stage}</div>
+              {/if}
+            </div>
+          {/if}
+        {/each}
+      </section>
+    {/if}
+
+    {#if !isAllScope && activeTask}
       <section class="ad-task" aria-label="运行中任务">
         <div class="ad-task-top">
           <span class="ad-task-name">
@@ -331,38 +446,46 @@
 
     <section class="ad-timeline-wrap" aria-label="实时操作时间线">
       <div class="ad-sec-head">
-        <span>最近操作（{reversedTimeline.length}）</span>
-        <button
-          class="ad-sec-link"
-          onclick={() => void openHistoryPanel({ tab: 'timeline', filter: 'agent' })}
-        >
-          查看全部历史 ›
-        </button>
+        <span>{isAllScope ? `全部工程动态（${reversedTimeline.length}）` : `最近操作（${reversedTimeline.length}）`}</span>
       </div>
       {#if reversedTimeline.length === 0}
-        <div class="ad-empty">尚无外部 Agent 操作记录</div>
+        <div class="ad-empty">{isAllScope ? '近期各工程尚无 Agent 动态' : '尚无外部 Agent 操作记录'}</div>
       {:else}
         <ul class="ad-timeline">
-          {#each reversedTimeline as item (item.id)}
-            {@const clickable = item.focus_index !== null || item.focus_time !== null}
+          {#each reversedTimeline as item (`${item.project_id ?? ''}:${item.id}`)}
+            {@const isOtherProject = Boolean(isAllScope && item.project_id && item.project_id !== getActiveProjectId())}
+            {@const hasFocus = item.focus_index !== null || item.focus_time !== null}
+            {@const clickable = hasFocus || (isOtherProject && Boolean(item.media_path))}
             <li class="ad-row" class:undone={Boolean(item.undone)}>
               {#if clickable}
                 <button
                   class="ad-row-btn"
-                  onclick={() => focusTimelineEntry(item)}
-                  title={`${item.label}（点击定位到核对台）`}
+                  data-row-hit
+                  onclick={() => void handleTimelineClick(item)}
+                  title={isOtherProject
+                    ? `点击切到工程「${item.media_name || item.project_id}」${hasFocus ? '并定位' : ''}（切到该工程后可回退）`
+                    : `${item.label}（点击定位到核对台）`}
                 >
                   <span class="ad-time">{formatClockTime(item.at)}</span>
                   <span class="ad-ic"><Icon name={categoryIcon(item.category)} size={11} /></span>
+                  {#if isAllScope && (item.media_name || item.project_id)}
+                    <span class="ad-proj-pill">{item.media_name || item.project_id}</span>
+                  {/if}
                   <span class="ad-lbl">{item.label}</span>
                   {#if item.delta}
                     <span class="ad-delta">{item.delta}</span>
                   {/if}
                 </button>
               {:else}
-                <div class="ad-row-static" title={item.label}>
+                <div
+                  class="ad-row-static"
+                  title={isOtherProject ? `${item.label}（点击切到该工程后可回退）` : item.label}
+                >
                   <span class="ad-time">{formatClockTime(item.at)}</span>
                   <span class="ad-ic"><Icon name={categoryIcon(item.category)} size={11} /></span>
+                  {#if isAllScope && (item.media_name || item.project_id)}
+                    <span class="ad-proj-pill">{item.media_name || item.project_id}</span>
+                  {/if}
                   <span class="ad-lbl">{item.label}</span>
                   {#if item.delta}
                     <span class="ad-delta">{item.delta}</span>
@@ -371,7 +494,7 @@
               {/if}
               {#if item.undone}
                 <span class="ad-undone-badge">已撤回</span>
-              {:else if item.can_rollback}
+              {:else if item.can_rollback && !isOtherProject}
                 <MacButton
                   variant="secondary"
                   size="sm"
@@ -403,17 +526,6 @@
         跳到人耳交接
         {#if handoff.pending > 0}
           <b class="ad-foot-badge">{handoff.pending}</b>
-        {/if}
-      </button>
-      <button
-        class="ad-foot-btn"
-        onclick={() => void openHistoryPanel({ tab: 'milestones' })}
-        title="查看历史时间线与里程碑存档"
-      >
-        <Icon name="history" size={12} />
-        历史与存档
-        {#if workspaceSync.milestoneCount > 0}
-          <b class="ad-foot-badge neutral">{workspaceSync.milestoneCount}</b>
         {/if}
       </button>
     </footer>
@@ -869,41 +981,57 @@
     color: var(--ink-2);
     font-size: var(--fs-label);
   }
-  .ad-sec-link {
+  .ad-seg-wrap {
+    display: flex;
+    align-items: center;
+  }
+  .ad-all-jobs {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    max-height: 150px;
+    overflow-y: auto;
+  }
+  .ad-job-card {
     appearance: none;
-    border: 0;
-    background: transparent;
-    padding: 0;
-    color: var(--accent-text);
+    width: 100%;
+    text-align: left;
     font: inherit;
-    font-size: var(--fs-label);
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    padding: 6px var(--sp-2);
+    border-radius: var(--rad-control);
+    background: var(--paper);
+    border: 1px solid var(--line);
+    color: var(--ink);
+  }
+  .ad-job-card.clickable {
     cursor: pointer;
   }
-  .ad-sec-link:hover {
-    text-decoration: underline;
+  .ad-job-card.clickable:hover {
+    background: var(--row-hover);
+    border-color: var(--line-hover);
+  }
+  .ad-proj-pill {
+    flex: 0 0 auto;
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-label);
+    padding: 0 5px;
+    height: 16px;
+    line-height: 16px;
+    border-radius: var(--rad-pill);
+    background: var(--fill);
+    border: 1px solid var(--line-2);
+    color: var(--ink-2);
   }
   .ad-undone-badge {
     flex: 0 0 auto;
     font-size: var(--fs-label);
     color: var(--ink-3);
     padding: 0 5px;
-  }
-  .ad-rollback-btn {
-    flex: 0 0 auto;
-    appearance: none;
-    border: 1px solid var(--btn-line);
-    background: var(--btn-bg);
-    color: var(--ink-2);
-    height: 22px;
-    padding: 0 7px;
-    border-radius: var(--rad-xs);
-    font: inherit;
-    font-size: var(--fs-label);
-    cursor: pointer;
-  }
-  .ad-rollback-btn:hover {
-    background: var(--btn-bg-hover);
-    color: var(--ink);
-    border-color: var(--btn-line-hover);
   }
 </style>

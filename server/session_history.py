@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import time
+from collections import deque
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,9 +25,13 @@ from core.chapters import ChapterMark
 from core.review_flags import normalize_flags
 from core.subtitles import SubtitleCue
 from core.workspace_history import (
+    AGENT_TIMELINE_PERSIST_LIMIT,
+    HISTORY_PERSIST_TAIL,
     create_milestone,
     latest_branch_backup,
+    load_agent_timeline,
     load_history_tail,
+    save_agent_timeline,
     save_history_tail,
 )
 from core.workspace_snapshot import build_snapshot
@@ -89,6 +94,8 @@ class HistoryState:
     actor: str = "user"
     category: str = ""
     milestone_id: str = ""
+    focus_index: int | None = None
+    focus_time: float | None = None
 
 
 def coalesce_window(coalesce: str) -> float:
@@ -153,6 +160,8 @@ def serialize_history_state(state: HistoryState) -> dict[str, Any]:
         "actor": state.actor or "user",
         "category": state.category or "",
         "milestone_id": state.milestone_id or "",
+        "focus_index": int(state.focus_index) if state.focus_index is not None else None,
+        "focus_time": round(float(state.focus_time), 3) if state.focus_time is not None else None,
         "coalesce": state.coalesce or "",
         "source": dict(state.source or {}),
         "qa_payload": state.qa_payload or "",
@@ -229,6 +238,8 @@ def deserialize_history_state(data: dict[str, Any]) -> HistoryState:
         actor=str(data.get("actor") or "user"),
         category=str(data.get("category") or ""),
         milestone_id=str(data.get("milestone_id") or ""),
+        focus_index=int(data["focus_index"]) if data.get("focus_index") is not None else None,
+        focus_time=float(data["focus_time"]) if data.get("focus_time") is not None else None,
     )
 
 
@@ -341,6 +352,8 @@ def record_history_state(
     category: str = "",
     milestone_id: str = "",
     actor: str | None = None,
+    focus_index: int | None = None,
+    focus_time: float | None = None,
     history_limit: int = 200,
 ) -> HistoryState:
     session._ensure_baseline()
@@ -356,6 +369,8 @@ def record_history_state(
     ):
         top = session.history[-1]
         if top.coalesce == coalesce and now - top.at <= window:
+            eff_focus_index = focus_index if focus_index is not None else top.focus_index
+            eff_focus_time = focus_time if focus_time is not None else top.focus_time
             merged = session._state(
                 text,
                 coalesce,
@@ -363,6 +378,8 @@ def record_history_state(
                 actor=eff_actor,
                 category=category or top.category,
                 milestone_id=milestone_id or top.milestone_id,
+                focus_index=eff_focus_index,
+                focus_time=eff_focus_time,
             )
             merged.at = now
             session.history[-1] = merged
@@ -381,6 +398,8 @@ def record_history_state(
         actor=eff_actor,
         category=category,
         milestone_id=milestone_id,
+        focus_index=focus_index,
+        focus_time=focus_time,
     )
     session.history.append(new_state)
     session.history_cursor = len(session.history) - 1
@@ -442,6 +461,8 @@ def history_items_payload(session: Session) -> list[dict[str, Any]]:
                 "category": state.category or "",
                 "milestone_id": state.milestone_id or "",
                 "is_milestone": bool(state.milestone_id),
+                "focus_index": state.focus_index,
+                "focus_time": state.focus_time,
             }
         )
     return items
@@ -538,90 +559,260 @@ def compute_timeline_snapshot(
     return out
 
 
-def save_persisted_history(session: Session, output_dir: str | Path) -> bool:
+def record_agent_activity(
+    session: Session,
+    *,
+    source: str,
+    label: str,
+    category: str = "",
+    stage: str = "",
+    scope_label: str = "",
+    delta: str = "",
+    path: str = "",
+    replace_key: str = "",
+    focus_index: int | None = None,
+    focus_time: float | None = None,
+    history_seq: int | None = None,
+    pre_history_seq: int | None = None,
+    milestone_id: str = "",
+    infer_category_fn: Any = None,
+) -> dict[str, Any]:
+    """记录外部 CLI / Agent 的有效操作，追加环形时间线并触发落盘与 WS 广播。"""
+    clean_label = " ".join(str(label or "").split()).strip()[:120] or "外部操作"
+    clean_delta = " ".join(str(delta or "").split()).strip()[:48]
+    if infer_category_fn is not None:
+        cat, stg = infer_category_fn(
+            clean_label,
+            path=path,
+            explicit_category=category,
+            explicit_stage=stage,
+        )
+    else:
+        cat = str(category or "other").strip()[:32] or "other"
+        stg = str(stage or "").strip()[:32]
+
+    with session.lock:
+        eff_scope = str(scope_label or "").strip()[:80]
+        if not eff_scope and isinstance(session.active_scope, dict):
+            eff_scope = str(session.active_scope.get("label") or "").strip()[:80]
+        session._timeline_seq += 1
+        public_item: dict[str, Any] = {
+            "id": session._timeline_seq,
+            "at": round(time.time(), 3),
+            "source": str(source or "cli").strip()[:32] or "cli",
+            "category": cat,
+            "label": clean_label,
+            "stage": stg,
+            "scope_label": eff_scope,
+            "delta": clean_delta,
+            "focus_index": int(focus_index) if focus_index is not None else None,
+            "focus_time": round(float(focus_time), 3) if focus_time is not None else None,
+            "history_seq": int(history_seq) if history_seq is not None else None,
+            "pre_history_seq": int(pre_history_seq) if pre_history_seq is not None else None,
+            "milestone_id": str(milestone_id or ""),
+        }
+        stored = dict(public_item)
+        if replace_key:
+            stored["_replace_key"] = str(replace_key)
+            prev = session.agent_timeline[-1] if session.agent_timeline else None
+            same_key = prev is not None and prev.get("_replace_key") == stored["_replace_key"]
+            distinct_step = prev is not None and (
+                (
+                    prev.get("history_seq") is not None
+                    and stored.get("history_seq") is not None
+                    and prev.get("history_seq") != stored.get("history_seq")
+                )
+                or (
+                    bool(prev.get("milestone_id"))
+                    and bool(stored.get("milestone_id"))
+                    and prev.get("milestone_id") != stored.get("milestone_id")
+                )
+            )
+            if same_key and not distinct_step:
+                session.agent_timeline[-1] = stored
+            else:
+                session.agent_timeline.append(stored)
+        else:
+            session.agent_timeline.append(stored)
+        session.agent_activity = dict(public_item)
+        session.updated_at = time.time()
+        persister = getattr(session, "persister", None)
+        on_ws = getattr(session, "on_workspace_event", None)
+        session_id = session.id
+        project_id = session.project_id
+        ts = session.updated_at
+
+    if persister is not None:
+        try:
+            persister.schedule()
+        except Exception:  # noqa: BLE001
+            pass
+    if on_ws is not None:
+        try:
+            on_ws(
+                {
+                    "type": "agent_activity",
+                    "session_id": session_id,
+                    "project_id": project_id,
+                    "entry": dict(public_item),
+                    "ts": ts,
+                }
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    return dict(public_item)
+
+
+def save_persisted_agent_timeline(session: Session, output_dir: str | Path) -> bool:
     pdir = getattr(session, "project_dir", "") or None
     if not pdir and not (output_dir and session.media_path and session.media_key):
         return False
     with session.lock:
-        if not session.history:
+        cur_seq = int(session._timeline_seq)
+        last_seq = int(getattr(session, "_last_persisted_timeline_seq", -1))
+        if not session.agent_timeline or cur_seq == last_seq:
             return False
-        cur_seq = session.current_history_seq()
-        if (
-            cur_seq == session._last_persisted_history_seq
-            and session.history_cursor == session._last_persisted_history_cursor
-        ):
-            return False
-        serialized = [serialize_history_state(s) for s in session.history]
-        next_seq = int(session._history_seq)
-        cursor = int(session.history_cursor)
+        rows = [dict(r) for r in session.agent_timeline]
         media_path = session.media_path
         media_key = session.media_key
-    tail_len = min(len(serialized), 30)
-    offset = len(serialized) - tail_len
-    tail_cursor = max(0, cursor - offset)
-    save_history_tail(
+    save_agent_timeline(
         output_dir,
         media_path,
         media_key,
-        next_seq=next_seq,
-        cursor=tail_cursor,
-        items=serialized,
+        next_seq=cur_seq,
+        items=rows,
         project_dir=pdir,
     )
     with session.lock:
-        session._last_persisted_history_seq = cur_seq
-        session._last_persisted_history_cursor = cursor
+        session._last_persisted_timeline_seq = cur_seq
     return True
+
+
+def load_persisted_agent_timeline(session: Session, output_dir: str | Path) -> bool:
+    pdir = getattr(session, "project_dir", "") or None
+    if not pdir and not (output_dir and session.media_path and session.media_key):
+        return False
+    doc = load_agent_timeline(
+        output_dir, session.media_path, session.media_key, project_dir=pdir
+    )
+    if doc is None or not doc.get("items"):
+        return False
+    items = [dict(raw) for raw in doc["items"] if isinstance(raw, dict)]
+    if not items:
+        return False
+    with session.lock:
+        session.agent_timeline = deque(
+            items[-AGENT_TIMELINE_PERSIST_LIMIT:],
+            maxlen=AGENT_TIMELINE_PERSIST_LIMIT,
+        )
+        max_item_id = max((int(it.get("id") or 0) for it in session.agent_timeline), default=0)
+        session._timeline_seq = max(
+            int(session._timeline_seq),
+            int(doc.get("next_seq") or 0),
+            max_item_id,
+        )
+        session.agent_activity = (
+            dict(session.agent_timeline[-1]) if session.agent_timeline else None
+        )
+        session._last_persisted_timeline_seq = session._timeline_seq
+    return True
+
+
+def save_persisted_history(session: Session, output_dir: str | Path) -> bool:
+    pdir = getattr(session, "project_dir", "") or None
+    if not pdir and not (output_dir and session.media_path and session.media_key):
+        return False
+    history_saved = False
+    need_history_save = False
+    serialized: list[dict[str, Any]] = []
+    next_seq = 0
+    cursor = -1
+    cur_seq = 0
+    media_path = ""
+    media_key = ""
+    with session.lock:
+        if session.history:
+            cur_seq = session.current_history_seq()
+            if (
+                cur_seq != session._last_persisted_history_seq
+                or session.history_cursor != session._last_persisted_history_cursor
+            ):
+                serialized = [serialize_history_state(s) for s in session.history]
+                next_seq = int(session._history_seq)
+                cursor = int(session.history_cursor)
+                media_path = session.media_path
+                media_key = session.media_key
+                need_history_save = True
+    if need_history_save:
+        tail_len = min(len(serialized), HISTORY_PERSIST_TAIL)
+        offset = len(serialized) - tail_len
+        tail_cursor = max(0, cursor - offset)
+        save_history_tail(
+            output_dir,
+            media_path,
+            media_key,
+            next_seq=next_seq,
+            cursor=tail_cursor,
+            items=serialized,
+            project_dir=pdir,
+        )
+        with session.lock:
+            session._last_persisted_history_seq = cur_seq
+            session._last_persisted_history_cursor = cursor
+        history_saved = True
+    timeline_saved = save_persisted_agent_timeline(session, output_dir)
+    return history_saved or timeline_saved
 
 
 def load_persisted_history(session: Session, output_dir: str | Path) -> bool:
     pdir = getattr(session, "project_dir", "") or None
     if not pdir and not (output_dir and session.media_path and session.media_key):
         return False
+    history_loaded = False
     doc = load_history_tail(
         output_dir, session.media_path, session.media_key, project_dir=pdir
     )
-    if doc is None or not doc.get("items"):
-        return False
-    items = [deserialize_history_state(raw) for raw in doc["items"]]
-    if not items:
-        return False
-    cursor = max(0, min(int(doc.get("cursor", len(items) - 1)), len(items) - 1))
-    with session.lock:
-        session._history_seq = max(session._history_seq, int(doc.get("next_seq") or 0))
-        for st in items:
-            if st.seq <= 0:
-                st.seq = session._next_history_seq()
-            else:
-                session._history_seq = max(session._history_seq, st.seq)
+    if doc is not None and doc.get("items"):
+        items = [deserialize_history_state(raw) for raw in doc["items"]]
+        if items:
+            cursor = max(0, min(int(doc.get("cursor", len(items) - 1)), len(items) - 1))
+            with session.lock:
+                session._history_seq = max(session._history_seq, int(doc.get("next_seq") or 0))
+                for st in items:
+                    if st.seq <= 0:
+                        st.seq = session._next_history_seq()
+                    else:
+                        session._history_seq = max(session._history_seq, st.seq)
 
-        live_digest = _state_digest(
-            cues=session.review_cues,
-            translations=session.translations,
-            uncertain=session.uncertain,
-            chapters=session.chapters,
-        )
-        cur_state = items[cursor]
-        cursor_digest = _state_digest(
-            cues=cur_state.cues,
-            translations=cur_state.translations,
-            uncertain=cur_state.uncertain,
-            chapters=cur_state.chapters,
-        )
-        if live_digest != cursor_digest:
-            # 工作区比 .history.json 更新（如异常退出）：保留恢复的历史链，并追加当前实时状态
-            items = items[: cursor + 1]
-            live_state = session._state(
-                "恢复上次自动保存",
-                seq=session._next_history_seq(),
-                actor="system",
-                category="autosave_reconcile",
-            )
-            items.append(live_state)
-            cursor = len(items) - 1
+                live_digest = _state_digest(
+                    cues=session.review_cues,
+                    translations=session.translations,
+                    uncertain=session.uncertain,
+                    chapters=session.chapters,
+                )
+                cur_state = items[cursor]
+                cursor_digest = _state_digest(
+                    cues=cur_state.cues,
+                    translations=cur_state.translations,
+                    uncertain=cur_state.uncertain,
+                    chapters=cur_state.chapters,
+                )
+                if live_digest != cursor_digest:
+                    # 工作区比 .history.json 更新（如异常退出）：保留恢复的历史链，并追加当前实时状态
+                    items = items[: cursor + 1]
+                    live_state = session._state(
+                        "恢复上次自动保存",
+                        seq=session._next_history_seq(),
+                        actor="system",
+                        category="autosave_reconcile",
+                    )
+                    items.append(live_state)
+                    cursor = len(items) - 1
 
-        session.history = items
-        session.history_cursor = cursor
-        session._last_persisted_history_seq = session.current_history_seq()
-        session._last_persisted_history_cursor = cursor
-    return True
+                session.history = items
+                session.history_cursor = cursor
+                session._last_persisted_history_seq = session.current_history_seq()
+                session._last_persisted_history_cursor = cursor
+            history_loaded = True
+    timeline_loaded = load_persisted_agent_timeline(session, output_dir)
+    return history_loaded or timeline_loaded

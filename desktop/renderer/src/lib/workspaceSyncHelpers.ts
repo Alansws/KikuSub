@@ -146,6 +146,54 @@ function timelineEntryEqual(a: AgentTimelineEntry, b: AgentTimelineEntry): boole
   );
 }
 
+function globalTimelineEntryEqual(a: AgentTimelineEntry, b: AgentTimelineEntry): boolean {
+  return (
+    timelineEntryEqual(a, b) &&
+    (a.project_id ?? '') === (b.project_id ?? '') &&
+    (a.media_name ?? '') === (b.media_name ?? '') &&
+    (a.media_path ?? '') === (b.media_path ?? '')
+  );
+}
+
+/**
+ * 以 `incoming` 为权威快照合并多工程全局 Agent 动态流（不累加 `prev`，避免已删除/重置工程残留幽灵条目）。
+ */
+export function mergeGlobalAgentFeed(
+  prev: AgentTimelineEntry[],
+  incoming: readonly AgentTimelineEntry[] | undefined,
+  cap = 100,
+): AgentTimelineEntry[] {
+  if (!Array.isArray(incoming)) return prev;
+  if (incoming.length === 0) return prev.length === 0 ? prev : [];
+
+  const byKey = new Map<string, AgentTimelineEntry>();
+  for (const row of incoming) {
+    byKey.set(`${row.project_id ?? ''}:${row.id}`, row);
+  }
+
+  const sorted = Array.from(byKey.values()).sort((a, b) => {
+    const dt = (Number(a.at) || 0) - (Number(b.at) || 0);
+    if (dt !== 0) return dt;
+    const pa = String(a.project_id ?? '');
+    const pb = String(b.project_id ?? '');
+    if (pa !== pb) return pa < pb ? -1 : 1;
+    return Number(a.id) - Number(b.id);
+  });
+  const next = sorted.length > cap ? sorted.slice(sorted.length - cap) : sorted;
+
+  if (next.length === prev.length) {
+    let same = true;
+    for (let i = 0; i < next.length; i += 1) {
+      if (!globalTimelineEntryEqual(next[i], prev[i])) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return prev;
+  }
+  return next;
+}
+
 const PIPELINE_STAGES = new Set([
   'transcribe',
   'scan',

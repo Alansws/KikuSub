@@ -26,6 +26,7 @@ import {
   type WorkspaceRevisions,
   type WorkspaceStatus,
 } from './api';
+import type { GlobalAgentFeed } from './opsApi';
 import { getActiveProjectId } from './projectApi';
 import {
   removeBackgroundJob,
@@ -37,7 +38,7 @@ import { coverageSyncPlan, type CueSyncOutcome } from './chapterCoverage';
 import { refreshAltReview } from './dualReview.svelte';
 import { loadGlossary } from './glossary.svelte';
 import { refreshHandoff } from './handoff.svelte';
-import { registerProjectResetHook } from './projectLifecycle.svelte';
+import { registerProjectHydrateHook, registerProjectResetHook } from './projectLifecycle.svelte';
 import { registerHistorySyncCallback } from './historyStore.svelte';
 import {
   app,
@@ -51,7 +52,7 @@ import {
   setView,
   toast,
 } from './store.svelte';
-import { mergeAgentTimeline, translationsEqual } from './workspaceSyncHelpers';
+import { mergeAgentTimeline, mergeGlobalAgentFeed, translationsEqual } from './workspaceSyncHelpers';
 import {
   acquireWorkspaceSocket,
   ensureWorkspaceSocket,
@@ -66,6 +67,17 @@ const FALLBACK_POLL_MS = 8000;
 const BACKGROUND_POLL_MS = 8000;
 const TIMELINE_CAP = 80;
 
+function loadSavedDrawerScope(): 'current' | 'all' {
+  try {
+    return typeof localStorage !== 'undefined' &&
+      localStorage.getItem('kikusub.agentDrawerScope') === 'all'
+      ? 'all'
+      : 'current';
+  } catch {
+    return 'current';
+  }
+}
+
 export const workspaceSync = $state({
   mode: 'standard' as 'standard' | 'sensitive',
   sensitive: false,
@@ -77,6 +89,10 @@ export const workspaceSync = $state({
   activeLocalBatch: null as ActiveLocalBatchTelemetry | null,
   timeline: [] as AgentTimelineEntry[],
   drawerOpen: false,
+  drawerScope: loadSavedDrawerScope(),
+  globalTimeline: [] as AgentTimelineEntry[],
+  globalActiveJobs: [] as Array<Record<string, any>>,
+  otherProjectsActivityCount: 0,
   latestTraceHtml: '',
   cancelling: false,
   deferredRefresh: false,
@@ -89,10 +105,17 @@ export const workspaceSync = $state({
 });
 
 let timer: number | undefined;
+let wsPollTimer: number | undefined;
+let postSwitchTimer: number | undefined;
+let globalFeedTimer: number | undefined;
 let unsubWs: (() => void) | null = null;
 let kickHandler: (() => void) | null = null;
 let started = false;
 let polling = false;
+let pollEpoch = 0;
+let pollQueued = false;
+let globalFeedInFlight = false;
+let globalFeedQueued = false;
 let seenRevs: WorkspaceRevisions | null = null;
 let seenMediaId: string | null = null;
 let seenActivityAt = 0;
@@ -271,6 +294,16 @@ async function syncMediaSwitch(mediaId: string): Promise<void> {
 }
 
 export function resetWorkspaceSyncForSwitch(): void {
+  pollEpoch += 1;
+  pollQueued = false;
+  if (wsPollTimer !== undefined) {
+    window.clearTimeout(wsPollTimer);
+    wsPollTimer = undefined;
+  }
+  if (postSwitchTimer !== undefined) {
+    window.clearTimeout(postSwitchTimer);
+    postSwitchTimer = undefined;
+  }
   seenMediaId = null;
   seenRevs = null;
   seenActivityAt = 0;
@@ -288,7 +321,15 @@ export function resetWorkspaceSyncForSwitch(): void {
   workspaceSync.milestoneCount = 0;
 }
 
+export function syncAfterProjectSwitch(): void {
+  void pollWorkspaceOnce();
+  void pollGlobalAgentFeed();
+}
+
 registerProjectResetHook(resetWorkspaceSyncForSwitch);
+registerProjectHydrateHook(() => {
+  syncAfterProjectSwitch();
+});
 registerHistorySyncCallback(() => pollWorkspaceOnce());
 
 async function applyStatus(status: WorkspaceStatus): Promise<void> {
@@ -327,14 +368,22 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
   }
 
   if (seenRevs === null) {
-    seenRevs = { ...status.revisions };
-    seenMediaId = status.media_id ?? null;
     if (status.agent_activity) {
       recordActivity(status.agent_activity);
     }
     if (isAgentTaskRunning() || workspaceSync.timeline.length > 0 || workspaceSync.activeScope) {
       workspaceSync.activityVisible = true;
     }
+    if (app.busy) {
+      if (postSwitchTimer !== undefined) window.clearTimeout(postSwitchTimer);
+      postSwitchTimer = window.setTimeout(() => {
+        postSwitchTimer = undefined;
+        void pollWorkspaceOnce();
+      }, 250);
+      return;
+    }
+    seenRevs = { ...status.revisions };
+    seenMediaId = status.media_id ?? null;
     // 首次同步时若服务端字幕条数与本地不同（例如打开前 CLI 已经写入），立即对齐一次。
     if (status.cue_count !== app.cues.length && !isUserEditingText()) {
       await syncCuesIfChanged(false);
@@ -465,15 +514,81 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
 }
 
 export async function pollWorkspaceOnce(): Promise<void> {
-  if (!app.connected || polling || devOverride) return;
+  if (!app.connected || devOverride) return;
+  if (polling) {
+    pollQueued = true;
+    return;
+  }
   polling = true;
+  const epoch = pollEpoch;
   try {
-    const status = await api.workspaceStatus({ timelineLimit: 40 });
+    const status = await api.workspaceStatus({ timelineLimit: 80 });
+    if (epoch !== pollEpoch) return;
     await applyStatus(status);
   } catch {
     /* 单次轮询失败静默跳过，下个周期重试 */
   } finally {
     polling = false;
+    if (pollQueued && app.connected && !devOverride) {
+      pollQueued = false;
+      void pollWorkspaceOnce();
+    }
+  }
+}
+
+function scheduleWorkspacePoll(): void {
+  if (wsPollTimer !== undefined) window.clearTimeout(wsPollTimer);
+  wsPollTimer = window.setTimeout(() => {
+    wsPollTimer = undefined;
+    void pollWorkspaceOnce();
+  }, 80);
+}
+
+export async function pollGlobalAgentFeed(): Promise<void> {
+  if (!app.connected || devOverride) return;
+  if (globalFeedInFlight) {
+    globalFeedQueued = true;
+    return;
+  }
+  globalFeedInFlight = true;
+  try {
+    const feed: GlobalAgentFeed = await api.globalAgentFeed(80);
+    const next = mergeGlobalAgentFeed(workspaceSync.globalTimeline, feed.entries, 100);
+    if (next !== workspaceSync.globalTimeline) {
+      workspaceSync.globalTimeline = next;
+    }
+    workspaceSync.globalActiveJobs = Array.isArray(feed.active_jobs) ? feed.active_jobs : [];
+  } catch {
+    /* 全局动态拉取失败静默跳过 */
+  } finally {
+    globalFeedInFlight = false;
+    if (globalFeedQueued && app.connected && !devOverride) {
+      globalFeedQueued = false;
+      void pollGlobalAgentFeed();
+    }
+  }
+}
+
+function scheduleGlobalFeedPoll(): void {
+  if (globalFeedTimer !== undefined) window.clearTimeout(globalFeedTimer);
+  globalFeedTimer = window.setTimeout(() => {
+    globalFeedTimer = undefined;
+    void pollGlobalAgentFeed();
+  }, 250);
+}
+
+export function setAgentDrawerScope(scope: 'current' | 'all'): void {
+  workspaceSync.drawerScope = scope;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('kikusub.agentDrawerScope', scope);
+    }
+  } catch {
+    /* ignore */
+  }
+  if (scope === 'all') {
+    workspaceSync.otherProjectsActivityCount = 0;
+    void pollGlobalAgentFeed();
   }
 }
 
@@ -506,6 +621,13 @@ export async function flushDeferredSync(opts: { silent?: boolean } = {}): Promis
 
 export function toggleAgentDrawer(open?: boolean): void {
   workspaceSync.drawerOpen = open ?? !workspaceSync.drawerOpen;
+  if (workspaceSync.drawerOpen) {
+    void pollWorkspaceOnce();
+    void pollGlobalAgentFeed();
+    if (workspaceSync.drawerScope === 'all') {
+      workspaceSync.otherProjectsActivityCount = 0;
+    }
+  }
 }
 
 export function dismissAgentActivity(): void {
@@ -651,11 +773,24 @@ export function startWorkspaceSync(): void {
       }
       return;
     }
-    if (ev.type === 'workspace_changed') {
-      if (evPid && evPid !== activePid) return;
+    if (ev.type === 'agent_activity' || ev.type === 'workspace_changed') {
+      if (evPid && evPid !== activePid) {
+        if (ev.type === 'agent_activity') {
+          scheduleGlobalFeedPoll();
+          if (!workspaceSync.drawerOpen || workspaceSync.drawerScope !== 'all') {
+            workspaceSync.otherProjectsActivityCount += 1;
+          }
+        } else if (workspaceSync.drawerOpen && workspaceSync.drawerScope === 'all') {
+          scheduleGlobalFeedPoll();
+        }
+        return;
+      }
       if (!evPid && ev.session_id && ev.session_id !== SID) return;
       if (document.visibilityState === 'visible' || isAgentTaskRunning()) {
-        void pollWorkspaceOnce();
+        scheduleWorkspacePoll();
+      }
+      if (workspaceSync.drawerOpen && workspaceSync.drawerScope === 'all') {
+        scheduleGlobalFeedPoll();
       }
       return;
     }
@@ -693,6 +828,20 @@ export function startWorkspaceSync(): void {
 }
 
 export function resetWorkspaceSync(): void {
+  pollEpoch += 1;
+  pollQueued = false;
+  if (wsPollTimer !== undefined) {
+    window.clearTimeout(wsPollTimer);
+    wsPollTimer = undefined;
+  }
+  if (postSwitchTimer !== undefined) {
+    window.clearTimeout(postSwitchTimer);
+    postSwitchTimer = undefined;
+  }
+  if (globalFeedTimer !== undefined) {
+    window.clearTimeout(globalFeedTimer);
+    globalFeedTimer = undefined;
+  }
   seenRevs = null;
   seenMediaId = null;
   seenActivityAt = 0;
@@ -705,6 +854,9 @@ export function resetWorkspaceSync(): void {
   workspaceSync.activeJob = null;
   workspaceSync.activeLocalBatch = null;
   workspaceSync.timeline = [];
+  workspaceSync.globalTimeline = [];
+  workspaceSync.globalActiveJobs = [];
+  workspaceSync.otherProjectsActivityCount = 0;
   workspaceSync.drawerOpen = false;
   workspaceSync.latestTraceHtml = '';
   workspaceSync.cancelling = false;

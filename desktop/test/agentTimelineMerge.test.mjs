@@ -5,6 +5,7 @@ import {
   effectiveTimelineEntries,
   hasActivePipelineStage,
   mergeAgentTimeline,
+  mergeGlobalAgentFeed,
 } from '../renderer/src/lib/workspaceSyncHelpers.ts';
 
 function row(id, overrides = {}) {
@@ -69,4 +70,35 @@ test('effectiveTimelineEntries 与 hasActivePipelineStage 纯函数判定', () =
   assert.equal(hasActivePipelineStage(entries, null), false);
   assert.equal(hasActivePipelineStage(entries, { kind: 'local_polish' }), true);
   assert.equal(hasActivePipelineStage([row(3, { stage: 'translate' })], null), true);
+});
+
+test('mergeGlobalAgentFeed: 权威快照去重、确定性排序、同引用复用与清理幽灵条目', () => {
+  const a1 = row(1, { at: 100, project_id: 'prj_a', media_name: 'ep01.mp4', media_path: '/a.mp4' });
+  const b1 = row(1, { at: 100, project_id: 'prj_b', media_name: 'ep02.mp4', media_path: '/b.mp4' });
+  const a2 = row(2, { at: 90, project_id: 'prj_a', media_name: 'ep01.mp4', media_path: '/a.mp4' });
+
+  const merged = mergeGlobalAgentFeed([], [b1, a1, a2], 100);
+  assert.equal(merged.length, 3);
+  assert.deepEqual(
+    merged.map((e) => `${e.project_id}:${e.id}`),
+    ['prj_a:2', 'prj_a:1', 'prj_b:1'],
+  );
+
+  // 完全一致的快照返回原引用
+  assert.strictEqual(mergeGlobalAgentFeed(merged, [a1, b1, a2], 100), merged);
+
+  // 超限截断保留最新
+  const capped = mergeGlobalAgentFeed(merged, [a2, a1, b1], 2);
+  assert.deepEqual(
+    capped.map((e) => `${e.project_id}:${e.id}`),
+    ['prj_a:1', 'prj_b:1'],
+  );
+
+  // 后端不再返回 prj_b 时不会残留幽灵条目
+  const afterPurge = mergeGlobalAgentFeed(merged, [a2, a1], 100);
+  assert.deepEqual(
+    afterPurge.map((e) => `${e.project_id}:${e.id}`),
+    ['prj_a:2', 'prj_a:1'],
+  );
+  assert.deepEqual(mergeGlobalAgentFeed(merged, [], 100), []);
 });

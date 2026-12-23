@@ -258,6 +258,16 @@ export interface AgentTimelineEntry {
   milestone_id?: string;
   undone?: boolean;
   can_rollback?: boolean;
+  project_id?: string;
+  media_name?: string;
+  media_path?: string;
+}
+
+export interface GlobalAgentFeed {
+  active_project_id: string;
+  entries: AgentTimelineEntry[];
+  active_jobs: Array<Record<string, any>>;
+  project_count: number;
 }
 
 export interface ActiveScope {
@@ -594,6 +604,9 @@ export function opsApi(req: OpsReq) {
     const qs = params.toString();
     return req<WorkspaceStatus>(`/api/workspace/status${qs ? `?${qs}` : ''}`);
   },
+
+  globalAgentFeed: (limit = 80) =>
+    req<GlobalAgentFeed>(`/api/workspace/agent-feed?limit=${Math.max(1, Math.min(120, limit))}`),
 
   cancelLocalBatch: () =>
     req<{
