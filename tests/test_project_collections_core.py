@@ -164,3 +164,27 @@ def test_upsert_profile_preserves_inherit_default_and_forbids_mid_ellipsis(tmp_p
     )
     assert style_store.active_profile_forbids_mid_ellipsis(style_path, profile=created["id"]) is True
     assert style_store.active_profile_forbids_mid_ellipsis(style_path, profile="") is False
+
+
+def test_remove_project_prune_empty(tmp_path: Path) -> None:
+    out_dir = tmp_path / "outputs"
+    reg = CollectionRegistry(out_dir)
+
+    assert reg.remove_project_prune_empty("") == []
+
+    col_a = reg.create("多轨作品", project_ids=["prj_a1", "prj_a2"])
+    col_b = reg.create("单轨作品", project_ids=["prj_b1"])
+
+    assert reg.remove_project_prune_empty("prj_a1") == []
+    entry_a = reg.get(col_a.collection_id)
+    assert entry_a is not None
+    assert entry_a.project_ids == ["prj_a2"]
+
+    assert reg.remove_project_prune_empty("prj_b1") == [col_b.collection_id]
+    assert reg.get(col_b.collection_id) is None
+
+    reloaded = CollectionRegistry(out_dir)
+    reloaded_a = reloaded.get(col_a.collection_id)
+    assert reloaded_a is not None
+    assert reloaded_a.project_ids == ["prj_a2"]
+    assert reloaded.get(col_b.collection_id) is None

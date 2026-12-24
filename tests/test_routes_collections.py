@@ -252,3 +252,72 @@ def test_collection_shared_glossary_and_style_profile_resolution(
     qa_final = client.get("/api/qa/final", headers=_headers(pid2), params={"lang": "zh-Hans"})
     assert qa_final.status_code == 200
     assert len(qa_final.json()["checks"]["translation_and_style"]["style_warnings"]) >= 1
+
+
+def test_purge_last_project_auto_prunes_empty_collection(
+    client: TestClient, tmp_path: Path
+) -> None:
+    m1 = _make_media(tmp_path, "album_prune/01.wav")
+    m2 = _make_media(tmp_path, "album_prune/02.wav")
+
+    res = client.post(
+        "/api/collections",
+        headers=_headers(),
+        json={
+            "name": "待自动清理作品",
+            "media_paths": [str(m1), str(m2)],
+            "create_style_profile": {"name": "PruneSafeStyle", "inherit_default": False},
+        },
+    )
+    assert res.status_code == 200
+    col = res.json()["collection"]
+    cid = col["collection_id"]
+    style_profile_id = col["style_profile_id"]
+    assert style_profile_id
+
+    style_store.upsert_example(
+        {
+            "jp": "こんにちは",
+            "good_zh": "你好呀",
+            "profile": style_profile_id,
+            "pinned": True,
+        }
+    )
+
+    # 删除第一个工程：作品集仍有 1 轨，不触发自动清理
+    purge1 = client.post(
+        "/api/projects/purge",
+        headers=_headers(),
+        json={"media_path": str(m1), "mode": "delete"},
+    )
+    assert purge1.status_code == 200, purge1.text
+    assert purge1.json()["pruned_collections"] == []
+
+    col_mid = client.get(f"/api/collections/{cid}", headers=_headers())
+    assert col_mid.status_code == 200
+    assert col_mid.json()["collection"]["track_count"] == 1
+
+    # 删除最后一个工程：自动清理变成 0 轨的空作品集外壳
+    purge2 = client.post(
+        "/api/projects/purge",
+        headers=_headers(),
+        json={"media_path": str(m2), "mode": "delete"},
+    )
+    assert purge2.status_code == 200, purge2.text
+    assert purge2.json()["pruned_collections"] == [cid]
+
+    assert client.get(f"/api/collections/{cid}", headers=_headers()).status_code == 404
+    listed = client.get("/api/collections", headers=_headers())
+    assert listed.status_code == 200
+    assert listed.json()["total"] == 0
+    assert listed.json()["items"] == []
+
+    # 原媒体与绑定风格分组及样本完全不受影响
+    assert m1.is_file()
+    assert m2.is_file()
+    loaded_style = style_store.load_store()
+    assert any(p.get("id") == style_profile_id for p in loaded_style.get("profiles", []))
+    assert any(
+        ex.get("profile") == style_profile_id and ex.get("good_zh") == "你好呀"
+        for ex in loaded_style.get("examples", [])
+    )
