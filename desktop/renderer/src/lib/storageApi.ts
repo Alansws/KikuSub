@@ -56,6 +56,7 @@ export interface ProjectPurgeResponse {
   removed_files: string[];
   errors: string[];
   affected_sessions: number;
+  pruned_collections?: string[];
 }
 
 export const storageApi = {

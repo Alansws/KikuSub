@@ -42,7 +42,9 @@
         将从「最近打开」移除此工程，并清理 KikuSub 在输出目录中为它生成的字幕草稿、译文快照、
         章节/断点/质检边车、音频封面指针、预览代理与区间碎片缓存。
       </p>
-      <p class="pp-safe">你的原始视频或音频文件绝不会被删除。</p>
+      <p class="pp-safe">
+        你的原始视频或音频文件绝不会被删除；已收录的个人词库（含原声切片）与翻译风格校准库也会永久保留，不受影响。
+      </p>
       <label class="pp-check">
         <CheckBox
           checked={deleteExports}
@@ -60,7 +62,7 @@
         让你从零重新开始转写。
       </p>
       <p class="pp-safe">
-        原始视频/音频文件、音频封面以及已导出的字幕文件都会保留。
+        原始视频/音频文件、音频封面、已导出的字幕文件，以及已收录的个人词库（含原声切片）与翻译风格校准库都会保留。
       </p>
     {/if}
   </div>
@@ -98,10 +100,10 @@
   .pp-safe {
     margin: 0;
     padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--r-md);
-    background: var(--bg-2);
+    border-radius: var(--rad-control);
+    background: var(--well);
     border: 1px solid var(--line-2);
-    font-size: var(--t-sm);
+    font-size: var(--fs-sm);
     color: var(--ink-2);
     line-height: 1.45;
   }
