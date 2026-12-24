@@ -5,6 +5,7 @@
   import OfflineSessionCard from '../components/OfflineSessionCard.svelte';
   import SessionCard from '../components/import/SessionCard.svelte';
   import CollectionCard from '../components/import/CollectionCard.svelte';
+  import QuickstartGuide from '../components/import/QuickstartGuide.svelte';
   import ImportModeDialog from '../components/ImportModeDialog.svelte';
   import ProjectPurgeDialog from '../components/ProjectPurgeDialog.svelte';
   import { Badge, EmptyState, InsetGroup, MacButton, ModalSheet, SegmentedControl, type SegmentOption } from '../components/ui';
@@ -985,6 +986,7 @@
               </MacButton>
             {/snippet}
           </EmptyState>
+          <QuickstartGuide />
         </div>
       {:else if !looseRecents.length}
         <!-- 全部素材已归入上方「作品文件夹」，无需再重复显示散片空态 -->
