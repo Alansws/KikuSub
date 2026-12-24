@@ -16,6 +16,19 @@ export interface SetupState {
   appVersion: string;
 }
 
+export interface UpdateCheckResult {
+  ok: boolean;
+  status: 'update' | 'latest' | 'error';
+  currentVersion: string;
+  latestVersion: string;
+  releaseUrl: string;
+  releaseName: string;
+  publishedAt: string;
+  summary: string;
+  error?: string;
+  checkedAt?: number;
+}
+
 export interface CleanupFile {
   path: string;
   name: string;
@@ -234,6 +247,10 @@ declare global {
           pathConfigured?: boolean;
           pathSource?: string;
         }>;
+      };
+      update?: {
+        check(opts?: { force?: boolean }): Promise<UpdateCheckResult>;
+        openRelease(url?: string): Promise<{ ok: boolean; url: string }>;
       };
       aiKey: {
         set(text: string, scope?: 'global' | 'arbitrate'): Promise<{ ok: boolean; reason?: string }>;

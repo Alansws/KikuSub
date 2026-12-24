@@ -47,6 +47,7 @@ const { filtersForPurpose, importFilters } = require('./mediaFilters.cjs');
 const { registerContextMenuIpc } = require('./contextMenu.cjs');
 const { registerStageFullscreenIpc } = require('./stageFullscreen.cjs');
 const { registerAgentIpc } = require('./agentIpc.cjs');
+const { registerUpdateIpc } = require('./updateChecker.cjs');
 
 const DESKTOP_ROOT = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(DESKTOP_ROOT, '..');
@@ -1206,6 +1207,7 @@ registerAgentIpc({
   dataDir,
   mainLog,
 });
+registerUpdateIpc({ ipcMain, app, shell, mainLog });
 
 ipcMain.handle('ai-key:status', (_e, scope) => {
   const state = getAiKeyState(scope);
