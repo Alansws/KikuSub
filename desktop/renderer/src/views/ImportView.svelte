@@ -59,6 +59,8 @@
   let ctxCollectionMember = $state<{ collectionId: string; projectId: string } | null>(null);
   let moveTarget = $state<{ path: string; name: string } | null>(null);
   let renameTarget = $state<{ collectionId: string; name: string } | null>(null);
+  let disbandTarget = $state<CollectionItem | null>(null);
+  let disbanding = $state(false);
   let styleTarget = $state<{ collectionId: string; name: string; styleProfileId: string } | null>(null);
   let styleProfiles = $state<Array<{ id: string; name: string }>>([]);
   /** 「最近打开」的呈现方式：列表（信息密度高）或图标（封面画廊）。 */
@@ -323,8 +325,8 @@
         const prev = untrack(() => recents);
         persistRecents(prev.filter((r) => r.path !== target.path));
       }
-      const nextPaths = mergeProbePaths(untrack(() => recents), untrack(() => collections));
       await refreshCollections();
+      const nextPaths = mergeProbePaths(untrack(() => recents), untrack(() => collections));
       if (nextPaths.length) {
         api
           .getRecentStatus(nextPaths)
@@ -338,9 +340,11 @@
       }
       pendingPurge = null;
       const freedLabel = res.freed > 0 ? `，释放 ${formatBytes(res.freed)}` : '';
+      const prunedSuffix =
+        (res.pruned_collections?.length ?? 0) > 0 ? '；空文件夹已自动清理' : '';
       toast(
         target.mode === 'delete'
-          ? `已删除工程「${target.name}」（清理 ${res.removed} 个文件${freedLabel}；原媒体未动）`
+          ? `已删除工程「${target.name}」（清理 ${res.removed} 个文件${freedLabel}；原媒体与词库/风格库未动${prunedSuffix}）`
           : `已重置「${target.name}」的工程进度（清理 ${res.removed} 个文件${freedLabel}）`,
       );
     } catch (err) {
@@ -589,14 +593,19 @@
     await bindCover(audioPaths, picked, false);
   }
 
-  async function disbandCollection(col: CollectionItem) {
-    colMenu = null;
+  async function confirmDisbandCollection() {
+    const target = disbandTarget;
+    if (!target || disbanding) return;
+    disbanding = true;
     try {
-      await collectionApi.deleteCollection(col.collection_id);
+      await collectionApi.deleteCollection(target.collection_id);
       await refreshCollections();
-      toast(`已解散文件夹「${col.name}」（原媒体与工程未删）`);
+      disbandTarget = null;
+      toast(`已解散文件夹「${target.name}」（原媒体、工程进度与风格/词库均已保留）`);
     } catch (err) {
       toast(`解散失败：${(err as Error).message}`, 'error');
+    } finally {
+      disbanding = false;
     }
   }
 
@@ -1262,7 +1271,10 @@
         <button
           class="ctx-item danger"
           role="menuitem"
-          onclick={() => void disbandCollection(col)}
+          onclick={() => {
+            colMenu = null;
+            disbandTarget = col;
+          }}
         >
           <Icon name="trash" size={13} />
           <span class="ctx-label">解散文件夹</span>
@@ -1351,6 +1363,54 @@
       </div>
     </ModalSheet>
 
+    <ModalSheet
+      open={Boolean(disbandTarget)}
+      title="解散作品文件夹"
+      subtitle={disbandTarget?.name ?? ''}
+      width={420}
+      closeOnBackdrop={!disbanding}
+      escapeGuard={() => disbanding}
+      onclose={() => {
+        if (!disbanding) disbandTarget = null;
+      }}
+    >
+      {#if disbandTarget}
+        <div class="col-modal-body">
+          <p class="col-disband-desc">
+            {#if disbandTarget.track_count > 0}
+              将取消此文件夹归组，其中 {disbandTarget.track_count} 个工程会回到「最近打开」列表。
+            {:else}
+              将移除此空作品文件夹。
+            {/if}
+          </p>
+          <p class="col-safe-note">
+            原始媒体文件、工程字幕进度，以及已绑定的风格校准库分组与个人词库（含原声切片）都会永久保留，不受影响。
+          </p>
+        </div>
+      {/if}
+      {#snippet footer()}
+        <MacButton
+          variant="secondary"
+          size="md"
+          disabled={disbanding}
+          onclick={() => {
+            if (!disbanding) disbandTarget = null;
+          }}
+        >
+          取消
+        </MacButton>
+        <MacButton
+          variant="destructive"
+          destructiveSolid={true}
+          size="md"
+          disabled={disbanding}
+          onclick={() => void confirmDisbandCollection()}
+        >
+          {disbanding ? '正在解散…' : '确认解散'}
+        </MacButton>
+      {/snippet}
+    </ModalSheet>
+
     <ImportModeDialog
       open={Boolean(pendingImport)}
       fileName={pendingImport?.name ?? ''}
@@ -1417,6 +1477,22 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
+  }
+  .col-disband-desc {
+    margin: 0;
+    font-size: var(--fs-sm);
+    color: var(--ink);
+    line-height: 1.55;
+  }
+  .col-safe-note {
+    background: var(--well);
+    border: 1px solid var(--line-2);
+    border-radius: var(--rad-control);
+    padding: var(--sp-2) var(--sp-3);
+    font-size: var(--fs-sm);
+    color: var(--ink-2);
+    line-height: 1.45;
+    margin: 0;
   }
   .col-modal-input {
     width: 100%;

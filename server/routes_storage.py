@@ -43,6 +43,7 @@ from .errors import ApiError
 from .payloads import _output_dir
 from .security import require_token
 from .workspace import WorkspacePersister
+from .ws_workspace import emit_workspace_event
 
 log = logging.getLogger("kikusub.server")
 
@@ -314,10 +315,25 @@ def purge_project_route(payload: ProjectPurgeRequest, request: Request) -> dict:
                 sess.mode_dir = ""
                 sess.bump("cues", "translations", "qa", "chapters", "glossary", "alt")
 
+    pruned_collections: list[str] = []
     if payload.mode == "delete" and target_pid:
         creg = getattr(request.app.state, "collection_registry", None)
         if creg is not None:
-            creg.remove_project(target_pid)
+            before_col = creg.find_by_project(target_pid)
+            pruned_collections = creg.remove_project_prune_empty(target_pid)
+            notify_cids = list(pruned_collections)
+            if before_col is not None and before_col.collection_id not in notify_cids:
+                notify_cids.append(before_col.collection_id)
+            for cid in notify_cids:
+                emit_workspace_event(
+                    request.app,
+                    {
+                        "type": "assets_changed",
+                        "domain": "collections",
+                        "collection_id": cid,
+                        "ts": time.time(),
+                    },
+                )
         if reg is not None:
             reg.remove(target_pid)
         if sessions_store is not None and hasattr(sessions_store, "drop"):
@@ -337,7 +353,12 @@ def purge_project_route(payload: ProjectPurgeRequest, request: Request) -> dict:
         len(matched_sessions),
         target_path,
     )
-    return {"ok": True, **result, "affected_sessions": len(matched_sessions)}
+    return {
+        "ok": True,
+        **result,
+        "affected_sessions": len(matched_sessions),
+        "pruned_collections": pruned_collections,
+    }
 
 
 def _nfc_lower(text: str) -> str:

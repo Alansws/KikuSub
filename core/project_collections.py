@@ -342,6 +342,34 @@ class CollectionRegistry:
                 self._save()
             return removed
 
+    def remove_project_prune_empty(self, project_id: str) -> list[str]:
+        """从所有作品集移除指定工程；若某作品集因此变为 0 成员则一并移除其空壳。
+
+        返回被自动清理的 ``collection_id`` 列表（未触发清理返回空列表）。
+        仅在单工程彻底删除（``mode='delete'``）时调用，绝不删除原媒体或全局资产。
+        """
+        pid = str(project_id or "").strip()
+        if not pid:
+            return []
+        now = time.time()
+        with self._lock:
+            self._ensure_loaded()
+            changed = False
+            pruned: list[str] = []
+            for cid, entry in list(self._entries.items()):
+                if pid not in entry.project_ids:
+                    continue
+                entry.project_ids = [item for item in entry.project_ids if item != pid]
+                changed = True
+                if not entry.project_ids:
+                    self._entries.pop(cid, None)
+                    pruned.append(cid)
+                else:
+                    entry.updated_at = now
+            if changed:
+                self._save()
+            return pruned
+
     def remove(self, collection_id: str) -> CollectionEntry | None:
         """解散作品集（仅删除分组元数据，绝不删除原媒体或工程工作区文件）。"""
         with self._lock:
