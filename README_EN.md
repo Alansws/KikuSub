@@ -5,8 +5,8 @@
 <h1 align="center">KikuSub</h1>
 
 <p align="center">
-  <strong>Local-first macOS subtitle studio for Apple Silicon</strong><br>
-  <sub>Built for DLsite translators, independent subbers, and language learners · Local ASR, built-in Agent CLI, and reusable style memory</sub>
+  <strong>Free, 100% local macOS subtitle studio &amp; language-learning workbench</strong><br>
+  <sub>For video creators, independent subbers, language learners, and DLsite translators · Apple Silicon local ASR, reusable style memory &amp; Agent CLI</sub>
 </p>
 
 <p align="center">
@@ -15,6 +15,7 @@
   <img src="https://img.shields.io/badge/macOS-12%2B-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS 12+">
   <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-555555?style=flat-square" alt="Apple Silicon">
   <a href="https://github.com/Alansws/KikuSub/releases"><img src="https://img.shields.io/badge/Release-v1.1.0-2f6feb?style=flat-square" alt="Version 1.1.0"></a>
+  <a href="FAQ_EN.md"><img src="https://img.shields.io/badge/FAQ-Quickstart-brightgreen?style=flat-square" alt="FAQ"></a>
   <a href="README.md"><img src="https://img.shields.io/badge/README-中文-lightgrey?style=flat-square" alt="中文"></a>
 </p>
 
@@ -22,10 +23,11 @@
   <a href="#who-kikusub-is-for">Who It's For</a> ·
   <a href="#accurate-subtitles-without-speaking-the-language">Review & Agent</a> ·
   <a href="#consistent-translation-style">Style Library</a> ·
-  <a href="#built-for-dlsite-translators">DLsite Ready</a> ·
   <a href="#learn-languages-from-raw-media">Language Learning</a> ·
+  <a href="#built-for-dlsite-translators">DLsite Ready</a> ·
   <a href="#languages--local-engines">Languages</a> ·
-  <a href="#installation">Install</a>
+  <a href="#installation">Install</a> ·
+  <a href="FAQ_EN.md">FAQ</a>
 </p>
 
 <picture>
@@ -44,9 +46,11 @@
 
 | Audience | Common Friction | How KikuSub Helps |
 | --- | --- | --- |
-| **DLsite Translators & Subbers** | Clunky web translation tools, multi-track chaos, and strict rejection rules | Local multi-track collections, script forced alignment, and built-in **11-rule DLsite QA** with one-click timing fixes |
-| **Non-Speakers Making Subtitles** | Hard to spot transcription errors; AI translations come out stiff and inconsistent | Dual-engine cross-checking, voice-clone audio comparison, Agent CLI workflows, and a reusable style library |
+| **Video Creators & Independent Subbers** | Cloud ASR charges per minute; hard to catch errors or burn clean styled subtitles | 100% local transcription, dual-engine diffing, voice-clone playback, and hardware-accelerated export |
 | **Language Learners** | Raw videos have no subs; looked-up words vanish right after you close the tab | Multi-language local ASR; save any word with its **original sentence and audio clip**, highlighted whenever it reappears |
+| **DLsite Translators & Localization Teams** | Clunky web translation tools, multi-track chaos, and strict rejection rules | Local multi-track collections, script forced alignment, and built-in **11-rule DLsite QA** with one-click timing fixes |
+
+> New to KikuSub? The core workflow takes just 3 steps: **Import media (`⌘1`) → Transcribe locally (`⌘2`) → Review, translate & export (`⌘3` / `⌘8`)**. See [FAQ & Quickstart Guide](FAQ_EN.md).
 
 ---
 
@@ -140,12 +144,22 @@ All transcription and alignment run locally on your Mac. Download only the engin
 | **Storage** | 10–15 GB recommended depending on installed engines (external drives supported) |
 | **Dependencies** | None (`ffmpeg` and `ffprobe` are bundled inside the app) |
 
-1. Download the latest build from [Releases](https://github.com/Alansws/KikuSub/releases) and drag `KikuSub.app` into **Applications**.
+**Option 1: Direct Download (Recommended)**
+
+1. Download the latest `.dmg` from [Releases](https://github.com/Alansws/KikuSub/releases) and drag `KikuSub.app` into **Applications**.
 2. On first launch, right-click → **Open**, or run once in Terminal:
    ```bash
    xattr -dr com.apple.quarantine /Applications/KikuSub.app
    ```
-3. Use the setup wizard to pick a model directory and download your engines. To connect an external Agent, open **Preferences → Local & Agent** and install the `kikusub` CLI and companion skill in one click.
+
+**Option 2: Homebrew Cask**
+
+```bash
+brew tap alansws/kikusub https://github.com/Alansws/KikuSub.git
+brew install --cask kikusub
+```
+
+The setup wizard guides you through choosing a model folder (external SSDs supported) and downloading engines on demand. Built-in release update checks are available under **Preferences → Environment & Diagnostics**. Need help? Check [FAQ_EN.md](FAQ_EN.md).
 
 ---
 
