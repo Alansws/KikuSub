@@ -14,7 +14,7 @@
   <a href="https://github.com/Alansws/KikuSub/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Alansws/KikuSub/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
   <img src="https://img.shields.io/badge/macOS-12%2B-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS 12+">
   <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-555555?style=flat-square" alt="Apple Silicon">
-  <a href="https://github.com/Alansws/KikuSub/releases"><img src="https://img.shields.io/badge/Release-v1.1.0-2f6feb?style=flat-square" alt="Version 1.1.0"></a>
+  <a href="https://github.com/Alansws/KikuSub/releases"><img src="https://img.shields.io/badge/Release-v1.2.0-2f6feb?style=flat-square" alt="Version 1.2.0"></a>
   <a href="FAQ_EN.md"><img src="https://img.shields.io/badge/FAQ-Quickstart-brightgreen?style=flat-square" alt="FAQ"></a>
   <a href="README.md"><img src="https://img.shields.io/badge/README-中文-lightgrey?style=flat-square" alt="中文"></a>
 </p>
@@ -135,7 +135,7 @@ All transcription and alignment run locally on your Mac. Download only the engin
 
 ## Installation
 
-> Current release: **v1.1.0** · See [Releases](https://github.com/Alansws/KikuSub/releases) for full release notes.
+> Current release: **v1.2.0** · See [Releases](https://github.com/Alansws/KikuSub/releases) for full release notes.
 
 | Item | Requirement |
 | --- | --- |

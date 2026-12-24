@@ -12,6 +12,6 @@
 
 from __future__ import annotations
 
-API_VERSION = "1.1.0"
+API_VERSION = "1.2.0"
 
 __all__: list[str] = ["API_VERSION"]

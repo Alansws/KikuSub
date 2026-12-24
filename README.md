@@ -14,7 +14,7 @@
   <a href="https://github.com/Alansws/KikuSub/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Alansws/KikuSub/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
   <img src="https://img.shields.io/badge/macOS-12%2B-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS 12+">
   <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-555555?style=flat-square" alt="Apple Silicon">
-  <a href="https://github.com/Alansws/KikuSub/releases"><img src="https://img.shields.io/badge/Release-v1.1.0-2f6feb?style=flat-square" alt="Version 1.1.0"></a>
+  <a href="https://github.com/Alansws/KikuSub/releases"><img src="https://img.shields.io/badge/Release-v1.2.0-2f6feb?style=flat-square" alt="Version 1.2.0"></a>
   <a href="FAQ.md"><img src="https://img.shields.io/badge/FAQ-常见问题-brightgreen?style=flat-square" alt="FAQ"></a>
   <a href="README_EN.md"><img src="https://img.shields.io/badge/README-English-lightgrey?style=flat-square" alt="English"></a>
 </p>
@@ -135,7 +135,7 @@ KikuSub 可以把你的改稿习惯沉淀为本地风格库，持续复用到后
 
 ## 安装
 
-> 当前版本 **v1.1.0** · 更新日志见 [Releases](https://github.com/Alansws/KikuSub/releases)
+> 当前版本 **v1.2.0** · 更新日志见 [Releases](https://github.com/Alansws/KikuSub/releases)
 
 | 项目 | 要求 |
 | --- | --- |
