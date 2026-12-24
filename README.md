@@ -5,8 +5,8 @@
 <h1 align="center">KikuSub</h1>
 
 <p align="center">
-  <strong>专为日语影视、番剧与音声打造的 macOS 本地字幕工作台</strong><br>
-  <sub>识别、对轴、校对、AI 翻译、压制导出，全部在你的 Mac 上完成。</sub>
+  <strong>面向 Apple Silicon 的 macOS 本地字幕工作台</strong><br>
+  <sub>面向 DLsite 译者、独立字幕制作者与外语学习者 · 全本地语音推理，内置 Agent CLI 与译风校准库</sub>
 </p>
 
 <p align="center">
@@ -14,177 +14,196 @@
   <a href="https://github.com/Alansws/KikuSub/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Alansws/KikuSub/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
   <img src="https://img.shields.io/badge/macOS-12%2B-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS 12+">
   <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-555555?style=flat-square" alt="Apple Silicon">
-  <img src="https://img.shields.io/badge/Version-1.1.0-2f6feb?style=flat-square" alt="Version 1.1.0">
+  <a href="https://github.com/Alansws/KikuSub/releases"><img src="https://img.shields.io/badge/Release-v1.1.0-2f6feb?style=flat-square" alt="Version 1.1.0"></a>
   <a href="README_EN.md"><img src="https://img.shields.io/badge/README-English-lightgrey?style=flat-square" alt="English"></a>
 </p>
 
-![KikuSub 核对台](assets/images/workbench.jpg)
+<p align="center">
+  <a href="#适用场景">适用场景</a> ·
+  <a href="#不懂外语也能做好字幕核对">核对与 Agent</a> ·
+  <a href="#译风校准与风格积累">译风校准</a> ·
+  <a href="#为-dlsite-译者做的专项优化">DLsite 专项</a> ·
+  <a href="#看生肉顺手学语言">语言学习</a> ·
+  <a href="#支持语种与本地引擎">支持语种</a> ·
+  <a href="#安装">安装</a>
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/images/workbench-dark.jpg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/images/workbench.jpg">
+  <img src="assets/images/workbench.jpg" alt="KikuSub 核对台（浅色与深色模式自动适配）">
+</picture>
+
+<p align="center">
+  <sub>全本地 Apple Silicon 推理，音视频不出本机，不按时长收费，内置 <code>ffmpeg</code>，开箱即用。</sub>
+</p>
 
 ---
 
-## 核心功能
+## 适用场景
 
-KikuSub 把过去分散在好几个工具里的字幕制作流程收进一个原生桌面应用。音视频不出本机，不按分钟收费，内置 `ffmpeg`，开箱即用。
-
-| | 功能 | 说明 |
+| 角色 | 常见痛点 | KikuSub 怎么解决 |
 | --- | --- | --- |
-| **识别** | 多引擎本地转写 | 内置 Anime Whisper 与 Qwen3-ASR，另可选装中文与欧美多语引擎 |
-| **对齐** | 已有台本直接打轴 | 导入剧本或官方文本即可生成精确时间轴，免去重复听打 |
-| **核对** | 视频波形逐帧精修 | 逐帧步进、磁吸对齐、无极倍速、200 步撤销与里程碑，支持全屏播控 |
-| **质检** | 自动查错与双引擎对照 | 自动找出漏句、乱码、复读与时间轴问题，支持两套识别结果并排对比 |
-| **AI 辅助** | 润色、重排与翻译 | 改动前先逐行预览再采纳；支持网页复制粘贴、本地模型与直连 API |
-| **积累** | 词库、专名与翻译风格 | 个人词库支持原声切片与复习；手改译文沉淀为风格示范，越翻越顺手 |
-| **交付** | 字幕与成片一键导出 | 实时字幕叠字预览、章节合并或拆分、硬件加速压制、Dock 进度条 |
-| **自动化** | 命令行与 Agent 托管 | 可连接 Claude Code 等外部工具自动处理，支持本地离线隐私模式 |
+| **DLsite 译者 / 字幕作者** | 官方网页工具难用；多轨音声管理混乱；规范细碎容易被打回 | 本地多轨作品集、官方台本直接对齐、内置 **DLsite 11 项规范检查**与一键修轴 |
+| **不会目标语言的制作者** | 听不清原声、难发现原文错字；译文生硬、机翻痕迹重 | 双引擎交叉比对、音色克隆听音对照、Agent CLI 协同处理与风格校准库 |
+| **看生肉的语言学习者** | 生肉没字幕；查完生词转头就忘，找不到当初的语境 | 多语种本地出轴；划词建卡自动保留**原句与原声**，再遇实时高亮，点击跳回原处 |
 
 ---
 
-## 界面与流程
+## 不懂外语也能做好字幕核对
 
-**导入与转写** → **核对与校对** → **AI 润色与翻译** → **导出成片**
+不精通目标语言时，做字幕最难的往往不是打字，而是**不知道哪里听错了、哪句翻偏了**。KikuSub 从识别、听音到 AI 协作把这部分工作拆得更直观：
 
-### 1. 本地转写与台本对齐
+1. **双引擎交叉比对，只看真正有分歧的句子**
+   单引擎容易出现同音错字或漏句。KikuSub 支持依次运行两套本地引擎，或对单句重新识别；系统会自动过滤标点差异，只高亮词级分歧，并将漏句、重复、乱码和时间轴异常汇总到质检列表。
+2. **看不懂原文，直接听对比**
+   选中任意一句，即可并排对比**原片原声 / 当前稿朗读 / 另一引擎朗读**（支持零样本音色克隆），哪个版本更贴近原声一听便知。拿不准时，可以直接输入听到的发音线索，让 AI 结合上下文判断；画面中的标题和文字则通过 Apple Vision OCR 识别。
+3. **接入外部 Agent 协同处理，你负责把关**
+   内置 `kikusub` 命令行工具与配套 Agent 技能，支持 Claude Code、Codex、Antigravity 等外部 Agent 直接连接正在运行的窗口。Agent 可以按时间段截取音频核对、集中处理你标记的疑难句，或批量润色译文。**所有改动都会实时同步到界面，并进入 200 步 `⌘Z` 撤销栈与历史快照。**
+4. **灵活接入 AI，敏感素材可完全离线**
+   支持三种接入方式：一键复制给网页端 AI 处理后粘贴回填（免 API Key）、直连 API，或开启**敏感模式**将正文与画面限制在本地，交由本机 LM Studio 离线处理。
 
-![转写页](assets/images/transcribe.jpg)
+![双引擎复核与逐字差异对照](assets/images/dual-view.jpg)
 
-- 支持只转写选中片段、中途取消自动保存已识别内容。
-- 默认开启人声分离辅助切分，减少密集 BGM 下的误检和提前亮轴。
-- 针对左右声道分离的立体声素材，自动检查双耳覆盖并补漏。
-- 内存 ≥ 12 GB 时可一次顺序运行双引擎，主稿核对、副稿对照。
-
----
-
-### 2. 逐帧核对、深色模式与双引擎复核
-
-![深色核对台](assets/images/workbench-dark.jpg)
-
-- **浅色 / 深色双外观**，另有 4 套配色、多种字幕预览样式预设与黑体 / 明朝字体可独立切换，核对时支持词库词条实时高亮。
-- **高效剪辑操作**：逐帧步进、切割、多句合并重拆、对齐入出点、5 档预设 / 0.25×–4× 无极倍速与 IINA 手感全屏播放。
-- **自动质检**：集中列出声学空档、乱码/复读、过短过长、阅读速度超标、重叠与专名不统一，支持一键贴齐。
-- **实用小工具**：单句声音克隆朗读对比、Apple Vision 画面文字识别、疑难句三态协同与备注浮层、单句音频导出。
-
-![双引擎复核](assets/images/dual-view.jpg)
-
-- 并排比较两套识别结果，自动忽略标点差异，只高亮真正不同的词汇。
-- 不确定怎么听时，输入你的听感线索即可让 AI 结合上下文帮你判断。
+```bash
+# 通过 CLI 连接正在运行的 KikuSub 实例
+kikusub open "/path/to/voice_track.wav" --pin --json
+kikusub transcribe --engine qwen --dual whisper --json
+kikusub uncertain list --status open --with-context 10 --json
+kikusub qa timeline --align --json && kikusub qa final --json
+```
 
 ---
 
-### 3. AI 润色、重排与双语翻译
+## 译风校准与风格积累
 
-![AI 润色](assets/images/polish-view.jpg)
+很多字幕的问题不在于原文识别不准，而在于译文腔调生硬、前后风格不统一。每次新开对话都重新贴一遍翻译要求，既繁琐也难以稳定。
 
-所有 AI 修改都先展示对照预览，确认后才写入，随时可一步撤销：
+KikuSub 可以把你的改稿习惯沉淀为本地风格库，持续复用到后续项目：
 
-- **锁轴润色（`⌘5`）**：不改条数和时间码，只打磨文字与标点。
-- **重排断句（`⌘6`）**：重新切分句长与时间轴。
-- **双语翻译（`⌘7`）**：写入独立译文轨，原文不动；支持只补译空白行。
+- **修改即沉淀为范例（风格校准库 `⌘0`）**：在核对台改完译文后，可随手保存为 `原文 / 原始译文 / 理想译文` 对照样本，并按作品或系列分组管理。
+- **翻译时按语境动态参考**：后续翻译同类对白时，系统会自动结合置顶范例、高频词汇偏好与本批最相关的历史改法，约束输出语气，不必靠空泛的形容词反复提示。
+- **从历史修改中归纳规则**：样本积累到一定数量后，既可以用内置分析提取规律，也可以让 Agent 通过 CLI 整理风格库，总结成可复用的提示词模板。
+- **专名词表统一称呼与设定**：自动扫描人名和专有名词，全片一键统一；若词表与当前作品激活的风格偏好冲突，以风格库为准。
 
-![双语翻译](assets/images/translate-view.jpg)
-
-- **三种用法任选**：无需 API Key 即可一键复制给网页 AI 再粘回；隐私素材可连本机 LM Studio / Ollama；也可直连 API，随时中断并保留已完成部分。
-
----
-
-### 4. 预览与导出
-
-![导出页](assets/images/export.jpg)
-
-- 画面实时叠字预览，直接在波形上拖选导出区间。
-- 多选章节可合并成单个视频，也可一键按章拆分成多个文件。
-- 支持硬字幕烧录、软字幕封装、无损仅封装，以及纯音频自动继承封面图输出高清视频；内置 6 套字幕样式预设（界面与命令行同步支持）。
-- 支持画质优先 / 码率优先调节、Apple 硬件加速与 Dock 图标实时进度和剩余时间。
+![风格校准库：对比三元组与置顶范例](assets/images/style.jpg)
 
 ---
 
-## 个人词库与风格库
+## 为 DLsite 译者做的专项优化
+
+针对音声、ASMR、同人游戏和视频本地化场景，补齐了网页端工具普遍欠缺的本地效率功能：
+
+- **内置 DLsite 11 项规范检查**：自动检测 `1.0s–12.0s` 时长、CPS 语速、单行字数、多人对白 `- ` 换行豁免、禁止「以下略 / 同上」等省略占位、非法控制符与标签、译者署名残留、专名不统一及漏翻，支持一键修轴对齐。
+- **已有官方台本直接对齐**：拿到台本文件或文本后，选用 DLsite 规范预设即可强制对齐生成时间轴，省去从头听打。
+- **多轨作品集管理**：同一部作品的多条音轨归入同一个作品集，自动共享专名词表与风格分组。
+- **复杂声场与音声适配**：内置人声分离以减少密集 BGM 造成的误检，支持立体声双声道覆盖检测防止偏耳漏句，并可智能过滤纯喘息与拟声词（保留待核开关）。
+- **高效率核对与交付**：支持波形滚轮微调接缝（`R` 键贴合播放头）、逐帧步进、0.25×–4× 无级倍速、IINA 风格全屏；支持 SRT / VTT / ASS / TXT 导出、按章合并或拆分，以及纯音频自动配封面与硬字幕压制（Apple 硬件加速 + Dock 实时进度）。
+
+![预览与成片导出](assets/images/export.jpg)
+
+---
+
+## 看生肉顺手学语言
+
+没有字幕的外语影片、播客或视频，可以先本地生成字幕，再边看边积累生词：
+
+- **划词建卡，自动保留原句和原声**：遇到生词直接划词收录，自动保留当前句上下文、裁剪原片音频片段并补充读音，无需切去外部词典手动复制。
+- **再次遇到时自动高亮，点击跳回语境**：只要词库里收过这个词，之后在任意字幕或新影片里再次出现，字幕列表和画面字幕都会实时高亮；悬停查看释义与遇见次数，**点一下直接跳回词卡，重听当初的原句和原声**。
+- **轻量化复习与导出**：支持词族整理、内置 SRS 间隔重复闪卡、一键导出 Anki，也可生成零外链的单文件离线 HTML 复习包（支持离线复习进度回导）。个人词库与 AI 翻译完全隔离，不会影响译文生成。
 
 ![个人词库](assets/images/lexicon.jpg)
 
-- **个人词库（`⌘9`）**：收录生词时自动生成罗马音并截取原片音频，支持词族整理、间隔复习、推送 Anki，以及导出单文件离线 HTML 复习包。词库仅用于学习，不会改动字幕或发送给 AI。
-
-![风格校准库](assets/images/style.jpg)
-
-- **风格校准库（`⌘0`）**：保存「原文 / AI 初译 / 你的译文」对照样例，按分组管理；下次翻译时自动引用相关示例，也可以提炼成可复用的提示词模板。
-
 ---
 
-## 偏好设置与外部工具
+## 支持语种与本地引擎
 
-![偏好设置：转写引擎](assets/images/settings.jpg)
+所有识别与对齐均在本地完成，按需下载模型（支持放在外置硬盘并断点续传）：
 
-- 双栏偏好设置窗口（`⌘,`），支持搜索设置项，直观查看硬件加速、磁盘占用与各引擎表现。
-- 工程自动保存，切换工程互不干扰；退出时可选清理临时缓存，不会误删原片。
-
-![偏好设置：本机与 Agent](assets/images/settings-ai.jpg)
-
-- 在 **本机与 Agent** 页一键安装命令行工具 `kikusub` 与配套技能，让 Antigravity、Claude Code、Codex 等工具直接协助处理字幕；Agent 动态抽屉支持一键回退至任意历史里程碑。
-- 开启敏感模式后强制离线脱敏，配合本机 LM Studio 使用。
+| 引擎 | 支持语种 | 特点 | 体积 | 建议内存 |
+| --- | --- | --- | --- | --- |
+| **Anime Whisper** | 日语 | 口语自然连贯，内置幻觉过滤，支持双引擎复核 | 约 2.8 GB | ≥ 12 GB |
+| **Qwen3-ASR + CTC** | 日语 | 逐字对齐，时间轴精准，Apple Silicon MPS 加速，支持复核 | 约 3.8 GB | ≥ 8 GB |
+| **FireRedASR2-AED** *(可选装)* | 中文、20+ 方言、中英混排 | 高精度中文识别，配标点模型、数字 ITN 与 Qwen3 强制对齐 | 约 1.3 GB | ≥ 8 GB |
+| **Parakeet-TDT v3** *(可选装)* | 英语及 25 种欧洲语言 | 自动判别语种，原生输出大小写、标点与词级时间戳 | 约 670 MB | ≥ 4 GB |
 
 ---
 
 ## 安装
 
-> 当前版本 **v1.1.0** · 完整更新说明见 [Releases](https://github.com/Alansws/KikuSub/releases)
+> 当前版本 **v1.1.0** · 更新日志见 [Releases](https://github.com/Alansws/KikuSub/releases)
 
 | 项目 | 要求 |
 | --- | --- |
 | **系统** | macOS 12 及以上（Apple Silicon：M1 / M2 / M3 / M4） |
-| **内存** | 单引擎建议 8 GB 起；双引擎协同需 ≥ 12 GB |
-| **磁盘** | 建议预留 15 GB（含日语双模型与缓存） |
-| **依赖** | 无需安装 Homebrew 或 ffmpeg，安装包已内置 |
+| **内存** | 单引擎 8 GB 起；双引擎协同建议 ≥ 12 GB |
+| **磁盘** | 建议预留 10–15 GB（视下载的语言引擎而定，支持外置硬盘） |
+| **外部依赖** | 无，安装包已内置 `ffmpeg` / `ffprobe` |
 
-1. 从 [Releases](https://github.com/Alansws/KikuSub/releases) 下载最新版本，将 `KikuSub.app` 拖入「应用程序」。
-2. 若首次打开提示安全限制，右键应用选择「打开」，或在终端执行一次：
+1. 前往 [Releases](https://github.com/Alansws/KikuSub/releases) 下载最新版本，将 `KikuSub.app` 拖入「应用程序」。
+2. 首次打开若触发 macOS 安全提示，右键选择「打开」，或在终端执行一次：
    ```bash
    xattr -dr com.apple.quarantine /Applications/KikuSub.app
    ```
-3. 首次启动向导会引导选择模型目录（支持外置硬盘）并按需下载模型，支持断点续传。
+3. 首次启动向导会引导选择模型目录并按需下载语言引擎；如需连接外部 Agent，前往「偏好设置 → 本机与 Agent」一键安装 `kikusub` CLI 与技能。
 
 ---
 
-## 开发者指南
+## 更多细节
 
 <details>
-<summary><b>可选引擎与常用快捷键</b></summary>
+<summary><b>更多界面预览（转写、双语翻译、引擎与 Agent 设置）</b></summary>
 
-- **可选引擎**（在「偏好设置 → 转写引擎」按需下载）：
-  - **FireRedASR2-AED**（约 1.35 GB）：中文识别，搭配 Qwen3-ForcedAligner（约 1.85 GB）提供精确时间轴。
-  - **Parakeet-TDT v3**（约 670 MB）：英语及 25 种欧洲语言。
-- **常用快捷键**（支持自定义）：
-  - 切换页面：`⌘1`–`⌘8`、`⌘9` 个人词库、`⌘0` 风格校准库、`⌘,` 偏好设置、`⇧⌘P` 命令面板
-  - 播放编辑：`←`/`→` 逐帧、`⌘←`/`⌘→` 逐秒、`1`/`3` 倍速（`2` 暂停、`⇧2` 还原 1×）、`Q`/`E` 对齐入出点、`W` 切割、`M` 插入时刻点
-  - 常用工具：`⌘F` 查找替换、`⌘⇧L` 清理标点、`⌘⇧Y` 词库速查、`⌘B` 校对断点、`⌥⌘U` 疑难标记、`⌘Z` 撤销
+<br>
+
+**本地转写与已有台本对齐**
+![转写页](assets/images/transcribe.jpg)
+
+**双语翻译（支持风格校准、改稿入库与网页 AI 免 Key 中转）**
+![双语翻译](assets/images/translate-view.jpg)
+
+**偏好设置：转写引擎与本机硬件加速总览**
+![偏好设置：转写引擎](assets/images/settings.jpg)
+
+**偏好设置：本机模型与 Agent CLI 一键配置**
+![偏好设置：本机与 Agent](assets/images/settings-ai.jpg)
 
 </details>
 
 <details>
-<summary><b>目录结构、源码运行与构建</b></summary>
+<summary><b>常用快捷键（支持在设置中自定义）</b></summary>
+
+- **页面切换**：`⌘1`–`⌘8` 主流程视图、`⌘9` 个人词库、`⌘0` 风格校准库、`⌘,` 偏好设置、`⇧⌘P` 命令面板
+- **播控与修轴**：`←` / `→` 逐帧、`⌘←` / `⌘→` 逐秒、`1` / `3` 倍速（`2` 暂停、`⇧2` 还原 1×）、`Q` / `E` 对齐入出点、`R` 缝隙贴播放头、`W` 切割、`M` 时刻点
+- **高频工具**：`⌘F` 查找替换、`⌘⇧L` 清理标点、`⌘⇧Y` 词库速查、`⌘B` 校对断点、`⌥⌘U` 疑难黄旗、`⌘Z` 撤销
+
+</details>
+
+<details>
+<summary><b>从源码运行与构建</b></summary>
 
 ```text
-core/       Python 算法内核（识别、对齐、质检、导出、词库、风格库）
-server/     FastAPI 本地服务层（API、WebSocket、持久化与快照）
-desktop/    Electron 主进程 + Svelte 5 前端界面 + 随包技能
+core/       Python 算法内核（转写、对齐、质检、导出、词库、风格库）
+server/     FastAPI 本地服务层（API、WebSocket、持久化与历史快照）
+desktop/    Electron 主进程 + Svelte 5 渲染层 + 随包 Agent 技能
 tools/      检查脚本、无窗口截图、打包脚本与 kikusub CLI
-assets/     图标、社交预览与 README 截图
-tests/      pytest 自动化测试
+tests/      pytest 自动化回归测试
 ```
 
 ```bash
-# 开发环境运行
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
 brew install ffmpeg
 
 cd desktop && npm install && npm run build && npm start
 
-# 打包与测试
+# 打包与全量检查
 bash tools/pack/fetch_ffmpeg.sh
 bash tools/pack/rebuild.sh
 bash tools/check/tier.sh l2
 ```
 
-开发规范见 [`AGENTS.md`](AGENTS.md)、[`DESIGN.md`](DESIGN.md)、[`CONTRIBUTING.md`](CONTRIBUTING.md) 与 [`desktop/README.md`](desktop/README.md)。
+开发规范见 [`AGENTS.md`](AGENTS.md)、[`DESIGN.md`](DESIGN.md) 与 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
 
 </details>
 
@@ -193,5 +212,5 @@ bash tools/check/tier.sh l2
 ## 开源许可
 
 - KikuSub 源代码基于 [MIT License](LICENSE) 开源。
-- 语音与对齐模型权重遵循各自上游协议，请仅处理你有合法使用权的素材。
-- 安装包内附带来自 [Martin Riedl Build Server](https://ffmpeg.martin-riedl.de/) 的静态 `ffmpeg` / `ffprobe`（**GPLv3**），完整许可与校验信息位于 `Contents/Resources/bin/`，源码见 [ffmpeg.org](https://ffmpeg.org/download.html)。
+- 各语音与对齐模型权重遵循其上游协议，请仅处理你拥有合法使用权的音视频素材。
+- 安装包内置来自 [Martin Riedl Build Server](https://ffmpeg.martin-riedl.de/) 的静态 `ffmpeg` / `ffprobe`（**GPLv3**），许可文件与校验信息位于 `Contents/Resources/bin/`，源码见 [ffmpeg.org](https://ffmpeg.org/download.html)。
