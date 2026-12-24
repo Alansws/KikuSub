@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 最新版本下载 (Releases)
+    url: https://github.com/Alansws/KikuSub/releases
+    about: 检查是否有包含修复的最新安装包 / Check for the latest release before reporting

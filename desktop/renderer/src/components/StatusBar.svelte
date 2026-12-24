@@ -33,8 +33,18 @@
     workspaceSync,
   } from '../lib/workspaceSync.svelte';
   import { batchState, toggleBatchModal } from '../lib/batchStore.svelte';
+  import {
+    hasVisibleUpdate,
+    openReleasePage,
+    scheduleBackgroundUpdateCheck,
+    updateState,
+  } from '../lib/updateState.svelte';
 
   let { engine = '' }: { engine?: string } = $props();
+
+  $effect(() => {
+    scheduleBackgroundUpdateCheck();
+  });
 
   const chars = $derived(app.cues.reduce((n, c) => n + c.text.length, 0));
   // 必须跟随标题栏当前选中的引擎：用户切到 Qwen 后这里仍显示 Anime Whisper
@@ -167,6 +177,16 @@
 
   <span class="grow"></span>
 
+  {#if hasVisibleUpdate()}
+    <button
+      class="st-action"
+      data-testid="update-available-capsule"
+      onclick={() => void openReleasePage()}
+      title="前往下载新版本"
+    >
+      新版本 v{updateState.latestVersion}
+    </button>
+  {/if}
   {#if app.connected && app.media && workspaceSync.sensitive}
     <Badge
       tone="warn"

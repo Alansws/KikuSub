@@ -1,0 +1,56 @@
+name: Bug 反馈 / Bug Report
+description: 报告程序报错、闪退、字幕异常或界面问题 / Report a crash, bug, or unexpected behavior
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前可以先查看仓库根目录的 `FAQ.md`（或英文版 `FAQ_EN.md`）。
+        如果软件还能打开，强烈建议在「偏好设置 → 环境与诊断」中点击**导出诊断包**（已自动脱敏路径与密钥），并拖到下方附件区，能帮我们快 10 倍定位问题。
+
+  - type: input
+    id: version
+    attributes:
+      label: KikuSub 版本 / App Version
+      description: 可在菜单栏「关于 KikuSub」或「偏好设置 → 环境与诊断」查看
+      placeholder: 例如 v1.1.0
+    validations:
+      required: true
+
+  - type: input
+    id: system
+    attributes:
+      label: 电脑配置 / macOS & Hardware
+      description: macOS 版本、芯片型号与内存大小
+      placeholder: 例如 macOS 15.2 / Apple M2 Pro / 16 GB
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 遇到了什么问题？ / What happened?
+      description: 用大白话描述现象，以及你原本预期它应该怎样表现
+      placeholder: 导入 40 分钟 WAV 音频点击转写后，进度条卡在 20% 不动……
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      placeholder: |
+        1. 打开软件并拖入某音频文件
+        2. 切换到「转写」页，选择 Qwen3-ASR 引擎
+        3. 点击开始转写后……
+    validations:
+      required: false
+
+  - type: textarea
+    id: attachments
+    attributes:
+      label: 截图或诊断包 / Screenshots or Diagnostic Bundle
+      description: 直接把截图或脱敏诊断包（.zip）拖到这里即可（诊断包不会包含你的 API Key 或本地隐私路径）
+    validations:
+      required: false

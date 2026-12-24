@@ -74,6 +74,12 @@ contextBridge.exposeInMainWorld('kikusub', {
     configurePath: () => ipcRenderer.invoke('cli:configure-path'),
   },
 
+  // 轻量级版本更新检查（只提示并跳官方 Releases，不静默覆盖）
+  update: {
+    check: (opts) => ipcRenderer.invoke('update:check', opts),
+    openRelease: (url) => ipcRenderer.invoke('update:open-release', url),
+  },
+
   // AI 密钥：加解密都在主进程，渲染进程只在发起请求那一刻取用
   aiKey: {
     set: (text, scope) => ipcRenderer.invoke('ai-key:set', text, scope),

@@ -5,8 +5,8 @@
 <h1 align="center">KikuSub</h1>
 
 <p align="center">
-  <strong>面向 Apple Silicon 的 macOS 本地字幕工作台</strong><br>
-  <sub>面向 DLsite 译者、独立字幕制作者与外语学习者 · 全本地语音推理，内置 Agent CLI 与译风校准库</sub>
+  <strong>免费、全本地运行的 macOS 字幕工作台与看生肉学语言工具</strong><br>
+  <sub>面向视频创作者、独立字幕制作者、外语学习者与 DLsite 译者 · Apple Silicon 本地推理，内置译风校准库与 Agent CLI</sub>
 </p>
 
 <p align="center">
@@ -14,7 +14,8 @@
   <a href="https://github.com/Alansws/KikuSub/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Alansws/KikuSub/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
   <img src="https://img.shields.io/badge/macOS-12%2B-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS 12+">
   <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-555555?style=flat-square" alt="Apple Silicon">
-  <a href="https://github.com/Alansws/KikuSub/releases"><img src="https://img.shields.io/badge/Release-v1.1.0-2f6feb?style=flat-square" alt="Version 1.1.0"></a>
+  <a href="https://github.com/Alansws/KikuSub/releases"><img src="https://img.shields.io/badge/Release-v1.2.0-2f6feb?style=flat-square" alt="Version 1.2.0"></a>
+  <a href="FAQ.md"><img src="https://img.shields.io/badge/FAQ-常见问题-brightgreen?style=flat-square" alt="FAQ"></a>
   <a href="README_EN.md"><img src="https://img.shields.io/badge/README-English-lightgrey?style=flat-square" alt="English"></a>
 </p>
 
@@ -22,10 +23,11 @@
   <a href="#适用场景">适用场景</a> ·
   <a href="#不懂外语也能做好字幕核对">核对与 Agent</a> ·
   <a href="#译风校准与风格积累">译风校准</a> ·
-  <a href="#为-dlsite-译者做的专项优化">DLsite 专项</a> ·
   <a href="#看生肉顺手学语言">语言学习</a> ·
+  <a href="#为-dlsite-译者做的专项优化">DLsite 专项</a> ·
   <a href="#支持语种与本地引擎">支持语种</a> ·
-  <a href="#安装">安装</a>
+  <a href="#安装">安装</a> ·
+  <a href="FAQ.md">常见问题</a>
 </p>
 
 <picture>
@@ -44,9 +46,11 @@
 
 | 角色 | 常见痛点 | KikuSub 怎么解决 |
 | --- | --- | --- |
-| **DLsite 译者 / 字幕作者** | 官方网页工具难用；多轨音声管理混乱；规范细碎容易被打回 | 本地多轨作品集、官方台本直接对齐、内置 **DLsite 11 项规范检查**与一键修轴 |
-| **不会目标语言的制作者** | 听不清原声、难发现原文错字；译文生硬、机翻痕迹重 | 双引擎交叉比对、音色克隆听音对照、Agent CLI 协同处理与风格校准库 |
+| **视频 / 播客与独立字幕制作者** | 云端转写按时长收费；外语听不清、机翻生硬、压制字幕折腾参数 | 全本地免费出轴、双引擎交叉纠错、音色克隆听音对照、硬件加速一键压制 |
 | **看生肉的语言学习者** | 生肉没字幕；查完生词转头就忘，找不到当初的语境 | 多语种本地出轴；划词建卡自动保留**原句与原声**，再遇实时高亮，点击跳回原处 |
+| **DLsite 译者 / 音声本地化作者** | 官方网页工具难用；多轨音声管理混乱；规范细碎容易被打回 | 本地多轨作品集、官方台本直接对齐、内置 **DLsite 11 项规范检查**与一键修轴 |
+
+> 第一次使用？核心流程只需三步：**拖入音视频（`⌘1`）→ 本地出字幕（`⌘2`）→ 核对翻译并导出（`⌘3` / `⌘8`）**。详见 [常见问题与快速上手指南（FAQ）](FAQ.md)。
 
 ---
 
@@ -131,7 +135,7 @@ KikuSub 可以把你的改稿习惯沉淀为本地风格库，持续复用到后
 
 ## 安装
 
-> 当前版本 **v1.1.0** · 更新日志见 [Releases](https://github.com/Alansws/KikuSub/releases)
+> 当前版本 **v1.2.0** · 更新日志见 [Releases](https://github.com/Alansws/KikuSub/releases)
 
 | 项目 | 要求 |
 | --- | --- |
@@ -140,12 +144,22 @@ KikuSub 可以把你的改稿习惯沉淀为本地风格库，持续复用到后
 | **磁盘** | 建议预留 10–15 GB（视下载的语言引擎而定，支持外置硬盘） |
 | **外部依赖** | 无，安装包已内置 `ffmpeg` / `ffprobe` |
 
-1. 前往 [Releases](https://github.com/Alansws/KikuSub/releases) 下载最新版本，将 `KikuSub.app` 拖入「应用程序」。
+**方式一：下载安装包（推荐）**
+
+1. 前往 [Releases](https://github.com/Alansws/KikuSub/releases) 下载最新版本 `.dmg`，将 `KikuSub.app` 拖入「应用程序」。
 2. 首次打开若触发 macOS 安全提示，右键选择「打开」，或在终端执行一次：
    ```bash
    xattr -dr com.apple.quarantine /Applications/KikuSub.app
    ```
-3. 首次启动向导会引导选择模型目录并按需下载语言引擎；如需连接外部 Agent，前往「偏好设置 → 本机与 Agent」一键安装 `kikusub` CLI 与技能。
+
+**方式二：通过 Homebrew 安装**
+
+```bash
+brew tap alansws/kikusub https://github.com/Alansws/KikuSub.git
+brew install --cask kikusub
+```
+
+首次启动向导会引导选择模型目录（支持外置硬盘）并按需下载语言引擎；软件内置轻量版本更新提醒，可在「偏好设置 → 环境与诊断」随时检查新版。遇到安装或模型下载问题，请先查看 [常见问题指南（FAQ）](FAQ.md)。
 
 ---
 
