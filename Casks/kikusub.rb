@@ -1,8 +1,8 @@
 cask "kikusub" do
   arch arm: "arm64"
 
-  version "1.1.0"
-  sha256 "1bd3b8c80667ea0648929fb9e8c60dfa926171f85a4b77852649559bfca2e4d1"
+  version "1.2.0"
+  sha256 "985669fc7933db5fae1fa6ce814e4b9bb8d1e1feff8a52b3539d68de50363d17"
 
   releases_base = "https://github.com/Alansws/KikuSub/releases"
   url "#{releases_base}/download/v#{version}/KikuSub-#{version}-#{arch}.dmg"
