@@ -14,7 +14,7 @@ WIDTH="${3:-960}"
 FPS="${4:-12}"
 
 if [[ ! -f "$INPUT" ]]; then
-  echo "❌ 找不到输入视频：$INPUT" >&2
+  echo "❌ 找不到输入视频：${INPUT}" >&2
   exit 1
 fi
 
@@ -39,4 +39,4 @@ FILTERS="fps=${FPS},scale=${WIDTH}:-1:flags=lanczos"
 "$FFMPEG_BIN" -y -i "$INPUT" -i "$PALETTE" -lavfi "${FILTERS}[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -loop 0 "$OUTPUT" -loglevel error
 
 SIZE="$(du -h "$OUTPUT" | awk '{print $1}')"
-echo "✅ 已生成演示动图：$OUTPUT（大小：${SIZE}）"
+echo "✅ 已生成演示动图：${OUTPUT}（大小：${SIZE}）"

@@ -174,3 +174,49 @@ def test_whisperseg_failure_without_fallback_raises(monkeypatch):
             min_speech_ms=80, min_silence_ms=200, speech_pad_ms=250,
             backend="whisperseg",
         )
+
+
+def test_silero_falls_back_to_onnx_when_torch_jit_load_missing(monkeypatch):
+    """PyTorch 2.16+ 移除 torch.jit.load 时，Silero 加载应回退到 ONNX。"""
+    import sys
+    import types
+
+    calls: list[bool] = []
+    fake_onnx_model = object()
+
+    def fake_load_silero_vad(onnx: bool = False):
+        calls.append(onnx)
+        if not onnx:
+            raise AttributeError("module 'torch.jit' has no attribute 'load'")
+        return fake_onnx_model
+
+    fake_pkg = types.ModuleType("silero_vad")
+    fake_pkg.load_silero_vad = fake_load_silero_vad
+    monkeypatch.setitem(sys.modules, "silero_vad", fake_pkg)
+    vad.release()
+    try:
+        assert vad.get_silero() is fake_onnx_model
+        assert calls == [False, True]
+    finally:
+        vad.release()
+
+
+def test_silero_raises_vad_backend_error_when_onnx_fallback_fails(monkeypatch):
+    """torch.jit.load 缺失且 ONNX 回退也失败时，应抛出 VadBackendError 而非裸 AttributeError。"""
+    import sys
+    import types
+
+    def fake_load_silero_vad(onnx: bool = False):
+        if not onnx:
+            raise AttributeError("module 'torch.jit' has no attribute 'load'")
+        raise ImportError("No module named 'onnxruntime'")
+
+    fake_pkg = types.ModuleType("silero_vad")
+    fake_pkg.load_silero_vad = fake_load_silero_vad
+    monkeypatch.setitem(sys.modules, "silero_vad", fake_pkg)
+    vad.release()
+    try:
+        with pytest.raises(vad.VadBackendError, match="onnxruntime"):
+            vad.get_silero()
+    finally:
+        vad.release()

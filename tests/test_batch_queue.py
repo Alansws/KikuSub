@@ -949,7 +949,9 @@ def test_clear_failed_and_apply_config_routes(tmp_path: Path) -> None:
         assert "queued.mp4" in titles
 
 
-def test_batch_polish_uses_ja_lang_and_cleans_temp_proposals(tmp_path: Path) -> None:
+def test_batch_polish_uses_ja_lang_and_cleans_temp_proposals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """批量队列 polish 传给 start_ai_polish 的 lang 必须为 'ja'，且完成后清理临时提案文件。"""
     import json
     from core.subtitles import SubtitleCue
@@ -958,10 +960,15 @@ def test_batch_polish_uses_ja_lang_and_cleans_temp_proposals(tmp_path: Path) -> 
     from server.project_runtime import ProjectStore
     from core.project_registry import ProjectRegistry
 
+    monkeypatch.setenv("KIKUSUB_AI_KEY", "sk-test")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
     out = tmp_path / "out"
     out.mkdir(parents=True, exist_ok=True)
     settings_path = tmp_path / "settings.json"
-    settings_path.write_text(json.dumps({"ai_api_key": "sk-test", "ai_base_url": "https://example.com/v1"}), encoding="utf-8")
+    settings_path.write_text(
+        json.dumps({"ai_base_url": "https://example.com/v1"}), encoding="utf-8"
+    )
 
     media_file = tmp_path / "ep01.wav"
     media_file.write_bytes(b"RIFF0000WAVE")
