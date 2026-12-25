@@ -673,7 +673,7 @@
 </div>
 
 {#if cue}
-  <ReviewAssistant index={play.selected} text={cue.text} />
+  <ReviewAssistant index={play.selected} text={cue.text} {isDirty} />
 {/if}
 
 {#if cueClip.value}
