@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import Icon from '../components/Icon.svelte';
   import ScanQueuePanel from '../components/glossary/ScanQueuePanel.svelte';
+  import ProjectSettingCard from '../components/glossary/ProjectSettingCard.svelte';
   import {
     Badge,
     CheckBox,
@@ -41,6 +42,7 @@
   type ExtractMode = 'api' | 'manual';
 
   let activeTab = $state<LibraryTab>('project');
+  let settingExpanded = $state(false);
   let search = $state('');
   let showExtract = $state(false);
   let showScan = $state(false);
@@ -294,6 +296,9 @@
   </header>
 
   <div class="glv-body">
+    {#if activeTab === 'project'}
+      <ProjectSettingCard bind:expanded={settingExpanded} />
+    {/if}
     {#if activeTab === 'project' && glossary.globalMatches.length > 0}
       <section class="glv-banner" aria-label="总库熟人名匹配提示">
         <div class="glv-banner-text">

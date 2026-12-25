@@ -8,20 +8,18 @@
     createPromptTemplate,
     deletePromptTemplate,
     loadPrompts,
-    projectBackgroundKey,
     promptCategoryCount,
     promptItemsFor,
     prompts,
     promptSelectedId,
-    readProjectBackground,
     resetPromptTemplate,
     savePromptTemplate,
     selectPromptTemplate,
     setActivePromptCategory,
-    writeProjectBackground,
     type PromptCategory,
   } from '../lib/promptStore.svelte';
-  import { app, toast } from '../lib/store.svelte';
+  import { rememberRulesTab } from '../lib/rulesTab.svelte';
+  import { app, setView, toast } from '../lib/store.svelte';
 
   const CATEGORIES: {
     id: PromptCategory;
@@ -75,9 +73,6 @@
   let saving = $state(false);
   let discardConfirming = $state(false);
   let editorEl = $state<HTMLTextAreaElement | null>(null);
-  let bgExpanded = $state(false);
-  let projectBg = $state('');
-  let lastBgKey = '';
   let wasConnected = false;
 
   const activeCategory = $derived(CATEGORIES.find((item) => item.id === category) ?? CATEGORIES[0]);
@@ -124,18 +119,9 @@
     void loadPrompts(true);
   });
 
-  $effect(() => {
-    const mediaPath = app.media?.path || '';
-    const key = projectBackgroundKey(mediaPath);
-    if (key !== lastBgKey) {
-      lastBgKey = key;
-      projectBg = readProjectBackground(mediaPath);
-    }
-  });
-
-  function onBackgroundInput(value: string) {
-    projectBg = value;
-    writeProjectBackground(value, app.media?.path || '');
+  function gotoProjectSetting() {
+    rememberRulesTab('glossary');
+    setView('glossary');
   }
 
   async function startEdit(focusContent = false) {
@@ -322,35 +308,6 @@
   </div>
 
   <main class="ph-main">
-    <section class="ph-bg-card" aria-label="本片背景设定">
-      <div class="ph-bg-head">
-        <div class="ph-bg-summary">
-          <strong>本片背景设定</strong>
-          {#if !bgExpanded}
-            <span class="ph-muted">
-              {projectBg.trim()
-                ? projectBg.trim().slice(0, 48) + (projectBg.trim().length > 48 ? '…' : '')
-                : '未填写（可选，仅作当前工程翻译/润色参考）'}
-            </span>
-          {:else}
-            <span class="ph-muted">仅作当前工程翻译/润色参考；个人文风偏好请使用「译文风格」</span>
-          {/if}
-        </div>
-        <MacButton variant="ghost" size="sm" onclick={() => (bgExpanded = !bgExpanded)}>
-          <span>{bgExpanded ? '收起' : '展开设定'}</span>
-        </MacButton>
-      </div>
-      {#if bgExpanded}
-        <textarea
-          class="ph-bg-input"
-          rows="3"
-          value={projectBg}
-          oninput={(e) => onBackgroundInput(e.currentTarget.value)}
-          placeholder={'例如：校园师生纯爱、雨季东京、男主高中生孝雄、女主古文老师雪野（支持模板内 {{BACKGROUND}} 占位符）'}
-        ></textarea>
-      {/if}
-    </section>
-
     <section class="ph-active-card" aria-label="当前生效提示词">
       <div class="ph-section-head">
         <div>
@@ -408,6 +365,11 @@
                 <span class="ph-mono">{token}</span>
               </MacButton>
             {/each}
+            {#if activeCategory.vars.includes('{{BACKGROUND}}')}
+              <MacButton variant="link" size="sm" onclick={gotoProjectSetting}>
+                <span>去 本片专名 › 本片设定 填写</span>
+              </MacButton>
+            {/if}
           </div>
           <textarea
             bind:this={editorEl}

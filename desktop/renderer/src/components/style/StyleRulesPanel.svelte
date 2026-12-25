@@ -3,6 +3,8 @@
   import Icon from '../Icon.svelte';
   import { Badge, EmptyState, IconButton, MacButton, TagChip } from '../ui';
   import { confirmSheet } from '../../lib/confirmSheet.svelte';
+  import { glossary } from '../../lib/glossary.svelte';
+  import { conflictBadgeText, findGlossaryConflict } from '../../lib/specConflict';
   import { foldJpKey } from '../../lib/styleList';
   import {
     activeTermPrefs,
@@ -339,8 +341,8 @@
         <EmptyState
           size="panel"
           icon={needle ? 'search' : 'list'}
-          title={needle ? '没有匹配的术语规则' : '当前分组暂无术语规则'}
-          text={needle ? '试试清空搜索词，或新增一条术语规则' : '点击右上角「新增规则」添加日语原词与推荐译法'}
+          title={needle ? '没有匹配的译法偏好' : '当前分组暂无译法偏好'}
+          text={needle ? '试试清空搜索词，或新增一条译法偏好' : '点击右上角「新增规则」添加日语原词与推荐译法'}
         >
           {#snippet actions()}
             {#if needle}
@@ -411,6 +413,7 @@
                   </div>
                 </div>
               {:else}
+                {@const conflict = findGlossaryConflict(row.jp, glossary.entries)}
                 <div class="rule-row">
                   <div class="col-jp">{row.jp}</div>
                   <div class="col-prefer">
@@ -420,6 +423,9 @@
                   <div class="col-avoid">
                     {#if row.avoid?.length}
                       <span class="avoid-pill">避开：{row.avoid.join('、')}</span>
+                    {/if}
+                    {#if conflict}
+                      <Badge tone="info">{conflictBadgeText(conflict)}</Badge>
                     {/if}
                   </div>
                   <div class="row-acts">
