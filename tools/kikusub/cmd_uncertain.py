@@ -119,6 +119,7 @@ def cmd_uncertain(client: Client, args) -> dict:
             "out_dir": out_dir,
             "status": str(getattr(args, "status", "open") or "open"),
             "channels": str(getattr(args, "channels", "auto") or "auto"),
+            "format": str(getattr(args, "format", "mp3") or "mp3"),
             "pad": float(getattr(args, "pad", 0.5)),
             "merge_gap": float(getattr(args, "merge_gap", 2.0)),
         }
@@ -192,6 +193,7 @@ def cmd_export_windows(client: Client, args) -> dict:
         "overlap": float(getattr(args, "overlap", 0.5)),
         "count": int(getattr(args, "count", 3) or 3),
         "channels": str(getattr(args, "channels", "auto") or "auto"),
+        "format": str(getattr(args, "format", "mp3") or "mp3"),
         "with_b": not bool(getattr(args, "no_b", False)),
         "lang": str(getattr(args, "lang", "") or ""),
     }

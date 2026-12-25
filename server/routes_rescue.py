@@ -40,11 +40,19 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
 from core import rescue as rescue_mod
-from core.audio_clip import AudioClipError, rescue_filename, unique_target
+from core.audio_clip import (
+    AudioClipError,
+    _is_missing_mp3_encoder,
+    rescue_filename,
+    transcode_wav_to_mp3,
+    unique_target,
+)
 from core.rescue import store
 from core.sensitive import MODE_SENSITIVE
 
@@ -137,6 +145,8 @@ class RescueExportRequest(BaseModel):
     label: str = ""
     # 同名文件已存在时自动编号（默认 true）。用户明确要覆盖才传 false。
     overwrite: bool = False
+    # 导出格式：桌面端默认 wav（逐字节无损复制）；CLI/Agent 听音可传 mp3（24kHz 48kbps 单声道）。
+    format: Literal["wav", "mp3"] = "wav"
 
 
 @router.post("/api/rescue/export")
@@ -172,11 +182,14 @@ def export_rescue(
             detail="候选音频不存在或已过期，重新点一次「急救」即可",
         )
 
+    fmt = str(payload.format or "wav").strip().lower()
+    suffix = ".mp3" if fmt == "mp3" else ".wav"
+
     explicit = str(payload.path or "").strip()
     if explicit:
         requested = Path(explicit).expanduser()
-        if requested.suffix.lower() != ".wav":
-            requested = requested.with_suffix(".wav")
+        if requested.suffix.lower() != suffix:
+            requested = requested.with_suffix(suffix)
     else:
         directory = str(payload.target_dir or "").strip()
         if not directory:
@@ -190,15 +203,29 @@ def export_rescue(
                 start,
                 end,
                 payload.label or "候选",
+                suffix=suffix,
             )
-        if not name.lower().endswith(".wav"):
-            name = f"{name}.wav"
+        if not name.lower().endswith(suffix):
+            name = f"{Path(name).stem}{suffix}" if Path(name).suffix.lower() in (".wav", ".mp3") else f"{name}{suffix}"
         requested = Path(directory).expanduser() / Path(name).name
 
     target = requested if payload.overwrite else unique_target(requested)
+    actual_fmt = fmt
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        _copy_atomic(source, target)
+        if fmt == "mp3":
+            try:
+                transcode_wav_to_mp3(source, target)
+            except AudioClipError as exc:
+                if _is_missing_mp3_encoder(str(exc)):
+                    fallback_req = target.with_suffix(".wav")
+                    target = fallback_req if payload.overwrite else unique_target(fallback_req)
+                    _copy_atomic(source, target)
+                    actual_fmt = "wav"
+                else:
+                    raise
+        else:
+            _copy_atomic(source, target)
         size = target.stat().st_size
     except AudioClipError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -210,6 +237,7 @@ def export_rescue(
         "path": str(target),
         "filename": target.name,
         "size": size,
+        "format": actual_fmt,
         "token": str(payload.token).strip().lower().removesuffix(".wav"),
     }
 

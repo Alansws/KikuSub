@@ -511,3 +511,66 @@ def test_extract_wav_variants_channel_mode_auto_mono_lr_and_fallback(tmp_path: P
         audio_clip.extract_wav_variants(
             src, clip, tmp_path / "out7", "bad", channel_mode="quad"
         )
+
+
+@pytest.mark.needs_ffmpeg
+@pytest.mark.skipif(not _ffmpeg_available(), reason="需要 ffmpeg/ffprobe")
+def test_extract_wav_variants_mp3_and_16k_wav(source: Path, tmp_path: Path):
+    from core.audio_clip import AGENT_WAV_SAMPLE_RATE, extract_wav_variants
+
+    clip = plan_clip_range(1.0, 6.0, SOURCE_S, pad=0.0)
+    wav_48k = extract_wav_variants(
+        source, clip, tmp_path / "wav48", "s", channel_mode="mono", audio_format="wav"
+    )[0]
+    wav_16k = extract_wav_variants(
+        source,
+        clip,
+        tmp_path / "wav16",
+        "s",
+        channel_mode="mono",
+        audio_format="wav",
+        sample_rate=AGENT_WAV_SAMPLE_RATE,
+    )[0]
+    mp3_file = extract_wav_variants(
+        source, clip, tmp_path / "mp3", "s", channel_mode="mono", audio_format="mp3"
+    )[0]
+
+    assert wav_16k.suffix == ".wav"
+    assert mp3_file.suffix == ".mp3"
+    assert mp3_file.is_file() and mp3_file.stat().st_size > 1000
+    with wave.open(str(wav_16k), "rb") as fh:
+        assert fh.getframerate() == 16000
+        assert fh.getnchannels() == 1
+    # 48kbps MP3 应远小于 48kHz WAV（至少 10 倍以上压缩）
+    assert wav_48k.stat().st_size > mp3_file.stat().st_size * 10
+
+
+def test_extract_wav_variants_mp3_falls_back_to_16k_wav_when_lame_missing(
+    tmp_path: Path, monkeypatch
+):
+    from core import audio_clip
+
+    src = tmp_path / "ep.mkv"
+    src.write_bytes(b"fake-media")
+    clip = audio_clip.ClipRange(start=0.0, end=2.0, pad=0.0)
+    calls: list[list[str]] = []
+
+    monkeypatch.setattr(audio_clip, "probe_audio_stream", lambda _p: True)
+    monkeypatch.setattr(audio_clip, "probe_audio_channels", lambda _p: 1)
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        if "libmp3lame" in cmd:
+            return type("Proc", (), {"returncode": 1, "stderr": "Unknown encoder 'libmp3lame'"})()
+        Path(cmd[-1]).write_bytes(b"RIFF" + b"\x00" * 64)
+        return type("Proc", (), {"returncode": 0, "stderr": ""})()
+
+    monkeypatch.setattr(audio_clip, "run_command", fake_run)
+    outs = audio_clip.extract_wav_variants(
+        src, clip, tmp_path / "fb", "seg", channel_mode="mono", audio_format="mp3"
+    )
+    assert len(outs) == 1
+    assert outs[0].name == "seg_M.wav"
+    assert outs[0].is_file()
+    assert len(calls) == 2
+    assert "-ar" in calls[1] and "16000" in calls[1]

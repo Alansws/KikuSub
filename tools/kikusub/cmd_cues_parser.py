@@ -55,7 +55,7 @@ def register_cues_extra_parser(
     u_nt.add_argument("--text", required=True, help="备注内容")
     u_nt.set_defaults(func=cmds["cmd_uncertain"])
 
-    u_ec = usub.add_parser("export-clips", parents=[child], help="聚窗批量切出疑难句归一化单/双声道 WAV")
+    u_ec = usub.add_parser("export-clips", parents=[child], help="聚窗批量切出疑难句归一化单/双声道音频（默认 MP3）")
     u_ec.add_argument("--out", required=True, help="导出目录")
     u_ec.add_argument("--status", default="open", help="筛选状态（默认 open）")
     u_ec.add_argument(
@@ -63,6 +63,12 @@ def register_cues_extra_parser(
         choices=["auto", "lr", "mono"],
         default="auto",
         help="声道导出模式（默认 auto：居中单声道导 1 轨，偏耳/双耳拆 L,R）",
+    )
+    u_ec.add_argument(
+        "--format",
+        choices=["mp3", "wav"],
+        default="mp3",
+        help="导出音频格式（默认 mp3：24kHz 48kbps 单声道；wav 为 16kHz PCM）",
     )
     u_ec.add_argument("--pad", type=float, default=0.5, help="前后留白秒数")
     u_ec.add_argument("--merge-gap", type=float, default=2.0, help="聚窗合并间隔秒数")
@@ -78,7 +84,7 @@ def register_cues_extra_parser(
     u_cl.add_argument("--only-reviewed", action="store_true", help="仅验收清除已复核（reviewed）绿旗")
     u_cl.set_defaults(func=cmds["cmd_uncertain"])
 
-    ew_p = sub.add_parser("export-windows", parents=[child], help="按连续时间窗分批导出听音 WAV 与当窗字幕")
+    ew_p = sub.add_parser("export-windows", parents=[child], help="按连续时间窗分批导出听音音频（默认 MP3）与当窗字幕")
     ew_p.add_argument("--out", required=True, help="导出目录（建议 $GEMINI_WORKSPACE_DIR）")
     ew_p.add_argument("--from-time", dest="from_time", type=parse_timecode, default=0.0, help="起始时间（MM:SS / HH:MM:SS / 秒，默认 0）")
     ew_p.add_argument("--to-time", dest="to_time", type=parse_timecode, default=None, help="结束时间（默认到媒体末尾）")
@@ -90,6 +96,12 @@ def register_cues_extra_parser(
         choices=["auto", "lr", "mono"],
         default="auto",
         help="声道模式（默认 auto：居中单轨，偏耳/双耳拆 L,R）",
+    )
+    ew_p.add_argument(
+        "--format",
+        choices=["mp3", "wav"],
+        default="mp3",
+        help="导出音频格式（默认 mp3：24kHz 48kbps 单声道；wav 为 16kHz PCM）",
     )
     ew_p.add_argument("--no-b", action="store_true", help="不附带 B 轨文本")
     ew_p.add_argument("--lang", default="", help="指定随附译文语种（默认自动选主译文轨）")

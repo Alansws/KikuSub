@@ -1053,7 +1053,7 @@ def test_uncertain_export_clips_smart_channels_auto_and_override(
     res1 = json.loads(capsys.readouterr().out)
     assert res1["clips"][0]["channel_mode"] == "mono"
     assert len(res1["clips"][0]["files"]) == 1
-    assert res1["clips"][0]["files"][0].endswith("_M.wav")
+    assert res1["clips"][0]["files"][0].endswith("_M.mp3")
 
     # 2. --channels lr 强制导出 2 个 _L/_R.wav 且不调用探针
     def _must_not_probe(*_a, **_kw):
@@ -1072,8 +1072,8 @@ def test_uncertain_export_clips_smart_channels_auto_and_override(
     res2 = json.loads(capsys.readouterr().out)
     assert res2["clips"][0]["channel_mode"] == "lr"
     assert len(res2["clips"][0]["files"]) == 2
-    assert res2["clips"][0]["files"][0].endswith("_L.wav")
-    assert res2["clips"][0]["files"][1].endswith("_R.wav")
+    assert res2["clips"][0]["files"][0].endswith("_L.mp3")
+    assert res2["clips"][0]["files"][1].endswith("_R.mp3")
 
     # 3. 偏耳 -> 默认 auto 导出 2 个 _L/_R.wav 且 channel_mode == "lr"
     monkeypatch.setattr(
@@ -1110,7 +1110,20 @@ def test_uncertain_export_clips_smart_channels_auto_and_override(
     res4 = json.loads(capsys.readouterr().out)
     assert res4["clips"][0]["channel_mode"] == "mono"
     assert len(res4["clips"][0]["files"]) == 1
-    assert res4["clips"][0]["files"][0].endswith("_M.wav")
+    assert res4["clips"][0]["files"][0].endswith("_M.mp3")
+
+    # 5. 显式 --format wav 切回 WAV
+    out5 = tmp_path / "clips_force_wav"
+    assert (
+        _run_cli(
+            monkeypatch,
+            tc,
+            ["uncertain", "export-clips", "--out", str(out5), "--channels", "mono", "--format", "wav", "--json"],
+        )
+        == 0
+    )
+    res5 = json.loads(capsys.readouterr().out)
+    assert res5["clips"][0]["files"][0].endswith("_M.wav")
 
 
 def test_export_windows_pagination_channels_and_sensitive_block(tmp_path, monkeypatch, capsys):
@@ -1132,16 +1145,17 @@ def test_export_windows_pagination_channels_and_sensitive_block(tmp_path, monkey
         base=[f"台詞{idx + 1}" for idx in range(6)],
     )
 
-    def _fake_extract(media_path, clip, dest_dir, stem, *, split_lr=True, channel_mode="auto", normalize=True):
+    def _fake_extract(media_path, clip, dest_dir, stem, *, split_lr=True, channel_mode="auto", normalize=True, audio_format="mp3", sample_rate=None):
         dest_dir.mkdir(parents=True, exist_ok=True)
+        ext = ".mp3" if audio_format == "mp3" else ".wav"
         if channel_mode == "lr":
-            p_l = dest_dir / f"{stem}_L.wav"
-            p_r = dest_dir / f"{stem}_R.wav"
-            p_l.write_bytes(b"RIFF")
-            p_r.write_bytes(b"RIFF")
+            p_l = dest_dir / f"{stem}_L{ext}"
+            p_r = dest_dir / f"{stem}_R{ext}"
+            p_l.write_bytes(b"ID3" if ext == ".mp3" else b"RIFF")
+            p_r.write_bytes(b"ID3" if ext == ".mp3" else b"RIFF")
             return [p_l, p_r]
-        p_m = dest_dir / f"{stem}_M.wav"
-        p_m.write_bytes(b"RIFF")
+        p_m = dest_dir / f"{stem}_M{ext}"
+        p_m.write_bytes(b"ID3" if ext == ".mp3" else b"RIFF")
         return [p_m]
 
     monkeypatch.setattr("server.uncertain_ops.extract_wav_variants", _fake_extract)
@@ -1174,7 +1188,7 @@ def test_export_windows_pagination_channels_and_sensitive_block(tmp_path, monkey
     assert res1["next_from_time"] == 50.0
     assert res1["next_from_tc"] == "00:50"
     assert res1["windows"][0]["channel_mode"] == "mono"
-    assert res1["windows"][0]["files"][0].endswith("_M.wav")
+    assert res1["windows"][0]["files"][0].endswith("_M.mp3")
     assert [c["i"] for c in res1["windows"][0]["cues"]] == [1, 2, 3]
     assert [c["i"] for c in res1["windows"][1]["cues"]] == [4, 5]
     assert "translation" in res1["windows"][0]["cues"][0]
@@ -1210,6 +1224,7 @@ def test_export_windows_pagination_channels_and_sensitive_block(tmp_path, monkey
     assert res2["next_from_time"] is None
     assert res2["windows"][0]["channel_mode"] == "lr"
     assert len(res2["windows"][0]["files"]) == 2
+    assert res2["windows"][0]["files"][0].endswith("_L.mp3")
     assert [c["i"] for c in res2["windows"][0]["cues"]] == [6]
 
     # 敏感模式物理 403 拦截

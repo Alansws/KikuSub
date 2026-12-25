@@ -62,18 +62,19 @@ class UncertainBatchRequest(BaseModel):
 
 
 class UncertainExportClipsRequest(BaseModel):
-    """批量聚窗切出疑难句归一化单/双声道 WAV。"""
+    """批量聚窗切出疑难句归一化单/双声道音频（默认 MP3，支持 WAV）。"""
 
     out_dir: str = ""
     status: str = "open"
     channels: Literal["auto", "lr", "mono"] = "auto"
+    format: Literal["mp3", "wav"] = "mp3"
     pad: float = Field(default=0.5, ge=0.0, le=5.0)
     merge_gap: float = Field(default=2.0, ge=0.0, le=10.0)
     max_window: float = Field(default=15.0, ge=1.0, le=60.0)
 
 
 class ExportWindowsRequest(BaseModel):
-    """按连续时间窗分批导出归一化单/双声道 WAV 与当窗字幕。"""
+    """按连续时间窗分批导出归一化单/双声道音频（默认 MP3，支持 WAV）与当窗字幕。"""
 
     out_dir: str = ""
     from_time: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
@@ -82,6 +83,7 @@ class ExportWindowsRequest(BaseModel):
     overlap: float = Field(default=0.5, ge=0.0, le=5.0)
     count: int = Field(default=3, ge=1, le=10)
     channels: Literal["auto", "lr", "mono"] = "auto"
+    format: Literal["mp3", "wav"] = "mp3"
     with_b: bool = True
     lang: str = ""
 
@@ -243,6 +245,7 @@ def export_uncertain_clips(
         pad=payload.pad,
         merge_gap=payload.merge_gap,
         max_window=payload.max_window,
+        audio_format=payload.format,
     )
 
 
@@ -275,6 +278,7 @@ def export_audio_windows(
         channels=payload.channels,
         with_b=payload.with_b,
         lang=payload.lang,
+        audio_format=payload.format,
     )
 
 

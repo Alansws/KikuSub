@@ -87,11 +87,17 @@ def _parse_export_tracks(raw: str) -> list[str]:
     return tracks
 
 
-def _derive_track_out_path(out_arg: str, track_id: str, multi: bool) -> str:
+def _derive_track_out_path(
+    out_arg: str,
+    track_id: str,
+    multi: bool,
+    *,
+    default_suffix: str = ".mp3",
+) -> str:
     if not multi or not out_arg:
         return out_arg
     p = Path(out_arg)
-    return str(p.with_name(f"{p.stem}_{track_id}{p.suffix or '.wav'}"))
+    return str(p.with_name(f"{p.stem}_{track_id}{p.suffix or default_suffix}"))
 
 
 def _ear_export_spec(
@@ -126,7 +132,7 @@ def _is_sparse_adopt(
 def _build_export_hint(job_id: str, ear_spec: str) -> str:
     return (
         f"kikusub rescue --from-job {job_id} --export-track {ear_spec}"
-        " --out <GEMINI_WORKSPACE_DIR>/clip.wav --json"
+        " --out <GEMINI_WORKSPACE_DIR>/clip.mp3 --json"
     )
 
 
@@ -301,6 +307,7 @@ def _export_rescue_token(
     out_arg: str,
     *,
     cli_error: type[Exception],
+    audio_format: str = "mp3",
 ) -> dict[str, Any]:
     if client.is_sensitive():
         raise cli_error("敏感隔离模式（sensitive）禁止导出候选音频片段")
@@ -309,7 +316,8 @@ def _export_rescue_token(
         tok = tok[:-4]
     if not _RESCUE_TOKEN_RE.match(tok):
         raise cli_error(f"无效的候选音频 token（需 16 位十六进制）：{token!r}")
-    body: dict[str, Any] = {"token": tok}
+    fmt = str(audio_format or "mp3").strip().lower()
+    body: dict[str, Any] = {"token": tok, "format": fmt}
     resolved = _resolve_export_path(out_arg)
     if resolved:
         body["path"] = resolved
@@ -319,6 +327,7 @@ def _export_rescue_token(
         "exported_path": str(res.get("path") or ""),
         "filename": str(res.get("filename") or ""),
         "exported_size": int(res.get("size") or 0),
+        "format": str(res.get("format") or fmt),
         "token": str(res.get("token") or tok),
     }
 
@@ -393,8 +402,11 @@ def run_rescue(
     if out_arg and not (token_req or export_track):
         raise cli_error("--out 必须配合 --token 或 --export-track 使用")
 
+    export_format = str(getattr(args, "format", "mp3") or "mp3").strip().lower()
     if token_req:
-        export_payload = _export_rescue_token(client, token_req, out_arg, cli_error=cli_error)
+        export_payload = _export_rescue_token(
+            client, token_req, out_arg, cli_error=cli_error, audio_format=export_format
+        )
         if args.json:
             json_out(export_payload)
         else:
@@ -529,9 +541,14 @@ def run_rescue(
                 raise cli_error(f"候选轨 {matched_id!r} 缺少可导出的 audio_token")
             resolved_tracks.append((matched_id, tok))
         multi = len(resolved_tracks) > 1
+        default_suffix = ".mp3" if export_format == "mp3" else ".wav"
         for matched_id, tok in resolved_tracks:
-            target_out = _derive_track_out_path(out_arg, matched_id, multi)
-            info = _export_rescue_token(client, tok, target_out, cli_error=cli_error)
+            target_out = _derive_track_out_path(
+                out_arg, matched_id, multi, default_suffix=default_suffix
+            )
+            info = _export_rescue_token(
+                client, tok, target_out, cli_error=cli_error, audio_format=export_format
+            )
             exports_list.append({**info, "track": matched_id})
 
     sensitive = client.is_sensitive()
@@ -758,7 +775,7 @@ def register_rescue_parser(
         "--export-track",
         dest="export_track",
         default="",
-        help="在 Standard 模式下导出指定候选轨 WAV（支持逗号多轨如 L,R；单轨如 L / R / M_lvl / M）",
+        help="在 Standard 模式下导出指定候选轨音频（默认 MP3；支持逗号多轨如 L,R；单轨如 L / R / M_lvl / M）",
     )
     rescue_p.add_argument(
         "--token",
@@ -769,6 +786,12 @@ def register_rescue_parser(
         "--out",
         default="",
         help="配合 --export-track 或 --token 指定导出目标路径（默认落盘到 output_dir/clips/）",
+    )
+    rescue_p.add_argument(
+        "--format",
+        choices=["mp3", "wav"],
+        default="mp3",
+        help="配合 --export-track 或 --token 指定导出格式（默认 mp3：24kHz 48kbps 单声道；wav 为无损复制）",
     )
     rescue_p.add_argument(
         "--label",

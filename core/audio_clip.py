@@ -48,6 +48,14 @@ MIN_CLIP_S = 0.05
 MAX_CLIP_S = 1800.0
 # 抽取超时：只解一段音频，正常在 1–3 秒内完成；慢盘 + 4K 源给到 120 秒。
 CLIP_TIMEOUT_S = 120.0
+# 支持的切片导出格式（wav = 无损 PCM；mp3 = 面向 Agent 听音的高压缩单声道 MP3）。
+AUDIO_FORMATS = ("wav", "mp3")
+# Agent 听音默认 MP3 参数：24kHz 单声道 48kbps（50s 约 300KB，比 48kHz WAV 小 16×，
+# 同时保留高频齿音与 BGM 遮盖下低语的清晰辨识度，高于 Gemini 服务端 16kbps 内部降采样）。
+AGENT_MP3_SAMPLE_RATE = 24000
+AGENT_MP3_BITRATE = "48k"
+# Agent 显式请求 --format wav 时的降采样率（16kHz 单声道，比 48kHz 小 3×）。
+AGENT_WAV_SAMPLE_RATE = 16000
 # 弱人声动态归一化滤镜（与主链一致，单遍毫秒级完成）。
 DYNAUDNORM_FILTER = "dynaudnorm=f=150:g=15:m=10.0:r=0.9:b=1"
 # 智能单/双声道判定阈值（基于真实双耳音声校准）。
@@ -436,15 +444,26 @@ def unique_target(path: Path) -> Path:
     raise AudioClipError("这个目录里同名片段太多了，换一个保存位置或先整理一下")
 
 
+def _is_missing_mp3_encoder(stderr: str) -> bool:
+    low = str(stderr or "").lower()
+    return "libmp3lame" in low and ("unknown encoder" in low or "not found" in low)
+
+
 def _run_ffmpeg_wav(
     source: Path,
     dest: Path,
     clip: ClipRange,
     *,
     audio_filter: str | None = None,
+    audio_format: str = "wav",
+    sample_rate: int | None = None,
     timeout: float = CLIP_TIMEOUT_S,
     cancel_event=None,
 ) -> Path:
+    fmt = str(audio_format or "wav").strip().lower()
+    if fmt not in AUDIO_FORMATS:
+        raise AudioClipError(f"不支持的音频导出格式：{audio_format}")
+
     partial = dest.with_name(f"{dest.stem}.part{dest.suffix}")
     cmd = [
         ffmpeg_bin(),
@@ -453,7 +472,7 @@ def _run_ffmpeg_wav(
         "-loglevel",
         "error",
         "-y",
-        # 放在 -i 之前 = 快速定位；WAV 是整段重编码，不需要精确 seek 的额外开销。
+        # 放在 -i 之前 = 快速定位；整段重编码，不需要精确 seek 的额外开销。
         "-ss",
         f"{clip.start:.3f}",
         "-to",
@@ -466,13 +485,29 @@ def _run_ffmpeg_wav(
     ]
     if audio_filter:
         cmd.extend(["-af", audio_filter])
-    cmd.extend([
-        "-acodec",
-        "pcm_s16le",
-        "-f",
-        "wav",
-        str(partial),
-    ])
+    if fmt == "mp3":
+        sr = int(sample_rate) if sample_rate else AGENT_MP3_SAMPLE_RATE
+        cmd.extend([
+            "-ar",
+            str(sr),
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            AGENT_MP3_BITRATE,
+            "-f",
+            "mp3",
+            str(partial),
+        ])
+    else:
+        if sample_rate:
+            cmd.extend(["-ar", str(int(sample_rate))])
+        cmd.extend([
+            "-acodec",
+            "pcm_s16le",
+            "-f",
+            "wav",
+            str(partial),
+        ])
     try:
         proc = run_command(cmd, timeout=timeout, cancel_event=cancel_event)
     except FileNotFoundError as exc:
@@ -493,6 +528,18 @@ def _run_ffmpeg_wav(
 
     if proc.returncode != 0:
         _cleanup(partial)
+        if fmt == "mp3" and _is_missing_mp3_encoder(proc.stderr or ""):
+            fallback_dest = dest.with_suffix(".wav")
+            return _run_ffmpeg_wav(
+                source,
+                fallback_dest,
+                clip,
+                audio_filter=audio_filter,
+                audio_format="wav",
+                sample_rate=AGENT_WAV_SAMPLE_RATE,
+                timeout=timeout,
+                cancel_event=cancel_event,
+            )
         tail = (proc.stderr or "").strip().splitlines()[-3:]
         detail = " / ".join(line.strip() for line in tail if line.strip())
         raise AudioClipError(f"ffmpeg 抽取失败：{detail or '未知错误'}")
@@ -507,6 +554,81 @@ def _run_ffmpeg_wav(
     except OSError as exc:
         _cleanup(partial)
         raise AudioClipError(f"保存片段失败：{exc}") from exc
+    return dest
+
+
+def transcode_wav_to_mp3(
+    source: str | Path,
+    target: str | Path,
+    *,
+    sample_rate: int = AGENT_MP3_SAMPLE_RATE,
+    bitrate: str = AGENT_MP3_BITRATE,
+    timeout: float = CLIP_TIMEOUT_S,
+    cancel_event=None,
+) -> Path:
+    """将已落盘的候选 WAV 原子转码为单声道高压缩 MP3（面向 Agent 试听）。"""
+    src = Path(str(source))
+    if not src.is_file():
+        raise AudioClipError(f"找不到源音频文件：{src}")
+    dest = Path(str(target))
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise AudioClipError(f"无法创建保存目录：{exc}") from exc
+
+    partial = dest.with_name(f"{dest.stem}.part{dest.suffix}")
+    cmd = [
+        ffmpeg_bin(),
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        str(src),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(int(sample_rate)),
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        str(bitrate),
+        "-f",
+        "mp3",
+        str(partial),
+    ]
+    try:
+        proc = run_command(cmd, timeout=timeout, cancel_event=cancel_event)
+    except FileNotFoundError as exc:
+        _cleanup(partial)
+        raise AudioClipError("找不到 ffmpeg，无法转码 MP3") from exc
+    except CommandTimeout as exc:
+        _cleanup(partial)
+        raise AudioClipError("转码 MP3 超时") from exc
+    except CommandCancelled as exc:
+        _cleanup(partial)
+        raise AudioClipError("转码 MP3 被取消") from exc
+    except OSError as exc:
+        _cleanup(partial)
+        raise AudioClipError(f"无法执行 ffmpeg：{exc}") from exc
+
+    if proc.returncode != 0:
+        _cleanup(partial)
+        tail = (proc.stderr or "").strip().splitlines()[-3:]
+        detail = " / ".join(line.strip() for line in tail if line.strip())
+        raise AudioClipError(f"ffmpeg 转码 MP3 失败：{detail or '未知错误'}")
+
+    if not partial.is_file() or partial.stat().st_size <= 44:
+        _cleanup(partial)
+        raise AudioClipError("转码后的 MP3 片段是空的")
+
+    try:
+        os.replace(partial, dest)
+    except OSError as exc:
+        _cleanup(partial)
+        raise AudioClipError(f"保存 MP3 片段失败：{exc}") from exc
     return dest
 
 
@@ -556,12 +678,17 @@ def extract_wav_variants(
     channel_mode: str | None = None,
     normalize: bool = False,
     overwrite: bool = False,
+    audio_format: str = "wav",
+    sample_rate: int | None = None,
     timeout: float = CLIP_TIMEOUT_S,
     cancel_event=None,
 ) -> list[Path]:
-    """按需拆声道（L/R 或 M）及弱人声归一化导出 WAV 列表。"""
+    """按需拆声道（L/R 或 M）及弱人声归一化导出音频列表（支持 wav / mp3）。"""
     if channel_mode not in (None, "auto", "lr", "mono"):
         raise AudioClipError(f"不支持的声道导出模式：{channel_mode}")
+    fmt = str(audio_format or "wav").strip().lower()
+    if fmt not in AUDIO_FORMATS:
+        raise AudioClipError(f"不支持的音频导出格式：{audio_format}")
 
     source = Path(str(media_path))
     if not source.is_file():
@@ -575,28 +702,29 @@ def extract_wav_variants(
     if not probe_audio_stream(source):
         raise AudioClipError("这部片没有音轨，抽不出音频片段")
 
+    ext = ".mp3" if fmt == "mp3" else ".wav"
     safe_stem = _safe_stem(stem, limit=80) or "clip"
     jobs: list[tuple[str, str | None]] = []
     if channel_mode is None:
         if not split_lr:
             af = DYNAUDNORM_FILTER if normalize else None
-            jobs.append((f"{safe_stem}.wav", af))
+            jobs.append((f"{safe_stem}{ext}", af))
         else:
             channels = probe_audio_channels(source)
             if channels >= 2:
                 for tag, pan in (("L", "pan=mono|c0=c0"), ("R", "pan=mono|c0=c1")):
                     af = f"{pan},{DYNAUDNORM_FILTER}" if normalize else pan
-                    jobs.append((f"{safe_stem}_{tag}.wav", af))
+                    jobs.append((f"{safe_stem}_{tag}{ext}", af))
             else:
                 pan = "pan=mono|c0=c0"
                 af = f"{pan},{DYNAUDNORM_FILTER}" if normalize else pan
-                jobs.append((f"{safe_stem}_M.wav", af))
+                jobs.append((f"{safe_stem}_M{ext}", af))
     else:
         channels = probe_audio_channels(source)
         if channels <= 1:
             pan = "pan=mono|c0=c0"
             af = f"{pan},{DYNAUDNORM_FILTER}" if normalize else pan
-            jobs.append((f"{safe_stem}_M.wav", af))
+            jobs.append((f"{safe_stem}_M{ext}", af))
         else:
             if channel_mode == "mono":
                 do_split = False
@@ -616,7 +744,7 @@ def extract_wav_variants(
             if do_split:
                 for tag, pan in (("L", "pan=mono|c0=c0"), ("R", "pan=mono|c0=c1")):
                     af = f"{pan},{DYNAUDNORM_FILTER}" if normalize else pan
-                    jobs.append((f"{safe_stem}_{tag}.wav", af))
+                    jobs.append((f"{safe_stem}_{tag}{ext}", af))
             else:
                 mix = (
                     "aformat=channel_layouts=mono"
@@ -624,7 +752,7 @@ def extract_wav_variants(
                     else "pan=mono|c0=0.5*c0+0.5*c1"
                 )
                 af = f"{mix},{DYNAUDNORM_FILTER}" if normalize else mix
-                jobs.append((f"{safe_stem}_M.wav", af))
+                jobs.append((f"{safe_stem}_M{ext}", af))
 
     outputs: list[Path] = []
     for filename, af in jobs:
@@ -637,6 +765,8 @@ def extract_wav_variants(
                 target,
                 clip,
                 audio_filter=af,
+                audio_format=fmt,
+                sample_rate=sample_rate,
                 timeout=timeout,
                 cancel_event=cancel_event,
             )

@@ -14,7 +14,7 @@ from typing import Any, Sequence
 
 from fastapi import HTTPException
 
-from core.audio_clip import AudioClipError, ClipRange, extract_wav_variants, plan_clip_range
+from core.audio_clip import AGENT_WAV_SAMPLE_RATE, AudioClipError, ClipRange, extract_wav_variants, plan_clip_range
 from core.glossary import load_entities
 from core.review_flags import (
     _UNSET,
@@ -961,8 +961,9 @@ def export_uncertain_clips(
     pad: float = 0.5,
     merge_gap: float = 2.0,
     max_window: float = 15.0,
+    audio_format: str = "mp3",
 ) -> dict:
-    """聚窗批量切出疑难句的归一化单/双声道 WAV（敏感模式 403 硬拒）。"""
+    """聚窗批量切出疑难句的归一化单/双声道音频（默认 MP3，支持 WAV；敏感模式 403 硬拒）。"""
     if getattr(session, "mode", "standard") == MODE_SENSITIVE:
         raise HTTPException(status_code=403, detail="敏感模式下禁止导出疑难句音频片段")
 
@@ -1006,6 +1007,7 @@ def export_uncertain_clips(
         except AudioClipError:
             clip = ClipRange(start=win["start"], end=max(win["start"] + 0.05, win["end"]), pad=0.0)
         stem = f"uncertain_w{w_idx + 1:02d}_{secrets.token_hex(3)}"
+        fmt = str(audio_format or "mp3").strip().lower()
         try:
             files = extract_wav_variants(
                 media_path,
@@ -1015,6 +1017,8 @@ def export_uncertain_clips(
                 split_lr=True,
                 channel_mode=channels,
                 normalize=True,
+                audio_format=fmt,
+                sample_rate=AGENT_WAV_SAMPLE_RATE if fmt == "wav" else None,
             )
         except AudioClipError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1057,8 +1061,9 @@ def export_audio_windows(
     channels: str = "auto",
     with_b: bool = True,
     lang: str = "",
+    audio_format: str = "mp3",
 ) -> dict:
-    """按连续时间窗分批导出归一化单/双声道 WAV 与当窗字幕（敏感模式 403 硬拒）。"""
+    """按连续时间窗分批导出归一化单/双声道音频（默认 MP3，支持 WAV）与当窗字幕（敏感模式 403 硬拒）。"""
     if getattr(session, "mode", "standard") == MODE_SENSITIVE:
         raise HTTPException(status_code=403, detail="敏感模式下禁止导出连续听音音频窗口")
 
@@ -1105,6 +1110,7 @@ def export_audio_windows(
             clip = ClipRange(start=cursor, end=max(cursor + 0.05, clip_end), pad=0.0)
 
         stem = f"win_{int(round(cursor)):05d}_{secrets.token_hex(3)}"
+        fmt = str(audio_format or "mp3").strip().lower()
         try:
             files = extract_wav_variants(
                 media_path,
@@ -1114,6 +1120,8 @@ def export_audio_windows(
                 split_lr=True,
                 channel_mode=channels,
                 normalize=True,
+                audio_format=fmt,
+                sample_rate=AGENT_WAV_SAMPLE_RATE if fmt == "wav" else None,
             )
         except AudioClipError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

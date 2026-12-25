@@ -235,3 +235,22 @@ def test_export_blocks_cli_actor_in_sensitive_mode_but_allows_desktop_user(
         headers={**auth, "X-Kikusub-Actor": "user"},
     )
     assert user_res.status_code == 200, user_res.text
+
+
+def test_export_mp3_transcodes_candidate_and_rewrites_suffix(client, sample_token, tmp_path):
+    """format='mp3' 时原子转码为单声道 MP3 并统一后缀为 .mp3。"""
+    token = client.token  # type: ignore[attr-defined]
+    target = tmp_path / "out" / "candidate.wav"
+    res = client.post(
+        "/api/rescue/export",
+        json={"token": sample_token, "path": str(target), "format": "mp3"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["format"] == "mp3"
+    assert body["filename"] == "candidate.mp3"
+    out_path = Path(body["path"])
+    assert out_path.is_file()
+    assert out_path.suffix == ".mp3"
+    assert out_path.stat().st_size > 100

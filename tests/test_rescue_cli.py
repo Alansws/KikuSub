@@ -478,3 +478,14 @@ def test_recommend_rescue_action_sparse_text_downgrades_adopt_to_review():
     )
     assert res_full["next_action"] == "adopt"
     assert res_full["recommended_track"] == "L"
+
+
+def test_rescue_export_format_defaults_to_mp3_and_supports_wav_override(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    c_mp3 = _StubClient(sensitive=False, job_state=_done_job())
+    _run(c_mp3, _ns(from_job="job-123", export_track="L", out="rel/clip.mp3"))
+    assert c_mp3.posts[0][1]["format"] == "mp3"
+
+    c_wav = _StubClient(sensitive=False, job_state=_done_job())
+    _run(c_wav, _ns(from_job="job-123", export_track="L", out="rel/clip.wav", format="wav"))
+    assert c_wav.posts[0][1]["format"] == "wav"
