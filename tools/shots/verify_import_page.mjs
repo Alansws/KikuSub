@@ -85,7 +85,7 @@ const EVAL = String.raw`
       listRows: document.querySelectorAll('.recent-row').length,
     };
 
-    const gridBtn = [...document.querySelectorAll('.library-head .ui-seg-item')].find((el) =>
+    const gridBtn = [...document.querySelectorAll('.library-bar .ui-seg-item')].find((el) =>
       text(el)?.includes('画廊'),
     );
     gridBtn?.click();
@@ -94,7 +94,7 @@ const EVAL = String.raw`
     out.gridCards = document.querySelectorAll('.gcard').length;
     out.gridCover = box('.gcard .cover');
 
-    const listBtn = [...document.querySelectorAll('.library-head .ui-seg-item')].find((el) =>
+    const listBtn = [...document.querySelectorAll('.library-bar .ui-seg-item')].find((el) =>
       text(el)?.includes('列表'),
     );
     listBtn?.click();

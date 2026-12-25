@@ -896,17 +896,6 @@
     display: inline-flex;
     align-items: center;
     min-width: 0;
-    height: 26px;
-    border: 0.5px solid var(--line);
-    border-radius: var(--rad-control);
-    background: var(--input-bg);
-    box-shadow: var(--input-shadow);
-    color: var(--ink);
-    padding-right: 6px;
-  }
-  .duo-field:focus-within {
-    border-color: var(--accent);
-    background: var(--input-bg-focus);
   }
   .duo-select {
     appearance: none;
