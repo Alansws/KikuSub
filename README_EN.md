@@ -66,7 +66,7 @@ KikuSub ships with the `kikusub` CLI and a bundled Agent skill so external Agent
 - **Works with any Agent, or 100% offline**: Text-only Agents still automate dual-engine triage, glossary checks, and translation. For private or sensitive media, enable **Sensitive Mode** to keep frames and text strictly local via LM Studio.
 - **Live GUI sync with full undo**: Every Agent edit appears immediately in the open editor and live activity drawer, backed by the unified **200-step `⌘Z` undo stack** and checkpoints.
 
-![Gemini listening to original audio and writing fixes live into KikuSub with full undo](assets/images/agent-demo.gif)
+https://github.com/user-attachments/assets/4ec02951-7d17-462b-a326-40430e0b9315
 
 ```bash
 # Attach to the running KikuSub window and delegate review steps
