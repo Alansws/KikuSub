@@ -66,7 +66,7 @@ class UncertainExportClipsRequest(BaseModel):
 
     out_dir: str = ""
     status: str = "open"
-    channels: Literal["auto", "lr", "mono"] = "auto"
+    channels: Literal["auto", "lr", "mono", "side"] = "auto"
     format: Literal["mp3", "wav"] = "mp3"
     pad: float = Field(default=0.5, ge=0.0, le=5.0)
     merge_gap: float = Field(default=2.0, ge=0.0, le=10.0)
@@ -83,7 +83,7 @@ class ExportWindowsRequest(BaseModel):
     window: float = Field(default=25.0, ge=5.0, le=60.0)
     overlap: float = Field(default=0.5, ge=0.0, le=5.0)
     count: int = Field(default=3, ge=1, le=10)
-    channels: Literal["auto", "lr", "mono"] = "auto"
+    channels: Literal["auto", "lr", "mono", "side"] = "auto"
     format: Literal["mp3", "wav"] = "mp3"
     with_b: bool = True
     lang: str = ""

@@ -27,10 +27,12 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import tempfile
 import wave
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Sequence
 
 import numpy as np
 
@@ -50,6 +52,9 @@ MAX_CLIP_S = 1800.0
 CLIP_TIMEOUT_S = 120.0
 # 支持的切片导出格式（wav = 无损 PCM；mp3 = 面向 Agent 听音的高压缩单声道 MP3）。
 AUDIO_FORMATS = ("wav", "mp3")
+# 支持的声道导出模式（auto=智能判偏耳，mono=混单声道，lr=拆左右，side=L-R 消中央声道）。
+CHANNEL_MODES = ("auto", "lr", "mono", "side")
+_UNIQUE_SUFFIX_RE = re.compile(r" \(\d+\)$")
 # Agent 听音默认 MP3 参数：24kHz 单声道 48kbps（50s 约 300KB，比 48kHz WAV 小 16×，
 # 同时保留高频齿音与 BGM 遮盖下低语的清晰辨识度，高于 Gemini 服务端 16kbps 内部降采样）。
 AGENT_MP3_SAMPLE_RATE = 24000
@@ -668,6 +673,17 @@ def extract_wav(
     )
 
 
+def infer_output_channel_mode(files: Sequence[Path]) -> str:
+    """根据导出的切片文件名推断实际生效的声道模式（lr / side / mono）。"""
+    if len(files) >= 2:
+        return "lr"
+    if len(files) == 1:
+        stem = _UNIQUE_SUFFIX_RE.sub("", Path(files[0]).stem)
+        if stem.endswith("_S"):
+            return "side"
+    return "mono"
+
+
 def extract_wav_variants(
     media_path: str | Path,
     clip: ClipRange,
@@ -680,11 +696,12 @@ def extract_wav_variants(
     overwrite: bool = False,
     audio_format: str = "wav",
     sample_rate: int | None = None,
+    source_channels: int | None = None,
     timeout: float = CLIP_TIMEOUT_S,
     cancel_event=None,
 ) -> list[Path]:
-    """按需拆声道（L/R 或 M）及弱人声归一化导出音频列表（支持 wav / mp3）。"""
-    if channel_mode not in (None, "auto", "lr", "mono"):
+    """按需拆声道（L/R、M 或 Side=L-R）及弱人声归一化导出音频列表（支持 wav / mp3）。"""
+    if channel_mode not in (None, *CHANNEL_MODES):
         raise AudioClipError(f"不支持的声道导出模式：{channel_mode}")
     fmt = str(audio_format or "wav").strip().lower()
     if fmt not in AUDIO_FORMATS:
@@ -705,12 +722,21 @@ def extract_wav_variants(
     ext = ".mp3" if fmt == "mp3" else ".wav"
     safe_stem = _safe_stem(stem, limit=80) or "clip"
     jobs: list[tuple[str, str | None]] = []
+    resolved_channels = (
+        int(source_channels)
+        if source_channels is not None and int(source_channels) > 0
+        else None
+    )
     if channel_mode is None:
         if not split_lr:
             af = DYNAUDNORM_FILTER if normalize else None
             jobs.append((f"{safe_stem}{ext}", af))
         else:
-            channels = probe_audio_channels(source)
+            channels = (
+                resolved_channels
+                if resolved_channels is not None
+                else probe_audio_channels(source)
+            )
             if channels >= 2:
                 for tag, pan in (("L", "pan=mono|c0=c0"), ("R", "pan=mono|c0=c1")):
                     af = f"{pan},{DYNAUDNORM_FILTER}" if normalize else pan
@@ -720,11 +746,21 @@ def extract_wav_variants(
                 af = f"{pan},{DYNAUDNORM_FILTER}" if normalize else pan
                 jobs.append((f"{safe_stem}_M{ext}", af))
     else:
-        channels = probe_audio_channels(source)
+        channels = (
+            resolved_channels
+            if resolved_channels is not None
+            else probe_audio_channels(source)
+        )
         if channels <= 1:
             pan = "pan=mono|c0=c0"
             af = f"{pan},{DYNAUDNORM_FILTER}" if normalize else pan
             jobs.append((f"{safe_stem}_M{ext}", af))
+        elif channel_mode == "side":
+            # 侧声道 (L - R)/2：抑制正中央声道人声/旁白，保留立体声偏移与空间混响；
+            # 乘 0.5 防削波，5.1/7.1 同样只取前置左右 c0/c1 并跳过中央声道 c2。
+            side_pan = "pan=mono|c0=0.5*c0-0.5*c1"
+            af = f"{side_pan},{DYNAUDNORM_FILTER}" if normalize else side_pan
+            jobs.append((f"{safe_stem}_S{ext}", af))
         else:
             if channel_mode == "mono":
                 do_split = False
