@@ -295,12 +295,12 @@ SPECS: tuple[ParamSpec, ...] = (
         help="调小更易断句；调大只在明显停顿处断句。",
     ),
     ParamSpec(
-        "qwen.max_cue_dur", "单条目标时长 (s)", QWEN, "float", 4.30,
+        "qwen.max_cue_dur", "单条目标时长 (s)", QWEN, "float", 4.80,
         group="断句与字幕", minimum=2.0, maximum=8.0, step=0.1, config_field="max_cue_dur",
         help="调小字幕切换紧凑；调大长句整体展示。",
     ),
     ParamSpec(
-        "qwen.max_cue_chars", "单条最多字数", QWEN, "int", 21,
+        "qwen.max_cue_chars", "单条最多字数", QWEN, "int", 26,
         group="断句与字幕", minimum=8, maximum=35, step=1, config_field="max_cue_chars", tier="basic",
         help="超出后按日语助词边界平滑折断。",
     ),

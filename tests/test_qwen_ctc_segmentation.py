@@ -147,8 +147,8 @@ def test_apply_pauses_protects_mid_phrase_and_kanji_kana_from_micro_pauses():
     assert costs[1] == BREAK_MID_PHRASE
     # 汉字->假名停顿扣减后仍保持正值，不会压过邻近 0.0 的逗号/省略号
     assert 0.0 < costs[3] < BREAK_KANJI_KANA_PHRASE
-    # 助词后 0.5s 停顿：1.2 - 1.0 = +0.2 > 0.0，仍不压过逗号
-    assert costs[5] == pytest.approx(0.2)
+    # 助词后 0.5s 停顿：扣减后仍远大于逗号 0.0，绝不反超标点切点
+    assert costs[5] == pytest.approx(BREAK_PARTICLE - 1.0)
     # 禁切位永远保持 BREAK_FORBIDDEN
     assert costs[7] == BREAK_FORBIDDEN
 
@@ -408,3 +408,57 @@ def test_heal_merges_consecutive_zero_gap_short_onomatopoeia():
         ]
     )
     assert len(gapped) == 2
+
+
+# ---------------------------------------------------------------------------
+# 通用断句回归：防助词悬尾吸尾与合理意群合并
+# ---------------------------------------------------------------------------
+
+
+def test_long_clause_prefers_comma_over_dangling_object_particle():
+    # 逗号后子句略长（~26字）时，绝不为了凑字数放弃逗号而在助词「を」后悬尾硬切
+    text = "現実味がないことはわかってるけど、ただ靴の形を考えたり、作ったりすることが好きなんです"
+    idx_kedo_comma = text.index("、")
+    pieces = _segment_texts(
+        text,
+        {idx_kedo_comma: 0.25},
+        char_dur=0.15,
+        max_dur=4.8,
+        max_chars=26,
+        hard_max_dur=5.8,
+        soft_max_dur=4.2,
+    )
+    # 无论切在「けど、」还是「考えたり、」，都必须落在真实逗号边界，绝不悬在「を」「ただ」尾巴
+    assert len(pieces) == 2
+    assert pieces[0].endswith("、")
+    assert not pieces[0].endswith(("を", "ただ"))
+
+
+def test_fluent_22char_sentence_not_split_after_compound_particle():
+    # 22 字、~4.4s 的流畅单句不应在助词「には」后零间隙硬劈成两半
+    text = "雨の朝はよく地下鉄には乗り換えずに改札を出る"
+    pieces = _segment_texts(
+        text,
+        {},
+        char_dur=0.20,
+        max_dur=4.8,
+        max_chars=26,
+        hard_max_dur=5.8,
+        soft_max_dur=4.2,
+    )
+    assert pieces == [text]
+
+
+def test_short_related_clauses_stay_merged_under_default_cost():
+    # 短小连贯双子句（~16字、~2.8s）不应被微停顿切碎
+    text = "部屋決めてきた、来月、出てくから"
+    pieces = _segment_texts(
+        text,
+        {text.index("、"): 0.15},
+        char_dur=0.17,
+        max_dur=4.8,
+        max_chars=26,
+        hard_max_dur=5.8,
+        soft_max_dur=4.2,
+    )
+    assert pieces == [text]

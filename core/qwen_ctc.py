@@ -258,11 +258,11 @@ BREAK_MID_PHRASE = 35.0
 BREAK_SENTENCE_END = -6.0
 BREAK_COMMA = 0.0
 BREAK_FREE = 0.0
-BREAK_PARTICLE = 1.2
+BREAK_PARTICLE = 4.0
 BREAK_KANJI_KANA_PHRASE = 2.5
-BREAK_GENITIVE_NO = 6.0
+BREAK_GENITIVE_NO = 7.0
 BREAK_FORBIDDEN = 1000.0
-SEG_BASE_COST = 0.1
+SEG_BASE_COST = 0.6
 OVERRUN_COST = 1.2
 MIN_CUE_DUR = 0.04
 
@@ -730,10 +730,10 @@ class QwenCtcConfig:
     enable_loudnorm: bool = True
 
     max_segment_s: float = 12.0
-    max_cue_dur: float = 4.3
-    soft_max_cue_dur: float = 3.8
-    max_cue_chars: int = 21
-    hard_max_cue_dur: float = 5.2
+    max_cue_dur: float = 4.8
+    soft_max_cue_dur: float = 4.2
+    max_cue_chars: int = 26
+    hard_max_cue_dur: float = 5.8
     min_pause_s: float = 0.12
     min_cue_dur: float = 0.35
     # 与 Whisper 侧同名同义：模型会如实转写「んふふ」「えへへ」这类非台词发声，
@@ -1150,7 +1150,7 @@ class QwenCtcEngine:
             # DP 允许单条最长到 hard_max_cue_dur（5.2s），因此对齐路径也会产出
             # 超过 max_cue_dur 的条。这里用 CTC 逐字时间（D6 第一优先级）再切一刀：
             # 切点落在真实发声边界上，比按比例分配精确得多。
-            if cue.end - cue.start > cfg.max_cue_dur:
+            if cue.end - cue.start > cfg.hard_max_cue_dur:
                 char_times = _char_times_in_span(result.chars, first_pos, tail, offset, cue.start)
                 pieces = _split_overlong_single(
                     cue.text, cue.start, cue.end, cfg.max_cue_dur, char_times=char_times,
