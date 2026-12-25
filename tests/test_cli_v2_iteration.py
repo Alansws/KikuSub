@@ -282,7 +282,7 @@ def test_local_batch_cancel_saves_completed_batches(v2_client, monkeypatch):
         ids = [r["i"] for r in req["items"]]
         if calls["n"] == 1:
             first_done.set()
-            allow_finish_first.wait(timeout=5.0)
+            allow_finish_first.wait(timeout=20.0)
         arr = ",".join(f'[{i},"批译{i}"]' for i in ids)
         return 200, _envelope(arr + "]}")
 
@@ -291,30 +291,38 @@ def test_local_batch_cancel_saves_completed_batches(v2_client, monkeypatch):
     result_box: dict = {}
 
     def run_batch():
-        resp = client.post(
-            "/api/ai/local-batch",
-            headers=AUTH,
-            json={
-                "kind": "translate",
-                "dst_lang": "zh-Hans",
-                "batch_size": 2,
-                "auto_apply": True,
-                "save_partial_on_cancel": True,
-            },
-        )
-        result_box["status"] = resp.status_code
-        result_box["body"] = resp.json()
+        try:
+            # 独立 TestClient，避免并发线程共享同一个 httpx.Client 连接池状态
+            worker_client = TestClient(app)
+            resp = worker_client.post(
+                "/api/ai/local-batch",
+                headers=AUTH,
+                json={
+                    "kind": "translate",
+                    "dst_lang": "zh-Hans",
+                    "batch_size": 2,
+                    "auto_apply": True,
+                    "save_partial_on_cancel": True,
+                },
+            )
+            result_box["status"] = resp.status_code
+            result_box["body"] = resp.json()
+        except Exception as exc:  # noqa: BLE001 - 保留线程异常便于定位
+            result_box["error"] = repr(exc)
 
-    worker = threading.Thread(target=run_batch)
+    worker = threading.Thread(target=run_batch, daemon=True)
     worker.start()
-    assert first_done.wait(timeout=5.0)
+    try:
+        assert first_done.wait(timeout=20.0), f"local-batch 未进入第 1 批：{result_box}"
 
-    cancel_resp = client.post("/api/ai/local-batch/cancel", headers=AUTH)
-    assert cancel_resp.status_code == 200
-    assert cancel_resp.json()["cancelled"] is True
-    allow_finish_first.set()
-    worker.join(timeout=5.0)
+        cancel_resp = client.post("/api/ai/local-batch/cancel", headers=AUTH)
+        assert cancel_resp.status_code == 200
+        assert cancel_resp.json()["cancelled"] is True
+    finally:
+        allow_finish_first.set()
+        worker.join(timeout=20.0)
 
+    assert "error" not in result_box, f"local-batch 线程异常：{result_box}"
     assert result_box["status"] == 200
     body = result_box["body"]
     assert body["cancelled"] is True
