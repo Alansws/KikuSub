@@ -44,36 +44,29 @@
 
 ## 核心能力
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="assets/images/dual-view.jpg" alt="双引擎复核与三版对照试听" width="100%">
-      <br><br>
-      <strong>双引擎交叉纠错与听音对照</strong><br>
-      依次运行两套本地引擎，过滤标点噪音，只高亮真正的词级分歧。选中任意字幕可并排试听<strong>原声 / 当前稿朗读 / 另一引擎朗读</strong>（支持零样本音色克隆），并可通过 Apple Vision OCR 提取画面文字。
-    </td>
-    <td width="50%" valign="top">
-      <img src="assets/images/style.jpg" alt="风格校准库与黄金置顶样本" width="100%">
-      <br><br>
-      <strong>译风校准库与专名词表</strong><br>
-      核对时随手沉淀「原文 / 不理想译文 / 理想译文」对照样本，按作品或系列分组。后续翻译自动结合黄金置顶样本与词偏好约束语气，免去反复粘贴长提示词；专名词表自动扫描人名与设定并一键统一。
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="assets/images/lexicon.jpg" alt="个人词库与 SRS 间隔复习" width="100%">
-      <br><br>
-      <strong>看生肉顺手学语言</strong><br>
-      无字幕外语视频或播客先本地出轴，划词建卡自动保留原句、读音与原声切片。之后在新片中再次遇到该词，字幕列表与画面字幕同步高亮，点击直达原声；内置 SRS 复习，支持导出 Anki 或离线 HTML 复习包。
-    </td>
-    <td width="50%" valign="top">
-      <img src="assets/images/export.jpg" alt="成片预览、硬件压制与导出" width="100%">
-      <br><br>
-      <strong>高效修轴、硬件压制与 DLsite 专项</strong><br>
-      滚轮微调接缝、<code>R</code> 键贴合播放头、逐帧步进与 0.25×–4× 倍速核对；支持 SRT / VTT / ASS / TXT 及 Apple 硬件加速硬/软字幕导出；内置 DLsite 11 项规范质检、官方台本强制对齐、人声分离与双声道检测。
-    </td>
-  </tr>
-</table>
+### 1. 双引擎交叉纠错与听音对照
+
+依次运行两套本地引擎，过滤标点噪音，只高亮真正的词级分歧。选中任意字幕即可并排试听**原声 / 当前稿朗读 / 另一引擎朗读**（支持零样本音色克隆），并可通过 Apple Vision OCR 提取画面文字。
+
+![双引擎复核与三版对照试听](assets/images/dual-view.jpg)
+
+### 2. 译风校准库与专名词表
+
+核对时随手沉淀「原文 / 不理想译文 / 理想译文」对照样本，按作品或系列分组。后续翻译自动结合黄金置顶样本与词偏好约束语气，免去反复粘贴长提示词；专名词表自动扫描人名与设定并一键统一。
+
+![风格校准库与黄金置顶样本](assets/images/style.jpg)
+
+### 3. 看生肉顺手学语言
+
+无字幕外语视频或播客先本地出轴，划词建卡自动保留原句、读音与原声切片。之后在新片中再次遇到该词，字幕列表与画面字幕同步高亮，点击直达原声；内置 SRS 复习，支持导出 Anki 或离线 HTML 复习包。
+
+![个人词库与 SRS 间隔复习](assets/images/lexicon.jpg)
+
+### 4. 高效修轴、硬件压制与 DLsite 专项
+
+滚轮微调接缝、`R` 键贴合播放头、逐帧步进与 0.25×–4× 倍速核对；支持 SRT / VTT / ASS / TXT 及 Apple 硬件加速硬/软字幕导出；内置 DLsite 11 项规范质检、官方台本强制对齐、人声分离与双声道检测。
+
+![成片预览、硬件压制与导出](assets/images/export.jpg)
 
 <br>
 
@@ -146,20 +139,13 @@ xattr -dr com.apple.quarantine /Applications/KikuSub.app
 
 <br>
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="assets/images/transcribe.jpg" alt="本地转写与已有台本对齐" width="100%">
-      <br>
-      <sub><strong>本地转写与台本对齐</strong> · 支持单/双引擎、人声分离与官方台本强制对齐</sub>
-    </td>
-    <td width="50%" valign="top">
-      <img src="assets/images/settings.jpg" alt="偏好设置：本机硬件加速与引擎总览" width="100%">
-      <br>
-      <sub><strong>本机硬件与引擎总览</strong> · 自动检测 Apple Silicon MPS 与各引擎就绪状态</sub>
-    </td>
-  </tr>
-</table>
+**本地转写与已有台本对齐** — 支持单/双引擎、人声分离与官方台本强制对齐
+
+![本地转写与已有台本对齐](assets/images/transcribe.jpg)
+
+**本机硬件加速与引擎总览** — 自动检测 Apple Silicon MPS 与各引擎就绪状态
+
+![偏好设置：本机硬件加速与引擎总览](assets/images/settings.jpg)
 
 </details>
 
