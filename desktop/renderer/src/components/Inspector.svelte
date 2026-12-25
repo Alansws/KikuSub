@@ -179,11 +179,11 @@
   .insp-pane.pane-hidden {
     display: none;
   }
-  /* 左右各 16：台词框拿到 316px，比 20 多 8px；三版对照的长句少折一行。 */
+  /* 左右各 14px：台词框与检查器卡片再宽 4px，长句少折一行。 */
   .ins-scroll {
     overflow-y: auto;
     overflow-x: hidden;
-    padding: var(--sp-3) var(--sp-4) var(--sp-4);
+    padding: var(--sp-3) 14px var(--sp-3);
   }
   .insp-tabs {
     flex: 0 0 44px;
