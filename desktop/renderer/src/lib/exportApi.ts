@@ -39,7 +39,7 @@ export interface ExportSourceInfo {
 }
 export interface ExportPlan {
   mode: 'burn' | 'soft' | 'copy';
-  track: 'source' | 'target' | 'both';
+  track: 'source' | 'target' | 'both' | 'none';
   lang: string;
   width: number;
   height: number;
@@ -180,7 +180,7 @@ export interface ClipInfo {
 export interface ExportJobPayload {
   media_id: string;
   mode: 'burn' | 'soft' | 'copy';
-  track: 'source' | 'target' | 'both';
+  track: 'source' | 'target' | 'both' | 'none';
   lang?: string;
   resolution: 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p';
   preset: ExportPreset | 'small' | 'balanced' | 'ultra';

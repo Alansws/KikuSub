@@ -19,7 +19,11 @@ export function exportModeLabel(mode: string): string {
 }
 
 export function exportTrackLabel(track: string): string {
-  return ({ source: '原文', target: '译文', both: '双语' } as Record<string, string>)[track] ?? track;
+  return (
+    ({ source: '原文', target: '译文', both: '双语', none: '无字幕' } as Record<string, string>)[
+      track
+    ] ?? track
+  );
 }
 
 /**

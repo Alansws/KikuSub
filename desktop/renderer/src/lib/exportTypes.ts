@@ -83,4 +83,6 @@ export interface CueExportOptions {
   /** 片段导出时保留原片绝对时间轴（不归零）。 */
   keepAbsolute?: boolean;
   style?: SubtitleStylePayload;
+  /** 用户在导出页底部 Dock 临时指定的导出目录；空则跟随全局设置。 */
+  outDir?: string;
 }

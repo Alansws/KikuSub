@@ -726,6 +726,7 @@ export function cuesApi(req: CuesReq) {
           : {}),
         ...(opts.keepAbsolute ? { keep_absolute_timeline: true } : {}),
         ...(opts.style ? { style: opts.style } : {}),
+        ...(opts.outDir ? { out_dir: opts.outDir } : {}),
       }),
     }),
 

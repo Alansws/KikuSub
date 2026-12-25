@@ -14,7 +14,7 @@ export interface ExportDefaultsInput {
   /** 当前已填的导出目录（可能为空）。 */
   outDir: string;
   /** 当前导出字幕轨设置。 */
-  exportTrack: 'source' | 'target' | 'both';
+  exportTrack: 'source' | 'target' | 'both' | 'none';
   /** 核对台当前的字幕轨设置。 */
   appTrack: 'source' | 'target' | 'both';
   /** 当前译文语种（可能已经失效）。 */
@@ -32,7 +32,7 @@ export interface ExportDefaultsInput {
 export interface ExportDefaultsResult {
   outDir: string;
   lang: string;
-  track: 'source' | 'target' | 'both';
+  track: 'source' | 'target' | 'both' | 'none';
   /** 是否把字幕轨从核对台继承了过来（视图据此同步本地的下拉框）。 */
   trackSynced: boolean;
 }
@@ -58,7 +58,7 @@ export function resolveExportDefaults(input: ExportDefaultsInput): ExportDefault
   const langs = translatedLangs(counts);
   const lang = currentHasTexts ? input.trackLang : (langs[0] ?? input.trackLang);
 
-  const trackSynced = input.appTrack !== 'source' && currentHasTexts;
+  const trackSynced = input.exportTrack !== 'none' && input.appTrack !== 'source' && currentHasTexts;
   return {
     outDir,
     lang,

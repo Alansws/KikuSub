@@ -160,7 +160,8 @@
 
   const showSeparateJobBadge = $derived(
     (app.job?.status === 'running' || app.job?.status === 'paused') &&
-      (!activeTask || activeTask.id !== app.job.id),
+      (!activeTask || activeTask.id !== app.job.id) &&
+      !(app.job.kind === 'export' && app.view === 'export'),
   );
 </script>
 

@@ -79,8 +79,13 @@
   /** 四态：idle / running / done / error。名字不叫 `state`（会和 `$state` 撞）。 */
   const phase = $derived(error ? 'error' : done ? 'done' : running ? 'running' : 'idle');
   const warnCount = $derived(warnings.length);
-  /** 遥测缺省时给一份空读数，模板里不用到处 `?.`。 */
-  const t = $derived(telemetry ?? telemetryOf(null));
+  /** 遥测缺省时给一份空读数，模板里不用到处 `?.`；总时长首秒兜底 plan.duration。 */
+  const t = $derived.by(() => {
+    const base = telemetry ?? telemetryOf(null);
+    return base.totalS <= 0 && (plan?.duration ?? 0) > 0
+      ? { ...base, totalS: plan!.duration }
+      : base;
+  });
   const percentShown = $derived(t.percentFloat > 0 ? t.percentFloat : progress);
   const phaseShown = $derived(phaseText(t));
   const etaChip = $derived(etaChipText(etaS));
@@ -190,14 +195,6 @@
     </div>
   {/if}
 </div>
-
-{#if warnOpen && warnCount && !running && !done && !error}
-  <div class="warn-pop" role="note">
-    {#each warnings as warning (warning)}
-      <p>{warning}</p>
-    {/each}
-  </div>
-{/if}
 
 <ModalSheet bind:open={sheetOpen} title="本次导出产物" subtitle={doneSheetSubtitle(done)} width={520}>
   <div class="rows">

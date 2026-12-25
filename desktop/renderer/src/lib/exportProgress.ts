@@ -71,6 +71,7 @@ export interface ExportProgressEvent {
   job_percent?: number;
   stage?: string;
   out_s?: number;
+  total_s?: number;
   speed?: string;
   eta_s?: number;
   avg_speed?: number;
@@ -198,7 +199,7 @@ export function applyTelemetry(
     bitrateKbps: positive(ev.bitrate_kbps) || prev.bitrateKbps,
     outS,
     elapsedS: positive(ev.elapsed_s) || prev.elapsedS,
-    totalS: outS > 0 && percentFloat > 0 ? (outS * 100) / percentFloat : prev.totalS,
+    totalS: positive(ev.total_s) || prev.totalS,
     targetName: target || prev.targetName,
     phaseIndex: positive(ev.phase_index) || prev.phaseIndex,
     phaseTotal: positive(ev.phase_total) || prev.phaseTotal,

@@ -69,7 +69,7 @@ class SegmentPayload(BaseModel):
 class ExportRequest(BaseModel):
     media_id: str
     mode: str = Field(default="burn", pattern="^(burn|soft|copy)$")
-    track: str = Field(default="source", pattern="^(source|target|both)$")
+    track: str = Field(default="source", pattern="^(source|target|both|none)$")
     lang: str = ""
     resolution: str = Field(default="1080p", pattern="^(source|2160p|1440p|1080p|720p|480p)$")
     preset: str = Field(
@@ -279,7 +279,7 @@ def _options(payload: ExportRequest) -> video_export.ExportOptions:
 
 
 def _translation_texts(session: Session, track: str, lang: str) -> list[str] | None:
-    if track == "source":
+    if track in ("source", "none"):
         return None
     if not lang:
         raise HTTPException(status_code=422, detail="导出译文时必须指定语种")
@@ -789,7 +789,7 @@ async def create_export(
         # 字幕来自当前会话，不能把 A 片的字幕烧到 B 片上。
         raise HTTPException(status_code=409, detail="当前会话与导出媒体不一致，请重新导入媒体")
     cues = list(session.review_cues)
-    if not cues:
+    if not cues and payload.track != "none":
         raise ApiError("SESSION_NO_CUES", message="当前没有字幕，先转写或导入一份再导出")
     source = _source(info, request)
     options = _options(payload)

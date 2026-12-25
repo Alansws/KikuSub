@@ -25,7 +25,7 @@ export { LEGACY_PRESETS, normalizeExportPreset, VALID_PRESETS };
 
 export interface ExportUiState {
   mode: 'burn' | 'soft' | 'copy';
-  track: 'source' | 'target' | 'both';
+  track: 'source' | 'target' | 'both' | 'none';
   lang: string;
   resolution: 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p';
   preset: ExportPreset;
@@ -64,7 +64,7 @@ export interface ExportUiState {
 }
 
 export const VALID_MODES = ['burn', 'soft', 'copy'] as const;
-export const VALID_TRACKS = ['source', 'target', 'both'] as const;
+export const VALID_TRACKS = ['source', 'target', 'both', 'none'] as const;
 export const VALID_RESOLUTIONS = ['source', '2160p', '1440p', '1080p', '720p', '480p'] as const;
 export const VALID_RATE_CONTROLS = ['quality', 'bitrate'] as const;
 export const VALID_ASPECTS = ['source', '9:16', '16:9', '3:4', '4:5', '1:1'] as const;
@@ -289,7 +289,7 @@ export function buildExportJobPayload(mediaId: string, state: ExportUiState): Ex
     media_id: mediaId,
     mode: state.mode,
     track: state.track,
-    lang: state.track === 'source' ? '' : state.lang,
+    lang: state.track === 'source' || state.track === 'none' ? '' : state.lang,
     resolution: state.resolution,
     preset: state.preset,
     rate_control: state.rateControl,
@@ -301,7 +301,7 @@ export function buildExportJobPayload(mediaId: string, state: ExportUiState): Ex
     encoder_engine: state.engine,
     color_space: state.colorSpace,
     performance: state.performance,
-    export_srt: state.exportSrt,
+    export_srt: state.track === 'none' ? false : state.exportSrt,
     write_chapters: state.writeChapters,
     include_chapter_points: state.includeChapterPoints,
     split_by_chapter: state.splitByChapter,

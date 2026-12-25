@@ -185,6 +185,7 @@ test('遥测：fps / 均帧 / 倍速 / 体积 / 阶段 / 目标文件名都透�
     total_size: 142819320,
     bitrate_kbps: 6842.3,
     out_s: 312,
+    total_s: 620.9,
     elapsed_s: 65,
     target_name: 'ep01.hevc.mp4',
     phase_index: 2,
@@ -201,8 +202,27 @@ test('遥测：fps / 均帧 / 倍速 / 体积 / 阶段 / 目标文件名都透�
   assert.equal(t.phaseIndex, 2);
   assert.equal(t.phaseTotal, 2);
   assert.equal(t.phaseLabel, '视频编码');
-  // 总时长由「已编秒数 / 百分比」反推（后端不必额外透传 duration）
-  assert.ok(Math.abs(t.totalS - (312 * 100) / 50.25) < 0.01);
+  // 总时长直接使用后端透传真源，不再用百分比反推
+  assert.equal(t.totalS, 620.9);
+});
+
+test('遥测：burn 模式带 10% 基数时总时长按 total_s 锁定不漂移，且 speed_x 正常透出', () => {
+  const next = applyProgressEvent(EMPTY, {
+    percent: 34,
+    progress_pct: 34.2,
+    out_s: 256,
+    total_s: 948.167,
+    speed_x: 3.75,
+  });
+  assert.equal(next.telemetry.totalS, 948.167);
+  assert.equal(next.telemetry.speedX, 3.75);
+  // 缺省 total_s 时不反推假时长（保持 0 由视图层兜底 plan?.duration）
+  const fallback = applyProgressEvent(EMPTY, {
+    percent: 34,
+    progress_pct: 34.2,
+    out_s: 256,
+  });
+  assert.equal(fallback.telemetry.totalS, 0);
 });
 
 test('遥测：缺字段保留上一次，暂停态可下发', () => {

@@ -412,6 +412,7 @@ def cmd_export(client: Client, args) -> dict:
         sensitive = client.is_sensitive()
         fmt = str(getattr(args, "format", "SRT") or "SRT").strip().upper()
         keep_abs = bool(getattr(args, "keep_absolute", False))
+        out_dir_raw = str(getattr(args, "out_dir", "") or "").strip()
         body = {
             "format": fmt,
             "track": track,
@@ -421,6 +422,8 @@ def cmd_export(client: Client, args) -> dict:
             "clip_label": str(getattr(args, "clip_label", "") or "").strip(),
             "keep_absolute_timeline": keep_abs,
         }
+        if out_dir_raw:
+            body["out_dir"] = str(Path(out_dir_raw).expanduser().resolve())
         data = client.post("/api/cues/export", body, timeout=60)
         timeline = str(
             data.get("timeline")
@@ -519,26 +522,38 @@ def cmd_export(client: Client, args) -> dict:
                 raise CliError("--style-json 必须是 JSON 对象")
             style_payload = {**(style_payload or {}), **override}
 
+        quality_arg = getattr(args, "quality", None)
         body = {
             "media_id": media_id,
             "mode": str(getattr(args, "mode", "burn") or "burn"),
             "track": track,
-            "lang": lang,
+            "lang": "" if track == "none" else lang,
             "resolution": str(getattr(args, "resolution", "1080p") or "1080p"),
-            "preset": str(getattr(args, "preset", "balanced") or "balanced"),
+            "preset": str(getattr(args, "preset", "standard") or "standard"),
+            "rate_control": str(getattr(args, "rate_control", "quality") or "quality"),
+            "bitrate_kbps": int(getattr(args, "bitrate_kbps", 0) or 0),
+            "encoder_engine": str(getattr(args, "encoder_engine", "auto") or "auto"),
+            "container": str(getattr(args, "container", "auto") or "auto"),
+            "audio_track": str(getattr(args, "audio_track", "auto") or "auto"),
+            "fps_mode": str(getattr(args, "fps_mode", "source") or "source"),
+            "cfr": bool(getattr(args, "cfr", False)),
+            "output_name": str(getattr(args, "output_name", "") or "").strip(),
+            "split_by_chapter": bool(getattr(args, "split_by_chapter", False)),
             "aspect": str(getattr(args, "aspect", "source") or "source"),
             "fit_mode": str(getattr(args, "fit_mode", "cover") or "cover"),
             "codec": str(getattr(args, "codec", "h264") or "h264"),
             "audio_codec": str(getattr(args, "audio_codec", "auto") or "auto"),
             "color_space": str(getattr(args, "color_space", "auto") or "auto"),
             "performance": str(getattr(args, "performance", "balanced") or "balanced"),
-            "export_srt": not bool(getattr(args, "no_srt", False)),
+            "export_srt": False if track == "none" else (not bool(getattr(args, "no_srt", False))),
             "write_chapters": not bool(getattr(args, "no_chapters", False)),
             "clip_start": start if start is not None else 0.0,
             "clip_end": end if end is not None else 0.0,
             "clip_label": str(getattr(args, "clip_label", "") or "").strip(),
             "out_dir": out_dir,
         }
+        if quality_arg is not None:
+            body["quality"] = float(quality_arg)
         if style_payload:
             body["style"] = style_payload
         if bool(getattr(args, "plan_only", False)):
@@ -646,12 +661,23 @@ def cmd_export(client: Client, args) -> dict:
         return payload
 
     if action == "estimate":
+        session = client.get("/api/session")
+        media_id = (session.get("media") or {}).get("id") or session.get("media_id") or ""
+        if not media_id:
+            raise CliError("当前会话没有绑定媒体，请先运行 `kikusub open <media_path>`")
         body = {
+            "media_id": media_id,
             "mode": str(getattr(args, "mode", "soft") or "soft"),
-            "preset": str(getattr(args, "preset", "fast") or "fast"),
+            "preset": str(getattr(args, "preset", "standard") or "standard"),
             "resolution": str(getattr(args, "resolution", "1080p") or "1080p"),
             "codec": str(getattr(args, "codec", "h264") or "h264"),
+            "rate_control": str(getattr(args, "rate_control", "quality") or "quality"),
+            "bitrate_kbps": int(getattr(args, "bitrate_kbps", 0) or 0),
+            "encoder_engine": str(getattr(args, "encoder_engine", "auto") or "auto"),
         }
+        quality_arg = getattr(args, "quality", None)
+        if quality_arg is not None:
+            body["quality"] = float(quality_arg)
         payload = client.post("/api/export/estimate", body)
         if args.json:
             _json_out(payload)

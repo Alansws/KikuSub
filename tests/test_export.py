@@ -692,3 +692,61 @@ def test_neon_glow_preset_validation_and_preview(ctx) -> None:
     )
     assert single_png.startswith(b"\x89PNG")
     assert bilingual_png.startswith(b"\x89PNG")
+
+
+@pytest.mark.parametrize("mode", ["burn", "soft"])
+@pytest.mark.parametrize("with_cues", [False, True])
+def test_no_subtitle_track_export_skips_burn_strip_and_sidecar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, with_cues: bool
+) -> None:
+    """track='none' 允许无字幕纯视频转码，且有字幕工程选无字幕时不渲染/不嵌字幕/不写 SRT。"""
+    import io as _io
+
+    from core import video_export
+    from core.subtitles import SubtitleCue
+
+    src = tmp_path / "hdr.mp4"
+    src.write_bytes(b"0" * 4096)
+    info = video_export.SourceInfo(
+        width=1280, height=720, duration=12.5, has_video=True, has_audio=False,
+        video_codec="hevc", fps=30.0, size=4096, is_hdr=True, hdr_format="HLG",
+    )
+    options = video_export.ExportOptions(
+        mode=mode, track="none", lang="", resolution="720p", preset="standard",
+        export_srt=True, write_chapters=False,
+    )
+    plan = video_export.plan_export(info, options)
+    assert plan.track == "none"
+    assert plan.tonemap_hdr is True
+
+    seen_cmds: list[list[str]] = []
+
+    class FakePopen:
+        def __init__(self, cmd, **_kwargs):
+            seen_cmds.append(list(cmd))
+            out_arg = Path(cmd[-1])
+            if out_arg.suffix.lower() in {".mp4", ".mkv"} and out_arg.is_absolute():
+                out_arg.write_bytes(b"x" * 2048)
+            self.stdout = _io.StringIO("out_time_us=5000000\nspeed=2.50x\nprogress=end\n")
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    monkeypatch.setattr("subprocess.Popen", FakePopen)
+    cues = [SubtitleCue(0.5, 2.0, "不应被烧录")] if with_cues else []
+    out_dir = tmp_path / "out"
+    result = video_export.run_export(src, cues, info, options, out_dir)
+
+    assert seen_cmds, "应调用 ffmpeg 执行转码"
+    cmd = seen_cmds[0]
+    assert "-f" not in cmd or "concat" not in cmd
+    assert "-c:s" not in cmd
+    assert result["track"] == "none"
+    assert result["subtitle_count"] == 0
+    assert result["style"] == {}
+    assert "srt_path" not in result
+    assert list(out_dir.glob("*.srt")) == []

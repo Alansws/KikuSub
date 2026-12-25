@@ -429,3 +429,86 @@ def test_hardware_fallback_leaves_a_warning(tmp_path: Path, caplog) -> None:
             # 回退日志必须说清「第几次 / 共几次」与失败原因，不能只写一句「失败了」。
             assert "次尝试失败" in m
             assert len(m.split("|")[-1].strip()) > 0
+
+
+def test_export_progress_payload_forwards_total_s_and_speed_x() -> None:
+    pytest.importorskip("fastapi")
+    from server import payloads
+
+    ev = payloads.export_progress_payload(
+        0.342,
+        34,
+        "正在烧录字幕并编码…",
+        {"out_s": 256.123, "total_s": 948.167, "speed_x": 4.25, "speed": "4.25x"},
+    )
+    assert ev["total_s"] == pytest.approx(948.167)
+    assert ev["speed_x"] == pytest.approx(4.25)
+    assert ev["out_s"] == pytest.approx(256.12)
+
+
+@pytest.mark.needs_ffmpeg
+@pytest.mark.skipif(not _ffmpeg_available(), reason="需要 ffmpeg/ffprobe")
+def test_api_export_plan_and_create_allow_no_subtitles_track(tmp_path: Path) -> None:
+    """无字幕会话选择 track='none' 时，/api/export/plan 与 /api/export 均正常放行。"""
+    pytest.importorskip("fastapi")
+    import time
+    from fastapi.testclient import TestClient
+
+    from server.app import create_app
+    from server.config import ServerConfig
+
+    src = tmp_path / "plain.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=0x203040:size=320x180:rate=24:duration=2",
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", str(src),
+        ],
+        check=True,
+    )
+    client = TestClient(
+        create_app(
+            ServerConfig(
+                token=TOKEN,
+                output_dir=tmp_path,
+                settings_path=tmp_path / "settings.json",
+            )
+        )
+    )
+    media = client.post("/api/media", headers=AUTH, json={"path": str(src)}).json()
+    client.post("/api/session/bind", headers=AUTH, json={"media_id": media["id"]})
+
+    # 不导入任何字幕：track='none' 规划与导出均应成功
+    plan_res = client.post(
+        "/api/export/plan",
+        headers=AUTH,
+        json={"media_id": media["id"], "mode": "burn", "track": "none", "resolution": "source"},
+    )
+    assert plan_res.status_code == 200, plan_res.text
+    assert plan_res.json()["plan"]["track"] == "none"
+
+    created = client.post(
+        "/api/export",
+        headers=AUTH,
+        json={
+            "media_id": media["id"],
+            "mode": "burn",
+            "track": "none",
+            "resolution": "source",
+            "preset": "compact",
+            "export_srt": True,
+        },
+    )
+    assert created.status_code == 201, created.text
+    job_id = created.json()["id"]
+    deadline = time.time() + 30
+    snap: dict = {}
+    while time.time() < deadline:
+        snap = client.get(f"/api/jobs/{job_id}", headers=AUTH).json()
+        if snap["status"] in {"done", "error", "cancelled"}:
+            break
+        time.sleep(0.05)
+    assert snap["status"] == "done", snap
+    assert snap["result"]["track"] == "none"
+    assert snap["result"]["subtitle_count"] == 0
+    assert "srt_path" not in snap["result"]

@@ -353,3 +353,141 @@ def test_transcribe_param_overrides(server, tmp_path: Path, capsys):
     assert bad_rc != 0
     assert "KEY=VAL" in capsys.readouterr().err
 
+
+def test_export_cli_parity_no_sub_outdir_and_estimate(server, tmp_path: Path, capsys):
+    """CLI 对齐 GUI：video 全参数（含无字幕）、srt --out-dir 与 estimate 默认 standard + media_id。"""
+    seen: list[tuple[str, dict]] = []
+
+    def post_plan(headers, body):
+        _assert_auth(headers)
+        seen.append(("plan", body))
+        return 200, {
+            "plan": {"width": 1920, "height": 1080, "warnings": []},
+            "out_dir": str(tmp_path),
+            "fonts_ok": True,
+            "font_error": "",
+        }
+
+    def post_srt(headers, body):
+        _assert_auth(headers)
+        seen.append(("srt", body))
+        return 200, {
+            "path": str(Path(body["out_dir"]) / "demo.srt"),
+            "name": "demo.srt",
+            "requested_name": "demo.srt",
+            "renamed": False,
+            "text": "1\n00:00:01,000 --> 00:00:02,000\nhello\n",
+            "format": body["format"],
+            "count": 1,
+            "track": body["track"],
+            "lang": body["lang"],
+            "clip": None,
+            "skipped": 0,
+        }
+
+    def post_estimate(headers, body):
+        _assert_auth(headers)
+        seen.append(("estimate", body))
+        return 200, {
+            "estimate": {"bytes": 12_345_678, "sampled_seconds": 18.0, "method": "sample"},
+            "duration": 60.0,
+            "audio_bitrate": 192000,
+            "rate_tag": "cq38",
+        }
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session"): lambda h, b: (200, {"media": {"id": "m-hdr-1"}}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("POST", "/api/export/plan"): post_plan,
+        ("POST", "/api/cues/export"): post_srt,
+        ("POST", "/api/export/estimate"): post_estimate,
+    }
+    rt = _runtime(tmp_path, server)
+
+    # 1) export video --track none + 全套新参数
+    rc1 = kikusub.main(
+        [
+            "export",
+            "video",
+            "--plan-only",
+            "--track",
+            "none",
+            "--preset",
+            "standard",
+            "--rate-control",
+            "quality",
+            "--quality",
+            "42",
+            "--encoder-engine",
+            "hardware",
+            "--container",
+            "mkv",
+            "--audio-track",
+            "all",
+            "--fps-mode",
+            "cap_30",
+            "--cfr",
+            "--output-name",
+            "demo",
+            "--split-by-chapter",
+            "--json",
+            "--runtime",
+            str(rt),
+        ]
+    )
+    assert rc1 == 0
+    capsys.readouterr()
+    assert seen[0][0] == "plan"
+    body_vid = seen[0][1]
+    assert body_vid["track"] == "none"
+    assert body_vid["lang"] == ""
+    assert body_vid["export_srt"] is False
+    assert body_vid["preset"] == "standard"
+    assert body_vid["rate_control"] == "quality"
+    assert body_vid["quality"] == 42.0
+    assert body_vid["encoder_engine"] == "hardware"
+    assert body_vid["container"] == "mkv"
+    assert body_vid["audio_track"] == "all"
+    assert body_vid["fps_mode"] == "cap_30"
+    assert body_vid["cfr"] is True
+    assert body_vid["output_name"] == "demo"
+    assert body_vid["split_by_chapter"] is True
+
+    # 2) export srt --out-dir 规范化透传
+    custom_dir = tmp_path / "custom_out"
+    rc2 = kikusub.main(
+        [
+            "export",
+            "srt",
+            "--out-dir",
+            str(custom_dir),
+            "--json",
+            "--runtime",
+            str(rt),
+        ]
+    )
+    assert rc2 == 0
+    capsys.readouterr()
+    assert seen[1][0] == "srt"
+    assert seen[1][1]["out_dir"] == str(custom_dir.resolve())
+
+    # 3) export estimate 默认 preset=standard 且携带 media_id
+    rc3 = kikusub.main(
+        [
+            "export",
+            "estimate",
+            "--json",
+            "--runtime",
+            str(rt),
+        ]
+    )
+    assert rc3 == 0
+    est_out = json.loads(capsys.readouterr().out)
+    assert est_out["estimate"]["bytes"] == 12_345_678
+    assert seen[2][0] == "estimate"
+    assert seen[2][1]["media_id"] == "m-hdr-1"
+    assert seen[2][1]["preset"] == "standard"
+    assert seen[2][1]["rate_control"] == "quality"
+    assert seen[2][1]["encoder_engine"] == "auto"
+

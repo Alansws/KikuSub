@@ -200,6 +200,8 @@ class ExportRequest(BaseModel):
     keep_absolute_timeline: bool = False
     # ASS 导出可选携带字体/字号/颜色/双语主副行样式
     style: dict | None = None
+    # 用户可在导出页底部 Dock 临时换目录；空值跟随设置里的字幕导出目录。
+    out_dir: str = ""
 
 
 class ImportPathRequest(BaseModel):
@@ -1394,13 +1396,20 @@ def export_cues(
     last_cue_tc = format_clock(span_cues[-1].end) if span_cues else None
 
     stem = _media_stem(request, session) or "subtitles"
-    current = settings_store.load_settings(
-        Path(getattr(request.app.state, "settings_path", settings_store.SETTINGS_PATH))
-    )
-    out_dir: Path = settings_store.resolve_export_dir(
-        current,
-        Path(request.app.state.config.output_dir),
-    )
+    raw_out_dir = (payload.out_dir or "").strip()
+    if raw_out_dir:
+        target_dir = Path(raw_out_dir).expanduser()
+        if not target_dir.is_absolute():
+            raise HTTPException(status_code=422, detail="导出位置必须使用绝对路径")
+        out_dir = target_dir.resolve()
+    else:
+        current = settings_store.load_settings(
+            Path(getattr(request.app.state, "settings_path", settings_store.SETTINGS_PATH))
+        )
+        out_dir = settings_store.resolve_export_dir(
+            current,
+            Path(request.app.state.config.output_dir),
+        )
     out_dir.mkdir(parents=True, exist_ok=True)
     # 交付稿必须带版本身份，否则不同引擎的核对结果会写成同一个名字：
     # `{stem}.{AnimeWhisper|Qwen3-ASR|...}.reviewed{track}{ext}`。

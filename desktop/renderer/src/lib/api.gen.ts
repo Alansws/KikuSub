@@ -1553,6 +1553,7 @@ export interface server__routes_cues__ExportRequest {
   segments?: Array<Record<string, unknown>>;
   keep_absolute_timeline?: boolean;
   style?: Record<string, unknown> | null;
+  out_dir?: string;
 }
 
 export interface server__routes_cues__MergeRequest {
