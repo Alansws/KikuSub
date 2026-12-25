@@ -28,9 +28,10 @@ description: >
 链路：`project/open → [transcribe] → 听音校对（通道 A 全片连窗 / 通道 B 人工黄旗 / 通道 C 50 条分片急救） → glossary → propose polish → clean-fillers → propose translate (或 relay) → clean-punct → qa timeline + qa final → [export] → handoff`。
 
 - **共享 · 多模态原生听觉铁律（Standard 模式适用，Sensitive 物理 403 硬拦截）**：
-  - 切片统一落盘 `$GEMINI_WORKSPACE_DIR`（先 `client:list_dir("$GEMINI_WORKSPACE_DIR")` 取 `<ws>`）；默认导出 24kHz 48kbps 单声道 **MP3**（需无损时传 `--format wav`），一律通过 **`client:view_file`** 试听（**严禁使用 `local-code-mcp:view_file`**，不支持 `.mp3`/`.wav`；勿硬编码 `clip.mp3` 防误听旧文件）。
+  - 切片统一落盘 `$GEMINI_WORKSPACE_DIR`（先 `client:list_dir("$GEMINI_WORKSPACE_DIR")` 取 `<ws>`）；默认导出 24kHz 48kbps 单声道 **MP3**（需无损传 `--format wav`；`export-windows` 与 `uncertain export-clips` 均已内置弱音动态增益，无需外调 ffmpeg），一律通过 **`client:view_file`** 试听（**严禁使用 `local-code-mcp:view_file`**，不支持 `.mp3`/`.wav`；勿硬编码 `clip.mp3` 防误听旧文件）。
   - 并行试听上限 **≤ 3 窗**（默认单窗 25s；长片或留白/BGM 较多素材可用 `--window 45`–`60` 配 `--count 2`，单批总时长 ≤ 120s），听完立即删除临时音频切片；读切片超时先重试 1 次，仍失败必须 `handoff add` 闭环，禁静默跳过或仅口头备注。
-  - 全片速扫（通道 A）默认 `--channels mono` 听原声混音（每窗 1 个 `_M.mp3`，单批 2–3 文件一轮听完）；**当听音遇到歌曲伴奏、强 BGM 或环境噪盖住人声导致听不清时，主动对该局部窗/片段加 `--vocals` 重切纯人声再听**（单次总长 ≤ 120s，命中区间缓存秒返），仍不清再切 `--channels lr` / `rescue` / `handoff`（疑难句单点复核用 `--channels auto`）。无原生音频读取能力的纯文本 Agent 跳过通道 A，改走通道 C（`handoff add --skip-ear`）或 Sensitive 模式。
+  - **按需升级听音阶梯**（平时默认最省资源：`export-windows` 用 `--channels mono`，`uncertain export-clips` 用 `--channels auto`；仅对局部疑难窗重切，命中缓存秒返）：① 常规对白 → `--channels mono`；② 歌曲伴奏 / 强 BGM / 轰鸣盖人声 → 加 `--vocals`（纯人声分离，单次 ≤ 120s）；③ 偏耳 / 双声道左右各说各的 → 切 `--channels lr`；④ 中央旁白/主声压住立体声背景对话 → 叠加 `--vocals --channels side`（先去配乐再压中央声道，单声道原片自动退回 `_M`）；仍存疑再补 `rescue` / `handoff`。无原生音频读取能力的纯文本 Agent 跳过通道 A，改走通道 C（`handoff add --skip-ear`）或 Sensitive 模式。
+  - **防误跳通用边界**：遇嘈杂空档、质检 `missed` 或疑似画内广播/报站时，先加 `--vocals` 复听确认再决定是否标 `not-speech`；区分无意义气声/喘息（如句首 `あっ/んっ`，留给 `clean-fillers` 清理）与有真实剧情/情绪作用的独立短回应或清晰画内广播，能听清的应保留。
 
 ### 1.1 双引擎转写（会话为空时）
 ```bash
@@ -48,7 +49,7 @@ kikusub style status --json && kikusub glossary list --json
 # 密集音声用 --window 25 --count 3；长片/含留白与 BGM 素材用 --window 50 --count 2（超 20 min 用 --to-time 分棒）
 kikusub export-windows --out <ws> --from-time 00:00 --to-time 15:00 --window 50 --overlap 0.5 --count 2 --channels mono --json
 ```
-1. **逐批连续听音（控窗防膨胀）**：单批切 2–3 窗且总音频 ≤ 120s（仅随附当窗 A/B 轨与主译文，不拉全片字幕），并行 `client:view_file` 试听当窗 `files[]` 后即删临时音频，排查句间漏词、双引擎同错与语气；遇歌曲伴奏/强 BGM 压人声时对该局部窗加 `--vocals` 重切纯人声复听，偏耳或仍模糊处单窗切 `--channels lr` 或补跑 `kikusub rescue` 核实；用返回的 `next_from_tc` 推进至本棒终点。
+1. **逐批连续听音（控窗防膨胀）**：单批切 2–3 窗且总音频 ≤ 120s（仅随附当窗 A/B 轨与主译文，不拉全片字幕），并行 `client:view_file` 试听当窗 `files[]` 后即删临时音频，排查句间漏词、双引擎同错与语气；遇配乐/偏耳/旁白压背景对话按共享听音阶梯局部升级（`--vocals` / `--channels lr|side`）或补跑 `kikusub rescue` 核实；用返回的 `next_from_tc` 推进至本棒终点。
 2. **同步整理断句（双人拆 + 同人合/挪边界）**：除拆开粘连的双人对话外，同说话人断句同步遵守三原则：① 严禁悬在助词/连体词尾巴硬断（如 `は/が/を/に/には/って` 后断开）；② 间隙 ≤ 0.4s 且合完 ≤ 28 字 / ≤ 5s 的完整意群优先 `merge`，消除机械切碎；③ 切割点落错意群边界（把下句开头吸进上句尾）时顺手挪词并微调两句分界时间。
 3. **双红线高频写回（禁久听不落盘）**：每听完 **约 4–6 分钟音频（2–3 批）或累计满 40–50 条台词，先到者即触发**，必须立刻落盘写回，严禁连听十余分钟只记本地日志不提交（保证软件托管动态实时刷新且防中断返工）。有 **2 处及以上** `merge`/`delete`/`insert` 结构调整时优先 `kikusub cues-patch --file /tmp/patch.json --json`（占 1 步撤销栈），再**重新执行 `kikusub cues --json` 刷新条号**；随后结合风格库与词表（**译法冲突时风格库 `term_prefs` 优先于 `glossary`**）执行 `propose polish --apply`（需译文时同步 `propose translate --apply`），并将本段游标追加写入 `/tmp/kikusub_audit_<project_id>.jsonl`。
 4. **长片单棒上限与会话接力（防上下文疲劳）**：单会话连续精听上限 **12–15 分钟（或约 150 条台词，先到为准）**；片长超 20 分钟时严禁单会话硬扛到底，须用 `--to-time` 截断本棒。本棒全部写回并同步 `glossary` 后主动停步，汇报已校区间与待决项并给出下一棒续跑起点（如 `--from-time 15:00 --to-time 30:00`），由新会话接力直至全片收尾再走 §1.5 质检。
@@ -118,7 +119,7 @@ kikusub handoff list --json
 
 ### 1.6 人工疑难句专场复核 SOP（通道 B · Human → Agent Fast-Track）
 1. **拉齐上下文与规则**：`kikusub uncertain list --status open --with-context 10 --include-rules --json` 一步取回黄旗、`note`、去重聚窗 `context_windows[]`、专名词表与 `style_rules`（已含当前激活分组 `term_prefs` 与命中 `examples`，无需全量拉 `style status`）。
-2. **全员必听原声校验原文**：无论备注写的是审译文、调风格还是重断句，一律按共享听觉铁律跑 `kikusub uncertain export-clips --out <ws> --json`（默认 `--channels auto`，强 BGM/歌曲压人声时加 `--vocals` 切纯人声复听，必要时 `--channels lr`），并行 `client:view_file` 试听 `clips[].files[]` 先确认原文 100% 准确再修译文/时间轴/断句；>15s 超长合并句可用 `ffmpeg silencedetect` 探气口分段听。
+2. **全员必听原声校验原文**：无论备注写的是审译文、调风格还是重断句，一律按共享听觉铁律跑 `kikusub uncertain export-clips --out <ws> --json`（默认 `--channels auto`，疑难段按共享阶梯叠加 `--vocals` / `--channels lr|side`），并行 `client:view_file` 试听 `clips[].files[]` 先确认原文 100% 准确再修译文/时间轴/断句；>15s 超长句按需用 `export-windows` 分窗精听。
 3. **原子写回并清理**：`kikusub uncertain apply --file /tmp/uncertain_fixes.json --json`（优先稳定 `cue_id`；确定标 `reviewed` 🟢，拿不准标 `needs_human` 🔴；默认 `?compact=1`），随后删临时音频切片。JSON 契约（禁 `text`/`translation`，`extra="forbid"` 会 422）：`{"project_id": "<project_id>", "items": [{"cue_id": "...", "ja_after?": "...", "zh_after?": "...", "start?": 239.05, "end?": 242.291, "status": "reviewed|needs_human", "agent_note": "..."}]}`；一拆多传 `splits: [{start, end, ja_after, zh_after?, status?, agent_note?}, ...]`（2..10 段）。
 
 ## 2. Sensitive Zero-Leak Mode SOP

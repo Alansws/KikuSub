@@ -154,6 +154,7 @@ export interface AudioClipRequest {
   filename?: string;
   cue_index?: number;
   overwrite?: boolean;
+  channels?: string | null;
   split_lr?: boolean;
   normalize?: boolean;
   vocals?: boolean;
