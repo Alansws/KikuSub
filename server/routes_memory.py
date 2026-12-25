@@ -165,12 +165,18 @@ def _optional_rows() -> list[dict]:
 
 def _tts_row(app) -> dict:
     tts = getattr(app.state, "tts", None)
-    loaded = False
+    loaded_engines: list[str] = []
     try:
-        loaded = bool(getattr(getattr(tts, "clone", None), "loaded", False))
+        if tts is not None and hasattr(tts, "loaded_clone_engines"):
+            loaded_engines = list(tts.loaded_clone_engines())
+        elif bool(getattr(getattr(tts, "clone", None), "loaded", False)):
+            loaded_engines = ["omnivoice"]
     except Exception:  # noqa: BLE001
-        loaded = False
-    return {"key": "tts", "label": "TTS 克隆音色", "loaded": loaded}
+        loaded_engines = []
+    labels = {"zonos3": "ZONOS3 极速", "omnivoice": "OmniVoice"}
+    suffix = " / ".join(labels.get(k, k) for k in loaded_engines)
+    label = f"TTS 克隆音色（{suffix}）" if suffix else "TTS 克隆音色"
+    return {"key": "tts", "label": label, "loaded": bool(loaded_engines), "engines": loaded_engines}
 
 
 def _local_llm_rows(request: Request) -> list[dict]:

@@ -134,6 +134,10 @@ class OmniVoiceEngine:
         return {
             "key": self.key,
             "label": self.label,
+            "short_label": "OmniVoice 高保真",
+            "tier": "quality",
+            "speed_hint": "~7–8 秒/句",
+            "summary": "高保真克隆 · PyTorch MPS",
             "repo": REPO_ID,
             "model_dir": str(self.model_dir),
             "approx_label": "约 3.3 GB",

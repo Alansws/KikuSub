@@ -211,6 +211,46 @@ def _drain(pipe, sink: list[str], label: str = "pipe") -> None:
             log.debug("关闭子进程 %s 失败 | %s", label, exc)
 
 
+def spawn_managed_process(
+    cmd: Sequence[str | Path],
+    *,
+    stdin=None,
+    stdout=None,
+    stderr=None,
+    env: dict[str, str] | None = None,
+    text: bool = False,
+    encoding: str | None = None,
+    errors: str | None = None,
+    bufsize: int = -1,
+) -> subprocess.Popen:
+    """在 SPAWN_LOCK 与关机闸门保护下启动长驻托管子进程并登记到全局注册表。
+
+    供需要保活复用（如 ZONOS3-Mini 独立 MLX 推理 worker）的模块使用：
+    退出或 SIGTERM 时会随 ``terminate_all_processes`` 一起清理，不留孤儿进程。
+    """
+    argv = [str(part) for part in cmd]
+    with SPAWN_LOCK:
+        if _SHUTTING_DOWN.is_set():
+            raise CommandCancelled(argv)
+        proc = subprocess.Popen(
+            argv,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            env=env,
+            text=text,
+            encoding=encoding,
+            errors=errors,
+            bufsize=bufsize,
+        )
+        register_process(proc)
+    if _SHUTTING_DOWN.is_set():
+        terminate_process(proc)
+        unregister_process(proc)
+        raise CommandCancelled(argv)
+    return proc
+
+
 def run_command(
     cmd: Sequence[str | Path],
     *,

@@ -44,6 +44,7 @@ class SynthesizeRequest(BaseModel):
     text: str = ""
     voice_id: str = ""
     speed: float = 1.0
+    clone_engine: str = ""
 
 
 class ExtractRequest(BaseModel):
@@ -102,8 +103,11 @@ def tts_voices(request: Request) -> dict:
 
 
 @router.get("/api/tts/status", dependencies=[Depends(require_token)])
-def tts_status(request: Request) -> dict:
-    return _manager(request).status()
+def tts_status(request: Request, engine: str = "") -> dict:
+    try:
+        return _manager(request).status(engine)
+    except TTSError as exc:
+        raise _fail(exc) from exc
 
 
 @router.post("/api/tts/synthesize", dependencies=[Depends(require_token)])
@@ -111,7 +115,10 @@ def synthesize(payload: SynthesizeRequest, request: Request) -> dict:
     """生成（或命中缓存）一句日语语音，返回可供 ``<audio>`` 播放的文件名。"""
     try:
         return _manager(request).synthesize(
-            payload.text, voice_id=payload.voice_id, speed=payload.speed
+            payload.text,
+            voice_id=payload.voice_id,
+            speed=payload.speed,
+            clone_engine=payload.clone_engine,
         )
     except TTSError as exc:
         raise _fail(exc) from exc
@@ -203,20 +210,38 @@ def delete_voice(voice_id: str, request: Request) -> dict:
 
 
 @router.post("/api/tts/model/download", dependencies=[Depends(require_token)])
-def download_model(request: Request) -> dict:
-    """后台下载 OmniVoice 权重；进度由 ``/api/tts/voices`` 的 engine.download 带出。"""
-    return _manager(request).downloader.start()
+def download_model(request: Request, engine: str = "omnivoice") -> dict:
+    """后台下载指定克隆引擎权重（``zonos3`` / ``omnivoice``）。"""
+    try:
+        return _manager(request).start_model_download(engine)
+    except TTSError as exc:
+        raise _fail(exc) from exc
 
 
 @router.get("/api/tts/model/status", dependencies=[Depends(require_token)])
-def model_status(request: Request) -> dict:
-    return _manager(request).downloader.status()
+def model_status(request: Request, engine: str = "omnivoice") -> dict:
+    try:
+        return _manager(request).model_download_status(engine)
+    except TTSError as exc:
+        raise _fail(exc) from exc
 
 
 @router.get("/api/tts/model/verify", dependencies=[Depends(require_token)])
-def verify_model(request: Request) -> dict:
+def verify_model(request: Request, engine: str = "omnivoice") -> dict:
     """只读校验权重完整度；不触发下载，也不占任何任务槽。"""
-    return _manager(request).verify_model()
+    try:
+        return _manager(request).verify_model(engine)
+    except TTSError as exc:
+        raise _fail(exc) from exc
+
+
+@router.delete("/api/tts/model", dependencies=[Depends(require_token)])
+def uninstall_model(request: Request, engine: str = "omnivoice") -> dict:
+    """卸载指定克隆引擎权重并释放磁盘空间（先停止推理实例再删文件）。"""
+    try:
+        return _manager(request).uninstall_model(engine)
+    except TTSError as exc:
+        raise _fail(exc) from exc
 
 
 @router.get("/media/tts/{filename}")
