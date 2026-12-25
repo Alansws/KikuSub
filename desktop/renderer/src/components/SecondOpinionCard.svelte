@@ -1,13 +1,9 @@
 <script lang="ts">
   /**
-   * 「另一引擎复核」卡片（右侧检查器）。
+   * 「三版对照」卡片（右侧检查器）。
    *
-   * 用户要做的判断是「这一句到底该用哪一版」，所以卡片把三份证据放在同一屏：
-   *  1. 原片这一句的声音（上方「试听原声」，与核对其余操作在一起）；
-   *  2. 当前稿的 TTS 朗读；
-   *  3. 另一引擎的 TTS 朗读，并标出两版字面上的差异。
-   *
-   * 刻意只读：复核结果不会自动覆盖字幕，采用走既有 `updateCue()`（一步历史）。
+   * 嵌入 `ReviewAssistant` 时复用上方统一顶栏（消除重复的双层标题头），
+   * 三版的朗读按钮直接共享上方听觉坞选定的引擎（系统 / ZONOS3 极速 / OmniVoice 高保真）与音色。
    */
   import Icon from './Icon.svelte';
   import ArbitrationCard from './ArbitrationCard.svelte';
@@ -16,13 +12,12 @@
   import { jobBusy } from '../lib/jobState';
   import {
     app,
-    cloneEngineReady,
     speakCue,
     speakTextTagged,
     stopTts,
     tts,
-    ttsVoice,
   } from '../lib/store.svelte';
+  import { activeTtsSummary } from '../lib/ttsStore.svelte';
   import { openSettings } from '../lib/settings/nav.svelte';
   import {
     adoptAlternative,
@@ -69,8 +64,6 @@
   const failed = $derived(secondOpinion.status === 'error' ? secondOpinion.error : '');
   const busy = $derived(jobBusy() || running);
 
-  // P2-4：两版不一致时自动判定。只在用户开启开关后生效，同一句 + 同一 B 文本
-  // 只自动跑一次；切换句子 / 编辑 / 取消由 ArbitrationCard 的 AbortController 中断。
   $effect(() => {
     const cfg = arbitration.config;
     if (!cfg) {
@@ -90,34 +83,24 @@
     void runArbitration(index, { mode: 'auto' });
   });
 
-  /**
-   * 两版文本的 TTS 用同一套音色：
-   * - 当前稿复用 `speakCue()`，与下方 TTS 面板的播放状态天然同步（同一句、同一音色）；
-   * - 备选稿是字幕表之外的一段文字，用 `tag` 单独标记，避免被当成当前句。
-   */
   const tagAlt = $derived(`so:${index}:alt`);
   const playingCurrent = $derived(tts.playing && !tts.tag && tts.index === index);
   const loadingCurrent = $derived(tts.loading && !tts.tag && tts.index === index);
   const playingAlt = $derived(tts.playing && tts.tag === tagAlt);
   const loadingAlt = $derived(tts.loading && tts.tag === tagAlt);
 
-  const ttsBlocked = $derived(
-    !tts.loaded || !tts.available || (ttsVoice()?.kind === 'clone' && !cloneEngineReady()),
-  );
+  const ttsSummary = $derived(activeTtsSummary());
+  const ttsBlocked = $derived(!tts.loaded || !tts.available || !ttsSummary.ready);
   const ttsTitle = $derived.by(() => {
     if (!tts.loaded) return '正在读取朗读音色…';
-    if (!tts.available) return '没有可用的朗读音色：到设置里检查 TTS';
-    if (ttsVoice()?.kind === 'clone' && !cloneEngineReady()) {
-      return '克隆模型还没下载：先下载模型或改用系统语音';
-    }
-    return '用下方 TTS 对照的同一音色朗读这句';
+    if (!ttsSummary.ready) return ttsSummary.reason || '当前朗读引擎未就绪';
+    return `用「${ttsSummary.engineFull} · ${ttsSummary.voiceLabel}」朗读`;
   });
 
-  /** 没有就绪引擎时，把「差什么」说清楚，而不是只把按钮变灰。 */
   const engineHint = $derived.by(() => {
     if (readyEngine) return '';
     if (!candidates.length) {
-      return '当前稿没有可复核的同语种引擎：到「设置 → 引擎与模型」启用另一个同语种引擎。';
+      return '当前稿没有可复核的同语种引擎：到「设置 → 转写引擎」启用另一个同语种引擎。';
     }
     const detail = candidates
       .map((engine) => {
@@ -126,10 +109,9 @@
         return engine.label;
       })
       .join(' / ');
-    return `${detail} 还不能用：到「设置 → 引擎与模型」启用并下载模型。`;
+    return `${detail} 还不能用：到「设置 → 转写引擎」启用并下载模型。`;
   });
 
-  // 说明只有一行：这一块占的是「无需滚动即可操作」的高度预算，第二句交给 AI 卡片自己说。
   const tip = $derived.by(() => {
     const target = readyLabel || '另一个引擎';
     return `把这一句送给「${target}」再听一遍；采用后才进历史。`;
@@ -176,64 +158,56 @@
 
 <section class="second-opinion" class:embedded aria-label="三版对照">
   {#if !readyEngine && !has && !running}
-    <!-- 未启用第二引擎：收敛为一行简洁入口 + 设置直达，消除大段灰色占位说明书 -->
-    <div class="so-head so-collapsed">
-      <b>三版对照</b>
-      <InfoTooltip text={engineHint} placement="top" label="第二引擎说明" />
-      <MacButton
-        variant="ghost"
-        size="sm"
-        class="so-setup-link"
-        onclick={() => openSettings('engines')}
-        title="到「设置 → 引擎与模型」启用并下载一个与当前稿同语种的引擎"
-      >
-        <span>启用第二引擎</span>
-        <Icon name="chevron-right" size={10} />
-      </MacButton>
-    </div>
-  {:else}
-    <div class="so-head">
-      <b>三版对照</b>
-      <InfoTooltip text={tip} placement="top" label="三版对照说明" />
-      <div class="so-pick">
-        {#if candidates.length}
-          <!--
-            P0-5：下拉迁到 `SelectControl`（外壳包原生 select，`--raise` 底 +
-            `--btn-line` 边 + `--shadow-btn`），淘汰原来灰底 `--well` 的
-            `.so-select-wrap` 私写外壳。`selectClass="so-select"` 是**兼容钩子**，
-            自动化脚本按它取值，不许删。
-          -->
-          <SelectControl
-            value={readyEngine}
-            size="md"
-            selectClass="so-select"
-            ariaLabel="复核引擎"
-            title="选一个引擎当「另一个引擎」：只列与当前稿同语种、支持窗口复核的引擎"
-            onchange={onEngineChange}
-          >
-            {#if !readyEngine}
-              <option value="" disabled>未就绪</option>
-            {/if}
-            {#each candidates as engine (engine.key)}
-              <option
-                value={engine.key}
-                disabled={!engine.enabled || !engine.installed}
-                title={engine.label}
-              >
-                {engine.shortLabel}{engine.enabled ? '' : ' · 已停用'}{engine.installed
-                  ? ''
-                  : ' · 未下载'}
-              </option>
-            {/each}
-          </SelectControl>
-        {/if}
+    {#if !embedded}
+      <div class="so-head so-collapsed">
+        <b>三版对照</b>
+        <InfoTooltip text={engineHint} placement="top" label="第二引擎说明" />
+        <MacButton
+          variant="ghost"
+          size="sm"
+          class="so-setup-link"
+          onclick={() => openSettings('engines')}
+          title="到「设置 → 转写引擎」启用并下载一个与当前稿同语种的引擎"
+        >
+          <span>启用第二引擎</span>
+          <Icon name="chevron-right" size={10} />
+        </MacButton>
       </div>
-    </div>
-
-    {#if has && !diff.equal && text.trim() && altText.trim()}
-      <div class="so-legend" aria-label="差异图例">
-        <span class="lg-item"><i class="lg-sw del" aria-hidden="true"></i>仅当前稿</span>
-        <span class="lg-item"><i class="lg-sw ins" aria-hidden="true"></i>仅另一引擎</span>
+    {:else}
+      <p class="so-tip">{engineHint}</p>
+    {/if}
+  {:else}
+    {#if !embedded}
+      <div class="so-head">
+        <b>三版对照</b>
+        <InfoTooltip text={tip} placement="top" label="三版对照说明" />
+        <div class="so-pick">
+          {#if candidates.length}
+            <SelectControl
+              value={readyEngine}
+              size="sm"
+              selectClass="so-select"
+              ariaLabel="复核引擎"
+              title="选一个引擎当「另一个引擎」"
+              onchange={onEngineChange}
+            >
+              {#if !readyEngine}
+                <option value="" disabled>未就绪</option>
+              {/if}
+              {#each candidates as engine (engine.key)}
+                <option
+                  value={engine.key}
+                  disabled={!engine.enabled || !engine.installed}
+                  title={engine.label}
+                >
+                  {engine.shortLabel}{engine.enabled ? '' : ' · 已停用'}{engine.installed
+                    ? ''
+                    : ' · 未下载'}
+                </option>
+              {/each}
+            </SelectControl>
+          {/if}
+        </div>
       </div>
     {/if}
 
@@ -255,6 +229,13 @@
         <MacButton variant="ghost" size="sm" onclick={() => cancelSecondOpinion()}>取消</MacButton>
       </div>
     {:else if has}
+      {#if !diff.equal && text.trim() && altText.trim()}
+        <div class="so-legend" aria-label="差异图例">
+          <span class="lg-item"><i class="lg-sw del" aria-hidden="true"></i>仅当前稿</span>
+          <span class="lg-item"><i class="lg-sw ins" aria-hidden="true"></i>仅另一引擎</span>
+        </div>
+      {/if}
+
       <div class="so-pair">
         <article class="so-card current">
           <div class="so-card-head">
@@ -348,54 +329,45 @@
         </article>
       </div>
 
-      <!--
-        有结果态操作行：`primary` 只有一个（采用 B 版，真正写回字幕），
-        `再听一遍` 是同档次要动作（secondary）。`收起` 已移到标题行，
-        避免这里 ghost 与 secondary 混排（R1）。
-      -->
+      <!-- 主按钮遵循 DESIGN.md 反模式 20 固定居右 -->
       <div class="so-actions">
+        <MacButton
+          variant="secondary"
+          size="sm"
+          onclick={retry}
+          disabled={busy || !readyEngine}
+          title={readyLabel ? `用 ${readyLabel} 重新听这一句` : '没有可用的复核引擎'}
+        >{retryLabel}</MacButton>
         <MacButton
           variant="primary"
           size="sm"
           onclick={adopt}
           disabled={!altText.trim()}
           title={!altText.trim()
-            ? '另一引擎没有识别到内容，暂无可采用的文本'
-            : '把这一版写回当前字幕（可 ⌘Z 撤销）'}
+            ? '另一引擎没有识别到内容'
+            : '把 B 版写回当前字幕（采用后才进历史，可 ⌘Z 撤销）'}
         >采用 B 版</MacButton>
-        <MacButton
-          variant="secondary"
-          size="sm"
-          onclick={retry}
-          disabled={busy || !readyEngine}
-          title={readyLabel
-            ? `用 ${readyLabel} 重新听这一句（换引擎要重新加载模型，约 20–40 秒）`
-            : '没有可用的复核引擎'}
-        >{retryLabel}</MacButton>
       </div>
     {:else}
       {#if failed}
         <div class="so-tip warn">{failed}</div>
       {/if}
-      <MacButton
-        variant="secondary"
-        size="sm"
-        class="so-run"
-        onclick={run}
-        disabled={busy}
-        title={busy
-          ? '有任务在跑（同一时间只允许一个重任务），结束后再复核'
-          : `把这一句送给 ${readyLabel} 再听一遍（换引擎约 20–40 秒）`}
-      >
-        <Icon name="speaker" size={12} />
-        <!--
-          P3-3：文案改成「重新听写」。
-          旧文案是「用 Qwen3 再听一遍」，而上面的下拉框已经选了引擎 ——
-          文案与控件重复且自相矛盾（选了 Whisper，按钮却写着 Qwen3）。
-          引擎名只出现在 tooltip 里。
-        -->
-        <span>{failed ? '重试' : '重新听写'}</span>
-      </MacButton>
+      <div class="so-idle-row">
+        <MacButton
+          variant="secondary"
+          size="sm"
+          class="so-run"
+          onclick={run}
+          disabled={busy}
+          title={busy
+            ? '有任务在跑，结束后再复核'
+            : `把这一句送给 ${readyLabel} 再听一遍`}
+        >
+          <Icon name="wave" size={12} />
+          <span>{failed ? '重试听写' : '用另一引擎重听'}</span>
+        </MacButton>
+        <span class="so-idle-note">采用后才进历史</span>
+      </div>
     {/if}
   {/if}
 
@@ -403,11 +375,10 @@
 </section>
 
 <style>
-  /* 三版对照 = --surface 圆角分组卡，与当前句卡片保持同一表面景深 */
   .second-opinion {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--sp-2);
     margin-top: var(--sp-3);
     padding: var(--sp-2) var(--sp-3);
     border: 0;
@@ -418,7 +389,7 @@
   .second-opinion.embedded {
     margin-top: 0;
     padding: var(--sp-2) var(--sp-3) var(--sp-3);
-    border-top: 0.5px solid var(--line);
+    border-top: 0;
     border-radius: 0;
     background: transparent;
     box-shadow: none;
@@ -442,7 +413,7 @@
   .so-head.so-collapsed :global(.so-setup-link) {
     margin-left: auto;
     color: var(--accent-text);
-    font-size: 11.5px;
+    font-size: var(--fs-label);
     padding: 0 6px;
     gap: 2px;
   }
@@ -454,12 +425,6 @@
     gap: var(--sp-1);
     min-width: 0;
   }
-  .so-head :global(.so-expand) {
-    font-size: 11px;
-    color: var(--ink-2);
-  }
-  /* 下拉的皮肤由 `SelectControl` 提供（--raise 底 / --btn-line 边 / --shadow-btn）。
-     这里只限宽：348px 检查器里它和「展开对话 / 收起」并排在标题行。 */
   .so-pick :global(.so-select) {
     max-width: 132px;
   }
@@ -478,27 +443,37 @@
   }
   .so-stage {
     color: var(--ink-3);
-    font-size: 11px;
+    font-size: var(--fs-label);
     line-height: 15px;
   }
 
   .so-tip {
     margin: 0;
     color: var(--ink-3);
-    font-size: 11.5px;
-    line-height: 1.45;
+    font-size: var(--fs-label);
+    line-height: 1.5;
   }
   .so-tip.warn {
     color: var(--danger);
+  }
+
+  .so-idle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+  .so-idle-note {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
   }
 
   .so-pair {
     display: flex;
     flex-direction: column;
   }
-  /* 一行 = 标签行 + 文本行；行与行之间只用一条 1px 分隔线 */
   .so-card {
-    padding: 2px 0 3px;
+    padding: 2px 0 var(--sp-1);
     border: 0;
     border-radius: 0;
     background: transparent;
@@ -506,20 +481,16 @@
     min-width: 0;
   }
   .so-card + .so-card {
-    border-top: 1px solid var(--line);
+    border-top: 0.5px solid var(--line-2);
     padding-top: var(--sp-2);
     margin-top: var(--sp-1);
-  }
-  .so-card.alt {
-    border-color: var(--line-2);
-    background: transparent;
   }
   .so-card-head {
     display: flex;
     align-items: center;
     gap: 6px;
     min-width: 0;
-    margin-bottom: 1px;
+    margin-bottom: 2px;
   }
   .so-engine {
     flex: 1 1 auto;
@@ -533,7 +504,6 @@
     line-height: 14px;
     color: var(--ink-3);
   }
-  /* 「当前稿 / 另一引擎」是角色，引擎名是值：角色加粗一点，值可以截断 */
   .so-role {
     flex: 0 0 auto;
     font-size: var(--fs-label);
@@ -547,7 +517,7 @@
     white-space: nowrap;
   }
   .so-engine.alt .so-role {
-    color: var(--accent-hover);
+    color: var(--accent-text);
   }
   .so-dot {
     flex: none;
@@ -560,10 +530,9 @@
     background: var(--accent);
   }
 
-
   .so-card-head :global(.so-tts) {
     height: 22px;
-    font-size: 11px;
+    font-size: var(--fs-label);
   }
   .so-card-head :global(.so-tts .spin) {
     width: 9px;
@@ -571,10 +540,9 @@
     border-width: 1.4px;
   }
 
-  /* 文本行：15px / 1.5，短句一行、长句两行，整块卡的高度才不会随句子抖动 */
   .so-text {
     font-family: var(--font-cue);
-    font-size: 15px;
+    font-size: 14.5px;
     line-height: 1.5;
     font-weight: 500;
     color: var(--ink);
@@ -585,9 +553,8 @@
     -webkit-user-select: text;
     cursor: text;
   }
-  /* Stage 5 层级：当前稿是主文本（15px）；另一引擎稿是 Diff（13px + 增删图例）。 */
   .so-card.alt .so-text {
-    font-size: 13px;
+    font-size: 13.5px;
     line-height: 1.55;
     font-weight: 450;
     color: var(--ink-2);
@@ -608,8 +575,8 @@
   }
   .lg-sw {
     display: inline-block;
-    width: 10px;
-    height: 10px;
+    width: 9px;
+    height: 9px;
     border-radius: 2px;
   }
   .lg-sw.del {
@@ -645,7 +612,8 @@
   .so-actions {
     display: flex;
     align-items: center;
-    gap: var(--sp-1);
+    justify-content: flex-end;
+    gap: var(--sp-2);
   }
   :global(.so-run) {
     align-self: flex-start;

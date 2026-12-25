@@ -1338,6 +1338,7 @@ export interface SynthesizeRequest {
   text?: string;
   voice_id?: string;
   speed?: number;
+  clone_engine?: string;
 }
 
 export interface TagDeleteRequest {

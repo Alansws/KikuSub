@@ -7,13 +7,11 @@
    * 2. 核对台 `🔊▾` 弹出层点击「管理音色 / 从当前句建音色」打开的独立小窗（`mode="modal"`）。
    */
   import Icon from '../Icon.svelte';
-  import { MacButton } from '../ui';
+  import { MacButton, SegmentedControl } from '../ui';
   import { confirmSheet } from '../../lib/confirmSheet.svelte';
   import {
     app,
-    cloneEngineReady,
     deleteTtsVoice,
-    downloadTtsModel,
     extractTtsVoiceFromCue,
     previewTtsVoice,
     renameTtsVoice,
@@ -26,6 +24,15 @@
     uploadTtsVoice,
     uploadTtsVoices,
   } from '../../lib/store.svelte';
+  import {
+    anyCloneEngineReady,
+    cloneEngineFullLabel,
+    cloneEngineInfo,
+    cloneEngineReady,
+    downloadTtsModel,
+    setTtsCloneEngine,
+    type CloneEngineKey,
+  } from '../../lib/ttsStore.svelte';
 
   let {
     mode = 'settings',
@@ -46,15 +53,23 @@
   let batch = $state<{ done: number; total: number; name: string } | null>(null);
 
   const cue = $derived(cueIndex >= 0 ? (app.cues[cueIndex] ?? null) : null);
-  const downloading = $derived(tts.download?.status === 'running');
+  const activeKey = $derived<CloneEngineKey>(tts.cloneEngine);
+  const activeDl = $derived(tts.downloads[activeKey] ?? cloneEngineInfo(activeKey)?.download ?? null);
+  const downloading = $derived(activeDl?.status === 'running');
   const managingVoice = $derived(tts.custom.find((v) => v.id === managingId) ?? null);
   const selectedTts = $derived(ttsVoice());
+  const readyNow = $derived(cloneEngineReady(activeKey));
 
   const engineLabel = $derived.by(() => {
-    if (!tts.engine) return '读取中…';
-    if (!tts.engine.installed) return '克隆模型未下载';
-    return tts.engine.device === 'mps' ? 'OmniVoice · Apple GPU' : 'OmniVoice · CPU';
+    if (!tts.loaded) return '读取中…';
+    if (!readyNow) return `${cloneEngineFullLabel(activeKey)} · 未下载`;
+    return `${cloneEngineFullLabel(activeKey)} · 已就绪`;
   });
+
+  const engineToggleOptions = [
+    { value: 'zonos3', label: '极速' },
+    { value: 'omnivoice', label: '高保真' },
+  ];
 
   // 打开独立小窗且指定「从当前句建音色」时直接进入截取表单
   let appliedInitial = false;
@@ -96,16 +111,19 @@
   }
 
   async function startModelDownload() {
+    const key = activeKey;
+    const label = cloneEngineFullLabel(key);
+    const sizeText = cloneEngineInfo(key)?.approx_label ?? (key === 'zonos3' ? '约 1.1 GB' : '约 3.3 GB');
     if (
       !(await confirmSheet({
-        title: '下载 OmniVoice 克隆模型？',
-        message: '模型约 3.3GB。\n\n下载后可离线使用；系统语音兜底不受影响。',
+        title: `下载 ${label} 模型？`,
+        message: `模型 ${sizeText}。\n\n下载后可离线使用；两套引擎共用音色库，系统语音兜底不受影响。`,
         confirmLabel: '下载',
       }))
     ) {
       return;
     }
-    await downloadTtsModel();
+    await downloadTtsModel(key);
   }
 
   async function chooseUpload() {
@@ -262,9 +280,20 @@
 
 <div class="tvm" class:in-settings={mode === 'settings'}>
   <div class="tvm-top">
-    <span class="tvm-engine" class:ready={cloneEngineReady()} class:warn={!cloneEngineReady()}>
-      <i class="tvm-dot" aria-hidden="true"></i>{engineLabel}
-    </span>
+    <div class="tvm-top-left">
+      <span class="tvm-engine" class:ready={readyNow} class:warn={!readyNow}>
+        <i class="tvm-dot" aria-hidden="true"></i>{engineLabel}
+      </span>
+      {#if mode === 'modal'}
+        <SegmentedControl
+          size="sm"
+          options={engineToggleOptions}
+          value={activeKey}
+          ariaLabel="试听克隆引擎"
+          onchange={(v) => setTtsCloneEngine(v as CloneEngineKey)}
+        />
+      {/if}
+    </div>
     <div class="tvm-top-acts">
       <MacButton
         variant="secondary"
@@ -301,22 +330,30 @@
     <div
       class="tvm-progress-card"
       role="progressbar"
-      aria-label="OmniVoice 模型下载进度"
+      aria-label="克隆模型下载进度"
       aria-valuemin={0}
       aria-valuemax={100}
-      aria-valuenow={tts.download?.percent ?? 0}
+      aria-valuenow={activeDl?.percent ?? 0}
     >
       <div class="tvm-progress-head">
-        <span>{tts.download?.stage || '正在下载…'}</span>
-        <b>{tts.download?.percent ?? 0}%</b>
+        <span>{activeDl?.stage || '正在下载…'}</span>
+        <b>{activeDl?.percent ?? 0}%</b>
       </div>
-      <div class="tvm-progress"><div style="width:{tts.download?.percent ?? 0}%"></div></div>
+      <div class="tvm-progress"><div style="width:{activeDl?.percent ?? 0}%"></div></div>
     </div>
-  {:else if !cloneEngineReady()}
+  {:else if !readyNow && (mode === 'modal' || !anyCloneEngineReady())}
     <div class="tvm-dl-row">
-      <span class="tvm-dl-note">下载 OmniVoice 零样本克隆模型后可按角色声线朗读（系统语音无需下载）</span>
-      <MacButton variant="primary" size="sm" onclick={startModelDownload}>
-        <Icon name="export" size={11} /><span>下载克隆模型 · 3.3 GB</span>
+      <span class="tvm-dl-note">
+        下载 {cloneEngineFullLabel(activeKey)} 后即可按角色声线朗读（两套克隆引擎共用音色库）
+      </span>
+      <MacButton
+        variant="primary"
+        size="sm"
+        onclick={startModelDownload}
+        disabled={!cloneEngineInfo(activeKey)?.package_installed}
+      >
+        <Icon name="export" size={11} />
+        <span>下载 · {cloneEngineInfo(activeKey)?.approx_label ?? (activeKey === 'zonos3' ? '约 1.1 GB' : '约 3.3 GB')}</span>
       </MacButton>
     </div>
   {/if}
@@ -508,6 +545,12 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+  .tvm-top-left {
+    display: flex;
+    align-items: center;
     flex-wrap: wrap;
     gap: var(--sp-2);
   }

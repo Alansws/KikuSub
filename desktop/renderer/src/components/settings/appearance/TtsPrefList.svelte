@@ -1,10 +1,19 @@
 <script lang="ts">
   /**
-   * 朗读偏好：InsetGroup + InsetRow + SegmentedControl + MacButton。
+   * 朗读偏好：默认音色层级 + 默认克隆引擎（ZONOS3 极速 / OmniVoice 高保真）+ 共用克隆音色 + 音色目录。
    */
-  import { InsetGroup, InsetRow, MacButton, PathDisplay, SegmentedControl, SelectControl } from '../../ui';
-  import { tts } from '../../../lib/store.svelte';
   import {
+    InsetGroup,
+    InsetRow,
+    MacButton,
+    PathDisplay,
+    SegmentedControl,
+    SelectControl,
+  } from '../../ui';
+  import { tts } from '../../../lib/store.svelte';
+  import { cloneEngineReady, type CloneEngineKey } from '../../../lib/ttsStore.svelte';
+  import {
+    onTtsCloneEngine,
     onTtsDefault,
     onTtsDefaultVoice,
     ttsDefaultVoice,
@@ -29,25 +38,46 @@
       title: hasCustom ? '' : '先在核对台上传参考音频，或选中一句「从当前句截取」',
     },
   ]);
+
+  const z3Ready = $derived(cloneEngineReady('zonos3'));
+  const omniReady = $derived(cloneEngineReady('omnivoice'));
+  const cloneEngineSub = $derived(
+    tts.cloneEngine === 'zonos3'
+      ? z3Ready
+        ? 'ZONOS3-Mini 已就绪（~1 秒/句，逐句快听）'
+        : 'ZONOS3-Mini 权重未下载；可在上方下载，或切高保真'
+      : omniReady
+        ? 'OmniVoice 已就绪（~7–8 秒/句，音色更自然）'
+        : 'OmniVoice 权重未下载；可在上方下载，或切极速',
+  );
+  const cloneEngineOptions = $derived([
+    { value: 'zonos3', label: 'ZONOS3 极速' },
+    { value: 'omnivoice', label: 'OmniVoice 高保真' },
+  ]);
 </script>
 
-<InsetGroup description="参考音频建议 3–10 秒、单人干声、无背景音乐；会自动去首尾静音，超长只保留前 10 秒。">
-  <InsetRow
-    label="默认朗读音色"
-    sublabel="系统语音秒出；克隆音色首次需加载模型"
-  >
+<InsetGroup description="参考音频建议 3–10 秒、单人干声、无背景音乐；建一次音色，两套克隆引擎直接复用。">
+  <InsetRow label="默认朗读方式" sublabel="系统语音零显存秒出；克隆音色首次使用才按需加载">
     <SegmentedControl
       size="sm"
       value={tts.defaultKind}
       options={kindOptions}
-      ariaLabel="默认朗读音色"
+      ariaLabel="默认朗读方式"
       onchange={(v) => onTtsDefault(v as 'system' | 'clone')}
     />
   </InsetRow>
 
+  <InsetRow label="默认克隆引擎" sublabel={cloneEngineSub}>
+    <SegmentedControl
+      size="sm"
+      value={tts.cloneEngine}
+      options={cloneEngineOptions}
+      ariaLabel="默认克隆引擎"
+      onchange={(v) => onTtsCloneEngine(v as CloneEngineKey)}
+    />
+  </InsetRow>
+
   <InsetRow label="默认克隆音色" sublabel={voiceSub}>
-    <!-- 2026-12：裸 `<select>` → `SelectControl`（`--raise` 底 + `--btn-line` 边，
-         不再是灰底 `--well`）。`selectClass="tts-select"` 保留兼容钩子。 -->
     <SelectControl
       class="tts-select-wrap"
       selectClass="tts-select"
@@ -65,14 +95,18 @@
 
   <InsetRow label="音色目录">
     <PathDisplay path={tts.voicesDir} variant="inline" mono={false} copyable />
-    <MacButton variant="secondary" size="sm" onclick={() => openPath(tts.voicesDir)} disabled={!tts.voicesDir}>
+    <MacButton
+      variant="secondary"
+      size="sm"
+      onclick={() => openPath(tts.voicesDir)}
+      disabled={!tts.voicesDir}
+    >
       在访达中显示
     </MacButton>
   </InsetRow>
 </InsetGroup>
 
 <style>
-  /* 皮肤由 SelectControl 提供，这里只限宽（InsetRow 右侧 210px）。 */
   .tts-select-wrap :global(.tts-select) {
     max-width: 210px;
   }

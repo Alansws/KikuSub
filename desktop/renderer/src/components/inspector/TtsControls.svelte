@@ -1,78 +1,94 @@
 <script lang="ts">
   /**
-   * 核对台当前条目的轻量朗读触发器（Phase 4 瘦身版：1195 行 → ~220 行）：
+   * 核对台当前句听觉对照坞（2026-12-25 全面重设计）：
    *
-   * - 操作行内只占一枚紧凑组合键 `[ 🔊 | ▾ ]`，退居配角、不挤占高频编辑按钮；
-   * - 点 `🔊` 直接朗读 / 停止当前句；点 `▾` 弹出轻量音色 + 语速浮层；
-   * - 重型音色库 CRUD、上传参考音、截取建音色、3.3GB 模型下载已迁入
-   *   `TtsVoiceManager`（同时常驻「设置 → 外观与朗读」，也可从此处一键弹独立小窗）。
-   *
-   * ## 2026-12-10：弹层改走 `PopoverControl`（portal + 视口夹紧）
-   *
-   * 旧实现是 `position: absolute; right: 0` 挂在 `.tts-split` 上。B4 把 TTS 按钮挪到
-   * 操作行第 2 位后，弹层向左展开，被 `aside.inspector` 的 `overflow: hidden` 与
-   * `.ins-scroll` 的 `overflow-y: auto` 一起切掉了左半边——真机上只剩半个下拉框和
-   * `x | 1.2x`、`管理音色`。边距再怎么调都治不了根：**弹层挂在会被裁的容器里**。
-   *
-   * 现在挂到 `body`（`lib/portal.ts`）并由 `computePopoverPosition()` 做上下翻转与
-   * 视口夹紧。无窗口回归：`tools/shots/verify_popover_clip.mjs`。
+   * - 第一层并列放「▶ 原声」与「🔊 朗读」，彻底告别藏进二级菜单的反人类操作；
+   * - 右侧紧跟「引擎 · 音色」速切胶囊（如 `极速 · 雪乃 ⌄` / `系统 · Kyoko ⌄`），
+   *   一眼看清当前发声配置；
+   * - 点开胶囊弹出轻量 `PopoverControl`：三档引擎（系统 / 极速 / 高保真）+ 共用音色选择
+   *   + 语速分段 + 截取建音色 / 音色库管理入口。
    */
   import Icon from '../Icon.svelte';
-  import { MacButton, PopoverControl, SegmentedControl, SelectControl, type SegmentOption } from '../ui';
+  import {
+    MacButton,
+    PopoverControl,
+    SegmentedControl,
+    SelectControl,
+    type SegmentOption,
+  } from '../ui';
   import TtsManagerModal from '../tts/TtsManagerModal.svelte';
   import {
     app,
-    cloneEngineReady,
-    setTtsSpeed,
     previewRange,
+    setTtsSpeed,
     setTtsVoiceId,
     speakCue,
     stopTts,
     tts,
-    ttsVoice,
   } from '../../lib/store.svelte';
+  import {
+    activeTtsSummary,
+    cloneEngineInfo,
+    cloneEngineReady,
+    switchTtsMode,
+    ttsDisplayName,
+    type TtsMode,
+  } from '../../lib/ttsStore.svelte';
+  import { openSettings } from '../../lib/settings/nav.svelte';
 
-  let { index }: { index: number } = $props();
+  let {
+    index,
+  }: {
+    index: number;
+  } = $props();
 
   let popOpen = $state(false);
   let modalOpen = $state(false);
   let modalAction = $state<'library' | 'extract'>('library');
 
   const cue = $derived(app.cues[index] ?? null);
-  const selectedTts = $derived(ttsVoice());
-  const playingThis = $derived(tts.playing && tts.index === index);
-  const loadingThis = $derived(tts.loading && tts.index === index);
-  const blocked = $derived(
-    tts.loading || (selectedTts?.kind === 'clone' && !cloneEngineReady()),
-  );
+  const summary = $derived(activeTtsSummary());
+  const playingThis = $derived(tts.playing && !tts.tag && tts.index === index);
+  const loadingThis = $derived(tts.loading && !tts.tag && tts.index === index);
+  const blocked = $derived(!cue || tts.loading || !summary.ready);
 
-  const engineLabel = $derived.by(() => {
-    if (selectedTts?.kind === 'clone') {
-      if (!tts.engine?.installed) return '克隆模型未就绪';
-      return tts.engine.device === 'mps' ? 'OmniVoice · GPU' : 'OmniVoice · CPU';
-    }
-    return tts.engine ? '系统语音' : '读取中…';
-  });
+  const zonosInfo = $derived(cloneEngineInfo('zonos3'));
+  const omniInfo = $derived(cloneEngineInfo('omnivoice'));
 
-  const playTitle = $derived.by(() => {
-    if (!cue) return '先选中一条字幕';
-    if (selectedTts?.kind === 'clone' && !cloneEngineReady()) {
-      return '克隆模型还没下载：点右侧箭头进入音色管理下载，或改用系统语音';
-    }
-    if (playingThis) return '停止朗读';
-    // P3-2：一眼看到**当前音色名 · 引擎 · 速度**，不用点开弹层才知道用的是什么。
-    const voiceName = selectedTts ? ttsDisplayName(selectedTts) : '系统语音';
-    return `TTS 朗读当前句（${voiceName} · ${engineLabel} · ${tts.speed}×）`;
-  });
-
-  /** P3-2：弹层标题直接写**音色名**（不再是「朗读对照」这种泛称）。 */
-  const voiceLabel = $derived(selectedTts ? ttsDisplayName(selectedTts) : '系统语音');
+  const modeOptions: SegmentOption[] = [
+    { value: 'system', label: '系统' },
+    { value: 'zonos3', label: '极速' },
+    { value: 'omnivoice', label: '高保真' },
+  ];
 
   const speedOptions: SegmentOption[] = [
     { value: '0.8', label: '0.8×' },
     { value: '1', label: '1.0×' },
     { value: '1.2', label: '1.2×' },
   ];
+
+  const modeIcon = $derived(
+    summary.mode === 'zonos3' ? 'bolt' : summary.mode === 'omnivoice' ? 'sparkle' : 'speaker',
+  );
+
+  const speedHintBadge = $derived.by(() => {
+    if (summary.mode === 'system') return '零显存 · 秒出';
+    if (summary.mode === 'zonos3') {
+      return cloneEngineReady('zonos3') ? 'MLX · ~1 秒/句' : '未下载 · 约 1.1 GB';
+    }
+    return cloneEngineReady('omnivoice')
+      ? omniInfo?.device === 'mps'
+        ? 'MPS · ~7 秒/句'
+        : 'CPU · 较慢'
+      : '未下载 · 约 3.3 GB';
+  });
+
+  const playTitle = $derived.by(() => {
+    if (!cue) return '先选中一条字幕';
+    if (!summary.ready) return summary.reason || '当前朗读引擎未就绪';
+    if (playingThis) return '停止朗读';
+    return `朗读当前句（${summary.engineFull} · ${summary.voiceLabel} · ${tts.speed}×）`;
+  });
 
   // 换句关闭弹出层并停止上一句朗读
   $effect(() => {
@@ -81,9 +97,9 @@
     stopTts();
   });
 
-  function ttsDisplayName(voice: { name: string; kind: string }): string {
-    if (voice.kind !== 'system') return voice.name;
-    return voice.name.replace(/\s*[（(].*[）)]\s*$/, '').trim() || voice.name;
+  function onModeChange(next: string) {
+    const mode = next as TtsMode;
+    switchTtsMode(mode);
   }
 
   function openManager(action: 'library' | 'extract') {
@@ -91,134 +107,196 @@
     modalAction = action;
     modalOpen = true;
   }
+
+  function goVoiceSettings() {
+    popOpen = false;
+    openSettings('voice');
+  }
 </script>
 
-<PopoverControl
-  bind:open={popOpen}
-  align="left"
-  width={248}
-  panelClass="tts-pop"
-  ariaLabel="试听与朗读选项"
->
-  {#snippet trigger({ open: isOpen, toggle })}
-    <!-- Stage 5：`试听 ▾` 合并 Split Button。主按钮试听原声；▾ 弹层锚定在试听下方（左对齐）
-         且宽度 248 落在 368px 检查器列内，不再跨栏压住舞台/走带。 -->
-    <div class="tts-split listen-split">
-      <MacButton
-        variant="secondary"
-        size="sm"
-        class="listen-orig"
-        onclick={() => {
-          popOpen = false;
-          if (cue) previewRange(cue.start, cue.end);
-        }}
-        title="试听这一句的原声（右侧 ▾ 选择 TTS 朗读与音色）"
-      >
-        <Icon name="play" size={11} /><span>试听</span>
-      </MacButton>
-      <MacButton
-        variant="secondary"
-        size="sm"
-        icon
-        active={isOpen}
-        class="tts-more {isOpen ? 'on' : ''}"
-        onclick={toggle}
-        ariaExpanded={isOpen}
-        title="TTS 朗读当前句 / 切换音色与语速"
-        ariaLabel="朗读选项"
-      >
-        <Icon name="chevron-down" size={10} />
-      </MacButton>
-    </div>
-  {/snippet}
+<div class="audio-dock">
+  <MacButton
+    variant="secondary"
+    size="sm"
+    class="listen-orig"
+    onclick={() => {
+      popOpen = false;
+      if (cue) previewRange(cue.start, cue.end);
+    }}
+    disabled={!cue}
+    title="试听这一句的原片声音"
+  >
+    <Icon name="play" size={10} /><span>原声</span>
+  </MacButton>
 
-  {#snippet children()}
-    <!-- P3-2：标题直接写音色名 + 引擎，点开就知道现在用的是谁。 -->
-    <div class="tts-pop-head">
-      <span class="tts-pop-title">{voiceLabel}</span>
-      <span class="tts-pop-engine">{engineLabel}</span>
-    </div>
+  <MacButton
+    variant="secondary"
+    size="sm"
+    active={playingThis}
+    class="tts-listen {playingThis ? 'playing' : ''}"
+    onclick={() => {
+      popOpen = false;
+      if (playingThis || loadingThis) stopTts();
+      else void speakCue(index);
+    }}
+    disabled={blocked}
+    title={playTitle}
+    ariaLabel={playingThis ? '停止朗读' : '朗读当前句'}
+  >
+    {#if loadingThis}
+      <span class="spin"></span><span>生成中</span>
+    {:else if playingThis}
+      <Icon name="stop" size={10} /><span>停止</span>
+    {:else}
+      <Icon name="speaker" size={11} /><span>朗读</span>
+    {/if}
+  </MacButton>
 
-    <MacButton
-      variant="secondary"
-      size="sm"
-      class="tts-listen {playingThis ? 'playing' : ''}"
-      onclick={() => speakCue(index)}
-      disabled={!cue || blocked}
-      title={playTitle}
-      ariaLabel={playingThis ? '停止朗读' : '朗读当前句'}
+  <div class="picker-wrap">
+    <PopoverControl
+      bind:open={popOpen}
+      align="right"
+      width={276}
+      panelClass="tts-pop"
+      ariaLabel="朗读引擎与音色设置"
     >
-      {#if loadingThis}
-        <span class="spin"></span><span>生成中…</span>
-      {:else if playingThis}
-        <Icon name="stop" size={10} /><span>停止朗读</span>
-      {:else}
-        <Icon name="speaker" size={12} /><span>朗读当前句</span>
-      {/if}
-    </MacButton>
+      {#snippet trigger({ open: isOpen, toggle })}
+        <MacButton
+          variant="ghost"
+          size="sm"
+          active={isOpen}
+          class="tts-more tts-picker {isOpen ? 'on' : ''}"
+          onclick={toggle}
+          ariaExpanded={isOpen}
+          title={`切换朗读引擎、音色与语速（当前：${summary.engineFull} · ${summary.voiceLabel}）`}
+          ariaLabel="切换朗读引擎与音色"
+        >
+          <span class="picker-ico" class:warn={!summary.ready}>
+            <Icon name={modeIcon} size={11} />
+          </span>
+          <span class="picker-text">
+            <b>{summary.modeShort}</b>
+            <span class="picker-dot" aria-hidden="true">·</span>
+            <span class="picker-voice">{summary.voiceLabel}</span>
+          </span>
+          <Icon name="chevron-down" size={10} />
+        </MacButton>
+      {/snippet}
 
-    <label class="tts-pop-field">
-      <span>音色</span>
-      <!-- 2026-12：裸 `<select>` → `SelectControl`（`selectClass` 保住 `.tts-select` 钩子）。 -->
-      <SelectControl
-        class="tts-select-wrap"
-        selectClass="tts-select"
-        value={tts.voiceId}
-        ariaLabel="朗读音色"
-        onchange={(e) => setTtsVoiceId(e.currentTarget.value)}
-      >
-        {#if tts.custom.length}
-          <optgroup label="克隆音色">
-            {#each tts.custom as voice (voice.id)}
-              <option value={voice.id}>{voice.name}</option>
-            {/each}
-          </optgroup>
-        {/if}
-        <optgroup label="系统音色 · 零显存">
-          {#each tts.system as voice (voice.id)}
-            <option value={voice.id}>{ttsDisplayName(voice)}</option>
-          {/each}
-        </optgroup>
-        {#if !tts.system.length && !tts.custom.length}
-          <option value="">{tts.loaded ? '无可用语音' : '读取中…'}</option>
-        {/if}
-      </SelectControl>
-    </label>
+      {#snippet children()}
+        <div class="tts-pop-head">
+          <span class="tts-pop-title">朗读设置</span>
+          <span class="tts-pop-engine" class:warn={!summary.ready}>{speedHintBadge}</span>
+        </div>
 
-    <div class="tts-pop-field">
-      <span>语速</span>
-      <SegmentedControl
-        size="sm"
-        block
-        options={speedOptions}
-        value={String(tts.speed)}
-        ariaLabel="朗读语速"
-        onchange={(v) => setTtsSpeed(Number(v))}
-      />
-    </div>
+        <div class="tts-pop-field">
+          <span>引擎</span>
+          <SegmentedControl
+            size="sm"
+            block
+            options={modeOptions}
+            value={summary.mode}
+            ariaLabel="朗读引擎"
+            onchange={onModeChange}
+          />
+          {#if summary.mode !== 'system' && !cloneEngineReady(summary.mode)}
+            <div class="tts-pop-warn">
+              <span>
+                {summary.mode === 'zonos3'
+                  ? zonosInfo?.package_installed === false
+                    ? '当前环境不支持 MLX 极速引擎'
+                    : 'ZONOS3-Mini 权重未下载（约 1.1 GB）'
+                  : omniInfo?.package_installed === false
+                    ? '当前构建缺少 OmniVoice 依赖'
+                    : 'OmniVoice 权重未下载（约 3.3 GB）'}
+              </span>
+              <MacButton variant="link" size="sm" onclick={goVoiceSettings}>去下载</MacButton>
+            </div>
+          {/if}
+        </div>
 
-    <div class="tts-pop-foot">
-      <MacButton
-        variant="ghost"
-        size="sm"
-        onclick={() => openManager('extract')}
-        disabled={!cue || !app.media}
-        title="截取当前句原声建立克隆音色"
-      >
-        <Icon name="mic" size={11} /><span>截取建音色</span>
-      </MacButton>
-      <MacButton
-        variant="ghost"
-        size="sm"
-        class="tts-manage-btn"
-        onclick={() => openManager('library')}
-        title="打开完整音色库管理、上传参考音与克隆模型下载"
-      >
-        <Icon name="gear" size={11} /><span>管理音色</span>
-      </MacButton>
-    </div>
-  {/snippet}
-</PopoverControl>
+        <label class="tts-pop-field">
+          <span>{summary.mode === 'system' ? '系统音色' : '共用克隆音色'}</span>
+          {#if summary.mode === 'system'}
+            <SelectControl
+              class="tts-select-wrap"
+              selectClass="tts-select"
+              value={tts.voiceId}
+              ariaLabel="系统朗读音色"
+              onchange={(e) => setTtsVoiceId(e.currentTarget.value)}
+            >
+              {#each tts.system as voice (voice.id)}
+                <option value={voice.id}>{ttsDisplayName(voice)}</option>
+              {/each}
+              {#if !tts.system.length}
+                <option value="">{tts.loaded ? '无可用系统语音' : '读取中…'}</option>
+              {/if}
+            </SelectControl>
+          {:else if tts.custom.length}
+            <SelectControl
+              class="tts-select-wrap"
+              selectClass="tts-select"
+              value={tts.voiceId}
+              ariaLabel="克隆朗读音色"
+              onchange={(e) => setTtsVoiceId(e.currentTarget.value)}
+            >
+              {#each tts.custom as voice (voice.id)}
+                <option value={voice.id}>
+                  {voice.name}{voice.duration ? ` · ${voice.duration.toFixed(1)}s` : ''}
+                </option>
+              {/each}
+            </SelectControl>
+          {:else}
+            <div class="tts-pop-empty">
+              <span>还没有克隆音色</span>
+              <MacButton
+                variant="secondary"
+                size="sm"
+                onclick={() => openManager('extract')}
+                disabled={!cue || !app.media}
+              >
+                <Icon name="mic" size={11} /><span>截取当前句</span>
+              </MacButton>
+            </div>
+          {/if}
+        </label>
+
+        <div class="tts-pop-field">
+          <span>语速</span>
+          <SegmentedControl
+            size="sm"
+            block
+            options={speedOptions}
+            value={String(tts.speed)}
+            ariaLabel="朗读语速"
+            onchange={(v) => setTtsSpeed(Number(v))}
+          />
+        </div>
+
+        <div class="tts-pop-foot">
+          <MacButton
+            variant="ghost"
+            size="sm"
+            onclick={() => openManager('extract')}
+            disabled={!cue || !app.media}
+            title="截取当前句原声建立克隆音色"
+          >
+            <Icon name="mic" size={11} /><span>截取建音色</span>
+          </MacButton>
+          <MacButton
+            variant="ghost"
+            size="sm"
+            class="tts-manage-btn"
+            onclick={() => openManager('library')}
+            title="打开完整音色库与双模型管理"
+          >
+            <Icon name="gear" size={11} /><span>管理音色</span>
+          </MacButton>
+        </div>
+      {/snippet}
+    </PopoverControl>
+  </div>
+</div>
 
 <TtsManagerModal
   open={modalOpen}
@@ -228,49 +306,81 @@
 />
 
 <style>
-  /* Split Button：两段贴合（中间一条发丝线），整体圆角。 */
-  .tts-split {
-    display: inline-flex;
+  .audio-dock {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
     align-items: center;
-    gap: 0;
+    gap: var(--sp-1);
   }
-  .tts-split :global(.listen-orig) {
+  .audio-dock :global(.listen-orig),
+  .audio-dock :global(.tts-listen) {
+    flex: 0 0 auto;
     height: 26px;
     padding: 0 var(--sp-2);
     gap: var(--sp-1);
-    border-top-right-radius: 0;
-    border-bottom-right-radius: 0;
-    border-right-width: 0;
     white-space: nowrap;
   }
-  .tts-split :global(.tts-more) {
-    width: 22px;
-    height: 26px;
-    padding: 0;
-    border-top-left-radius: 0;
-    border-bottom-left-radius: 0;
-    color: var(--ink-2);
-  }
-  /* 弹层里的主朗读动作：整行宽、左对齐图标 + 文案。 */
-  :global(.tts-pop .tts-listen) {
-    width: 100%;
-    height: 28px;
-    margin-bottom: var(--sp-2);
-    justify-content: flex-start;
-    gap: 6px;
-    font-size: 12px;
-    font-weight: 550;
-  }
-  :global(.tts-pop .tts-listen.playing) {
+  .audio-dock :global(.tts-listen.playing) {
     border-color: var(--accent-line);
     background: var(--accent-soft);
     color: var(--accent-text);
   }
 
-  /* 弹层本体（.tts-pop）的外框、阴影、z-index 由 `PopoverControl` 统一给，
-     这里只留内容排版——它已经不在检查器的裁切范围内了。
-     注意这些子节点来自本组件的 snippet，因此能吃到本组件的作用域哈希；
-     外层 `.ui-pop` 属于 `PopoverControl`，不要试图从这边给它写样式。 */
+  .picker-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+  }
+  .picker-wrap > :global(.ui-pop-wrap) {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+  }
+  .picker-wrap :global(.tts-picker) {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    height: 26px;
+    padding: 0 6px;
+    gap: var(--sp-1);
+    justify-content: space-between;
+    color: var(--ink-2);
+    font-size: var(--fs-label);
+  }
+  .picker-ico {
+    flex: 0 0 auto;
+    display: inline-flex;
+    color: var(--accent-text);
+  }
+  .picker-ico.warn {
+    color: var(--warn);
+  }
+  .picker-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    overflow: hidden;
+  }
+  .picker-text b {
+    flex: 0 0 auto;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .picker-dot {
+    flex: 0 0 auto;
+    color: var(--ink-3);
+  }
+  .picker-voice {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink-2);
+  }
+
   .tts-pop-head {
     display: flex;
     align-items: center;
@@ -279,7 +389,7 @@
     margin-bottom: var(--sp-2);
   }
   .tts-pop-title {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 600;
     color: var(--ink);
   }
@@ -289,25 +399,51 @@
     padding: 1px 6px;
     border-radius: var(--rad-pill);
     background: var(--fill);
+    font-variant-numeric: tabular-nums;
+  }
+  .tts-pop-engine.warn {
+    color: var(--warn);
+    background: var(--warn-soft);
   }
   .tts-pop-field {
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
-    font-size: 11px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
   .tts-pop-field + .tts-pop-field,
   .tts-pop-head + .tts-pop-field {
     margin-top: var(--sp-2);
   }
-  /* 皮肤由 SelectControl 提供，这里只让它撑满浮层宽度。 */
   .tts-pop-field :global(.tts-select-wrap) {
     width: 100%;
   }
+  .tts-pop-warn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--rad-control);
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-size: var(--fs-label);
+  }
+  .tts-pop-empty {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--rad-control);
+    background: var(--well);
+    color: var(--ink-2);
+    font-size: var(--fs-label);
+  }
   .tts-pop-foot {
     margin-top: var(--sp-2);
-    padding-top: 6px;
+    padding-top: var(--sp-2);
     border-top: 0.5px solid var(--line);
     display: flex;
     align-items: center;

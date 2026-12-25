@@ -5,10 +5,12 @@
  */
 export type TtsReq = <T>(path: string, init?: RequestInit) => Promise<T>;
 
+export type CloneEngineKey = 'zonos3' | 'omnivoice';
+
 export interface TtsVoiceInfo {
   id: string;
   name: string;
-  engine: 'mac_say' | 'omnivoice' | string;
+  engine: 'mac_say' | 'omnivoice' | 'zonos3' | string;
   kind: 'system' | 'clone' | string;
   locale: string;
   sample: string;
@@ -30,6 +32,7 @@ export interface TtsDownloadStatus {
   missing?: string[];
   model_dir: string;
   repo: string;
+  engine?: string;
 }
 
 export interface TtsModelVerify {
@@ -39,11 +42,24 @@ export interface TtsModelVerify {
   repo: string;
   bytes: number;
   package_installed?: boolean;
+  engine?: string;
+}
+
+export interface TtsModelUninstall {
+  ok: boolean;
+  freed_bytes: number;
+  model_dir: string;
+  installed: boolean;
+  engine?: string;
 }
 
 export interface TtsEngineInfo {
   key: string;
   label: string;
+  short_label?: string;
+  tier?: 'fast' | 'quality' | string;
+  speed_hint?: string;
+  summary?: string;
   repo: string;
   model_dir: string;
   approx_label: string;
@@ -73,6 +89,10 @@ export interface TtsVoicesPayload {
   voices: TtsVoiceInfo[];
   speeds: number[];
   engine: TtsEngineInfo;
+  engines?: Record<string, TtsEngineInfo>;
+  clone_engine_order?: string[];
+  default_clone_engine?: string;
+  active_clone_engine?: string;
   say: { available: boolean; default: string; platform: string };
 }
 
@@ -86,63 +106,79 @@ export interface TtsResult {
   elapsed: number;
 }
 
-/** 核对工作草稿（临时全量保存）的落盘状态。 */
+function engineQuery(engine?: string): string {
+  return engine ? `?engine=${encodeURIComponent(engine)}` : '';
+}
 
 export function ttsApi(req: TtsReq) {
   return {
-  // ---- 本机 TTS（系统 say / OmniVoice 克隆）--------------------------------
-  ttsVoices: () => req<TtsVoicesPayload>('/api/tts/voices'),
+    // ---- 本机 TTS（系统 say / ZONOS3-Mini 极速 / OmniVoice 高保真）--------
+    ttsVoices: () => req<TtsVoicesPayload>('/api/tts/voices'),
 
-  ttsStatus: () => req<TtsEngineInfo>('/api/tts/status'),
+    ttsStatus: (engine?: string) => req<TtsEngineInfo>(`/api/tts/status${engineQuery(engine)}`),
 
-  synthesizeTts: (body: { text: string; voice_id?: string; speed?: number }) =>
-    req<TtsResult>('/api/tts/synthesize', { method: 'POST', body: JSON.stringify(body) }),
+    synthesizeTts: (body: {
+      text: string;
+      voice_id?: string;
+      speed?: number;
+      clone_engine?: string;
+    }) =>
+      req<TtsResult>('/api/tts/synthesize', { method: 'POST', body: JSON.stringify(body) }),
 
-  /** 从视频指定区间切一句参考音频，建立克隆音色。 */
-  extractTtsVoice: (body: {
-    media_id?: string;
-    path?: string;
-    start: number;
-    end: number;
-    name: string;
-    text?: string;
-    pad?: number;
-  }) =>
-    req<TtsVoiceInfo>('/api/tts/voices/extract-from-media', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+    /** 从视频指定区间切一句参考音频，建立克隆音色（两套引擎共用）。 */
+    extractTtsVoice: (body: {
+      media_id?: string;
+      path?: string;
+      start: number;
+      end: number;
+      name: string;
+      text?: string;
+      pad?: number;
+    }) =>
+      req<TtsVoiceInfo>('/api/tts/voices/extract-from-media', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
 
-  uploadTtsVoice: (body: { path: string; name: string; ref_text?: string }) =>
-    req<TtsVoiceInfo>('/api/tts/voices/upload', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+    uploadTtsVoice: (body: { path: string; name: string; ref_text?: string }) =>
+      req<TtsVoiceInfo>('/api/tts/voices/upload', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
 
-  renameTtsVoice: (voiceId: string, name: string) =>
-    req<TtsVoiceInfo>(`/api/tts/voices/${encodeURIComponent(voiceId)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ name }),
-    }),
+    renameTtsVoice: (voiceId: string, name: string) =>
+      req<TtsVoiceInfo>(`/api/tts/voices/${encodeURIComponent(voiceId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name }),
+      }),
 
-  updateTtsRefText: (voiceId: string, refText: string) =>
-    req<TtsVoiceInfo>(`/api/tts/voices/${encodeURIComponent(voiceId)}/ref-text`, {
-      method: 'PUT',
-      body: JSON.stringify({ ref_text: refText }),
-    }),
+    updateTtsRefText: (voiceId: string, refText: string) =>
+      req<TtsVoiceInfo>(`/api/tts/voices/${encodeURIComponent(voiceId)}/ref-text`, {
+        method: 'PUT',
+        body: JSON.stringify({ ref_text: refText }),
+      }),
 
-  deleteTtsVoice: (voiceId: string) =>
-    req<{ ok: boolean }>(`/api/tts/voices/${encodeURIComponent(voiceId)}`, {
-      method: 'DELETE',
-    }),
+    deleteTtsVoice: (voiceId: string) =>
+      req<{ ok: boolean }>(`/api/tts/voices/${encodeURIComponent(voiceId)}`, {
+        method: 'DELETE',
+      }),
 
-  downloadTtsModel: () =>
-    req<TtsDownloadStatus>('/api/tts/model/download', { method: 'POST' }),
+    downloadTtsModel: (engine?: string) =>
+      req<TtsDownloadStatus>(`/api/tts/model/download${engineQuery(engine)}`, {
+        method: 'POST',
+      }),
 
-  ttsModelStatus: () => req<TtsDownloadStatus>('/api/tts/model/status'),
+    ttsModelStatus: (engine?: string) =>
+      req<TtsDownloadStatus>(`/api/tts/model/status${engineQuery(engine)}`),
 
-  /** 只读校验 OmniVoice 权重，不弹下载、不占任务槽。 */
-  verifyTtsModel: () => req<TtsModelVerify>('/api/tts/model/verify'),
+    /** 只读校验克隆模型权重，不弹下载、不占任务槽。 */
+    verifyTtsModel: (engine?: string) =>
+      req<TtsModelVerify>(`/api/tts/model/verify${engineQuery(engine)}`),
 
+    /** 卸载克隆模型权重释放磁盘空间。 */
+    uninstallTtsModel: (engine?: string) =>
+      req<TtsModelUninstall>(`/api/tts/model${engineQuery(engine)}`, {
+        method: 'DELETE',
+      }),
   };
 }

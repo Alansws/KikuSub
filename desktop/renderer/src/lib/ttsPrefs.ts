@@ -10,6 +10,8 @@
  */
 
 export type TtsDefaultKind = 'system' | 'clone';
+export type TtsCloneEngineKey = 'zonos3' | 'omnivoice';
+export type TtsActiveMode = 'system' | 'zonos3' | 'omnivoice';
 
 /** 朗读偏好可读写的存储面（`localStorage` 与测试替身都满足）。 */
 export interface PrefStorage {
@@ -23,6 +25,7 @@ export const TTS_KEYS = {
   legacyVoice: 'kikusub.ttsVoice',
   defaultKind: 'kikusub.ttsDefaultKind',
   defaultVoiceId: 'kikusub.ttsDefaultVoiceId',
+  cloneEngine: 'kikusub.ttsCloneEngine',
 } as const;
 
 /** 倍速夹紧：0.5×–2.0×，保留一位小数。非有限值退回 1.0。 */
@@ -58,4 +61,22 @@ export function initialTtsDefaultKind(storage: PrefStorage): TtsDefaultKind {
 
 export function initialTtsDefaultVoiceId(storage: PrefStorage): string {
   return storage.getItem(TTS_KEYS.defaultVoiceId) || '';
+}
+
+/** 默认克隆引擎：默认 `zonos3`（极速克隆），显式选过 `omnivoice` 才用高保真。 */
+export function initialTtsCloneEngine(storage: PrefStorage): TtsCloneEngineKey {
+  return storage.getItem(TTS_KEYS.cloneEngine) === 'omnivoice' ? 'omnivoice' : 'zonos3';
+}
+
+/** 规范化克隆引擎键（未知值安全回落为 `zonos3`）。 */
+export function normalizeCloneEngine(raw: string | undefined | null): TtsCloneEngineKey {
+  return raw === 'omnivoice' ? 'omnivoice' : 'zonos3';
+}
+
+/** 根据当前选中音色类型与克隆引擎偏好，计算核对台展示模式。 */
+export function resolveTtsMode(
+  voiceKind: string | undefined | null,
+  cloneEngine: TtsCloneEngineKey,
+): TtsActiveMode {
+  return voiceKind === 'clone' ? cloneEngine : 'system';
 }

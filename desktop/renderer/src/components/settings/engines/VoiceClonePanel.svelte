@@ -1,111 +1,181 @@
 <script lang="ts">
   /**
-   * 音色克隆（OmniVoice）：适配 640px 居中 InsetGroup 流。
+   * 双本地克隆引擎模型卡（ZONOS3-Mini 极速 + OmniVoice 高保真）：
+   * 适配 640px 居中 InsetGroup 流，独立支持下载 / 校验 / 打开目录 / 卸载 / 设为默认。
    */
   import Icon from '../../Icon.svelte';
-  import { InfoTooltip, InsetGroup, MacButton } from '../../ui';
+  import { Badge, InfoTooltip, InsetGroup, MacButton } from '../../ui';
   import ProgressBar from '../../ProgressBar.svelte';
   import { tts } from '../../../lib/store.svelte';
+  import { cloneEngineInfo, type CloneEngineKey } from '../../../lib/ttsStore.svelte';
   import {
     onDownloadTts,
+    onTtsCloneEngine,
+    onUninstallTts,
     ttsBarState,
+    ttsEngineUi,
     ttsPercent,
-    ttsPrefs,
     ttsProgressVisible,
     ttsRightText,
     ttsStageLine,
   } from '../../../lib/settings/ttsPrefs.svelte';
 
-  let { onOpenDir }: { onOpenDir: () => void } = $props();
+  let { onOpenDir }: { onOpenDir: (dir: string) => void } = $props();
 
-  const installed = $derived(Boolean(tts.engine?.installed));
-  const packageReady = $derived(Boolean(tts.engine?.package_installed));
-  const running = $derived(tts.download?.status === 'running');
-  const percent = $derived(ttsPercent());
-  const barState = $derived(ttsBarState());
-  const rightText = $derived(ttsRightText());
-  const stageLine = $derived(ttsStageLine());
-  const showProgress = $derived(ttsProgressVisible());
-  const hintText = $derived(
-    tts.engine && !tts.engine.package_installed
-      ? '当前构建缺少 omnivoice 依赖，只能使用系统语音'
-      : '首次合成才加载权重，空闲 5 分钟卸载',
-  );
+  interface EngineCardMeta {
+    key: CloneEngineKey;
+    title: string;
+    icon: string;
+    tagline: string;
+    fallbackSize: string;
+    tooltip: string;
+    missingPkgHint: string;
+  }
+
+  const CARDS: readonly EngineCardMeta[] = [
+    {
+      key: 'zonos3',
+      title: 'ZONOS3-Mini · 极速',
+      icon: 'bolt',
+      tagline: '~1 秒/句 · MLX · 逐句快速试听',
+      fallbackSize: '约 1.1 GB',
+      tooltip: '独立轻量进程按需启动，空闲 5 分钟或切换引擎立即关闭归零内存',
+      missingPkgHint: '仅支持 Apple Silicon Mac 且需内置 MLX 运行时',
+    },
+    {
+      key: 'omnivoice',
+      title: 'OmniVoice · 高保真',
+      icon: 'sparkle',
+      tagline: '~7–8 秒/句 · MPS · 音色更自然',
+      fallbackSize: '约 3.3 GB',
+      tooltip: '首次合成加载权重，空闲 5 分钟或开始转写/导出时自动卸载',
+      missingPkgHint: '当前构建缺少 omnivoice 依赖，只能使用其他引擎或系统语音',
+    },
+  ];
 </script>
 
-<InsetGroup>
-  <div class="feature-top">
-    <div class="feature-id">
-      <span class="feature-glyph"><Icon name="mic" size={16} /></span>
-      <div class="feature-copy">
-        <div class="feature-name">
-          <span class="state-dot" class:ready={installed}></span>
-          <span>OmniVoice</span>
-          <InfoTooltip text={hintText} placement="right" label="音色克隆说明" />
+<div class="clone-stack">
+  {#each CARDS as card (card.key)}
+    {@const info = cloneEngineInfo(card.key)}
+    {@const slot = ttsEngineUi[card.key]}
+    {@const installed = Boolean(info?.installed)}
+    {@const packageReady = Boolean(info?.package_installed)}
+    {@const running = (tts.downloads[card.key] ?? info?.download)?.status === 'running'}
+    {@const isDefault = tts.cloneEngine === card.key}
+    {@const showProgress = ttsProgressVisible(card.key)}
+    <InsetGroup>
+      <div class="feature-top">
+        <div class="feature-id">
+          <span class="feature-glyph" class:fast={card.key === 'zonos3'}>
+            <Icon name={card.icon} size={15} />
+          </span>
+          <div class="feature-copy">
+            <div class="feature-name">
+              <span class="state-dot" class:ready={installed}></span>
+              <span>{card.title}</span>
+              {#if isDefault}
+                <Badge tone="info">默认</Badge>
+              {/if}
+              <InfoTooltip
+                text={packageReady ? card.tooltip : card.missingPkgHint}
+                placement="right"
+                label={`${card.title}说明`}
+              />
+            </div>
+            <div class="feature-purpose">
+              {card.tagline}
+              <span class="feature-size">{info?.approx_label ?? card.fallbackSize}</span>
+            </div>
+          </div>
         </div>
-        <!--
-          R3 状态跟标题走，右侧只放操作。
-          已安装状态由名称旁绿点表达；未安装时的容量说明是**弱元信息纯文本**
-          （不带底色/边框/圆角，见 §2.2「元信息」），不再是一颗像按钮的胶囊。
-        -->
-        <div class="feature-purpose">
-          零样本克隆 · 可选{#if !installed}<span class="feature-size">需下载 {tts.engine?.approx_label ?? '约 3.3 GB'}</span>{/if}
+
+        <div class="feature-act">
+          <div class="feature-buttons">
+            {#if installed}
+              {#if !isDefault}
+                <MacButton
+                  variant="ghost"
+                  size="sm"
+                  onclick={() => onTtsCloneEngine(card.key)}
+                  title={`把 ${card.title} 设为默认克隆引擎`}
+                >
+                  设为默认
+                </MacButton>
+              {/if}
+              <MacButton
+                variant="secondary"
+                size="sm"
+                onclick={() => onOpenDir(info?.model_dir ?? '')}
+                disabled={!info?.model_dir}
+              >
+                <Icon name="folder" size={11} />目录
+              </MacButton>
+              <MacButton
+                variant="secondary"
+                size="sm"
+                onclick={() => void onDownloadTts(card.key)}
+                disabled={running || slot.checking || slot.uninstalling}
+                title="只读校验权重文件，缺失时询问补齐"
+              >
+                {slot.checking ? '校验中…' : '校验'}
+              </MacButton>
+              <MacButton
+                variant="ghost"
+                size="sm"
+                class="uninstall-btn"
+                onclick={() => void onUninstallTts(card.key)}
+                disabled={running || slot.checking || slot.uninstalling}
+                title="卸载本地权重释放磁盘空间（音色库保留）"
+              >
+                {slot.uninstalling ? '卸载中…' : '卸载'}
+              </MacButton>
+            {:else}
+              <MacButton
+                variant="secondary"
+                size="sm"
+                onclick={() => void onDownloadTts(card.key)}
+                disabled={running || !packageReady}
+                title={packageReady ? `下载 ${card.title} 权重` : card.missingPkgHint}
+              >
+                <Icon name="export" size={11} />
+                {running ? '下载中…' : packageReady ? '下载模型' : '不可用'}
+              </MacButton>
+            {/if}
+          </div>
         </div>
       </div>
-    </div>
 
-    <div class="feature-act">
-      <div class="feature-buttons">
-        {#if installed}
-          <MacButton variant="secondary" size="sm" onclick={onOpenDir}>
-            <Icon name="folder" size={11} />打开模型目录
-          </MacButton>
-          <MacButton
-            variant="secondary"
-            size="sm"
-            onclick={onDownloadTts}
-            disabled={running || ttsPrefs.checking}
-            title="检查模型文件，缺失时自动下载"
-          >
-            {ttsPrefs.checking ? '校验中…' : '校验文件'}
-          </MacButton>
-        {:else}
-          <MacButton variant="secondary" size="sm" onclick={onDownloadTts} disabled={running || !packageReady}>
-            <Icon name="export" size={11} />
-            {packageReady ? '下载模型' : '依赖缺失'}
-          </MacButton>
-        {/if}
-      </div>
-    </div>
-  </div>
+      {#if showProgress}
+        <div class="feature-progress">
+          <div class="progress-line">
+            <span class="progress-stage">{ttsStageLine(card.key)}</span>
+            <b>{ttsRightText(card.key)}</b>
+          </div>
+          <ProgressBar
+            percent={ttsPercent(card.key)}
+            state={ttsBarState(card.key)}
+            label={`${card.title} 校验与下载进度`}
+          />
+        </div>
+      {/if}
+    </InsetGroup>
+  {/each}
 
-  <!--
-    使用流程（R4 非交互元素禁止按钮外形）。
-    2026-12 之前这里是三颗 `--well` 底 + `--rad-control` 圆角 + `chevron-right`
-    的「凹槽步骤」，遮住文字只看外形与导航面包屑/按钮完全一致，用户会去点。
-    现在：无底色、无圆角、无 hover，序号是描边小圆圈（不填充），箭头用 `→`。
-    `›` 只留给导航与展开。
-  -->
   <div class="feature-flow" aria-label="使用步骤">
-    <span class="step"><span class="step-n">1</span>切 <b>3–10s</b> 音频</span>
+    <span class="step"><span class="step-n">1</span>切 <b>3–10s</b> 干声</span>
     <span class="step-arrow" aria-hidden="true">→</span>
-    <span class="step"><span class="step-n">2</span>克隆声线</span>
+    <span class="step"><span class="step-n">2</span>建共用音色</span>
     <span class="step-arrow" aria-hidden="true">→</span>
-    <span class="step"><span class="step-n">3</span>朗读日文</span>
+    <span class="step"><span class="step-n">3</span>极速 / 高保真随时切换朗读</span>
   </div>
-
-  {#if showProgress}
-    <div class="feature-progress">
-      <div class="progress-line">
-        <span class="progress-stage">{stageLine}</span>
-        <b>{rightText}</b>
-      </div>
-      <ProgressBar {percent} state={barState} label="OmniVoice 校验与下载进度" />
-    </div>
-  {/if}
-</InsetGroup>
+</div>
 
 <style>
+  .clone-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+  }
   .feature-top {
     display: flex;
     align-items: center;
@@ -119,6 +189,7 @@
     align-items: center;
     gap: var(--sp-3);
     min-width: 0;
+    flex: 1 1 240px;
   }
   .feature-glyph {
     width: 32px;
@@ -147,11 +218,11 @@
     font-size: var(--fs-sm);
     color: var(--ink-3);
   }
-  /* 未安装时的容量是**纯文本元信息**：无底色、无边框、无圆角。 */
   .feature-size {
     margin-left: var(--sp-2);
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
   .state-dot {
     width: 6px;
@@ -173,18 +244,25 @@
   .feature-buttons {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
   }
-  /* 步骤条：**无底色、无圆角、无 hover**（R4）。只有描边序号 + `→`。 */
+  .feature-buttons :global(.uninstall-btn) {
+    color: var(--ink-3);
+  }
+  .feature-buttons :global(.uninstall-btn:hover:not(:disabled)) {
+    color: var(--danger);
+    background: var(--danger-soft);
+  }
+
   .feature-flow {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
     flex-wrap: wrap;
-    padding: var(--sp-2) var(--sp-4) var(--sp-3);
-    border-top: 0.5px solid var(--line-2);
+    padding: 0 var(--sp-2);
     font-size: var(--fs-label);
-    color: var(--ink-2);
+    color: var(--ink-3);
   }
   .step {
     display: inline-flex;
@@ -193,11 +271,10 @@
     white-space: nowrap;
   }
   .step b {
-    color: var(--ink);
+    color: var(--ink-2);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
-  /* 序号：--ink-3 描边小圆圈，**不填充底色**。 */
   .step-n {
     width: 14px;
     height: 14px;

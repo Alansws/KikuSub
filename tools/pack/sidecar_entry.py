@@ -18,6 +18,12 @@ import sys
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
+    # ZONOS3-Mini 极速克隆独立 worker 模式：在导入 FastAPI/uvicorn 前直接分流，
+    # 保持子进程最轻量、退出即 100% 归还 MLX/Metal 内存。
+    if len(sys.argv) >= 2 and sys.argv[1] == "--zonos3-worker":
+        from core.tts.zonos3_worker import main as zonos3_worker_main
+
+        sys.exit(zonos3_worker_main(sys.argv[2:]))
 
 # 静态分析（PyInstaller Analysis）需要看到这个顶层导入；被 freeze_support
 # 接管的子进程会在上一行直接 exec 并退出，走不到这里。

@@ -62,6 +62,12 @@ rm_tree "$OUT/dist/$NAME" "$OUT/work/$NAME"
   --hidden-import PIL.ImageFont \
   --hidden-import omnivoice \
   --hidden-import omnivoice.models.omnivoice \
+  --hidden-import core.tts.zonos3_worker \
+  --collect-all mlx \
+  --hidden-import gguf \
+  --collect-all zyphra_textnorm \
+  --collect-all zonos3 \
+  --collect-all zonos3_mlx \
   --hidden-import sherpa_onnx \
   --collect-all sherpa_onnx \
   --hidden-import onnxruntime \

@@ -3,10 +3,13 @@ import test from 'node:test';
 
 import {
   clampSpeed,
+  initialTtsCloneEngine,
   initialTtsDefaultKind,
   initialTtsDefaultVoiceId,
   initialTtsSpeed,
   initialTtsVoiceId,
+  normalizeCloneEngine,
+  resolveTtsMode,
 } from '../renderer/src/lib/ttsPrefs.ts';
 import {
   describeRestoreReport,
@@ -46,6 +49,18 @@ test('默认朗读方式只有明确选过 clone 才是克隆', () => {
   assert.equal(initialTtsDefaultKind(store({})), 'system');
   assert.equal(initialTtsDefaultKind(store({ 'kikusub.ttsDefaultKind': 'clone' })), 'clone');
   assert.equal(initialTtsDefaultVoiceId(store({ 'kikusub.ttsDefaultVoiceId': 'v1' })), 'v1');
+});
+
+test('默认克隆引擎优先 zonos3 极速，显式选过 omnivoice 才切高保真', () => {
+  assert.equal(initialTtsCloneEngine(store({})), 'zonos3');
+  assert.equal(initialTtsCloneEngine(store({ 'kikusub.ttsCloneEngine': 'zonos3' })), 'zonos3');
+  assert.equal(initialTtsCloneEngine(store({ 'kikusub.ttsCloneEngine': 'omnivoice' })), 'omnivoice');
+  assert.equal(initialTtsCloneEngine(store({ 'kikusub.ttsCloneEngine': 'unknown' })), 'zonos3');
+  assert.equal(normalizeCloneEngine('omnivoice'), 'omnivoice');
+  assert.equal(normalizeCloneEngine('other'), 'zonos3');
+  assert.equal(resolveTtsMode('system', 'zonos3'), 'system');
+  assert.equal(resolveTtsMode('clone', 'zonos3'), 'zonos3');
+  assert.equal(resolveTtsMode('clone', 'omnivoice'), 'omnivoice');
 });
 
 test('恢复报告：没有异常时不出声', () => {

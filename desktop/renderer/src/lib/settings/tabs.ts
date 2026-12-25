@@ -72,7 +72,7 @@ export const SETTINGS_TABS: SettingsTabSpec[] = [
     label: '朗读与音色',
     icon: 'mic',
     iconTone: '--tag-3',
-    hint: 'OmniVoice 克隆模型、朗读偏好与音色库',
+    hint: '双克隆引擎、朗读偏好与共用音色库',
   },
   {
     id: 'ai',

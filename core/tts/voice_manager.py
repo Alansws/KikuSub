@@ -245,6 +245,9 @@ class VoiceStore:
     def prompt_path(self, voice_id: str) -> Path:
         return self._directory(voice_id) / "prompt.pt"
 
+    def zonos3_emb_path(self, voice_id: str) -> Path:
+        return self._directory(voice_id) / "zonos3_emb.npy"
+
     # -- 写 -----------------------------------------------------------------
 
     def _unique_name(self, wanted: str, *, exclude: str = "") -> str:
@@ -410,7 +413,8 @@ class VoiceStore:
         log.info("删除克隆音色 | id=%s", voice_id)
 
     def clear_prompt(self, voice_id: str) -> None:
-        try:
-            self.prompt_path(voice_id).unlink(missing_ok=True)
-        except OSError:
-            pass
+        for getter in (self.prompt_path, self.zonos3_emb_path):
+            try:
+                getter(voice_id).unlink(missing_ok=True)
+            except OSError:
+                pass

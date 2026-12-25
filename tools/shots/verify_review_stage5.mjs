@@ -108,7 +108,7 @@ const EVAL = String.raw`
       const asideBox = box(aside);
       out.inspectorWidth = asideBox.w;
 
-      // 1. 操作行：试听 ▾ Split Button + 聚焦 + 复制 + ⋯，单行且不溢出
+      // 1. 卡片 1 顶行（聚焦 / 复制 / 疑难）+ 卡片内底栏听觉对照坞（原声 + 朗读 + 引擎音色速切 + 导出 + 删除），单行且不溢出
       const actions = [...document.querySelectorAll('.cue-actions button')].filter(
         (b) => b.getBoundingClientRect().width > 0,
       );
@@ -116,9 +116,10 @@ const EVAL = String.raw`
       out.actionRowSingleLine = Math.max(...rects.map((r) => r.top)) - Math.min(...rects.map((r) => r.top)) <= 4;
       out.actionRowFits = Math.max(...rects.map((r) => r.right)) <= asideBox.right + 1;
       out.hasListenOrig = Boolean(document.querySelector('.cue-actions .listen-orig'));
+      out.hasDirectTtsSpeak = Boolean(document.querySelector('.cue-actions .tts-listen'));
       out.hasListenMore = Boolean(document.querySelector('.cue-actions .tts-more'));
-      out.hasFocusBtn = Boolean(document.querySelector('.cue-actions .focus-cue'));
-      out.hasCopyBtn = Boolean(document.querySelector('.cue-actions .copy-cue'));
+      out.hasFocusBtn = Boolean(document.querySelector('.cue-card .focus-cue'));
+      out.hasCopyBtn = Boolean(document.querySelector('.cue-card .copy-cue'));
       const exportBtn = document.querySelector('.cue-actions [data-export-clip]');
       const deleteBtn = document.querySelector('.cue-actions [data-cue-delete]');
       out.hasExportBtn = Boolean(exportBtn);
@@ -126,26 +127,27 @@ const EVAL = String.raw`
       out.cueMenuExport = exportBtn?.getAttribute('aria-label') ?? exportBtn?.getAttribute('title') ?? '';
       out.cueMenuDelete = deleteBtn?.getAttribute('aria-label') ?? deleteBtn?.getAttribute('title') ?? '';
 
-      // 2. 试听 ▾ 朗读弹层：锚定在试听下方、不跨出检查器列
+      // 2. 引擎/音色速切胶囊弹层：锚定在胶囊下方、不跨出检查器列，内含三档引擎 + 管理音色入口
       document.querySelector('.tts-slot .tts-more')?.click();
       const pop = await waitFor(() => document.querySelector('.tts-pop'), 4000);
       await sleep(320);
       const popBox = box(pop);
-      const splitBox = box(document.querySelector('.tts-split'));
+      const pickerBox = box(document.querySelector('.tts-slot .tts-more'));
       out.ttsPopOpened = Boolean(pop);
       out.ttsPopInsideInspector = Boolean(popBox) && popBox.left >= asideBox.left - 1 && popBox.right <= asideBox.right + 1;
-      out.ttsPopBelowSplit = Boolean(popBox) && popBox.top >= splitBox.bottom - 1;
-      out.ttsPopSpeak = text(pop?.querySelector('.tts-listen'));
+      out.ttsPopBelowSplit = Boolean(popBox) && Boolean(pickerBox) && (popBox.top >= pickerBox.bottom - 1 || popBox.bottom <= pickerBox.top + 1);
+      out.ttsPopModes = [...(pop?.querySelectorAll('[aria-label="朗读引擎"] button') || [])].map((b) => text(b));
       out.ttsPopManage = text(pop?.querySelector('.tts-manage-btn'));
       document.querySelector('.tts-slot .tts-more')?.click();
       await sleep(180);
 
-      // 3. 纠偏助手：只留展开对话 + 折叠箭头；弱提示在 Footer
+      // 3. 复核与判定合并单顶栏：有展开多轮对话按钮 + 折叠箭头，无「收起」文字按钮，无重复「三版对照」副标题
       const assistant = document.querySelector('.assistant');
-      out.assistantExpand = text(assistant?.querySelector('.arb-expand'));
+      const expandEl = assistant?.querySelector('.arb-expand');
+      out.assistantExpand = expandEl?.getAttribute('aria-label') || text(expandEl);
       out.assistantCollapseTextBtns = [...(assistant?.querySelectorAll('button') || [])]
         .filter((b) => text(b) === '收起').length;
-      out.assistantFoot = text(assistant?.querySelector('.ra-foot'));
+      out.assistantDuplicateSoHead = Boolean(assistant?.querySelector('.so-head'));
       out.assistantToggle = Boolean(assistant?.querySelector('.ra-toggle'));
 
       // 4. 走带条三组分工
@@ -339,10 +341,11 @@ if (r.error) {
 
 check('检查器宽度 368px（360–380 区间）', r.inspectorWidth === 368, r.inspectorWidth);
 check(
-  '当前条目操作行 = 试听 ▾ + 聚焦 + 复制 + 导出 + 删除，单行且不溢出',
+  '当前条目听觉对照坞 = 原声 + 朗读直达 + 引擎音色速切 + 导出 + 删除（单行不溢出），顶行含聚焦与复制',
   r.actionRowSingleLine === true &&
     r.actionRowFits === true &&
     r.hasListenOrig === true &&
+    r.hasDirectTtsSpeak === true &&
     r.hasListenMore === true &&
     r.hasFocusBtn === true &&
     r.hasCopyBtn === true &&
@@ -356,22 +359,23 @@ check(
   { export: r.cueMenuExport, del: r.cueMenuDelete },
 );
 check(
-  '试听 ▾ 朗读弹层锚定在试听下方且不跨出检查器列',
+  '引擎/音色速切弹层锚定在检查器列内不跨栏',
   r.ttsPopOpened === true && r.ttsPopInsideInspector === true && r.ttsPopBelowSplit === true,
   { pop: r.ttsPopOpened, inside: r.ttsPopInsideInspector, below: r.ttsPopBelowSplit },
 );
 check(
-  '弹层内有「朗读当前句」与管理音色入口',
-  (r.ttsPopSpeak || '').includes('朗读') && (r.ttsPopManage || '').includes('管理音色'),
-  { speak: r.ttsPopSpeak, manage: r.ttsPopManage },
+  '弹层内含三档引擎（系统 / 极速 / 高保真）与管理音色入口',
+  JSON.stringify(r.ttsPopModes) === JSON.stringify(['系统', '极速', '高保真']) &&
+    (r.ttsPopManage || '').includes('管理音色'),
+  { modes: r.ttsPopModes, manage: r.ttsPopManage },
 );
 check(
-  '纠偏助手只留「展开对话」+ 折叠箭头，无「收起」文字按钮，弱提示在 Footer',
-  (r.assistantExpand || '').includes('展开对话') &&
+  '复核与判定合并为单顶栏（展开对话 + 折叠箭头，无重复副标题与收起文字钮）',
+  (r.assistantExpand || '').includes('对话') &&
     r.assistantCollapseTextBtns === 0 &&
-    (r.assistantFoot || '').includes('采用后才进历史') &&
+    r.assistantDuplicateSoHead === false &&
     r.assistantToggle === true,
-  { expand: r.assistantExpand, collapse: r.assistantCollapseTextBtns, foot: r.assistantFoot },
+  { expand: r.assistantExpand, collapse: r.assistantCollapseTextBtns, dupHead: r.assistantDuplicateSoHead },
 );
 check(
   '走带条「聚焦」回归、保留双向「全景」，移除放大镜图标并在缩放滑杆 title 保留倍率',

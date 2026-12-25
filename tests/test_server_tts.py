@@ -214,3 +214,18 @@ def test_model_status_endpoint(client: TestClient) -> None:
     status_payload = client.get("/api/tts/model/status", headers=auth()).json()
     assert status_payload["installed"] is False
     assert status_payload["repo"] == "k2-fsa/OmniVoice"
+
+    z3_status = client.get("/api/tts/model/status?engine=zonos3", headers=auth()).json()
+    assert z3_status["installed"] is False
+    assert z3_status["repo"] == "Zyphra/ZONOS3-Mini"
+
+    voices = client.get("/api/tts/voices", headers=auth()).json()
+    assert "engines" in voices
+    assert set(voices["engines"]) == {"zonos3", "omnivoice"}
+    assert voices["default_clone_engine"] == "zonos3"
+
+    assert client.get("/api/tts/model/verify?engine=unknown", headers=auth()).status_code == 422
+
+    uninstalled = client.delete("/api/tts/model?engine=zonos3", headers=auth())
+    assert uninstalled.status_code == 200
+    assert uninstalled.json()["ok"] is True
