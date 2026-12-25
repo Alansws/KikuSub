@@ -107,8 +107,8 @@ test('⌘B / ⇧⌘B 的快捷键定义：在文本框里放行，且不与系�
 
   // 两者不能是同一个组合
   assert.notEqual(defs.get('review.markBookmark').def, defs.get('review.gotoBookmark').def);
-  // 也不能和别的动作重复
-  const combos = SHORTCUT_DEFS.map((def) => def.def);
+  // 也不能和别的动作重复（默认解绑的 '' 不计入冲突）
+  const combos = SHORTCUT_DEFS.map((def) => def.def).filter(Boolean);
   assert.equal(new Set(combos).size, combos.length, '快捷键表里出现了重复组合');
 });
 

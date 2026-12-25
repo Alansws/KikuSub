@@ -96,7 +96,13 @@
         // 页名已经是「任务详报」，副标题再写一遍等于重复。空串即不渲染。
         return '';
       case 'prompts':
-        return '模板与占位符管理';
+        return 'AI 指令骨架与变量模板';
+      case 'glossary':
+        return '本片人名、地名与作品设定';
+      case 'style':
+        return '跨片样本、译法偏好与禁词';
+      case 'lexicon':
+        return '学日语用 · 不参与转写与翻译';
       case 'settings':
         return '';
       default:

@@ -101,7 +101,7 @@
     <div class="gl-head">
       <div class="gl-head-main">
         <span class="gl-title">
-          <Icon name="book" size={12} />
+          <Icon name="layers" size={12} />
           当前工程专名速览
         </span>
         <SelectControl

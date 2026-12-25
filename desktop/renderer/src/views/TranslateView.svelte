@@ -77,7 +77,9 @@
     prompts,
     promptItemsFor,
     selectPromptTemplate,
+    setActivePromptCategory,
   } from '../lib/promptStore.svelte';
+  import { rememberRulesTab } from '../lib/rulesTab.svelte';
   import { clipSpan } from '../lib/clipRange';
   import GlossaryTriggerButton from '../components/GlossaryTriggerButton.svelte';
   import { loadGlossary } from '../lib/glossary.svelte';
@@ -484,7 +486,11 @@
       }}
       showStrictCount={!isGapMode}
       bind:strictCount={ai.strictCount}
-      onManage={() => setView('prompts')}
+      onManage={() => {
+        setActivePromptCategory('translate');
+        rememberRulesTab('prompts');
+        setView('prompts');
+      }}
     />
 
     <ScopeChunkPopover
@@ -511,7 +517,7 @@
       onSize={setAiChunkSize}
     />
 
-    <GlossaryTriggerButton icon="quote" />
+    <GlossaryTriggerButton />
 
     <!-- 翻译风格校准：按「AI 初译 vs 我的终稿」的对比样本动态注入（关闭时不带） -->
     <label

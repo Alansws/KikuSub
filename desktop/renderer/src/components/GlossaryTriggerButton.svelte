@@ -14,8 +14,8 @@
 
   let {
     tab = 'entities',
-    icon = 'book',
-    label = '专名词表',
+    icon = 'layers',
+    label = '本片专名',
     title = undefined,
     showBadge = true,
     activeWhenPopulated: _activeWhenPopulated = true,

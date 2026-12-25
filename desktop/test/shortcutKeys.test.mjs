@@ -132,8 +132,14 @@ test('一键收录：⌘⇧E 风格校准 / ⌘⇧D 词库，都在核对台且�
 test('注册表完整性：id / 组合唯一，分组都在 GROUP_ORDER 里', () => {
   const ids = SHORTCUT_DEFS.map((def) => def.id);
   assert.equal(new Set(ids).size, ids.length, 'id 重复');
-  const combos = SHORTCUT_DEFS.map((def) => canonicalCombo(def.def));
+  const combos = SHORTCUT_DEFS.map((def) => canonicalCombo(def.def)).filter(Boolean);
   assert.equal(new Set(combos).size, combos.length, '默认组合重复');
+  // 译制规范三个直达入口默认解绑（def === ''），不抢占默认键
+  for (const id of ['view.glossary', 'view.styleDirect', 'view.prompts']) {
+    const entry = SHORTCUT_DEFS.find((def) => def.id === id);
+    assert.ok(entry, `缺少直达动作 ${id}`);
+    assert.equal(entry.def, '', `${id} 必须默认解绑`);
+  }
   for (const def of SHORTCUT_DEFS) {
     assert.ok(GROUP_ORDER.includes(def.group), `${def.id} 的分组「${def.group}」不在 GROUP_ORDER`);
   }

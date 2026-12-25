@@ -79,15 +79,12 @@ export const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-/** 不属于四段的辅助页：放在侧栏底部或标题栏里，不占段号。 */
+/** 不属于三段的辅助页：放在侧栏底部，不占段号。 */
 export const UTILITY_ITEMS: NavItem[] = [
   // 个人词库是一级页面（2026-12-11 从设置页第 5 页签迁出）：⌘9 不影响 ⌘1–⌘8。
   { view: 'lexicon', icon: 'book', label: '个人词库' },
-  { view: 'glossary', icon: 'layers', label: '专名术语库' },
-  // 风格校准库：翻译复利飞轮的入口。Wave 3 起占 ⌘0，让 ⌘1..⌘9 + ⌘0 连续
-  // （本应用没有缩放菜单，⌘0 不会和「实际大小」抢键，见 lifecycle §3.7.1）。
-  { view: 'style', icon: 'sparkle', label: '风格校准库' },
-  { view: 'prompts', icon: 'doc', label: '提示词库' },
+  // 译制规范（⌘0）：合并本片专名 / 译文风格 / 提示词模板三签，消除底部 4 项平铺与双侧栏。
+  { view: 'style', icon: 'layers', label: '译制规范' },
 ];
 
 const LABELS: Record<View, string> = {
@@ -99,12 +96,12 @@ const LABELS: Record<View, string> = {
   reshape: 'AI 润色 · 重排润色',
   translate: '双语翻译',
   export: '导出',
-  prompts: '提示词库',
+  prompts: '译制规范 · 提示词模板',
   report: '任务详报',
   settings: '设置',
   lexicon: '个人词库',
-  style: '风格校准库',
-  glossary: '专名术语库',
+  style: '译制规范 · 译文风格',
+  glossary: '译制规范 · 本片专名',
 };
 
 /** 页面的展示名（标题栏面包屑、空态文案、无障碍名都读它）。 */

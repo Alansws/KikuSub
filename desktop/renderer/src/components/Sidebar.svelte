@@ -11,12 +11,12 @@
   import { app, setView } from '../lib/store.svelte';
   import { isAiView } from '../lib/aiTab';
   import { openAiPolish } from '../lib/aiTab.svelte';
+  import { isRulesView } from '../lib/rulesTab';
+  import { openRulesHub } from '../lib/rulesTab.svelte';
   import { sidebarPrefs, toggleSidebar } from '../lib/sidebarPrefs.svelte';
   import { dual } from '../lib/dualReview.svelte';
   import { glossary } from '../lib/glossary.svelte';
   import { lexicon } from '../lib/lexicon.svelte';
-  import { prompts } from '../lib/promptStore.svelte';
-  import { styleMemory } from '../lib/styleMemory.svelte';
   import { NAV_GROUPS, UTILITY_ITEMS } from '../lib/viewMeta';
   import { FIXED_SHORTCUTS, comboOf, formatCombo } from '../lib/shortcuts.svelte';
   import { settingsNav, toggleSettings } from '../lib/settings/nav.svelte';
@@ -56,15 +56,26 @@
     return combo ? formatCombo(combo) : '';
   }
 
-  /** 右侧计数：有数据时显示，为 0 留空。 */
+  /** 右侧计数：有数据时显示，为 0 留空。译制规范不展示三库假总数。 */
   function countOf(view: string): string {
     if (view === 'review' && app.cues.length) return String(app.cues.length);
     if (view === 'dual' && dual.exists) return String(dual.stats?.badge ?? 0);
     if (view === 'lexicon' && lexicon.cards.length) return String(lexicon.cards.length);
-    if (view === 'glossary' && glossary.entries.length) return String(glossary.entries.length);
-    if (view === 'style' && styleMemory.examples.length) return String(styleMemory.examples.length);
-    if (view === 'prompts' && prompts.items.length) return String(prompts.items.length);
     return '';
+  }
+
+  /** 译制规范是否有待引入的熟人名或待巡检命中（6px 琥珀圆点）。 */
+  const rulesHasPending = $derived(
+    glossary.globalMatches.length > 0 ||
+      (glossary.scan?.exact?.length ?? 0) + (glossary.scan?.phonetic?.length ?? 0) > 0,
+  );
+
+  function utilityTooltip(view: string, label: string): string {
+    const key = keyOf(view);
+    const suffix = key ? `（${key}）` : '';
+    if (view === 'lexicon') return `个人词库 · 学日语收词与复习${suffix}`;
+    if (view === 'style') return `译制规范 · 专名、风格与提示词${suffix}`;
+    return `${label}${suffix}`;
   }
 
   /**
@@ -83,6 +94,7 @@
   function isActive(view: string): boolean {
     if (view === 'settings') return settingsNav.open;
     if (view === 'polish') return isAiView(app.view);
+    if (view === 'style') return isRulesView(app.view);
     return app.view === view;
   }
 
@@ -95,6 +107,11 @@
     // 一律落到 polish 会把在重排断句里改到一半的人扔回初始态。
     if (view === 'polish') {
       openAiPolish();
+      return;
+    }
+    // 「译制规范」背后是三个子页签：回到上次停的那一页。
+    if (view === 'style') {
+      openRulesHub();
       return;
     }
     setView(view as any);
@@ -173,25 +190,19 @@
           class:has-key={Boolean(keyOf(item.view))}
           onpointerdown={onItemPointerDown}
           onclick={() => activateItem(item.view)}
-          title={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
+          title={utilityTooltip(item.view, item.label)}
           aria-label={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
           aria-current={item.view !== 'settings' && isActive(item.view) ? 'page' : undefined}
           data-settings-toggle={item.view === 'settings' ? '' : undefined}
         >
           <span class="ico"><Icon name={item.icon} /></span>
           <span class="sb-text">{item.label}</span>
+          {#if item.view === 'style' && rulesHasPending}
+            <span class="sb-dot" aria-label="有待引入或待巡检的专名"></span>
+          {/if}
           <span class="sb-meta">
             {#if countOf(item.view)}
-              <span
-                class="sb-count"
-                title={item.view === 'style'
-                  ? '风格校准库里的样本数'
-                  : item.view === 'glossary'
-                    ? '当前工程专名词条数'
-                    : item.view === 'prompts'
-                      ? '提示词模板数'
-                      : '词库里的词条数'}
-              >
+              <span class="sb-count" title="词库里的词条数">
                 {countOf(item.view)}
               </span>
             {/if}

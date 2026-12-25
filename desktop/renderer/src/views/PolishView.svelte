@@ -58,7 +58,8 @@
   import GlossaryTriggerButton from '../components/GlossaryTriggerButton.svelte';
   import { loadGlossary } from '../lib/glossary.svelte';
   import { bRefsFor } from '../lib/previewDiff';
-  import { loadPrompts, promptItemsFor, prompts, selectPromptTemplate } from '../lib/promptStore.svelte';
+  import { loadPrompts, promptItemsFor, prompts, selectPromptTemplate, setActivePromptCategory } from '../lib/promptStore.svelte';
+  import { rememberRulesTab } from '../lib/rulesTab.svelte';
   import { recallScroll, rememberScroll } from '../lib/scrollMemory';
   import { app, exporter, focusRange, jumpToCue, setView, toast } from '../lib/store.svelte';
   import { tcShort } from '../lib/time';
@@ -488,7 +489,11 @@
         onchange: (id) =>
           void selectPromptTemplate(id, ai.mode === 'dual' ? 'polish_dual' : 'polish_single'),
       }}
-      onManage={() => setView('prompts')}
+      onManage={() => {
+        setActivePromptCategory(ai.mode === 'dual' ? 'polish_dual' : 'polish_single');
+        rememberRulesTab('prompts');
+        setView('prompts');
+      }}
     />
 
     <ScopeChunkPopover

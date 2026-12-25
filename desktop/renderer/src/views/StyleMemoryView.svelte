@@ -44,6 +44,8 @@
   } from '../lib/styleList';
   import { filmName } from '../lib/filmName';
 
+  let { inHub = false }: { inHub?: boolean } = $props();
+
   let profileModalOpen = $state(false);
   let profileModalMode = $state<'create' | 'edit'>('create');
   let editingProfileId = $state('');
@@ -167,7 +169,7 @@
 />
 
 <main class="sty-page" class:has-bulk={styleMemory.selectedIds.length > 0} data-sty-page>
-  <StyleHeader />
+  <StyleHeader {inHub} />
 
   <div class="profile-bar">
     <div class="profile-rail-wrap">

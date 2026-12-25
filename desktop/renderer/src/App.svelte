@@ -29,14 +29,13 @@
   import ImportView from './views/ImportView.svelte';
   import TranscribeView from './views/TranscribeView.svelte';
   import LexiconView from './views/LexiconView.svelte';
-  import GlossaryView from './views/GlossaryView.svelte';
-  import StyleMemoryView from './views/StyleMemoryView.svelte';
+  import RulesHubView from './views/RulesHubView.svelte';
+  import { openRulesHub, rememberRulesTab } from './lib/rulesTab.svelte';
   import ReviewView from './views/ReviewView.svelte';
   import DualView from './views/DualView.svelte';
   import AiPolishPage from './views/AiPolishPage.svelte';
   import TranslateView from './views/TranslateView.svelte';
   import ReportView from './views/ReportView.svelte';
-  import PromptView from './views/PromptView.svelte';
   import ExportView from './views/ExportView.svelte';
   import FloatingPreferencesWindow from './components/settings/FloatingPreferencesWindow.svelte';
   import { closeSettings, openSettings, settingsNav } from './lib/settings/nav.svelte';
@@ -622,6 +621,13 @@
           // 菜单里两个 AI 子页是**显式**选择（「仅改文字」/「重排断句」），直进并记住；
           // 侧栏那一个入口才走「回到上次停的那一页」。
           if (ev.view === 'polish' || ev.view === 'reshape') rememberAiTab(ev.view);
+          if (ev.view === 'rules') {
+            openRulesHub();
+            break;
+          }
+          if (ev.view === 'glossary' || ev.view === 'style' || ev.view === 'prompts') {
+            rememberRulesTab(ev.view);
+          }
           setView(ev.view as View);
           break;
         case 'inspector':
@@ -894,7 +900,19 @@
         setView('lexicon');
         return;
       case 'view.style':
+        openRulesHub();
+        return;
+      case 'view.glossary':
+        rememberRulesTab('glossary');
+        setView('glossary');
+        return;
+      case 'view.styleDirect':
+        rememberRulesTab('style');
         setView('style');
+        return;
+      case 'view.prompts':
+        rememberRulesTab('prompts');
+        setView('prompts');
         return;
       case 'view.toggleLast': {
         // 严格互换最近两页（坑 7 的连发抖动在 NO_REPEAT_ACTIONS 里挡住）。
@@ -1229,9 +1247,6 @@
           {#if visitedViews.has('translate')}
             <div class="view-enter" class:animated={viewsAnimate && app.view === 'translate'} class:view-hidden={app.view !== 'translate'}><TranslateView /></div>
           {/if}
-          {#if visitedViews.has('prompts')}
-            <div class="view-enter" class:animated={viewsAnimate && app.view === 'prompts'} class:view-hidden={app.view !== 'prompts'}><PromptView /></div>
-          {/if}
           {#if visitedViews.has('export')}
             <div class="view-enter" class:animated={viewsAnimate && app.view === 'export'} class:view-hidden={app.view !== 'export'}><ExportView /></div>
           {/if}
@@ -1241,11 +1256,14 @@
           {#if visitedViews.has('lexicon')}
             <div class="view-enter" class:animated={viewsAnimate && app.view === 'lexicon'} class:view-hidden={app.view !== 'lexicon'}><LexiconView /></div>
           {/if}
-          {#if visitedViews.has('glossary')}
-            <div class="view-enter" class:animated={viewsAnimate && app.view === 'glossary'} class:view-hidden={app.view !== 'glossary'}><GlossaryView /></div>
-          {/if}
-          {#if visitedViews.has('style')}
-            <div class="view-enter" class:animated={viewsAnimate && app.view === 'style'} class:view-hidden={app.view !== 'style'}><StyleMemoryView /></div>
+          {#if visitedViews.has('glossary') || visitedViews.has('style') || visitedViews.has('prompts')}
+            <div
+              class="view-enter"
+              class:animated={viewsAnimate && ['glossary', 'style', 'prompts'].includes(app.view)}
+              class:view-hidden={!['glossary', 'style', 'prompts'].includes(app.view)}
+            >
+              <RulesHubView view={app.view === 'style' || app.view === 'prompts' ? app.view : 'glossary'} />
+            </div>
           {/if}
         </section>
 

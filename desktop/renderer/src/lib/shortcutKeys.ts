@@ -208,12 +208,37 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   },
   {
     id: 'view.style',
-    label: '风格校准库',
+    label: '译制规范',
     group: '页面与导航',
     scope: 'view',
     // ⌘0 让 ⌘1..⌘9 + ⌘0 连续；本应用**没有缩放菜单**（lifecycle §3.7.1），
-    // 所以 ⌘0 不会和「实际大小」抢键。
+    // 所以 ⌘0 不会和「实际大小」抢键。保留 view.style ID 以 100% 继承旧自定义绑定。
     def: 'mod+0',
+    allowInTyping: true,
+    note: '回到上次停的子页签（本片专名 / 译文风格 / 提示词模板）',
+  },
+  {
+    id: 'view.glossary',
+    label: '译制规范 · 本片专名',
+    group: '页面与导航',
+    scope: 'view',
+    def: '',
+    allowInTyping: true,
+  },
+  {
+    id: 'view.styleDirect',
+    label: '译制规范 · 译文风格',
+    group: '页面与导航',
+    scope: 'view',
+    def: '',
+    allowInTyping: true,
+  },
+  {
+    id: 'view.prompts',
+    label: '译制规范 · 提示词模板',
+    group: '页面与导航',
+    scope: 'view',
+    def: '',
     allowInTyping: true,
   },
 
