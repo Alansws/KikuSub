@@ -502,7 +502,7 @@ check('舞台上没有自己的状态条', light.stage.hasPinfo === false, light
 
 // ---- 3) 舞台与对比度（亮色） ----
 check('舞台画面是真 16:9（不拉伸）', Math.abs(light.stage.ratio - 16 / 9) < 0.02, light.stage);
-check('舞台画面保持 640px 设计宽（默认态）', light.stage.frameW === 640, light.stage);
+check('舞台画面保持 ≤560px 设计宽（默认态 36vh/560px）', light.stage.frameW <= 560 && light.stage.frameW >= 400, light.stage);
 check(
   '亮色：底盘为 #F9FAFB（非纯白）',
   /^rgba?\(249,\s*250,\s*251(?:,\s*1)?\)$/.test(light.themes.canvas),

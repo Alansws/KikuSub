@@ -119,13 +119,17 @@ const EVAL = String.raw`
       out.hasDirectTtsSpeak = Boolean(document.querySelector('.cue-actions .tts-listen'));
       out.hasListenMore = Boolean(document.querySelector('.cue-actions .tts-more'));
       out.hasFocusBtn = Boolean(document.querySelector('.cue-card .focus-cue'));
-      out.hasCopyBtn = Boolean(document.querySelector('.cue-card .copy-cue'));
-      const exportBtn = document.querySelector('.cue-actions [data-export-clip]');
-      const deleteBtn = document.querySelector('.cue-actions [data-cue-delete]');
+      document.querySelector('.cue-more-trigger')?.click();
+      await waitFor(() => document.querySelector('.cue-more-menu [data-copy-cue]'), 3000);
+      out.hasCopyBtn = Boolean(document.querySelector('.cue-more-menu [data-copy-cue]'));
+      const exportBtn = document.querySelector('.cue-more-menu [data-export-clip]');
+      const deleteBtn = document.querySelector('.cue-more-menu [data-cue-delete]');
       out.hasExportBtn = Boolean(exportBtn);
       out.hasDeleteBtn = Boolean(deleteBtn);
-      out.cueMenuExport = exportBtn?.getAttribute('aria-label') ?? exportBtn?.getAttribute('title') ?? '';
-      out.cueMenuDelete = deleteBtn?.getAttribute('aria-label') ?? deleteBtn?.getAttribute('title') ?? '';
+      out.cueMenuExport = (exportBtn?.textContent || '').trim();
+      out.cueMenuDelete = (deleteBtn?.textContent || '').trim();
+      document.querySelector('.cue-more-trigger')?.click();
+      await sleep(80);
 
       // 2. 引擎/音色速切胶囊弹层：锚定在胶囊下方、不跨出检查器列，内含三档引擎 + 管理音色入口
       document.querySelector('.tts-slot .tts-more')?.click();
