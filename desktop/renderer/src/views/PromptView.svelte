@@ -8,20 +8,18 @@
     createPromptTemplate,
     deletePromptTemplate,
     loadPrompts,
-    projectBackgroundKey,
     promptCategoryCount,
     promptItemsFor,
     prompts,
     promptSelectedId,
-    readProjectBackground,
     resetPromptTemplate,
     savePromptTemplate,
     selectPromptTemplate,
     setActivePromptCategory,
-    writeProjectBackground,
     type PromptCategory,
   } from '../lib/promptStore.svelte';
-  import { app, toast } from '../lib/store.svelte';
+  import { rememberRulesTab } from '../lib/rulesTab.svelte';
+  import { app, setView, toast } from '../lib/store.svelte';
 
   const CATEGORIES: {
     id: PromptCategory;
@@ -75,9 +73,6 @@
   let saving = $state(false);
   let discardConfirming = $state(false);
   let editorEl = $state<HTMLTextAreaElement | null>(null);
-  let bgExpanded = $state(false);
-  let projectBg = $state('');
-  let lastBgKey = '';
   let wasConnected = false;
 
   const activeCategory = $derived(CATEGORIES.find((item) => item.id === category) ?? CATEGORIES[0]);
@@ -124,18 +119,9 @@
     void loadPrompts(true);
   });
 
-  $effect(() => {
-    const mediaPath = app.media?.path || '';
-    const key = projectBackgroundKey(mediaPath);
-    if (key !== lastBgKey) {
-      lastBgKey = key;
-      projectBg = readProjectBackground(mediaPath);
-    }
-  });
-
-  function onBackgroundInput(value: string) {
-    projectBg = value;
-    writeProjectBackground(value, app.media?.path || '');
+  function gotoProjectSetting() {
+    rememberRulesTab('glossary');
+    setView('glossary');
   }
 
   async function startEdit(focusContent = false) {
@@ -304,58 +290,24 @@
 <svelte:window onkeydown={handleWindowKeydown} />
 
 <div class="ph-shell">
-  <aside class="ph-nav" aria-label="提示词分类">
-    <div class="ph-nav-title">提示词分类</div>
-    <div class="ph-nav-list" role="tablist" aria-orientation="vertical">
-      {#each CATEGORIES as cat (cat.id)}
-        <button
-          type="button"
-          role="tab"
-          aria-selected={category === cat.id}
-          class="ph-nav-item"
-          class:active={category === cat.id}
-          onclick={() => void handleSelectCategory(cat.id)}
-        >
-          <span class="ph-nav-left">
-            <Icon name={cat.icon} size={13} />
-            <span>{cat.label}</span>
-          </span>
-          <span class="ph-nav-count">{promptCategoryCount(cat.id)}</span>
-        </button>
-      {/each}
-    </div>
-  </aside>
+  <div class="ph-catbar" role="tablist" aria-label="提示词分类">
+    {#each CATEGORIES as cat (cat.id)}
+      <button
+        type="button"
+        role="tab"
+        aria-selected={category === cat.id}
+        class="ph-cat-pill"
+        class:active={category === cat.id}
+        onclick={() => void handleSelectCategory(cat.id)}
+      >
+        <Icon name={cat.icon} size={12} />
+        <span>{cat.label}</span>
+        <span class="ph-cat-count">{promptCategoryCount(cat.id)}</span>
+      </button>
+    {/each}
+  </div>
 
   <main class="ph-main">
-    <section class="ph-bg-card" aria-label="本片背景设定">
-      <div class="ph-bg-head">
-        <div class="ph-bg-summary">
-          <strong>本片背景设定</strong>
-          {#if !bgExpanded}
-            <span class="ph-muted">
-              {projectBg.trim()
-                ? projectBg.trim().slice(0, 48) + (projectBg.trim().length > 48 ? '…' : '')
-                : '未填写（可选，仅作当前工程翻译/润色参考）'}
-            </span>
-          {:else}
-            <span class="ph-muted">仅作当前工程翻译/润色参考；个人文风偏好请使用左侧『风格校准库』</span>
-          {/if}
-        </div>
-        <MacButton variant="ghost" size="sm" onclick={() => (bgExpanded = !bgExpanded)}>
-          <span>{bgExpanded ? '收起' : '展开设定'}</span>
-        </MacButton>
-      </div>
-      {#if bgExpanded}
-        <textarea
-          class="ph-bg-input"
-          rows="3"
-          value={projectBg}
-          oninput={(e) => onBackgroundInput(e.currentTarget.value)}
-          placeholder={'例如：校园师生纯爱、雨季东京、男主高中生孝雄、女主古文老师雪野（支持模板内 {{BACKGROUND}} 占位符）'}
-        ></textarea>
-      {/if}
-    </section>
-
     <section class="ph-active-card" aria-label="当前生效提示词">
       <div class="ph-section-head">
         <div>
@@ -413,6 +365,11 @@
                 <span class="ph-mono">{token}</span>
               </MacButton>
             {/each}
+            {#if activeCategory.vars.includes('{{BACKGROUND}}')}
+              <MacButton variant="link" size="sm" onclick={gotoProjectSetting}>
+                <span>去 本片专名 › 本片设定 填写</span>
+              </MacButton>
+            {/if}
           </div>
           <textarea
             bind:this={editorEl}
@@ -490,63 +447,62 @@
   .ph-shell {
     height: 100%;
     display: flex;
+    flex-direction: column;
     min-height: 0;
     color: var(--ink);
   }
-  .ph-nav {
-    flex: 0 0 180px;
-    width: 180px;
-    border-right: 0.5px solid var(--line-2);
-    background: var(--surface);
-    padding: var(--sp-3) var(--sp-2);
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-  }
-  .ph-nav-title {
-    padding: 0 var(--sp-2);
-    font-size: var(--fs-label);
-    font-weight: 600;
-    color: var(--ink-3);
-  }
-  .ph-nav-list {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-  }
-  .ph-nav-item {
+  .ph-catbar {
+    flex: 0 0 36px;
+    height: 36px;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
-    width: 100%;
-    height: 30px;
+    gap: var(--sp-1);
+    padding: 0 var(--sp-4);
+    border-bottom: 0.5px solid var(--line-2);
+    background: var(--canvas);
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+  .ph-catbar::-webkit-scrollbar {
+    display: none;
+  }
+  .ph-cat-pill {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
     padding: 0 9px;
-    border: none;
-    border-radius: 7px;
+    border: 0;
+    border-radius: 6px;
     background: transparent;
     color: var(--ink-2);
-    font-size: var(--fs-ui);
-    cursor: pointer;
-    text-align: left;
+    font-size: var(--fs-sm);
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: default;
     transition:
       background var(--dur-fast) var(--ease),
       color var(--dur-fast) var(--ease);
   }
-  .ph-nav-item:hover {
+  .ph-cat-pill:hover {
     background: var(--row-hover);
     color: var(--ink);
   }
-  .ph-nav-item.active {
+  .ph-cat-pill.active {
     background: var(--sb-active-bg);
     color: var(--accent-text);
     font-weight: 600;
   }
-  .ph-nav-left {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-2);
-    min-width: 0;
+  .ph-cat-count {
+    font-size: var(--fs-label);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-3);
+  }
+  .ph-cat-pill.active .ph-cat-count {
+    color: var(--accent-text);
   }
   .ph-nav-count {
     font-size: var(--fs-label);

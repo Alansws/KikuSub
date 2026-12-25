@@ -8,14 +8,18 @@ import { NAV_GROUPS, UTILITY_ITEMS, stageOf, viewLabel } from '../renderer/src/l
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const src = (rel) => fs.readFileSync(path.join(ROOT, 'renderer/src', rel), 'utf8');
 
-test('AI 润色在侧栏只有一个入口，专名术语库与提示词库位于左下角工具区', () => {
+test('AI 润色在侧栏只有一个入口，资源库收敛为个人词库与译制规范两项', () => {
   const views = NAV_GROUPS.flatMap((group) => group.items.map((item) => item.view));
   assert.equal(views.filter((view) => view === 'polish').length, 1);
   assert.equal(views.includes('reshape'), false);
   assert.equal(views.includes('prompts'), false);
   assert.equal(views.includes('glossary'), false);
-  assert.equal(UTILITY_ITEMS.some((item) => item.view === 'glossary'), true);
-  assert.equal(UTILITY_ITEMS.some((item) => item.view === 'prompts'), true);
+  assert.equal(UTILITY_ITEMS.length, 2);
+  assert.deepEqual(
+    UTILITY_ITEMS.map((item) => item.view),
+    ['lexicon', 'style'],
+  );
+  assert.equal(views.length + UTILITY_ITEMS.length, 9);
   assert.equal(UTILITY_ITEMS.some((item) => item.view === 'settings'), false);
 });
 

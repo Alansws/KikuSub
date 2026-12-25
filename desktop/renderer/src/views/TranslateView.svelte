@@ -77,7 +77,9 @@
     prompts,
     promptItemsFor,
     selectPromptTemplate,
+    setActivePromptCategory,
   } from '../lib/promptStore.svelte';
+  import { rememberRulesTab } from '../lib/rulesTab.svelte';
   import { clipSpan } from '../lib/clipRange';
   import GlossaryTriggerButton from '../components/GlossaryTriggerButton.svelte';
   import { loadGlossary } from '../lib/glossary.svelte';
@@ -479,12 +481,16 @@
       templates={{
         items: translateTemplates,
         value: prompts.selected,
-        title: '翻译提示词模板（在提示词库的「翻译」页签里编辑）',
+        title: '翻译提示词模板（在译制规范 · 提示词模板里编辑）',
         onchange: (id) => void selectPromptTemplate(id, 'translate'),
       }}
       showStrictCount={!isGapMode}
       bind:strictCount={ai.strictCount}
-      onManage={() => setView('prompts')}
+      onManage={() => {
+        setActivePromptCategory('translate');
+        rememberRulesTab('prompts');
+        setView('prompts');
+      }}
     />
 
     <ScopeChunkPopover
@@ -511,7 +517,7 @@
       onSize={setAiChunkSize}
     />
 
-    <GlossaryTriggerButton icon="quote" />
+    <GlossaryTriggerButton />
 
     <!-- 翻译风格校准：按「AI 初译 vs 我的终稿」的对比样本动态注入（关闭时不带） -->
     <label
@@ -558,8 +564,8 @@
       label={stylePreviewEnabled
         ? '预览本次校准示范'
         : styleProfileChoice.value === STYLE_OFF
-          ? '风格校准已关闭，开启后可预览示范'
-          : '风格校准库暂无样本'}
+          ? '译文风格已关闭，开启后可预览示范'
+          : '译文风格暂无样本'}
       onclick={() => {
         const span = aiScopeSpan();
         void previewStyleBatch(span.from, span.to);

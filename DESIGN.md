@@ -49,6 +49,9 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 22. **禁止在窄列（`< 280px`）中塞入 ≥ 3 档横向 `SegmentedControl`**：表单双栏内若某列出现三档及以上分段控件，该字段必须独占整行（单列堆叠）或改用 `SelectControl`，且分段选项严格遵守 2–4 字短标。
 23. **禁止 `ModalSheet` 内容根节点重复叠加外层水平 padding**：弹窗主体内边距由 `ModalSheet.svelte` 的 `.ui-sheet-body` 统一提供，子内容容器一律 `padding: 0`。
 24. **禁止在 `overflow: auto/scroll` 滚动容器自身使用 CSS `mask-image`**：Electron macOS `vibrancy` 窗口下滚动容器挂 `mask-image` 会触发 Metal 合成层重建闪白；边缘渐隐必须改用外层非滚动容器的静态渐变伪元素（`pointer-events: none`），模态遮罩禁止叠 `backdrop-filter: blur()`。
+25. **一级入口预算 ≤ 9**：侧栏一级入口上限 9 项；新增功能默认进上下文入口或既有页签，欲新增一级入口必须先删减一项并写明理由。
+26. **同类资产一页多签，严禁双侧栏与双凹槽**：同属一条生产链路的资产页合为一个侧栏入口，顶层切换必须用 `44px TabBar`（下划线页签）替代重复 `<h1>`，不与页内 `SegmentedControl` 叠成两道凹槽，且页签内严禁再嵌二级左侧栏。
+27. **一个词只指一件事**：用户界面文案禁用「术语」；作品内专有名词称「本片专名」（类别用「设定」），跨片译文偏好称「译法偏好」，外语学习词卡称「个人词库」。
 
 ## 2. 表面层级与双主题语义 Token
 
@@ -156,7 +159,7 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 12. **转写页选卡与吸顶摘要**：产出用三张页面选卡（主稿/第二版/两版一起），不可用原因写副标题；波形头右上只留「整片/区间」，右栏摘要 sticky，预设收进「预设 ⌄ + 存为预设」。
 13. **导出页联动左舞台**：切「导出字幕」时左舞台换字幕预览（ASS 附深底样张），视频/波形退场；形式用紧凑 Radio 行，质量档位单行；底部 Dock 两行（弱化目录 + 文件名）。
 14. **AI 工作台与双引擎**：工具栏三段（模式/通道 ｜ 范围/词表/风格/只看改动 ｜ 动作/折叠 B/`⋯`）；润色/翻译用行内轻提示条；可编辑列默认透明、表头三态全选；双引擎用自解释徽标（一致/修改/仅 A/仅 B），支持单行采用 B。
-15. **个人词库与风格库**：词库工具条单行（搜索/快速收录/筛选/多选/视图/遮罩），卡片 Hover 操作浮现，详情抽屉采用悬浮毛玻璃叠层，沉浸复习配置收进弹层 + 4 档语义评分按钮；风格库沿用同款悬浮详情抽屉与对照表。
+15. **个人词库与译制规范**：个人词库工具条单行（搜索/快速收录/筛选/多选/视图/遮罩），卡片 Hover 操作浮现，详情抽屉采用悬浮毛玻璃叠层，沉浸复习配置收进弹层 + 4 档语义评分按钮；译制规范（`RulesHubView`）以 `44px` 下划线 `TabBar` 统一承载「本片专名 / 译文风格 / 提示词模板」，提示词模板采用顶部横向分类条（无二级侧栏），译文风格沿用同款悬浮详情抽屉与对照表。
 16. **核对台工作台**：检查器 `368px`、右栏 ≤ 2 层；操作行含 `试听 ▾`（锚定弹层）+ `聚焦`/`复制`/`⋯`；纠偏助手只留「展开对话」+ 折叠箭头；走带条三组（播放/倍速 ｜ 缩放/适配 ｜ 跟随/精听/全屏），舞台全屏走 Simple Fullscreen + IINA 悬浮 HUD；字幕表条号/开始/结束/时长独立单行列，行内操作 24px + Tooltip。
 
 ### 3.5 无障碍与交互底线
@@ -167,7 +170,7 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 基础原语统一沉淀于 `components/ui/`（从 `index.ts` 导入），页面与弹窗禁止私写散装按钮/单选框。
 
 1. **`Toolbar.svelte`**：高 `48px`（`--topbar-h`），横跨整窗；只放全局元素——左：侧栏开关 + 文档标题；中：单行页名 + 状态；右：撤销/重做/历史 ｜ 外观、设置、检查器开关。
-2. **`Sidebar.svelte`**：展开 `220px` / 收起 `52px`；3 段任务组（见 §3.4，绑定 `lib/viewMeta.ts` 与 `⌘1..⌘8`）；底部「资源库」4 项（个人词库 `⌘9`、专名术语库、风格校准库 `⌘0`、提示词库；设置入口收敛至顶栏，菜单与 `⌘,` 保留）。右侧计数常驻 + 快捷键独立最右槽（统一悬停/聚焦浮现）。选中态无边框 `--sb-active-bg` + `--accent-text` 600；仅 `:focus-visible` 显焦点。
+2. **`Sidebar.svelte`**：展开 `220px` / 收起 `52px`；3 段任务组（见 §3.4，绑定 `lib/viewMeta.ts` 与 `⌘1..⌘8`）；底部「资源库」2 项（`个人词库 ⌘9`，支持在「设置 › 通用」一键静音整个学习模块；`译制规范 ⌘0`，记忆上次子页签；设置入口收敛至顶栏，菜单与 `⌘,` 保留）。每枚 `.sb-item` 带 `data-sb-view` 语义钩子。右侧计数常驻 + 快捷键独立最右槽（统一悬停/聚焦浮现）。选中态无边框 `--sb-active-bg` + `--accent-text` 600；仅 `:focus-visible` 显焦点。
 3. **`SegmentedControl.svelte`**：`--seg-track` 轨道（亮色轻透无内描边，暗色回落 `--well`）+ `--seg-track-shadow`、内边距 2.5px、圆角 8px/6px；选项高 24/26px；选中态 `--seg-active-bg` + `--shadow-seg` + `--seg-ink-on` 550。
 4. **`InsetGroup.svelte` & `InsetRow.svelte`**：圆角 10px，`--surface` + `--shadow-card`；行高 ≥40px（紧凑 36px），水平内边距 16px，左短标 + 右控件；行间 0.5px `--line-2` 左缩进 16px。
 5. **`MacButton.svelte`**：6 变体 `primary` / `secondary` / `ghost` / `toolbar` / `link` / `destructive`；尺寸 `sm 24` / `md 28` / `lg 32`。
@@ -192,8 +195,8 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 | 骨架类型 | 适用页面 | 空间结构与核心准则 |
 | :--- | :--- | :--- |
 | **A · Preview-First + Inspector** | `review`（核对台）<br>`export`（导出） | 暗色舞台（`--stage-bg`）+ 右侧检查器（`--inspector-w` 368px，词表抽屉 420px）。核对台页头 `ReviewHeader`（引擎/监看来源/专名/清理/字幕/导出）。导出右栏分段 `[ 导出成片 \| 导出字幕 ]` 固定于滚动区外，切字幕换预览。 |
-| **B · Full-Width Diff Workbench** | `dual`（双引擎复核）<br>`polish`（锁轴润色）<br>`reshape`（重排润色）<br>`translate`（双语翻译）<br>`style`（风格校准库） | 全宽双栏/三栏画布（`polish`/`reshape` 共用 `AiPolishPage`）；顶部紧凑工具条；`--canvas` 托起 `--surface`；行内操作 Hover 浮现；外部手动走右栏空态 + `SrtPasteSheet`；`style` 为对照表 + 悬浮毛玻璃抽屉。 |
-| **C · Centered Inset Grouped Flow** | `settings`（悬空设置窗）<br>`transcribe`（转写）<br>`import`（导入）<br>`prompts`（提示词库）<br>`report`（任务详报）<br>`lexicon`（个人词库） | `settings` 920×640 双栏（4 组 × 8 页签 + `InsetGroup`）；`transcribe` 产出选卡 + 波形 + 引擎 + Sticky 摘要；`import` 媒体库启动台；`prompts`/`report` 居中流；`lexicon` 三视角 + 悬浮毛玻璃抽屉 + 独立撤销栈。 |
+| **B · Full-Width Diff Workbench** | `dual`（双引擎复核）<br>`polish`（锁轴润色）<br>`reshape`（重排润色）<br>`translate`（双语翻译）<br>`style`（译文风格 · 译制规范外壳） | 全宽双栏/三栏画布（`polish`/`reshape` 共用 `AiPolishPage`）；顶部紧凑工具条；`--canvas` 托起 `--surface`；行内操作 Hover 浮现；外部手动走右栏空态 + `SrtPasteSheet`；`glossary`/`style`/`prompts` 共用 `RulesHubView` 44px `TabBar` 外框，`style` 为对照表 + 悬浮毛玻璃抽屉。 |
+| **C · Centered Inset Grouped Flow** | `settings`（悬空设置窗）<br>`transcribe`（转写）<br>`import`（导入）<br>`prompts`（提示词模板 · 译制规范外壳）<br>`glossary`（本片专名 · 译制规范外壳）<br>`report`（任务详报）<br>`lexicon`（个人词库） | `settings` 920×640 双栏（4 组 × 8 页签 + `InsetGroup`）；`transcribe` 产出选卡 + 波形 + 引擎 + Sticky 摘要；`import` 媒体库启动台；`prompts` 顶部横向分类条（无二级侧栏）；`glossary` 顶部承载「本片设定」折叠卡；`report` 含 `← 返回`；`lexicon` 三视角 + 悬浮毛玻璃抽屉 + 独立撤销栈。 |
 
 ## 6. 交互微动效与无障碍基线
 - 动效：`--ease: cubic-bezier(0.2, 0.7, 0.2, 1)`；Hover 120ms；Popover/Sheet 180ms；尊重 `prefers-reduced-motion`。

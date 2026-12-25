@@ -44,6 +44,8 @@
   } from '../lib/styleList';
   import { filmName } from '../lib/filmName';
 
+  let { inHub = false }: { inHub?: boolean } = $props();
+
   let profileModalOpen = $state(false);
   let profileModalMode = $state<'create' | 'edit'>('create');
   let editingProfileId = $state('');
@@ -90,7 +92,7 @@
   );
   const tabOptions: SegmentOption[] = $derived([
     { value: 'examples', label: '对比样本', badge: allActive.length },
-    { value: 'rules', label: '规则与禁词', badge: rulesBadgeCount },
+    { value: 'rules', label: '译法与禁词', badge: rulesBadgeCount },
   ]);
 
   onMount(() => {
@@ -167,7 +169,7 @@
 />
 
 <main class="sty-page" class:has-bulk={styleMemory.selectedIds.length > 0} data-sty-page>
-  <StyleHeader />
+  <StyleHeader {inHub} />
 
   <div class="profile-bar">
     <div class="profile-rail-wrap">

@@ -10,6 +10,7 @@
   import { filterCommands, type CommandItem } from '../lib/commands';
   import { setAppearance } from '../lib/appearanceState.svelte';
   import { lexicon, openLexiconLookup, redoLexicon, undoLexicon } from '../lib/lexicon.svelte';
+  import { openRulesHub, rememberRulesTab } from '../lib/rulesTab.svelte';
   import { openSettings } from '../lib/settings/nav.svelte';
   import { comboOf, formatCombo, shortcuts } from '../lib/shortcuts.svelte';
   import { toggleSidebar } from '../lib/sidebarPrefs.svelte';
@@ -100,8 +101,10 @@
       { id: 'view.translate', label: '前往：双语翻译', group: '视图', icon: 'quote', keywords: ['translate', 'fanyi', 'bilingual'], shortcutText: sc('view.translate'), run: () => setView('translate') },
       { id: 'view.export', label: '前往：导出', group: '视图', icon: 'export', keywords: ['export', 'daochu', '成片', 'srt'], shortcutText: sc('view.export'), run: () => setView('export') },
       { id: 'view.lexicon', label: '前往：个人词库', group: '视图', icon: 'book', keywords: ['lexicon', 'ciku', 'srs'], shortcutText: sc('view.lexicon'), run: () => setView('lexicon') },
-      { id: 'view.style', label: '前往：风格校准库', group: '视图', icon: 'sparkle', keywords: ['style', 'fengge', '校准'], shortcutText: sc('view.style'), run: () => setView('style') },
-      { id: 'view.prompts', label: '前往：提示词库', group: '视图', icon: 'doc', keywords: ['prompts', 'tishici', '模板'], run: () => setView('prompts') },
+      { id: 'view.rules', label: '前往：译制规范', group: '视图', icon: 'layers', keywords: ['rules', 'guifan', '专名术语库', '风格校准库', '提示词库'], shortcutText: sc('view.style'), run: () => openRulesHub() },
+      { id: 'view.glossary', label: '前往：译制规范 · 本片专名', group: '视图', icon: 'layers', keywords: ['glossary', 'zhuanming', '专名术语库', '本片设定'], shortcutText: sc('view.glossary'), run: () => { rememberRulesTab('glossary'); setView('glossary'); } },
+      { id: 'view.style', label: '前往：译制规范 · 译文风格', group: '视图', icon: 'sparkle', keywords: ['style', 'fengge', '校准', '风格校准库'], shortcutText: sc('view.styleDirect'), run: () => { rememberRulesTab('style'); setView('style'); } },
+      { id: 'view.prompts', label: '前往：译制规范 · 提示词模板', group: '视图', icon: 'doc', keywords: ['prompts', 'tishici', '模板', '提示词库'], shortcutText: sc('view.prompts'), run: () => { rememberRulesTab('prompts'); setView('prompts'); } },
       { id: 'view.report', label: '前往：任务详报', group: '视图', icon: 'info', keywords: ['report', 'baogao', '诊断'], run: () => setView('report') },
       // 编辑与历史
       { id: 'edit.undo', label: '撤销上一步', group: '编辑', icon: 'undo', keywords: ['undo', 'chexiao'], shortcutText: '⌘Z', disabled: !canUndo, run: runUndo },

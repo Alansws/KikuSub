@@ -49,5 +49,5 @@ shot() {  # $1=文件名前缀 $2=dev-eval
 
 SETTLE='const sleep=(ms)=>new Promise(r=>setTimeout(r,ms));'
 # 侧栏第 10 项是「设置」；等引擎注册表落地再截，否则会截到骨架屏。
-shot settings-engines "(async()=>{$SETTLE document.querySelectorAll('.sb-item')[9]?.click(); await sleep(2600); document.querySelector('.settings')?.scrollTo(0,0); await sleep(1200); return 'ok';})()"
-shot settings-ai "(async()=>{$SETTLE document.querySelectorAll('.sb-item')[9]?.click(); await sleep(1200); document.querySelector('#set-tab-ai')?.click(); await sleep(2200); document.querySelector('.settings')?.scrollTo(0,0); await sleep(800); return 'ok';})()"
+shot settings-engines "(async()=>{$SETTLE document.querySelector('[data-settings-toggle]')?.click(); await sleep(2600); document.querySelector('.settings')?.scrollTo(0,0); await sleep(1200); return 'ok';})()"
+shot settings-ai "(async()=>{$SETTLE document.querySelector('[data-settings-toggle]')?.click(); await sleep(1200); document.querySelector('#set-tab-ai')?.click(); await sleep(2200); document.querySelector('.settings')?.scrollTo(0,0); await sleep(800); return 'ok';})()"

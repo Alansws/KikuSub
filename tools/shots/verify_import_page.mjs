@@ -49,7 +49,7 @@ const EVAL = String.raw`
       return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
     };
 
-    const nav = document.querySelectorAll('.sb-item')[0];
+    const nav = document.querySelector('.sb-item[data-sb-view="import"]');
     nav?.click();
     if (!(await until(() => q('.import-pane') && document.querySelectorAll('.recent-row').length))) {
       return JSON.stringify({ error: '导入页没有落地', title: q('.doc-title')?.textContent });

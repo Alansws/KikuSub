@@ -152,8 +152,7 @@ const EVAL = String.raw`
       };
     };
 
-    const nav = document.querySelectorAll('.sb-item');
-    nav[4]?.click(); // 03 原文 → 锁轴润色
+    document.querySelector('.sb-item[data-sb-view="polish"]')?.click(); // AI 润色 → 锁轴润色
     if (!(await until(() => document.querySelector('.aiw-head') && document.querySelector('.wdl-bar')))) {
       return JSON.stringify({ error: '锁轴润色页没有落地', title: document.querySelector('.tb-title')?.textContent });
     }

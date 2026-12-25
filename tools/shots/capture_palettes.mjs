@@ -60,8 +60,7 @@ const EVAL = String.raw`
 
     // 走真实交互：打开独立悬空偏好设置窗 -> 切到外观 -> store -> data-theme / data-palette。
     const openSettings = async () => {
-      const items = document.querySelectorAll('.sb-item');
-      items[items.length - 1]?.click();
+      document.querySelector('[data-settings-toggle]')?.click();
       await waitFor(() => document.querySelector('#set-tab-appearance'));
       document.querySelector('#set-tab-appearance')?.click();
       await waitFor(() => document.querySelector('.palette-grid'));
@@ -90,8 +89,7 @@ const EVAL = String.raw`
     } else {
       document.querySelector('.pref-close')?.click();
       await sleep(200);
-      const items = document.querySelectorAll('.sb-item');
-      items[2]?.click();
+      document.querySelector('.sb-item[data-sb-view="review"]')?.click();
       await waitFor(() => document.querySelector('.row[data-i="0"]'));
       await sleep(900);
     }

@@ -60,8 +60,7 @@ const EVAL_SETTINGS = String.raw`
 
     // 设置是侧栏最后一项。写死下标 9 的那版在侧栏收成 5 段 + 3 个工具页之后
     // 就指向了不存在的元素（一共只有 8 项），整支脚本从此静默失效。
-    const sbItems = document.querySelectorAll('.sb-item');
-    sbItems[sbItems.length - 1]?.click();
+    document.querySelector('[data-settings-toggle]')?.click();
     await sleep(600);
     document.querySelector('#set-tab-ai')?.click();
     const fold = await waitFor(() => document.querySelector('details.ai-adv'));
@@ -134,7 +133,7 @@ const EVAL_EXPORT = (toBottom) => String.raw`
   (async () => {
     ${PRELUDE}
 
-    document.querySelectorAll('.sb-item')[7]?.click();
+    document.querySelector('.sb-item[data-sb-view="export"]')?.click();
     await waitFor(() => document.querySelector('.export-view'));
     await waitFor(() => document.querySelector('[aria-label="成片字幕轨"] [role="tab"]'));
     await sleep(800);

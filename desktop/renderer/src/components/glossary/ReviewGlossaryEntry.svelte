@@ -40,7 +40,7 @@
   onclick={() => toggleGlossary('entities')}
   title={glossary.open ? '收起当前工程专名速览' : '当前工程专名速览'}
 >
-  <Icon name="book" size={11} />
+  <Icon name="layers" size={11} />
   <span>专名</span>
   {#if glossary.entries.length > 0}
     <span class="rg-count">{glossary.entries.length}</span>

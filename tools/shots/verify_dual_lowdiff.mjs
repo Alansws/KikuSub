@@ -94,7 +94,7 @@ const evalScript = (bPath) => `
 
     // 导入完再进复核页：页面在 mounted 时会走 loadAltDiff()，
     // 先切页再导入会沿用「还没有第二版」的旧状态（复核页不轮询）。
-    document.querySelectorAll('.sb-item')[3]?.click();
+    document.querySelector('.sb-item[data-sb-view="dual"]')?.click();
     await sleep(2000);
 
     const out = { rows: rowEls().length, lowTagCount: document.querySelectorAll('.low-tag').length };

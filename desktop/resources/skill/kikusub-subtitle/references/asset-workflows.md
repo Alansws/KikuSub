@@ -53,7 +53,7 @@ kikusub lexicon backfill-romaji --json
 
 ---
 
-## 3. 多块风格校准库融合 → 翻译 V3 提示词写回
+## 3. 多块译文风格融合 → 翻译 V3 提示词写回
 
 ```bash
 # 1) 多分组联合导出为单一 JSON（仅支持 --format json）
@@ -69,7 +69,7 @@ kikusub prompts create --name "<V3名>" --category translate --file /tmp/v3.txt 
 kikusub prompts select <template_id> --category translate --json
 ```
 
-风格库批量整理辅助命令（`batch-move` 同时支持 `sty_*` 风格样本与 `tp_*` 术语偏好一次性混传移动/复制）：
+风格库批量整理辅助命令（`batch-move` 同时支持 `sty_*` 风格样本与 `tp_*` 译法偏好一次性混传移动/复制）：
 
 ```bash
 kikusub style status --profile <id|name|active> --json
@@ -109,7 +109,7 @@ kikusub qa final --json
 
 ---
 
-## 5. 风格校准库收割纪律（源句一致性）
+## 5. 译文风格收割纪律（源句一致性）
 
 ```bash
 kikusub style candidates --profile "<id>" --json
@@ -118,9 +118,9 @@ kikusub style candidates --profile "<id>" --json
 - 服务端会记录 `ai_initial_base`（AI 初译生成时的日语原文快照）。
 - 日语原文发生实质修改，或经历了 `split` / `merge` 的句子，会被自动跳过并计入 `skipped_source_changed`（不污染 `with_ai` / `pass_rate`）。
 - 仅修改标点 / 空白的句子仍保留有效初译候选。
-- **纪律**：不要强行把被跳过的旧 AI 初译手工塞进风格校准库的 `bad_zh`。
+- **纪律**：不要强行把被跳过的旧 AI 初译手工塞进译文风格的 `bad_zh`。
 - **孤岛条目全量回填（硬规则）**：每次整理或扩充某风格分组（profile）时，必须先全量扫描该 profile 下用户手动添加的历史条目，检查是否存在 `terms`（词锚）为空或 `reason` 为空的「孤岛条目」；发现后先执行 `kikusub backup create --domain style --label "<按本次整理对象与目的自拟原因>" --json`，再逐条通过 `kikusub style update <sty_id> --terms "词1,词2" --reason "<改写原因>" --json` 回填，确保历史手动范例都能被翻译检索召回。
-- **写入前必先展示清单并确认（硬门禁）**：完成候选筛选与风格提炼后、执行任何写盘命令（`style import` / `style add` / `style term-pref add`）前，**必须先停下来向用户展示拟新增的样本与术语偏好清单并确认目标分组**（即使对方已提前指定分组名，仍须先过目清单确认取舍，除非用户明确授权「直接写入无需过目」）；用户确认后再执行 `kikusub backup create --domain style` 并落盘。
+- **写入前必先展示清单并确认（硬门禁）**：完成候选筛选与风格提炼后、执行任何写盘命令（`style import` / `style add` / `style term-pref add`）前，**必须先停下来向用户展示拟新增的样本与译法偏好清单并确认目标分组**（即使对方已提前指定分组名，仍须先过目清单确认取舍，除非用户明确授权「直接写入无需过目」）；用户确认后再执行 `kikusub backup create --domain style` 并落盘。
 
 ---
 

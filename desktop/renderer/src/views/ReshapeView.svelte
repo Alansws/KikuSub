@@ -72,7 +72,9 @@
     prompts,
     selectPromptTemplate,
     promptSelectedId,
+    setActivePromptCategory,
   } from '../lib/promptStore.svelte';
+  import { rememberRulesTab } from '../lib/rulesTab.svelte';
   import { app, exporter, loadTranslations, setView, toast } from '../lib/store.svelte';
   import { tcShort } from '../lib/time';
   import { mediaUnplayable } from '../lib/videoFallback';
@@ -530,7 +532,11 @@
         title: '断句重排提示词模板',
         onchange: (id) => void selectPromptTemplate(id, promptCategory()),
       }}
-      onManage={() => setView('prompts')}
+      onManage={() => {
+        setActivePromptCategory(promptCategory());
+        rememberRulesTab('prompts');
+        setView('prompts');
+      }}
     />
 
     <ScopeChunkPopover

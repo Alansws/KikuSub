@@ -453,15 +453,15 @@ test('高频设置/核对台/转写输入槽禁止回流 background: var(--well)
   }
 });
 
-test('PromptView .ph-nav 禁止回流 --bg-sidebar，.ph-preview 禁止回流 --well', () => {
+test('PromptView .ph-catbar 禁止回流 --bg-sidebar，.ph-preview 禁止回流 --well', () => {
   const file = FILES.find((f) => f.rel === 'views/PromptView.svelte');
   assert.ok(file, '未找到 views/PromptView.svelte');
   const { css } = cssOf(file.raw);
-  const navRule = css.match(/\.ph-nav\s*\{([^}]*)\}/);
-  assert.ok(navRule, 'PromptView.svelte 中未找到 .ph-nav 样式规则');
+  const navRule = css.match(/\.ph-catbar\s*\{([^}]*)\}/);
+  assert.ok(navRule, 'PromptView.svelte 中未找到 .ph-catbar 样式规则');
   assert.ok(
     !/background\s*:\s*var\(--bg-sidebar\)/.test(navRule[1]),
-    'PromptView .ph-nav 禁止回流 background: var(--bg-sidebar)',
+    'PromptView .ph-catbar 禁止回流 background: var(--bg-sidebar)',
   );
   const previewRule = css.match(/\.ph-preview\s*\{([^}]*)\}/);
   assert.ok(previewRule, 'PromptView.svelte 中未找到 .ph-preview 样式规则');

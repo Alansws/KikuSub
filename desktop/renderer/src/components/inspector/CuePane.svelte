@@ -291,7 +291,7 @@
             class="ai-btn"
             data-style-capture
             onclick={() => openStyleCapture()}
-            title="把「AI 初译 vs 你改后的译文」记进风格校准库"
+            title="把「AI 初译 vs 你改后的译文」记入风格样本"
           >
             记入风格库
           </MacButton>

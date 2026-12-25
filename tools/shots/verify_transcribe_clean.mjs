@@ -42,7 +42,7 @@ const evalScript = (state) => `
     const q = (sel) => document.querySelector(sel);
     const text = (el) => (el ? el.textContent.replace(/\\s+/g, ' ').trim() : null);
 
-    document.querySelectorAll('.sb-item')[1]?.click();
+    document.querySelector('.sb-item[data-sb-view="transcribe"]')?.click();
     if (!(await until(() => q('.tr-layout')))) {
       return JSON.stringify({ error: '转写页没有落地', title: q('.doc-title')?.textContent });
     }

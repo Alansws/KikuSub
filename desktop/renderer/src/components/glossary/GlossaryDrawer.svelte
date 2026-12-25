@@ -101,7 +101,7 @@
     <div class="gl-head">
       <div class="gl-head-main">
         <span class="gl-title">
-          <Icon name="book" size={12} />
+          <Icon name="layers" size={12} />
           当前工程专名速览
         </span>
         <SelectControl
@@ -136,7 +136,7 @@
         <p class="gl-hint">读取中…</p>
       {:else if !glossary.entries.length}
         <p class="gl-hint">
-          当前工程还没有专名卡。可点击「快速新建」，或打开「专名术语库」使用 AI 提取与我的总库引入。
+          当前工程还没有专名卡。可点击「快速新建」，或在「译制规范 · 本片专名」使用 AI 提取与我的总库引入。
         </p>
       {:else}
         <div class="gl-cards">
@@ -159,7 +159,7 @@
         {#if glossary.saving}· 保存中…{/if}
       </span>
       <MacButton variant="primary" size="sm" onclick={openFullGlossary}>
-        <span>打开专名术语库 →</span>
+        <span>在译制规范中打开 →</span>
       </MacButton>
     </div>
   </aside>

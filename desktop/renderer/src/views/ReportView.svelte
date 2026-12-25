@@ -174,6 +174,9 @@
         subtitle={`${app.media?.name ?? ''} · 本次任务未完成`}
       >
         <MacButton variant="secondary" size="sm" onclick={() => setView('transcribe')}>
+          <Icon name="chevron-left" size={12} />返回
+        </MacButton>
+        <MacButton variant="secondary" size="sm" onclick={() => setView('transcribe')}>
           回到转写页
         </MacButton>
       </PageHeader>
@@ -216,6 +219,9 @@
         title="工程体检与转写报告"
         subtitle={report.media_name || app.media?.name || '当前工程'}
       >
+        <MacButton variant="secondary" size="sm" onclick={() => setView('transcribe')}>
+          <Icon name="chevron-left" size={12} />返回
+        </MacButton>
         <MacButton
           variant="secondary"
           size="sm"

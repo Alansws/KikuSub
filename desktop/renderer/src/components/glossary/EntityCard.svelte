@@ -33,7 +33,7 @@
 
   const KIND_LABELS: Record<string, string> = {
     person: '人名',
-    term: '术语',
+    term: '设定',
     place: '地名',
     other: '其他',
   };

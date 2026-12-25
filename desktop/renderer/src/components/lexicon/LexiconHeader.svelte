@@ -74,7 +74,7 @@
   <div class="titles">
     <div class="title-row">
       <h1>个人词库</h1>
-      <span class="sub-meta">{stats.total} 条 · 纯本地语料档案</span>
+      <span class="sub-meta">{stats.total} 条 · 学日语用 · 不参与软件内转写与翻译</span>
       {#if stats.missing_meaning > 0}
         <button
           type="button"

@@ -1,6 +1,7 @@
 <script lang="ts">
   import SettingsSection from '../../components/settings/SettingsSection.svelte';
   import ImportAndQuitPrefs from '../../components/settings/general/ImportAndQuitPrefs.svelte';
+  import WorkspaceModulePrefs from '../../components/settings/general/WorkspaceModulePrefs.svelte';
   import ChapterNaming from '../../components/settings/appearance/ChapterNaming.svelte';
   import ReviewInteractionPrefs from '../../components/settings/appearance/ReviewInteractionPrefs.svelte';
 </script>
@@ -24,6 +25,14 @@
     caption="自定义核对台时间轴拖动后的默认反馈，修改后立即生效。"
   >
     <ReviewInteractionPrefs />
+  </SettingsSection>
+
+  <SettingsSection
+    settingId="general-modules"
+    title="工作台模块"
+    caption="按需隐藏不使用的可选学习模块，不删除本地已保存数据。"
+  >
+    <WorkspaceModulePrefs />
   </SettingsSection>
 </div>
 

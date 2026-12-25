@@ -7,13 +7,14 @@
 
 import { captionPrefs } from './captionStyleState.svelte';
 import { lexicon } from './lexicon.svelte';
+import { modulePrefs } from './modulePrefs.svelte';
 import { buildLexiconMatcher, type LexiconMatcher } from './lexiconMatch';
 
 let cachedKey = '';
 let cachedMatcher: LexiconMatcher | null = null;
 
 const matcher = $derived.by<LexiconMatcher | null>(() => {
-  if (!captionPrefs.lexiconHighlight || lexicon.cards.length === 0) {
+  if (!modulePrefs.lexiconEnabled || !captionPrefs.lexiconHighlight || lexicon.cards.length === 0) {
     return null;
   }
   const key = lexicon.cards.map((c) => `${c.id}\u0000${c.term}`).join('\n');

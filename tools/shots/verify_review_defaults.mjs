@@ -155,9 +155,9 @@ const EVAL = String.raw`
     displaySeg()?.querySelectorAll('button')[0]?.click();
     await sleep(240);
     const afterManualSource = picked();
-    document.querySelectorAll('.sb-item')[4].click();
+    document.querySelector('.sb-item[data-sb-view="polish"]')?.click();
     await sleep(420);
-    document.querySelectorAll('.sb-item')[2].click();
+    document.querySelector('.sb-item[data-sb-view="review"]')?.click();
     await waitFor(() => document.querySelector('.ins-scroll'));
     await sleep(700);
     const afterReturn = {

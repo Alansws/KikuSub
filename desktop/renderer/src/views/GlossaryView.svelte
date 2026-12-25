@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import Icon from '../components/Icon.svelte';
   import ScanQueuePanel from '../components/glossary/ScanQueuePanel.svelte';
+  import ProjectSettingCard from '../components/glossary/ProjectSettingCard.svelte';
   import {
     Badge,
     CheckBox,
@@ -41,6 +42,7 @@
   type ExtractMode = 'api' | 'manual';
 
   let activeTab = $state<LibraryTab>('project');
+  let settingExpanded = $state(false);
   let search = $state('');
   let showExtract = $state(false);
   let showScan = $state(false);
@@ -54,7 +56,7 @@
   const KIND_LABELS: Record<GlossaryEntity['kind'], string> = {
     person: '人名',
     place: '地名',
-    term: '术语',
+    term: '设定',
     other: '其他',
   };
 
@@ -294,6 +296,9 @@
   </header>
 
   <div class="glv-body">
+    {#if activeTab === 'project'}
+      <ProjectSettingCard bind:expanded={settingExpanded} />
+    {/if}
     {#if activeTab === 'project' && glossary.globalMatches.length > 0}
       <section class="glv-banner" aria-label="总库熟人名匹配提示">
         <div class="glv-banner-text">
@@ -526,7 +531,7 @@
           : '可点击「导入常用日语人名」一键填充高频姓氏，或在当前工程将角色「存到总库」。'}
       />
     {:else}
-      <div class="glv-table" role="table" aria-label="专名词表">
+      <div class="glv-table" role="table" aria-label="本片专名">
         <div class="glv-tr glv-th" role="row">
           <span role="columnheader">正名 / 读音</span>
           <span role="columnheader">译名</span>

@@ -34,6 +34,7 @@
   import { flagForCue, isCueFlagged } from '../../lib/reviewFlags';
   import { indicesForLaneKeys } from '../../lib/selection';
   import { openLexiconCapture } from '../../lib/lexicon.svelte';
+  import { modulePrefs } from '../../lib/modulePrefs.svelte';
   import { openStyleCapture } from '../../lib/styleMemory.svelte';
   import { resplitPlanFor, triggerResplitAtPlayhead } from '../../lib/cueResplit.svelte';
 
@@ -472,26 +473,28 @@
       </button>
       <div class="ctx-sep"></div>
       <!-- 收录发生在「正在听这一句」的时刻，所以入口距「试听」只有一条分隔线 -->
-      <button
-        class="ctx-item"
-        onclick={captureLexiconHere}
-        role="menuitem"
-        data-ctx-lexicon
-        title="把这一句里的词连同原文 / 译文例句收进跨片个人词库（速查：⌘⇧Y）"
-      >
-        <Icon name="book" size={12} />
-        <span class="ctx-label">收入个人词库</span>
-      </button>
+      {#if modulePrefs.lexiconEnabled}
+        <button
+          class="ctx-item"
+          onclick={captureLexiconHere}
+          role="menuitem"
+          data-ctx-lexicon
+          title="把这一句里的词连同原文 / 译文例句收进跨片个人词库（速查：⌘⇧Y）"
+        >
+          <Icon name="book" size={12} />
+          <span class="ctx-label">收入个人词库</span>
+        </button>
+      {/if}
       <!-- 紧邻词库：两者都是「这一句值得留下来」，只是去的地方不同。 -->
       <button
         class="ctx-item"
         onclick={captureStyleHere}
         role="menuitem"
         data-ctx-style
-        title="收录本句译法到风格校准库"
+        title="收录本句译法到译文风格"
       >
         <Icon name="star" size={12} />
-        <span class="ctx-label">记入风格库</span>
+        <span class="ctx-label">记入风格样本</span>
       </button>
       <div class="ctx-sep"></div>
     {/if}

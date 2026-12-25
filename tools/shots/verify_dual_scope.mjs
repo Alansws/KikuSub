@@ -158,7 +158,7 @@ const evalScript = (bPath) => `
     }
 
     // 进双引擎复核页（侧栏第 4 项）
-    document.querySelectorAll('.sb-item')[3]?.click();
+    document.querySelector('.sb-item[data-sb-view="dual"]')?.click();
     const ready = await until(() => q('.list .row') || q('.scope-banner'));
     if (!ready) {
       return JSON.stringify({ error: '复核页没有落地', title: q('.tb-title')?.textContent, body: document.body.className });
@@ -248,7 +248,7 @@ const evalScript = (bPath) => `
 
     // 收尾回到复核页并停在「章节三」：截图要拍的是用户看到的那个画面
     // （写回后 setView('review') 会离开本页，不切回来就拍到核对台）。
-    document.querySelectorAll('.sb-item')[3]?.click();
+    document.querySelector('.sb-item[data-sb-view="dual"]')?.click();
     await until(() => q('.scope-banner'), 10000);
     await sleep(1200);
     out.finalShot = await readScope();

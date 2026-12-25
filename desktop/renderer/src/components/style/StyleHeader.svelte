@@ -17,6 +17,8 @@
   } from '../../lib/styleMemory.svelte';
   import { app } from '../../lib/store.svelte';
 
+  let { inHub = false }: { inHub?: boolean } = $props();
+
   let moreOpen = $state(false);
   const allActive = $derived(activeExamples());
   const pinnedCount = $derived(allActive.filter((row) => row.pinned).length);
@@ -37,7 +39,9 @@
 <header class="sty-head">
   <div class="titles">
     <div class="title-row">
-      <h1>风格校准库</h1>
+      {#if !inHub}
+        <h1>译文风格</h1>
+      {/if}
       <span class="lead">
         {activeProfileName()} · {allActive.length} 条对比样本 · {ownRuleCount} 条规则{#if inheritedRuleCount}（+{inheritedRuleCount} 继承）{/if} · {pinnedCount} 黄金置顶
       </span>

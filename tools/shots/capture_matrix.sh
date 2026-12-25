@@ -137,30 +137,26 @@ for st in $STATES; do
     # 早期 `transcribe` 不点，截出来其实是导入页，文件名一直在骗人。
     # 需要「有片 + 有字幕」才有意义的页面用 seed（导入 / 转写 / 核对 / 翻译 / 导出）：
     # 空态的转写与导出页只能看见「先导入媒体」，对 README 与人工验收都没信息量。
-    import)     shot import "const n=[...document.querySelectorAll('.sb-item')].find((e)=>(e.getAttribute('aria-label')||'').startsWith('导入')); n && n.click()" "seed" ;;
-    transcribe) shot transcribe "const n=[...document.querySelectorAll('.sb-item')].find((e)=>(e.getAttribute('aria-label')||'').startsWith('转写')); n && n.click()" "seed" ;;
+    import)     shot import "document.querySelector('.sb-item[data-sb-view=\"import\"]')?.click()" "seed" ;;
+    transcribe) shot transcribe "document.querySelector('.sb-item[data-sb-view=\"transcribe\"]')?.click()" "seed" ;;
     review)     shot review "" "seed" ;;
-    # 侧栏顺序（lib/viewMeta.ts 的 NAV_GROUPS 展开后）：0 导入 / 1 转写 / 2 核对台 /
-    # 3 双引擎 / 4 AI 润色 / 5 双语翻译 / 6 导出，末尾是设置。
-    # 日期 2026-12-10：这里原来按 0–9 索引点，但「断句重排不出现在侧栏」「提示词库
-    # 已退出常驻导航」，索引整体错位——settings 会点成提示词库、export 会点成设置。
-    # 现在一律按 aria-label 文案定位，侧栏再改顺序也不会骗人。
-    settings)   shot settings "const n=[...document.querySelectorAll('.sb-item')].find((e)=>(e.getAttribute('aria-label')||'').startsWith('设置')); n && n.click()" "" ;;
-    prompts)    shot prompts "const n=[...document.querySelectorAll('.sb-item')].find((e)=>(e.getAttribute('aria-label')||'').startsWith('提示词')); n && n.click()" "" ;;
+    # 侧栏顺序（lib/viewMeta.ts）：一律按 data-sb-view 属性定位，侧栏增删或改名都不会错位。
+    settings)   shot settings "(document.querySelector('[data-settings-toggle]') || document.querySelector('.sb-item[data-sb-view=\"settings\"]'))?.click()" "" ;;
+    prompts)    shot prompts "document.querySelector('.sb-item[data-sb-view=\"prompts\"]')?.click()" "" ;;
     # 导出页的「样式预览」要等一次 style-preview 请求回来（有片时取当前帧），
     # 点完立刻截会截到「渲染中…」+ 纯色底，看起来像坏了。
     # 2026-12-10：导出页不再有后台抽帧预览（监看区自己实时叠字），所以不用再等
     # style-preview；等的是计划估算与波形回来。
-    export)     shot export "(async()=>{const n=[...document.querySelectorAll('.sb-item')].find((e)=>(e.getAttribute('aria-label')||'').startsWith('导出')); n && n.click(); await new Promise((r)=>setTimeout(r,2600));})()" "seed" ;;
-    translate)  shot translate "const n=[...document.querySelectorAll('.sb-item')].find((e)=>(e.getAttribute('aria-label')||'').startsWith('双语翻译')); n && n.click()" "seed" ;;
-    polish)     shot polish "const n=[...document.querySelectorAll('.sb-item')].find((e)=>(e.getAttribute('aria-label')||'').startsWith('AI 润色')); n && n.click()" "" ;;
+    export)     shot export "(async()=>{document.querySelector('.sb-item[data-sb-view=\"export\"]')?.click(); await new Promise((r)=>setTimeout(r,2600));})()" "seed" ;;
+    translate)  shot translate "document.querySelector('.sb-item[data-sb-view=\"translate\"]')?.click()" "seed" ;;
+    polish)     shot polish "document.querySelector('.sb-item[data-sb-view=\"polish\"]')?.click()" "" ;;
     # 断句重排现在不是侧栏一级项（并进 AI 润色页的双模式），沿用旧索引会点到别处。
-    reshape)    shot reshape "const n=[...document.querySelectorAll('.sb-item')].find((e)=>(e.getAttribute('aria-label')||'').startsWith('AI 润色')); n && n.click()" "" ;;
-    dual)       shot dual "const n=[...document.querySelectorAll('.sb-item')].find((e)=>(e.getAttribute('aria-label')||'').startsWith('双引擎')); n && n.click()" "" ;;
+    reshape)    shot reshape "document.querySelector('.sb-item[data-sb-view=\"polish\"]')?.click()" "" ;;
+    dual)       shot dual "document.querySelector('.sb-item[data-sb-view=\"dual\"]')?.click()" "" ;;
     # 个人词库 2026-12-11 迁出一级页面（侧栏底部工具区，⌘9）。
-    lexicon)    shot lexicon "const n=[...document.querySelectorAll('.sb-item')].find((e)=>(e.getAttribute('aria-label')||'').startsWith('个人词库')); n && n.click()" "" ;;
-    # 风格校准库 2026-12-11 新增（侧栏工具区，无全局快捷键）。
-    style)      shot style "const n=[...document.querySelectorAll('.sb-item')].find((e)=>(e.getAttribute('aria-label')||'').startsWith('风格校准')); n && n.click()" "" ;;
+    lexicon)    shot lexicon "document.querySelector('.sb-item[data-sb-view=\"lexicon\"]')?.click()" "" ;;
+    # 风格校准库 / 译制规范（侧栏工具区，⌘0）。
+    style)      shot style "document.querySelector('.sb-item[data-sb-view=\"style\"]')?.click()" "" ;;
     *) echo "未知状态：$st" >&2; exit 2 ;;
   esac
 done
