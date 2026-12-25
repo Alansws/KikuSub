@@ -17,6 +17,7 @@
   import { dual } from '../lib/dualReview.svelte';
   import { glossary } from '../lib/glossary.svelte';
   import { lexicon } from '../lib/lexicon.svelte';
+  import { modulePrefs } from '../lib/modulePrefs.svelte';
   import { NAV_GROUPS, UTILITY_ITEMS } from '../lib/viewMeta';
   import { FIXED_SHORTCUTS, comboOf, formatCombo } from '../lib/shortcuts.svelte';
   import { settingsNav, toggleSettings } from '../lib/settings/nav.svelte';
@@ -182,7 +183,7 @@
     <div class="sb-rail-sep" aria-hidden="true"></div>
     <div class="sb-label">资源库</div>
     <div class="sb-group-items">
-      {#each UTILITY_ITEMS as item (item.view)}
+      {#each UTILITY_ITEMS.filter((item) => item.view !== 'lexicon' || modulePrefs.lexiconEnabled) as item (item.view)}
         <button
           class="sb-item"
           data-sb-view={item.view}

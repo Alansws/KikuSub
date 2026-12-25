@@ -81,6 +81,7 @@
   import { openPunctPanel } from './lib/punctuationPanel.svelte';
   import { openFillerPanel } from './lib/fillerClean.svelte';
   import { lexicon, openLexiconCapture, openLexiconLookup, undoLexicon, redoLexicon } from './lib/lexicon.svelte';
+  import { modulePrefs, setLexiconEnabled } from './lib/modulePrefs.svelte';
   import { openStyleCapture, redoStyleMemory, undoStyleMemory } from './lib/styleMemory.svelte';
   import FillerCleanSheet from './components/review/FillerCleanSheet.svelte';
   import MonitorSourcePanel from './components/review/MonitorSourcePanel.svelte';
@@ -838,8 +839,10 @@
         openFillerPanel();
         return;
       case 'review.lexicon':
-        // ⌘⇧Y：不切页、不动当前句——速查是「我隐约记得那个音」，
-        // 逼用户先切到核对台就丢了这个入口的意义。
+        if (!modulePrefs.lexiconEnabled) {
+          toast('「个人词库」学习模块已关闭', 'info', { label: '立即开启', run: () => { setLexiconEnabled(true); openLexiconLookup(); } });
+          return;
+        }
         openLexiconLookup();
         return;
       case 'review.findPrev':
@@ -897,6 +900,10 @@
         setView('export');
         return;
       case 'view.lexicon':
+        if (!modulePrefs.lexiconEnabled) {
+          toast('「个人词库」学习模块已关闭', 'info', { label: '立即开启', run: () => { setLexiconEnabled(true); setView('lexicon'); } });
+          return;
+        }
         setView('lexicon');
         return;
       case 'view.style':
@@ -928,6 +935,10 @@
         openStyleCapture();
         return;
       case 'review.captureLexicon':
+        if (!modulePrefs.lexiconEnabled) {
+          toast('「个人词库」学习模块已关闭', 'info', { label: '立即开启', run: () => { setLexiconEnabled(true); openLexiconCapture(); } });
+          return;
+        }
         openLexiconCapture();
         return;
     }
