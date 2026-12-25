@@ -1,39 +1,105 @@
-<p align="center">
-  <img src="assets/app-icon.png" width="88" alt="KikuSub">
-</p>
+<div align="center">
 
-<h1 align="center">KikuSub</h1>
+<img src="assets/app-icon.png" width="92" alt="KikuSub">
 
-<p align="center">
+<h1>KikuSub</h1>
+
+<p>
   <strong>全本地运行的 macOS 字幕工作台，支持外部 AI Agent 实时协同校对。</strong>
 </p>
 
-<p align="center">
+<p>
+  <strong>简体中文</strong> ·
+  <a href="README_EN.md">English</a> ·
+  <a href="README_JA.md">日本語</a>
+</p>
+
+<p>
   <a href="https://github.com/Alansws/KikuSub/releases"><img src="https://img.shields.io/github/v/release/Alansws/KikuSub?style=flat-square&color=2f6feb&label=Release" alt="Latest Release"></a>
   <img src="https://img.shields.io/badge/macOS_12%2B-Apple_Silicon-111827?style=flat-square&logo=apple&logoColor=white" alt="macOS 12+ Apple Silicon">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-4b5563?style=flat-square" alt="License: MIT"></a>
-  <a href="README_EN.md"><img src="https://img.shields.io/badge/English-README-6b7280?style=flat-square" alt="English README"></a>
 </p>
 
-<p align="center">
-  <a href="#安装">安装</a> ·
-  <a href="#agent-实时协同校对">Agent 协作</a> ·
+<p>
   <a href="#核心能力">核心能力</a> ·
+  <a href="#agent-实时协同校对">Agent 协作</a> ·
+  <a href="#安装">安装</a> ·
   <a href="#本地引擎与要求">本地引擎</a> ·
   <a href="FAQ.md">常见问题</a>
 </p>
 
+<br>
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/images/workbench-dark.jpg">
   <source media="(prefers-color-scheme: light)" srcset="assets/images/workbench.jpg">
-  <img src="assets/images/workbench.jpg" alt="KikuSub 核对台（浅色与深色模式自动适配）">
+  <img src="assets/images/workbench.jpg" alt="KikuSub 核对台（自动适配浅色与深色外观）" width="100%">
 </picture>
 
-<p align="center">
-  基于 Apple Silicon 本地推理，音视频不出本机、不按时长收费；内置 <code>ffmpeg</code>，开箱即用。
-</p>
+<sub>基于 Apple Silicon 本地推理，音视频不出本机、不按时长收费；内置 <code>ffmpeg</code>，开箱即用。</sub>
 
----
+</div>
+
+<br>
+
+## 核心能力
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="assets/images/dual-view.jpg" alt="双引擎复核与三版对照试听" width="100%">
+      <br><br>
+      <strong>双引擎交叉纠错与听音对照</strong><br>
+      依次运行两套本地引擎，过滤标点噪音，只高亮真正的词级分歧。选中任意字幕可并排试听<strong>原声 / 当前稿朗读 / 另一引擎朗读</strong>（支持零样本音色克隆），并可通过 Apple Vision OCR 提取画面文字。
+    </td>
+    <td width="50%" valign="top">
+      <img src="assets/images/style.jpg" alt="风格校准库与黄金置顶样本" width="100%">
+      <br><br>
+      <strong>译风校准库与专名词表</strong><br>
+      核对时随手沉淀「原文 / 不理想译文 / 理想译文」对照样本，按作品或系列分组。后续翻译自动结合黄金置顶样本与词偏好约束语气，免去反复粘贴长提示词；专名词表自动扫描人名与设定并一键统一。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="assets/images/lexicon.jpg" alt="个人词库与 SRS 间隔复习" width="100%">
+      <br><br>
+      <strong>看生肉顺手学语言</strong><br>
+      无字幕外语视频或播客先本地出轴，划词建卡自动保留原句、读音与原声切片。之后在新片中再次遇到该词，字幕列表与画面字幕同步高亮，点击直达原声；内置 SRS 复习，支持导出 Anki 或离线 HTML 复习包。
+    </td>
+    <td width="50%" valign="top">
+      <img src="assets/images/export.jpg" alt="成片预览、硬件压制与导出" width="100%">
+      <br><br>
+      <strong>高效修轴、硬件压制与 DLsite 专项</strong><br>
+      滚轮微调接缝、<code>R</code> 键贴合播放头、逐帧步进与 0.25×–4× 倍速核对；支持 SRT / VTT / ASS / TXT 及 Apple 硬件加速硬/软字幕导出；内置 DLsite 11 项规范质检、官方台本强制对齐、人声分离与双声道检测。
+    </td>
+  </tr>
+</table>
+
+<br>
+
+## Agent 实时协同校对
+
+KikuSub 内置 `kikusub` CLI 与随包 Agent 技能，让 **Mac 端 Gemini、Claude Code、Codex、Antigravity** 等外部 Agent 直接附着并操作你当前打开的窗口：
+
+| 直接听原声核对 | 不限工具，支持完全离线 | 实时同步，随时撤销 |
+| :--- | :--- | :--- |
+| 接入支持音频输入的多模态 Agent（如 Gemini）时，可按时间段或疑难黄旗导出原声片段，亲耳听音捉出同音错字并写回。 | 纯文本 Agent 同样可执行双引擎分歧处理、词表统一与翻译；处理隐私素材时开启**敏感模式**，交由本机 LM Studio 离线闭环。 | Agent 的每一步编辑实时同步到桌面界面与底栏活动时间线，完整进入 **200 步 `⌘Z` 撤销栈**与持久化历史快照。 |
+
+<br>
+
+https://github.com/user-attachments/assets/4ec02951-7d17-462b-a326-40430e0b9315
+
+```bash
+# 连接正在运行的 KikuSub 窗口，把重复校对交给外部 Agent
+kikusub open "/path/to/media.mp4" --pin --json
+kikusub transcribe --engine qwen --dual whisper --json
+kikusub uncertain list --status open --with-context 10 --json
+kikusub qa timeline --align --json && kikusub qa final --json
+```
+
+> 在 **偏好设置 → 本机与 Agent** 中可一键安装 CLI 与技能包；也支持免 API Key 的「一键复制给网页 AI → 粘贴回填」工作流。
+
+<br>
 
 ## 安装
 
@@ -56,84 +122,22 @@ xattr -dr com.apple.quarantine /Applications/KikuSub.app
 
 首次启动向导会引导选择模型目录（支持外置硬盘）并按需下载语言引擎。常见安装与使用问题见 [FAQ.md](FAQ.md)。
 
----
-
-## Agent 实时协同校对
-
-KikuSub 不只是一个独立桌面编辑器，还内置了 `kikusub` CLI 与配套 Agent 技能，让 **Mac 端 Gemini、Claude Code、Codex、Antigravity** 等外部 Agent 直接操控你当前打开的窗口：
-
-- **直接听原声核对**：接入支持音频输入的多模态 Agent（如 Gemini）时，Agent 可以按时间段或你标记的疑难黄旗导出原声片段，亲耳听音捉出同音错字，再结合上下文改稿写回。
-- **不限工具，支持完全离线**：不带音频输入的纯文本 Agent 同样可以走双引擎分歧与文本精校；处理隐私或敏感素材时，开启**敏感模式**即可将画面与正文留在本地，交由本机 LM Studio 离线执行。
-- **实时同步，随时撤销**：Agent 的每一步操作都会实时刷新到桌面界面和底栏活动时间线，并完整进入 **200 步 `⌘Z` 撤销栈**与历史快照。
-
-https://github.com/user-attachments/assets/4ec02951-7d17-462b-a326-40430e0b9315
-
-```bash
-# 连接正在运行的 KikuSub 窗口，把重复校对交给 Agent
-kikusub open "/path/to/media.mp4" --pin --json
-kikusub transcribe --engine qwen --dual whisper --json
-kikusub uncertain list --status open --with-context 10 --json
-kikusub qa timeline --align --json && kikusub qa final --json
-```
-
-> 在「偏好设置 → 本机与 Agent」中可一键安装 CLI 与技能包；也支持免 API Key 的「一键复制给网页 AI → 粘贴回填」工作流。
-
----
-
-## 核心能力
-
-### 1. 双引擎交叉纠错与听音对照
-
-单引擎容易出现同音错字或漏句。KikuSub 支持依次运行两套本地引擎，过滤标点差异，只高亮真正有分歧的词句。
-
-选中任意一条字幕，即可并排试听**原片原声 / 当前稿朗读 / 另一引擎朗读**（支持零样本音色克隆），外语不熟练也能凭听感分辨哪个版本更准；画面文字可通过 Apple Vision OCR 直接提取。
-
-![双引擎复核与词级差异对照](assets/images/dual-view.jpg)
-
-### 2. 译风校准库与专名词表
-
-翻译腔和称呼不统一，往往比听错字更影响观感。KikuSub 会把你的改稿习惯沉淀为本地风格库：
-
-- 核对时随手保存「原文 / 原始译文 / 理想译文」对照样本，按作品或系列分组。
-- 后续翻译自动结合置顶范例与高频用词偏好约束语气，不必每次重新写长提示词。
-- 专名词表自动扫描人名与设定并一键统一；若与当前激活的风格偏好冲突，以风格库为准。
-
-![风格校准库](assets/images/style.jpg)
-
-### 3. 看生肉顺手学语言
-
-没有字幕的外语视频或播客，先本地出轴，再边看边建卡：
-
-- 划词收录时自动保留原句上下文、裁剪原声片段并补充读音。
-- 之后在任意新片里再次遇到这个词，字幕列表与画面字幕都会实时高亮，点一下跳回词卡重听原声。
-- 内置 SRS 间隔重复复习，支持导出 Anki 或零外链的单文件离线 HTML 复习包；个人词库与 AI 翻译完全隔离。
-
-![个人词库](assets/images/lexicon.jpg)
-
-### 4. 高效修轴、成片导出与 DLsite 专项
-
-- **修轴与播控**：波形滚轮微调接缝、`R` 键贴合播放头、逐帧步进、0.25×–4× 倍速与全屏核对。
-- **交付与压制**：支持 SRT / VTT / ASS / TXT 导出，以及 Apple 硬件加速硬字幕压制、软字幕 / 无字幕封装、外发光样式预设与纯音频自动配封面。
-- **DLsite 译者专项**：内置 DLsite 11 项规范检查与一键修轴、多轨作品集共享词表与风格、已有官方台本强制对齐、人声分离与立体声双声道检测。
-
-![预览与成片导出](assets/images/export.jpg)
-
----
+<br>
 
 ## 本地引擎与要求
 
 所有识别与对齐均在本地完成，模型按需下载并支持断点续传与外置硬盘存放。
 
 | 引擎 | 语种 | 特点 | 体积 | 建议内存 |
-| --- | --- | --- | --- | --- |
-| **Anime Whisper** | 日语 | 口语自然连贯，内置幻觉过滤，支持双引擎复核 | 约 2.8 GB | ≥ 12 GB |
-| **Qwen3-ASR + CTC** | 日语 | 逐字强制对齐，时间轴精准，Apple Silicon MPS 加速 | 约 3.8 GB | ≥ 8 GB |
-| **FireRedASR2-AED** *(可选)* | 中文、20+ 方言、中英混排 | 高精度中文识别，配标点、数字 ITN 与对齐 | 约 1.3 GB | ≥ 8 GB |
-| **Parakeet-TDT v3** *(可选)* | 英语及 25 种欧洲语言 | 自动判别语种，原生大小写、标点与词级时间戳 | 约 670 MB | ≥ 4 GB |
+| :--- | :--- | :--- | :---: | :---: |
+| **Anime Whisper** | 日语 | 口语自然连贯，内置幻觉过滤，支持双引擎复核 | ~2.8 GB | ≥ 12 GB |
+| **Qwen3-ASR + CTC** | 日语 | 逐字强制对齐，时间轴精准，Apple Silicon MPS 加速 | ~3.8 GB | ≥ 8 GB |
+| **FireRedASR2-AED** *(可选)* | 中文、20+ 方言、中英混排 | 高精度中文识别，配标点、数字 ITN 与对齐 | ~1.3 GB | ≥ 8 GB |
+| **Parakeet-TDT v3** *(可选)* | 英语及 25 种欧洲语言 | 自动判别语种，原生大小写、标点与词级时间戳 | ~670 MB | ≥ 4 GB |
 
-> 建议内存：单引擎 8 GB 起，双引擎协同建议 12 GB 以上；磁盘按所选引擎预留 10–15 GB。
+> 建议配置：单引擎 8 GB 内存起，双引擎协同建议 12 GB 以上；磁盘按所选引擎预留 10–15 GB。
 
----
+<br>
 
 ## 更多细节
 
@@ -142,11 +146,20 @@ kikusub qa timeline --align --json && kikusub qa final --json
 
 <br>
 
-**本地转写与已有台本对齐**
-![转写页](assets/images/transcribe.jpg)
-
-**偏好设置：本机硬件加速与引擎总览**
-![偏好设置：转写引擎](assets/images/settings.jpg)
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="assets/images/transcribe.jpg" alt="本地转写与已有台本对齐" width="100%">
+      <br>
+      <sub><strong>本地转写与台本对齐</strong> · 支持单/双引擎、人声分离与官方台本强制对齐</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="assets/images/settings.jpg" alt="偏好设置：本机硬件加速与引擎总览" width="100%">
+      <br>
+      <sub><strong>本机硬件与引擎总览</strong> · 自动检测 Apple Silicon MPS 与各引擎就绪状态</sub>
+    </td>
+  </tr>
+</table>
 
 </details>
 
