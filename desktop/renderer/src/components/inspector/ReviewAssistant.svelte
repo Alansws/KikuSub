@@ -13,7 +13,10 @@
   import SecondOpinionCard from '../SecondOpinionCard.svelte';
   import { jobBusy } from '../../lib/jobState';
   import { openSettings } from '../../lib/settings/nav.svelte';
+  import { charDiff } from '../../lib/textDiff';
+  import { resolveAssistantMode } from '../../lib/inspectorDensity';
   import {
+    alternativeText,
     hasAlternative,
     reviewEngineCandidates,
     runSecondOpinion,
@@ -33,19 +36,37 @@
     usesArbitrateOverride,
   } from '../../lib/arbitration.svelte';
 
-  let { index, text }: { index: number; text: string } = $props();
+  let {
+    index,
+    text,
+    isDirty = false,
+  }: { index: number; text: string; isDirty?: boolean } = $props();
 
   let userToggle = $state<'open' | 'closed' | null>(null);
+  let manualExpand = $state(false);
 
+  const altText = $derived(alternativeText(index));
   const hasB = $derived(hasAlternative(index));
+  const diff = $derived(charDiff(text || '', altText));
   const bRunning = $derived(secondOpinion.status === 'running');
   const bFailed = $derived(secondOpinion.status === 'error' && secondOpinion.index === index);
-  const hasArb = $derived(
-    Boolean(arbitrationRecord(index)) ||
-      arbitrationHasResult(index) ||
-      arbitration.runningIndex === index ||
-      Boolean(arbitration.errors[index]) ||
-      arbitrationThreadStale(index),
+  const arbRunning = $derived(arbitration.runningIndex === index);
+  const hasArbResult = $derived(
+    Boolean(arbitrationRecord(index)) || arbitrationHasResult(index),
+  );
+  const hasArbError = $derived(Boolean(arbitration.errors[index]));
+  const arbStale = $derived(arbitrationThreadStale(index));
+  const mode = $derived(
+    resolveAssistantMode({
+      bRunning,
+      arbRunning,
+      hasB,
+      diffEqual: hasB ? diff.equal : false,
+      hasArbResult,
+      hasArbError,
+      arbThreadStale: arbStale,
+      manualExpand,
+    }),
   );
   const expanded = $derived(userToggle !== 'closed');
 
@@ -55,12 +76,13 @@
   const busy = $derived(jobBusy() || bRunning);
 
   const status = $derived.by(() => {
-    if (arbitration.runningIndex === index) return { tone: 'busy', label: 'AI 判定中' };
+    if (arbRunning) return { tone: 'busy', label: 'AI 判定中' };
     if (bRunning) return { tone: 'busy', label: '复核中' };
-    if (hasB && hasArb) return { tone: 'ok', label: 'B + AI' };
-    if (hasB) return { tone: 'ok', label: '已有 B 版' };
+    if (hasB && hasArbResult) return { tone: 'ok', label: 'B + AI' };
+    if (hasArbResult) return { tone: 'ok', label: '已有判定' };
+    if (hasB && !diff.equal) return { tone: 'warn', label: `${diff.hunks} 处不同` };
+    if (hasB && diff.equal) return { tone: 'ok', label: '✓ 一致' };
     if (bFailed) return { tone: 'warn', label: '复核失败' };
-    if (hasArb) return { tone: 'ok', label: '已有判定' };
     return { tone: 'idle', label: '' };
   });
 
@@ -70,11 +92,12 @@
     if (cur !== lastIndex) {
       lastIndex = cur;
       userToggle = null;
+      manualExpand = false;
     }
   });
 
   $effect(() => {
-    if (bRunning || arbitration.runningIndex === index) {
+    if (bRunning || arbRunning) {
       userToggle = 'open';
     }
   });
@@ -224,7 +247,13 @@
 
   {#if expanded}
     <div class="ra-body">
-      <SecondOpinionCard {index} {text} embedded />
+      <SecondOpinionCard
+        {index}
+        {text}
+        {mode}
+        {isDirty}
+        onExpandMatch={() => (manualExpand = true)}
+      />
     </div>
   {/if}
 </div>

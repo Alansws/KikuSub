@@ -579,8 +579,8 @@
      写成 min() 之后宽度自己让位，画面永远是准确 16:9。 */
   .frame {
     position: relative;
-    width: min(100%, calc(var(--stage-cap, 46vh) * 16 / 9));
-    max-width: 640px;
+    width: min(100%, calc(var(--stage-cap, 36vh) * 16 / 9));
+    max-width: 560px;
     aspect-ratio: 16 / 9;
     margin: 0 auto;
     background: var(--surface-stage);
@@ -902,7 +902,7 @@
     overflow-wrap: anywhere;
   }
 
-  /* 高度分隔条：6px 命中区 + 1px 视觉线；hover / 拖动时亮起来 */
+  /* 高度分隔条：6px 命中区 + 1px 视觉线 + 居中 32×2px 轻圆角把手；hover / 拖动时亮起来 */
   .splitter {
     appearance: none;
     display: block;
@@ -916,6 +916,19 @@
     position: relative;
     flex: 0 0 6px;
   }
+  .splitter::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 2px;
+    width: 32px;
+    height: 2px;
+    transform: translateX(-50%);
+    border-radius: var(--rad-pill);
+    background: color-mix(in srgb, var(--ink-3) 45%, transparent);
+    z-index: 1;
+    transition: background var(--dur-fast) var(--ease);
+  }
   .splitter::after {
     content: '';
     position: absolute;
@@ -924,6 +937,10 @@
     top: 2px;
     height: 1px;
     background: var(--stage-tint-2);
+  }
+  .splitter:hover::before,
+  .splitter:focus-visible::before {
+    background: var(--accent-ui);
   }
   .splitter:hover::after,
   .splitter:focus-visible::after {

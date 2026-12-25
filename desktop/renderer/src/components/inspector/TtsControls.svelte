@@ -342,8 +342,8 @@
     width: 100%;
     min-width: 0;
     height: 26px;
-    padding: 0 6px;
-    gap: var(--sp-1);
+    padding: 0 var(--sp-2);
+    gap: 5px;
     justify-content: space-between;
     color: var(--ink-2);
     font-size: var(--fs-label);

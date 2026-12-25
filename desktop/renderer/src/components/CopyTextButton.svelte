@@ -12,8 +12,9 @@
   let {
     text,
     compact = false,
+    iconOnly = false,
     title = '复制这段文本到剪贴板',
-  }: { text: string; compact?: boolean; title?: string } = $props();
+  }: { text: string; compact?: boolean; iconOnly?: boolean; title?: string } = $props();
 
   let state = $state<'idle' | 'copied' | 'failed'>('idle');
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -54,6 +55,7 @@
 <button
   class="copy"
   class:compact
+  class:icon-only={iconOnly}
   type="button"
   onclick={copy}
   disabled={!text}
@@ -64,8 +66,10 @@
       : title}
   aria-label={state === 'copied' ? '已复制' : title}
 >
-  <Icon name={state === 'copied' ? 'check' : 'copy'} size={compact ? 10 : 11} />
-  <span>{state === 'copied' ? '已复制' : state === 'failed' ? '复制失败' : '复制'}</span>
+  <Icon name={state === 'copied' ? 'check' : 'copy'} size={compact || iconOnly ? 11 : 11} />
+  {#if !iconOnly}
+    <span>{state === 'copied' ? '已复制' : state === 'failed' ? '复制失败' : '复制'}</span>
+  {/if}
 </button>
 
 <style>
@@ -108,5 +112,15 @@
   .copy.compact {
     height: 21px;
     font-size: var(--fs-label);
+  }
+  .copy.icon-only {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border-color: transparent;
+    justify-content: center;
+  }
+  .copy.icon-only:hover:not(:disabled) {
+    border-color: transparent;
   }
 </style>

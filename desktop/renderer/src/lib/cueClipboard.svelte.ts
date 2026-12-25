@@ -15,7 +15,7 @@
 
 import { api } from './api';
 import { flushCueDraft } from './cueDraftCommit';
-import { clipSummary, planCuePaste, type CueClip } from './cueClip';
+import { planCuePaste, type CueClip } from './cueClip';
 import {
   app,
   applyCueSnapshot,
@@ -80,7 +80,7 @@ export async function copyCueAt(index = play.selected): Promise<boolean> {
   };
   cueClip.value = clip;
   await writeSystemClipboard(cue.text);
-  toast(`已复制${clipSummary(clip)}。把播放头移到目标位置，按 ${pasteCombo()} 粘贴。`);
+  toast(`已复制字幕块（${clip.duration.toFixed(2)}s）· ${pasteCombo()} 粘贴`);
   return true;
 }
 
@@ -148,15 +148,13 @@ export async function pasteCueAt(at = play.time): Promise<number> {
     play.selectNonce += 1;
 
     const notes: string[] = [];
-    if (clamped) notes.push(`片尾只剩 ${round3(end - start).toFixed(2)} 秒，已缩短`);
+    if (clamped) notes.push('已贴片尾缩短');
     if (overlapCount) {
-      notes.push(
-        `与 ${overlapCount} 条已有字幕重叠 ${overlapSeconds.toFixed(2)} 秒，可拖动调整`,
-      );
+      notes.push(`重叠 ${overlapSeconds.toFixed(2)}s`);
     }
-    const suffix = notes.length ? ` ${notes.join('；')}。` : ' ';
+    const suffix = notes.length ? ` · ${notes.join(' · ')}` : '';
     toast(
-      `已在 ${tcShort(start)} 粘贴${clipSummary(clip)}。${suffix}⌘Z 可撤销`,
+      `已粘贴到 ${tcShort(start)}${suffix}`,
       notes.length ? 'warn' : 'info',
     );
     return data.index;

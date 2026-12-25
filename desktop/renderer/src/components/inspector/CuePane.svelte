@@ -15,12 +15,14 @@
   import {
     IconButton,
     MacButton,
+    PopoverControl,
     SegmentedControl,
     type SegmentOption,
   } from '../ui';
   import ReviewAssistant from './ReviewAssistant.svelte';
   import TtsControls from './TtsControls.svelte';
   import TrackBar from './TrackBar.svelte';
+  import TtsManagerModal from '../tts/TtsManagerModal.svelte';
   import {
     commitCueTranslation,
     cueTranslate,
@@ -43,7 +45,6 @@
     cueClip,
     pasteCueAtPlayhead,
   } from '../../lib/cueClipboard.svelte';
-  import { clipSummary } from '../../lib/cueClip';
   import { cueInlineMetrics, trackLangLabel } from '../../lib/cueTimeNudge';
   import { hasStyleDiff, openStyleCapture } from '../../lib/styleMemory.svelte';
   import { flattenNewlines } from '../../lib/punctuation';
@@ -57,7 +58,8 @@
     flagFilter,
     toggleCurrentFlag,
   } from '../../lib/reviewFlags.svelte';
-  import { flagTitle } from '../../lib/reviewFlags';
+  import { flagForCue, flagStatusOf, flagTitle } from '../../lib/reviewFlags';
+  import { flagBannerMeta } from '../../lib/inspectorDensity';
   import { rememberSelection } from '../../lib/lexicon.svelte';
 
   function noteSelection(el: HTMLTextAreaElement | null) {
@@ -68,7 +70,69 @@
 
   const cue = $derived(app.cues[play.selected] ?? null);
   const cueDuration = $derived(cue ? Math.max(0, cue.end - cue.start) : 0);
+  const activeFlag = $derived(flagForCue(cue, app.uncertain));
+  const flagBanner = $derived(
+    activeFlag
+      ? flagBannerMeta(flagStatusOf(activeFlag), activeFlag.note || '', activeFlag.agent_note || '')
+      : { show: false, tone: 'warn' as const, label: '', text: '' },
+  );
+  const clipHasTranslation = $derived(
+    Boolean(
+      cueClip.value &&
+        Object.values(cueClip.value.translations).some((item) => item.text.trim()),
+    ),
+  );
+  const clipBodyText = $derived(
+    cueClip.value ? cueClip.value.text.replace(/\s+/g, ' ').trim() : '',
+  );
   const hasTrack = $derived(Boolean(app.translations[app.trackLang]));
+  let moreOpen = $state(false);
+  let moreBtnEl = $state<HTMLButtonElement | null>(null);
+  let moreMenuEl = $state<HTMLDivElement | null>(null);
+  let extractModalOpen = $state(false);
+
+  function closeMoreMenu(refocus = false) {
+    if (!moreOpen) return;
+    moreOpen = false;
+    if (refocus) moreBtnEl?.focus();
+  }
+
+  function runMoreAction(action: () => void) {
+    closeMoreMenu(false);
+    action();
+  }
+
+  $effect(() => {
+    if (!moreOpen) return;
+    void tick().then(() => {
+      if (moreOpen) moreMenuEl?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    });
+  });
+
+  function onMoreMenuKey(e: KeyboardEvent) {
+    if (!moreOpen) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMoreMenu(true);
+      return;
+    }
+    if (e.key === 'Tab') {
+      closeMoreMenu(false);
+      return;
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    e.stopPropagation();
+    const items = [...(moreMenuEl?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])];
+    if (!items.length) return;
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next =
+      e.key === 'ArrowDown'
+        ? (at + 1) % items.length
+        : (at - 1 + items.length) % items.length;
+    items[next]?.focus();
+  }
   const langName = $derived(trackLangLabel(app.trackLang));
   const trackModeOptions = $derived<SegmentOption[]>([
     { value: 'source', label: '原文' },
@@ -361,15 +425,6 @@
           <Icon name="target" size={12} />
         </IconButton>
         <IconButton
-          class="copy-cue"
-          data-copy-cue
-          label="复制当前句"
-          hint={formatCombo(comboOf('review.copyCue'))}
-          onclick={() => copySelectedCue()}
-        >
-          <Icon name="copy" size={12} />
-        </IconButton>
-        <IconButton
           class="flag-toggle"
           active={currentIsFlagged()}
           disabled={flagFilter.busy}
@@ -382,8 +437,120 @@
         >
           <Icon name="flag" size={11} />
         </IconButton>
+        <PopoverControl
+          bind:open={moreOpen}
+          align="right"
+          width={216}
+          panelClass="cue-more-menu"
+          ariaLabel="当前句更多操作"
+        >
+          {#snippet trigger({ open: isOpen, toggle })}
+            <button
+              type="button"
+              class="cue-more-trigger"
+              class:active={isOpen}
+              bind:this={moreBtnEl}
+              aria-label="更多操作"
+              aria-haspopup="menu"
+              aria-expanded={isOpen}
+              title="复制、导出片段、截取音色或删除"
+              onclick={toggle}
+            >
+              <Icon name="more" size={13} />
+            </button>
+          {/snippet}
+          {#snippet children()}
+            <div
+              class="cm-menu"
+              role="menu"
+              tabindex="-1"
+              bind:this={moreMenuEl}
+              onkeydown={onMoreMenuKey}
+            >
+              <button
+                type="button"
+                class="cm-item"
+                role="menuitem"
+                data-copy-cue
+                onclick={() => runMoreAction(() => void copySelectedCue())}
+              >
+                <Icon name="copy" size={12} />
+                <span class="cm-label">复制当前句</span>
+                <span class="cm-key">{formatCombo(comboOf('review.copyCue'))}</span>
+              </button>
+              {#if cueClip.value}
+                <button
+                  type="button"
+                  class="cm-item"
+                  role="menuitem"
+                  onclick={() => runMoreAction(() => void pasteCueAtPlayhead())}
+                >
+                  <Icon name="paste" size={12} />
+                  <span class="cm-label">粘贴到播放头</span>
+                  <span class="cm-key">{formatCombo(comboOf('review.pasteCue'))}</span>
+                </button>
+              {/if}
+              <button
+                type="button"
+                class="cm-item"
+                role="menuitem"
+                data-export-clip
+                disabled={clipBusy.index >= 0}
+                onclick={() => runMoreAction(() => void exportCueAudioClip(play.selected))}
+              >
+                <Icon name="export" size={12} />
+                <span class="cm-label">导出音频片段（WAV）</span>
+              </button>
+              <button
+                type="button"
+                class="cm-item"
+                role="menuitem"
+                disabled={!app.media}
+                onclick={() => runMoreAction(() => (extractModalOpen = true))}
+              >
+                <Icon name="mic" size={12} />
+                <span class="cm-label">截取建克隆音色</span>
+              </button>
+              <div class="cm-sep" role="separator"></div>
+              <button
+                type="button"
+                class="cm-item danger"
+                role="menuitem"
+                data-cue-delete
+                onclick={() => runMoreAction(remove)}
+              >
+                <Icon name="trash" size={12} />
+                <span class="cm-label">删除此句</span>
+                <span class="cm-key">可 ⌘Z</span>
+              </button>
+            </div>
+          {/snippet}
+        </PopoverControl>
       </div>
     </div>
+
+    {#if flagBanner.show}
+      <div
+        class="cue-flag-banner"
+        class:ok={flagBanner.tone === 'ok'}
+        class:bad={flagBanner.tone === 'bad'}
+        role="status"
+      >
+        <i class="cfb-dot" aria-hidden="true"></i>
+        <b class="cfb-label">{flagBanner.label}</b>
+        <span class="cfb-text" title={flagBanner.text}>{flagBanner.text}</span>
+        <MacButton
+          variant="ghost"
+          size="sm"
+          class="cfb-accept"
+          disabled={flagFilter.busy}
+          onclick={() => void toggleCurrentFlag()}
+          title="验收并取消当前句的疑难标记（⌘Z 可撤回）"
+        >
+          验收取消
+        </MacButton>
+      </div>
+    {/if}
 
     {#if app.track === 'source'}
       {@render sourceHeader()}
@@ -488,30 +655,11 @@
       </div>
     {/if}
 
-    <!-- 卡片内底栏：听觉对照坞（原声 + 朗读 + 引擎音色速切 ｜ 导出音频片段 + 删除此句） -->
+    <!-- 卡片内底栏：纯净听觉对照坞（原声 + 朗读 + 引擎音色速切） -->
     <div class="cue-dock cue-actions">
       <div class="tts-slot">
         <TtsControls index={play.selected} />
       </div>
-      <span class="dock-sep" aria-hidden="true"></span>
-      <IconButton
-        label="导出音频片段"
-        hint="无损 WAV"
-        data-export-clip
-        disabled={clipBusy.index >= 0}
-        onclick={() => void exportCueAudioClip(play.selected)}
-      >
-        <Icon name="export" size={13} />
-      </IconButton>
-      <IconButton
-        label="删除此句"
-        hint="可 ⌘Z"
-        class="cue-del"
-        data-cue-delete
-        onclick={remove}
-      >
-        <Icon name="trash" size={13} />
-      </IconButton>
     </div>
   {:else}
     <div class="cue-empty">
@@ -524,37 +672,44 @@
   {/if}
 </div>
 
+{#if cue}
+  <ReviewAssistant index={play.selected} text={cue.text} {isDirty} />
+{/if}
+
 {#if cueClip.value}
   <div class="clip-strip" aria-label="字幕剪贴板">
-    <Icon name="paste" size={12} />
-    <span class="clip-text" title={cueClip.value.text}>{clipSummary(cueClip.value)}</span>
+    <span class="clip-ico" aria-hidden="true"><Icon name="paste" size={12} /></span>
+    <span class="clip-text" title={cueClip.value.text}>{clipBodyText}</span>
+    <span class="clip-dur">{cueClip.value.duration.toFixed(2)}s</span>
+    {#if clipHasTranslation}
+      <span class="clip-tr" title="含译文快照">译</span>
+    {/if}
     <MacButton
       variant="ghost"
       size="sm"
       class="clip-paste"
       data-paste-cue
       onclick={() => pasteCueAtPlayhead()}
-      title={`在播放头新建一条（${formatCombo(comboOf('review.pasteCue'))}）`}
+      title={`粘贴到当前播放头（${formatCombo(comboOf('review.pasteCue'))}）`}
     >
-      粘贴到播放头
+      粘贴
     </MacButton>
-    <MacButton
-      variant="ghost"
-      size="sm"
-      icon
+    <IconButton
       class="clip-clear"
+      label="清空字幕剪贴板"
       onclick={clearCueClip}
-      title="清空字幕剪贴板"
-      ariaLabel="清空字幕剪贴板"
     >
       <Icon name="close" size={10} />
-    </MacButton>
+    </IconButton>
   </div>
 {/if}
 
-{#if cue}
-  <ReviewAssistant index={play.selected} text={cue.text} />
-{/if}
+<TtsManagerModal
+  open={extractModalOpen}
+  cueIndex={play.selected}
+  initialAction="extract"
+  onclose={() => (extractModalOpen = false)}
+/>
 
 <style>
   /* 顶部 32px 单行轨控条 */
@@ -610,6 +765,136 @@
   .cue-head-acts :global(.flag-toggle.ui-icon-active) {
     color: var(--warn);
     background: var(--warn-soft);
+  }
+  .cue-more-trigger {
+    flex: 0 0 auto;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--rad-control);
+    background: transparent;
+    color: var(--ink-2);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  }
+  .cue-more-trigger:hover,
+  .cue-more-trigger.active {
+    background: var(--fill-hover);
+    color: var(--ink);
+  }
+  .cm-menu {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    outline: none;
+  }
+  .cm-item {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    width: 100%;
+    padding: 5px var(--sp-2);
+    border: 0;
+    border-radius: var(--rad-control);
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-sm);
+    text-align: left;
+    cursor: pointer;
+  }
+  .cm-item:hover:not(:disabled),
+  .cm-item:focus-visible:not(:disabled) {
+    background: var(--accent);
+    color: var(--on-accent);
+    outline: none;
+  }
+  .cm-item:hover:not(:disabled) .cm-key,
+  .cm-item:focus-visible:not(:disabled) .cm-key {
+    color: color-mix(in srgb, var(--on-accent) 82%, transparent);
+  }
+  .cm-item.danger {
+    color: var(--danger);
+  }
+  .cm-item.danger:hover:not(:disabled),
+  .cm-item.danger:focus-visible:not(:disabled) {
+    background: var(--danger);
+    color: var(--on-accent);
+  }
+  .cm-item:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .cm-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+  }
+  .cm-key {
+    flex: 0 0 auto;
+    font-family: var(--font-mono);
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  .cm-sep {
+    height: 0.5px;
+    margin: var(--sp-1) var(--sp-2);
+    background: var(--line);
+  }
+
+  /* 疑难句 / Agent 备注内联条（28px） */
+  .cue-flag-banner {
+    margin-top: var(--sp-1);
+    height: 28px;
+    padding: 0 var(--sp-1) 0 var(--sp-2);
+    border-radius: var(--rad-control);
+    background: var(--warn-soft);
+    color: var(--warn);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: var(--fs-label);
+  }
+  .cue-flag-banner.ok {
+    background: color-mix(in srgb, var(--success) 13%, transparent);
+    color: var(--success);
+  }
+  .cue-flag-banner.bad {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .cfb-dot {
+    flex: 0 0 6px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .cfb-label {
+    flex: 0 0 auto;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .cfb-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--ink-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cue-flag-banner :global(.cfb-accept) {
+    flex: 0 0 auto;
+    height: 20px;
+    padding: 0 6px;
+    font-size: var(--fs-label);
+    color: inherit;
+    white-space: nowrap;
   }
 
   .edit-label {
@@ -783,38 +1068,69 @@
     display: flex;
     align-items: center;
   }
-  .dock-sep {
-    flex: 0 0 1px;
-    height: 14px;
-    background: var(--line-2);
-  }
-  .cue-dock :global(.cue-del:hover:not(:disabled)) {
-    color: var(--danger);
-    background: var(--danger-soft);
-  }
 
+  /* 翻新字幕剪贴板：统一 --surface 紧凑卡片条，下沉至复核与判定下方 */
   .clip-strip {
     margin-top: var(--sp-2);
-    padding: var(--sp-2) 0;
+    height: 36px;
+    padding: 0 6px 0 10px;
     border: 0;
-    border-top: 0.5px solid var(--line-2);
-    border-radius: 0;
-    background: transparent;
+    border-radius: var(--rad-card);
+    background: var(--surface);
+    box-shadow: var(--shadow-card), inset 2px 0 0 var(--accent-line);
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
+    gap: 6px;
     font-size: var(--fs-sm);
     color: var(--ink-2);
+    min-width: 0;
+  }
+  .clip-ico {
+    flex: 0 0 auto;
+    display: inline-flex;
+    color: var(--accent-text);
   }
   .clip-text {
-    flex: 1;
+    flex: 1 1 auto;
     min-width: 0;
+    font-family: var(--font-cue);
+    font-size: var(--fs-sm);
+    color: var(--ink);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .clip-strip :global(.clip-paste) {
+  .clip-dur {
+    flex: 0 0 auto;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--fill);
+    font-family: var(--font-mono);
+    font-size: var(--fs-label);
+    line-height: 16px;
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .clip-tr {
+    flex: 0 0 18px;
+    height: 18px;
+    border-radius: 4px;
+    background: var(--accent-soft);
     color: var(--accent-text);
+    display: grid;
+    place-items: center;
+    font-size: var(--fs-label);
+    font-weight: 600;
+  }
+  .clip-strip :global(.clip-paste) {
+    flex: 0 0 auto;
+    height: 24px;
+    padding: 0 var(--sp-2);
+    color: var(--accent-text);
+    font-size: var(--fs-label);
+    font-weight: 600;
+    white-space: nowrap;
   }
   .clip-strip :global(.clip-clear) {
     flex: 0 0 22px;

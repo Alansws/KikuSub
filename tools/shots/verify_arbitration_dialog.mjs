@@ -97,8 +97,8 @@ const EVAL = String.raw`
     out.card = Boolean(document.querySelector('.arb'));
     out.head = text(document.querySelector('.arb-head b'));
     out.bEmptyTip = text(document.querySelector('.arb-tip.hint'));
-    out.hasHintInput = Boolean(document.querySelector('.arb-hint textarea'));
-    out.expandLabel = text(document.querySelector('.arb-expand'));
+    out.hasHintInput = Boolean(document.querySelector('.arb-clue-toggle') || document.querySelector('.arb-hint textarea'));
+    out.expandLabel = text(document.querySelector('.arb-expand')) || (document.querySelector('.arb-expand')?.getAttribute('aria-label') ?? '');
     out.runLabel = text(document.querySelector('.arb-run'));
     out.rejudgeLabelBefore = text(document.querySelector('.arb-run'));
     out.copyCounts = {
@@ -120,7 +120,9 @@ const EVAL = String.raw`
     out.bBadges = [...document.querySelectorAll('.second-opinion .ui-badge')].map(text);
 
     stage = 'draft-typing';
-    // 输入草稿 -> 切到另一句 -> 切回来：线程缓存应保留草稿。
+    // 先展开线索框（默认收起）-> 输入草稿 -> 切到另一句 -> 切回来：线程缓存应保留草稿并保持展开。
+    document.querySelector('.arb-clue-toggle')?.click();
+    await sleep(100);
     const input = document.querySelector('.arb-hint textarea');
     if (input) {
       input.value = '听起来像 スゴイ';
@@ -222,9 +224,13 @@ const EVAL = String.raw`
 
     stage = 'clean-rejudge';
     // ---- 重新判定：必须清空历史，只带干净材料 ----
+    document.querySelector('.arb-clue-toggle')?.click();
+    await sleep(80);
     const sidebarInput = document.querySelector('.arb-hint textarea');
-    sidebarInput.value = '';
-    sidebarInput.dispatchEvent(new Event('input', { bubbles: true }));
+    if (sidebarInput) {
+      sidebarInput.value = '';
+      sidebarInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
     await sleep(100);
     out.sendFollowUpDisabledEmpty = Boolean(
       document.querySelector('.arb-send-followup')?.disabled,
@@ -243,12 +249,17 @@ const EVAL = String.raw`
     out.cleanRequestHasOldText = /旧追问|被带偏|听起来像 スゴイ/.test(JSON.stringify(clean));
     out.cleanResultText = text(document.querySelector('.arb-card .arb-text'));
     out.rejudgeLabelAfterClean = text(document.querySelector('.arb-run'));
+    out.sendFollowUpPresentAfterClean = Boolean(document.querySelector('.arb-send-followup'));
     out.sendFollowUpDisabledAfterClean = Boolean(
       document.querySelector('.arb-send-followup')?.disabled,
     );
 
     stage = 'send-followup';
     // ---- 发送追问：只有输入框非空时才追加进 history ----
+    if (!document.querySelector('.arb-hint textarea')) {
+      document.querySelector('.arb-clue-toggle')?.click();
+      await sleep(80);
+    }
     const followInput = document.querySelector('.arb-hint textarea');
     followInput.value = '新しいヒント';
     followInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -482,8 +493,8 @@ function main() {
   check('标题是 AI 判定', data.head === 'AI 判定', data.head);
   check('B 未识别提示可见', (data.bEmptyTip || '').includes('未识别'), data.bEmptyTip);
   check('有听音线索输入框', data.hasHintInput === true);
-  check('有展开对话按钮', (data.expandLabel || '').includes('展开对话'), data.expandLabel);
-  check('B 为空时「采用 B 版」禁用', data.bAdoptDisabled === true);
+  check('有展开对话按钮', (data.expandLabel || '').includes('展开'), data.expandLabel);
+  check('B 为空时无可用的「采用 B 版」', data.bAdoptDisabled === true || !data.bAdoptPresent);
   check('两版都空时徽章不说「一致」', (data.bBadges || []).includes('两版均无内容'), JSON.stringify(data.bBadges));
   check('切换句子后草稿还在', data.draftAfterSwitch === '听起来像 スゴイ', data.draftAfterSwitch);
   check('浮窗打开', data.dialog === true);
@@ -508,14 +519,14 @@ function main() {
   check('浮窗草稿同步', data.dialogDraft === '听起来像 スゴイ', data.dialogDraft);
   check('右侧只保留一个展开入口', data.cardDuplicateEntry === false);
   check(
-    'A / B / AI 三张卡都有复制按钮',
-    data.copyCounts.a === 1 && data.copyCounts.b === 1 && data.copyCounts.ai === 1,
+    'B / AI 卡有复制按钮，当前稿不再重复复制按钮（D3）',
+    data.copyCounts.a === 0 && data.copyCounts.b === 1 && data.copyCounts.ai === 1,
     JSON.stringify(data.copyCounts),
   );
-  check('输入框旁有明确的发送追问按钮', data.sendFollowUp.label === '发送追问', data.sendFollowUp.label);
+  check('输入框旁有发送按钮', data.sendFollowUp.label === '发送', data.sendFollowUp.label);
   check(
-    '已有追问时重判文案提示清空历史',
-    (data.rejudgeLabelBefore || '').includes('清空追问并重判'),
+    '已有追问时重判按钮精简为「重判」',
+    (data.rejudgeLabelBefore || '').includes('重判'),
     data.rejudgeLabelBefore,
   );
   check('草稿非空时发送追问可用', data.sendFollowUpWithDraft.disabled === false);
@@ -551,8 +562,11 @@ function main() {
     (data.cleanResultText || '').includes('クリーン重判結果'),
     data.cleanResultText,
   );
-  check('清空重判后按钮回到重新判定', data.rejudgeLabelAfterClean === '重新判定', data.rejudgeLabelAfterClean);
-  check('清空重判后输入框为空时发送追问禁用', data.sendFollowUpDisabledAfterClean === true);
+  check('清空重判后按钮为重判', data.rejudgeLabelAfterClean === '重判', data.rejudgeLabelAfterClean);
+  check(
+    '清空重判后输入框为空时发送禁用（或线索框已折叠）',
+    data.sendFollowUpDisabledAfterClean === true || !data.sendFollowUpPresentAfterClean,
+  );
   check(
     '追问携带上一轮干净结果',
     data.followHistoryLen === 1 && data.followHistoryFirst === 'クリーン重判結果',

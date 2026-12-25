@@ -131,16 +131,20 @@ const EVAL = String.raw`
     await sleep(320);
     const rowsAfterShortcutUndo = rows().length;
 
-    // 1) 选中第 2 条，复制
+    // 1) 选中第 2 条，通过卡头 ⋯ 菜单复制
     document.querySelector('.row[data-i="1"]').click();
     await sleep(260);
+    document.querySelector('.cue-more-trigger').click();
+    await waitFor(() => document.querySelector('[data-copy-cue]'));
     document.querySelector('[data-copy-cue]').click();
     await waitFor(() => document.querySelector('.clip-strip'));
     await sleep(260);
-    const clip = document
-      .querySelector('.clip-strip')
-      ?.textContent.replace(/\s+/g, ' ')
-      .trim() ?? '';
+    const clipEl = document.querySelector('.clip-strip');
+    const raEl = document.querySelector('.assistant');
+    const clipBelowAssistant =
+      Boolean(clipEl && raEl) &&
+      clipEl.getBoundingClientRect().top >= raEl.getBoundingClientRect().bottom - 1;
+    const clip = clipEl?.textContent.replace(/\s+/g, ' ').trim() ?? '';
     const beforeRows = rowInfo();
     const playBefore = play();
 
@@ -189,6 +193,7 @@ const EVAL = String.raw`
       rowsAfterShortcutPaste,
       rowsAfterShortcutUndo,
       clip,
+      clipBelowAssistant,
       beforeRows,
       playBefore,
       playAt4,
@@ -294,6 +299,7 @@ check(
 check('快捷键粘贴后是 4 条', result.rowsAfterShortcutPaste === 4, result.rowsAfterShortcutPaste);
 check('快捷键粘贴可一次撤回', result.rowsAfterShortcutUndo === 3, result.rowsAfterShortcutUndo);
 check('复制后出现剪贴板条', result.clip.includes('吸って'), result.clip);
+check('剪贴板条位于「复核与判定」下方', result.clipBelowAssistant === true);
 check('剪贴板带时长', result.clip.includes('0.60s'), result.clip);
 check('复制不改变原有 3 条', result.beforeRows?.length === 3, result.beforeRows);
 check('粘贴后是 4 条', result.afterFirst?.rows?.length === 4, result.afterFirst?.rows);

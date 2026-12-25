@@ -24,6 +24,13 @@ const CUES = [
   { start: 5.0, end: 6.4, text: 'ちょっと待ってください' },
   { start: 6.6, end: 8.0, text: 'もう一回お願いします' },
 ];
+const ZH_TEXTS = [
+  '早上好。',
+  '今天天气真好呢。',
+  '变得越来越黏糊糊的了。',
+  '请稍微等一下。',
+  '请再来一次。',
+];
 
 const SAME_B = process.env.ARB_SAME_B === '1';
 const AI_TEXT = SAME_B ? 'もっとぐもぐもになっちゃう' : 'もっとぐちゅぐちゅになっちゃうよ';
@@ -60,18 +67,34 @@ const EVAL = String.raw`
     };
     out.geometry = {
       clientH: scroller.clientHeight,
-      a: box('.so-card.current'),
+      scrollH: scroller.scrollHeight,
+      a: box('.so-a-line'),
       b: box('.so-card.alt'),
       ai: box('.arb-card'),
       adopt: box('.arb-actions'),
     };
+    const visiblePrimaries = [...document.querySelectorAll('.inspector button.ui-btn-primary')].filter(
+      (b) => {
+        const r = b.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      },
+    );
+    out.primaryCount = visiblePrimaries.length;
+    out.primaryLabels = visiblePrimaries.map((b) => text(b));
     out.head = text(document.querySelector('.arb-head b'));
     out.badge = text(document.querySelector('.arb-badge'));
     out.text = text(document.querySelector('.arb-text'));
     out.note = text(document.querySelector('.arb-note'));
-    out.buttons = [...(card()?.querySelectorAll('button') || [])].map((b) => text(b));
-    out.hasTts = out.buttons.some((label) => label === '朗读');
-    out.hasAdopt = out.buttons.some((label) => (label || '').includes('采用'));
+    out.buttons = [...(card()?.querySelectorAll('button') || [])].map(
+      (b) => text(b) || b.getAttribute('aria-label') || '',
+    );
+    out.actionButtons = [...(document.querySelector('.arb-actions')?.querySelectorAll('button') || [])].map(
+      (b) => text(b) || b.getAttribute('aria-label') || '',
+    );
+    out.hasTts = [...(card()?.querySelectorAll('button') || [])].some(
+      (b) => (b.getAttribute('aria-label') || '').includes('朗读'),
+    );
+    out.hasAdopt = out.actionButtons.some((label) => (label || '').includes('采用'));
     return JSON.stringify(out);
   })()
 `;
@@ -93,6 +116,7 @@ function ensureSeed() {
       {
         mediaPath: MEDIA,
         cues: CUES,
+        translations: { lang: 'zh-Hans', texts: ZH_TEXTS },
         secondOpinion: { engine: 'qwen', index: 2, text: B_TEXT },
         arbitration: { index: 2, text: AI_TEXT, note: 'B 的「もぐもぐ」不符合上下文', model: 'deepseek-chat' },
       },
@@ -176,17 +200,22 @@ function main() {
     JSON.stringify(data.buttons),
   );
 
-  // ---- 三版对照：结果在可视区内、三行顺序正确（2026-11-21 合流）----
+  // ---- 双语 + B 分歧 + AI 判定：零溢出 + 唯一 primary（议题二 §8.2）----
   const g = data.geometry || {};
   check(
-    '三行顺序：当前稿 → 另一引擎 → AI 判定',
+    '三行顺序：精简当前稿 → 另一引擎 → AI 判定',
     g.a && g.b && g.ai && g.a.top < g.b.top && g.b.top < g.ai.top,
     JSON.stringify(g),
   );
   check(
-    'AI 结果行整条在可视区内（无需滚动）',
-    g.ai && g.ai.bottom <= g.clientH,
-    JSON.stringify({ ai: g.ai, clientH: g.clientH }),
+    '双语 + B + AI 结果整块在可视区内（零垂直溢出）',
+    g.ai && g.ai.bottom <= g.clientH && (!g.adopt || g.adopt.bottom <= g.clientH),
+    JSON.stringify({ ai: g.ai, adopt: g.adopt, clientH: g.clientH, scrollH: g.scrollH }),
+  );
+  check(
+    '可见 primary 按钮严格 === 1',
+    data.primaryCount === 1,
+    JSON.stringify({ count: data.primaryCount, labels: data.primaryLabels }),
   );
 
   const shot = path.join(BASE, 'arbitration.png');

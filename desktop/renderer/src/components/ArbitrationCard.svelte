@@ -1,15 +1,17 @@
 <script lang="ts">
   /**
-   * 单句 AI 辅助卡片：A/B 之外的第三版，也负责「ASR 全没识别 + 听音线索」的还原。
+   * 单句 AI 判定卡片（议题二 · Phase 2 瘦身重构）：
    *
-   * 常驻在检查器里：只要选中了任意字幕行（含空字幕块、B 引擎未跑或返回空）就能用。
-   * 只读展示，不自动采用；采用走 `adoptArbitration()` → `updateCue()`，服务端压一步
-   * 统一历史。多轮对话的完整历史在 `ArbitrationDialog.svelte` 浮窗里。
+   * - 未配 AI 态彻底消灭常驻黄色「AI 优化未启用」刷屏，收敛为 `+ 线索 / 外部 AI` 入口；
+   * - 线索框默认折叠为 `+ 线索` / `+ 追问`，点击或有未发送草稿时原地展开；
+   * - AI 理由默认最多 2 行，点击展开全文；
+   * - 遵循 `primaryAction` 裁决，全检查器最多 1 颗 `variant="primary"` 主按钮；
+   * - 保留既有测试稳定类名：`arb-card / arb-text / arb-badge / arb-actions / arb-run / arb-hint`。
    */
   import { onDestroy, tick } from 'svelte';
   import Icon from './Icon.svelte';
   import CopyTextButton from './CopyTextButton.svelte';
-  import { Badge, MacButton } from './ui';
+  import { Badge, IconButton, MacButton } from './ui';
   import {
     arbitration,
     arbitrationDraft,
@@ -41,21 +43,45 @@
     type ArbitrationMatch,
   } from '../lib/arbitration';
   import { charDiff } from '../lib/textDiff';
-  import {
-    app,
-    speakTextTagged,
-    stopTts,
-    tts,
-  } from '../lib/store.svelte';
+  import { app, speakTextTagged, stopTts, tts } from '../lib/store.svelte';
   import { activeTtsSummary } from '../lib/ttsStore.svelte';
   import { openSettings } from '../lib/settings/nav.svelte';
+  import type { AssistantMode, PrimaryAction } from '../lib/inspectorDensity';
 
   let {
     index,
     textA,
     textB,
     bAttempted = false,
-  }: { index: number; textA: string; textB: string; bAttempted?: boolean } = $props();
+    primaryAction = 'none',
+    mode = 'compact',
+    compactLead = false,
+    onRunB,
+    bRunLabel = '重听',
+    bRunDisabled = false,
+    bRunTitle = '',
+    onRetryB,
+    onAdoptB,
+    adoptBDisabled = false,
+  }: {
+    index: number;
+    textA: string;
+    textB: string;
+    bAttempted?: boolean;
+    primaryAction?: PrimaryAction;
+    mode?: AssistantMode;
+    compactLead?: boolean;
+    onRunB?: () => void;
+    bRunLabel?: string;
+    bRunDisabled?: boolean;
+    bRunTitle?: string;
+    onRetryB?: () => void;
+    onAdoptB?: () => void;
+    adoptBDisabled?: boolean;
+  } = $props();
+
+  let hintExpanded = $state(false);
+  let noteExpanded = $state(false);
 
   const cfg = $derived(arbitration.config);
   const record = $derived(arbitrationRecord(index));
@@ -78,14 +104,10 @@
   const runLabel = $derived(
     arbitrationButtonLabel({ textA, textB, hint: draft, hasRecord: hasResult }),
   );
-  const mainLabel = $derived(
-    hasResult ? rejudgeButtonLabel(hasHistory) : runLabel,
-  );
+  const mainLabel = $derived(hasResult ? rejudgeButtonLabel(hasHistory) : runLabel);
   const mainTitle = $derived.by(() => {
     if (!hasResult) return '按当前线索与上下文判定（消耗模型额度）';
-    if (hasHistory) {
-      return '清空追问并按当前线索重新判定';
-    }
+    if (hasHistory) return '清空追问并按当前线索重新判定';
     return '按当前线索重新判定';
   });
   const context = $derived(contextFor(app.cues, index));
@@ -117,29 +139,30 @@
     return '';
   });
 
+  const showHintBox = $derived(hintExpanded || Boolean(draft.trim()));
   const diff = $derived(charDiff(textA || '', record?.text || ''));
   const tag = $derived(`arb:${index}`);
   const playing = $derived(tts.playing && tts.tag === tag);
   const loading = $derived(tts.loading && tts.tag === tag);
   const ttsSummary = $derived(activeTtsSummary());
   const ttsBlocked = $derived(!tts.loaded || !tts.available || !ttsSummary.ready);
-  const ttsTip = $derived(
-    loading
-      ? '再点一次取消生成'
-      : ttsSummary.ready
-        ? `用「${ttsSummary.engineFull} · ${ttsSummary.voiceLabel}」朗读 AI 版`
-        : ttsSummary.reason || '当前朗读引擎未就绪',
-  );
   const hintId = $derived(`arb-hint-${index}`);
 
-  // 每次卡片挂载都强制读一次配置：设置页改了自动判定 / 档位 / 覆盖模型后，
-  // 从设置返回核对台不会拿到模块里的旧缓存。
+  // 切换句子时重置临时展开态（有未发送草稿则自动保持展开）
+  let lastIdx = -1;
+  $effect(() => {
+    const cur = index;
+    if (cur !== lastIdx) {
+      lastIdx = cur;
+      hintExpanded = false;
+      noteExpanded = false;
+    }
+  });
+
   $effect(() => {
     void loadArbitrationConfig(true);
   });
 
-  // 切换句子 / 改 A / 改 B 都中断在途判定；卡片卸载（离开核对台）也取消。
-  // 请求本身由 AbortController 中断，服务端短请求会自行结束。
   let lastContextKey = '';
   $effect(() => {
     const key = `${index}|${textA}|${textB}`;
@@ -178,16 +201,11 @@
     if (arbitration.runningIndex >= 0) cancelArbitration();
   });
 
-  /**
-   * 判定跑完把结果卡滚进可视区（`block:'nearest'`：本来就在视野里就不动，不做平滑动画）。
-   * 只在「这一句判定过（running → 不再是 running）」时触发：换句时不会莫名把面板滚走。
-   * 三版对照卡已经在可视区内是常态，这条兜底的是双语 / 长句 / 多行理由把它顶出折叠线的场合。
-   */
   let cardEl = $state<HTMLElement | null>(null);
   let sawRunning = false;
   $effect(() => {
-    const running = arbitration.runningIndex === index;
-    if (running) {
+    const curRunning = arbitration.runningIndex === index;
+    if (curRunning) {
       sawRunning = true;
       return;
     }
@@ -249,7 +267,7 @@
   }
 </script>
 
-<section class="arb" aria-label="AI 判定">
+<section class="arb" class:no-top={compactLead} aria-label="AI 判定">
   {#if stale}
     <p class="arb-tip warn">这一句的时间或文本已改动，之前的对话已失效。</p>
     <MacButton variant="secondary" size="sm" class="arb-run" onclick={reset} title="清掉这一句的临时对话，重新开始">
@@ -257,15 +275,6 @@
       <span>重置对话后重新开始</span>
     </MacButton>
   {:else}
-    {#if setupHint && !record}
-      <div class="arb-setup">
-        <p class="arb-tip warn">{setupHint}</p>
-        <MacButton variant="ghost" size="sm" class="arb-run inline" onclick={goSettings} title="打开设置 → AI 优化">
-          <Icon name="gear" size={11} />
-          <span>{cfg ? '去设置' : '重试读取配置'}</span>
-        </MacButton>
-      </div>
-    {/if}
     {#if record}
       <article class="arb-card" bind:this={cardEl}>
         <div class="arb-head arb-card-head">
@@ -277,25 +286,22 @@
           {:else}
             <Badge tone="info" class="arb-badge">第三版 · {diff.hunks} 处不同</Badge>
           {/if}
-          <MacButton
-            variant="ghost"
-            size="sm"
+          <IconButton
+            class="arb-ico-btn"
             active={playing}
-            class="arb-tts"
-            onclick={speakResult}
             disabled={ttsBlocked}
-            title={ttsTip}
-            ariaLabel={playing || loading ? '停止朗读 AI 版' : '朗读 AI 版'}
+            label={playing || loading ? '停止朗读 AI 版' : '朗读 AI 版'}
+            onclick={speakResult}
           >
             {#if loading}
-              <span class="spin"></span><span>生成中</span>
+              <span class="spin"></span>
             {:else if playing}
-              <Icon name="stop" size={10} /><span>停止</span>
+              <Icon name="stop" size={10} />
             {:else}
-              <Icon name="speaker" size={11} /><span>朗读</span>
+              <Icon name="speaker" size={11} />
             {/if}
-          </MacButton>
-          <CopyTextButton text={record.text} title="复制 AI 判定文本（与当前稿一致时也可复制）" />
+          </IconButton>
+          <CopyTextButton text={record.text} iconOnly title="复制 AI 判定文本" />
         </div>
         <div class="arb-text">
           {#each diff.ops as op, i (i)}
@@ -307,126 +313,214 @@
           {/each}
         </div>
         {#if record.note}
-          <p class="arb-note">理由：{record.note}</p>
-        {/if}
-        {#if canAdopt(match)}
-          <div class="arb-actions">
-            <MacButton variant="primary" size="sm" onclick={adopt} title="写回当前字幕（可 ⌘Z 撤销）">
-              {adoptLabel(match)}
-            </MacButton>
-          </div>
+          <button
+            type="button"
+            class="arb-note"
+            class:expanded={noteExpanded}
+            onclick={() => (noteExpanded = !noteExpanded)}
+            title={noteExpanded ? '点击收起理由' : '点击展开完整理由'}
+          >
+            理由：{record.note}
+          </button>
         {/if}
       </article>
     {/if}
 
-    {#if bEmpty}
-      <p class="arb-tip hint">另一引擎未识别到内容，可补充听音线索直接让 AI 推断。</p>
-    {/if}
-    {#if !hasMaterials}
-      <p class="arb-tip">这一句还没有文本、线索或上下文；先补一条听音线索再让 AI 推断。</p>
+    {#if bEmpty && !compactLead}
+      <p class="arb-tip hint">另一引擎未识别到内容，可补充听音线索让 AI 推断。</p>
     {/if}
     {#if error}
       <p class="arb-tip warn">{error}</p>
     {/if}
-    {#if setupHint && record}
-      <p class="arb-tip warn">{setupHint}</p>
-    {/if}
 
-    <!-- 线索输入收成一行（聚焦 / 有草稿时才展开并露出「只发文本」的说明），
-         原来那口 107px 的框正好是结果被顶出可视区的差价之一。 -->
-    <div class="arb-hint">
-      <div class="arb-hint-row">
-        <label for={hintId} class="arb-hint-label">线索</label>
-        <textarea
-          id={hintId}
-          rows="1"
-          title="输入空耳或罗马音线索（仅发文本）"
-          maxlength={MAX_HINT_CHARS}
-          value={draft}
-          placeholder={hasResult ? '补充线索或继续追问' : '例：斯国一 / sugoi / 像「やばい」'}
-          oninput={onHintInput}
-          onkeydown={onHintKeydown}
-        ></textarea>
-        {#if hasResult}
-          <MacButton
-            variant="secondary"
-            size="sm"
-            class="arb-send-followup"
-            onclick={sendFollowUp}
-            disabled={!canSendFollowUp}
-            title={!draft.trim() ? '先输入新线索' : '追加线索继续追问（⌘↩）'}
-          >发送追问</MacButton>
-        {/if}
-      </div>
-      <div class="arb-hint-foot">
-        <span>只发文本 · 不进历史</span>
-        {#if hasResult}
-          <MacButton variant="ghost" size="sm" class="arb-link" onclick={reset} title="清掉这一句的临时对话与结果">
-            重置对话
-          </MacButton>
-        {:else}
-          <span>⌘↩ 发送</span>
-        {/if}
-      </div>
-    </div>
-
+    <!-- 单行操作坞：依据 mode 整合重听/再听 + AI 判定 + +线索/外部 AI + 唯一 Primary 居右 -->
     {#if running}
       <div class="arb-running" role="status">
         <span class="spin"></span>
         <span>{arbitration.stage || 'AI 正在判定…'}</span>
-        <MacButton variant="ghost" size="sm" class="arb-link" onclick={() => cancelArbitration()}>取消</MacButton>
-      </div>
-    {:else}
-      <div class="arb-run-row">
-        {#if !setupHint}
-          <MacButton
-            variant="secondary"
-            size="sm"
-            class="arb-run"
-            onclick={hasResult ? rejudge : runInitial}
-            disabled={busyElsewhere || !hasMaterials}
-            title={!hasMaterials
-              ? '这一句还没有可发送的文本、线索或上下文'
-              : busyElsewhere
-                ? 'AI 正在判定另一句，等它完成或取消后再试'
-                : mainTitle}
-          >
-            <Icon name="sparkle" size={12} />
-            <span>{busyElsewhere ? 'AI 正在判定另一句…' : mainLabel}</span>
-          </MacButton>
-        {/if}
-        <MacButton
-          variant="ghost"
-          size="sm"
-          class="arb-copy-ext"
-          onclick={copyExternal}
-          title="复制上下文与线索给外部 AI"
-        >
-          <Icon name={copiedExt ? 'check' : 'copy'} size={11} />
-          <span>{copiedExt ? '已复制' : '复制到外部'}</span>
+        <MacButton variant="ghost" size="sm" class="arb-link" onclick={() => cancelArbitration()}>
+          取消
         </MacButton>
       </div>
+    {:else}
+      <div class="arb-actions arb-run-row">
+        <div class="arb-left-acts">
+          {#if compactLead && onRunB}
+            <MacButton
+              variant="secondary"
+              size="sm"
+              class="so-run"
+              onclick={onRunB}
+              disabled={bRunDisabled}
+              title={bRunTitle}
+            >
+              <Icon name="wave" size={12} />
+              <span>{bRunLabel}</span>
+            </MacButton>
+          {:else if onRetryB}
+            <MacButton
+              variant="ghost"
+              size="sm"
+              onclick={onRetryB}
+              disabled={adoptBDisabled}
+              title="重新用另一引擎听这一句"
+            >
+              再听
+            </MacButton>
+          {/if}
+
+          {#if !setupHint}
+            <MacButton
+              variant={compactLead ? 'ghost' : 'secondary'}
+              size="sm"
+              class="arb-run"
+              onclick={hasResult ? rejudge : runInitial}
+              disabled={busyElsewhere || !hasMaterials}
+              title={!hasMaterials
+                ? '这一句还没有可发送的文本、线索或上下文'
+                : busyElsewhere
+                  ? 'AI 正在判定另一句，等它完成或取消后再试'
+                  : mainTitle}
+            >
+              <Icon name="sparkle" size={11} />
+              <span>{busyElsewhere ? '判定中…' : hasResult ? '重判' : compactLead ? 'AI 判定' : mainLabel}</span>
+            </MacButton>
+            <MacButton
+              variant="ghost"
+              size="sm"
+              class="arb-clue-toggle"
+              onclick={() => (hintExpanded = !hintExpanded)}
+              title="补充空耳或罗马音线索"
+            >
+              {hasResult ? '+追问' : '+线索'}
+            </MacButton>
+            <IconButton
+              class="arb-copy-ext-ico"
+              label={copiedExt ? '已复制上下文' : '复制上下文给外部 AI'}
+              onclick={copyExternal}
+            >
+              <Icon name={copiedExt ? 'check' : 'copy'} size={11} />
+            </IconButton>
+          {:else}
+            <MacButton
+              variant="ghost"
+              size="sm"
+              class="arb-clue-toggle"
+              onclick={() => (hintExpanded = !hintExpanded)}
+              title="展开线索与外部 AI 复制入口"
+            >
+              {mode === 'diff' ? '外部 AI' : '+ 线索 / 外部 AI'}
+            </MacButton>
+          {/if}
+        </div>
+
+        <div class="arb-right-acts">
+          {#if record && canAdopt(match)}
+            <MacButton
+              variant={primaryAction === 'adopt-ai' ? 'primary' : 'secondary'}
+              size="sm"
+              onclick={adopt}
+              title="写回当前字幕（可 ⌘Z 撤销）"
+            >
+              {adoptLabel(match)}
+            </MacButton>
+          {:else if onAdoptB}
+            <MacButton
+              variant={primaryAction === 'adopt-b' ? 'primary' : 'secondary'}
+              size="sm"
+              onclick={onAdoptB}
+              title="把 B 版写回当前字幕（⌘Z 可撤销）"
+            >
+              采用 B 版
+            </MacButton>
+          {/if}
+        </div>
+      </div>
+    {/if}
+
+    <!-- 按需展开的线索 / 外部 AI 面板（未配 AI 时也不常驻黄字刷屏） -->
+    {#if showHintBox}
+      <div class="arb-hint">
+        <div class="arb-hint-row">
+          <label for={hintId} class="arb-hint-label">线索</label>
+          <textarea
+            id={hintId}
+            rows="1"
+            title="输入空耳或罗马音线索（仅发文本）"
+            maxlength={MAX_HINT_CHARS}
+            value={draft}
+            placeholder={hasResult ? '补充线索或继续追问' : '例：斯国一 / sugoi / 像「やばい」'}
+            oninput={onHintInput}
+            onkeydown={onHintKeydown}
+          ></textarea>
+          {#if hasResult && !setupHint}
+            <MacButton
+              variant="secondary"
+              size="sm"
+              class="arb-send-followup"
+              onclick={sendFollowUp}
+              disabled={!canSendFollowUp}
+              title={!draft.trim() ? '先输入新线索' : '追加线索继续追问（⌘↩）'}
+            >
+              发送
+            </MacButton>
+          {/if}
+        </div>
+        <div class="arb-hint-foot">
+          <span>只发文本 · 不进历史</span>
+          <div class="arb-hint-foot-acts">
+            {#if setupHint}
+              <MacButton
+                variant="ghost"
+                size="sm"
+                class="arb-link"
+                onclick={copyExternal}
+                title="复制上下文与线索给外部 AI"
+              >
+                {copiedExt ? '已复制' : '复制到外部'}
+              </MacButton>
+            {/if}
+            {#if hasResult}
+              <MacButton
+                variant="ghost"
+                size="sm"
+                class="arb-link"
+                onclick={reset}
+                title="清掉这一句的临时对话与结果"
+              >
+                重置对话
+              </MacButton>
+            {/if}
+          </div>
+        </div>
+      </div>
+      {#if setupHint}
+        <button type="button" class="arb-cfg-link" onclick={goSettings}>
+          配置软件内自动判定 →
+        </button>
+      {/if}
     {/if}
   {/if}
 </section>
 
 <style>
-  /* 第三行在「三版对照」这张卡里，用一条发丝线把它和 A / B 两版分开；
-     整块不再有自己的边框（外面那圈归 SecondOpinionCard）。
-     2026-11-25（Step 4.2）：虚线改实线——Cue Script 里只有「磁吸参考线」和
-     「章节草稿的待定端点」是虚线，分隔一律用 1px 发丝线，虚线会被读成占位框。 */
   .arb {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-1);
-    padding-top: var(--sp-1);
+    gap: 5px;
+    padding-top: 5px;
     border-top: 1px solid var(--line);
+    min-width: 0;
   }
-  /* 这一行是第三版的标签行：角色 + 徽章 + 朗读 + 复制，和上面 A / B 两行的头对齐。 */
+  .arb.no-top {
+    padding-top: 0;
+    border-top: 0;
+  }
+
   .arb-head {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     min-width: 0;
   }
   .arb-head b {
@@ -437,10 +531,20 @@
     color: var(--accent-hover);
     white-space: nowrap;
   }
+  .arb-card-head :global(.arb-ico-btn) {
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    margin-left: auto;
+  }
+  .arb-card-head :global(.arb-badge) {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
   .arb-tip {
     margin: 0;
     color: var(--ink-3);
-    font-size: 11.5px;
+    font-size: var(--fs-label);
     line-height: 1.45;
   }
   .arb-tip.warn {
@@ -449,12 +553,95 @@
   .arb-tip.hint {
     color: var(--accent-hover);
   }
-  /* 线索框默认只有一行（32px）：聚焦或已经写了东西时才长高，并露出
-     「只发文本 · 不进历史」那行说明。 */
+
+  .arb-card {
+    padding: 1px 0 2px var(--sp-2);
+    border: 0;
+    border-left: 2px solid var(--accent-line);
+    background: transparent;
+    min-width: 0;
+  }
+  .arb-text {
+    font-family: var(--font-cue);
+    font-size: 14.5px;
+    line-height: 1.45;
+    font-weight: 500;
+    color: var(--ink);
+    white-space: pre-wrap;
+    word-break: break-word;
+    letter-spacing: -0.01em;
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
+  }
+  mark {
+    border-radius: 2px;
+    padding: 0 1px;
+    color: inherit;
+  }
+  mark.ins {
+    background: color-mix(in srgb, var(--success) 26%, transparent);
+  }
+  .arb-note {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    width: 100%;
+    padding: 0;
+    margin: 2px 0 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink-3);
+    font: inherit;
+    font-size: var(--fs-label);
+    line-height: 1.4;
+    text-align: left;
+    cursor: pointer;
+  }
+  .arb-note.expanded {
+    display: block;
+    overflow: visible;
+  }
+
+  /* 动作行：左辅右主，唯一 primary 固定最右 */
+  .arb-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-1);
+    min-width: 0;
+    min-height: 28px;
+  }
+  .arb-left-acts {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-wrap: nowrap;
+  }
+  .arb-right-acts {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .arb-left-acts :global(.arb-clue-toggle) {
+    color: var(--ink-3);
+    padding: 0 5px;
+    font-size: var(--fs-label);
+  }
+  .arb-left-acts :global(.arb-copy-ext-ico) {
+    width: 22px;
+    height: 22px;
+    flex: 0 0 auto;
+  }
+
   .arb-hint {
     display: flex;
     flex-direction: column;
-    gap: 0;
     padding: 2px var(--sp-2);
     border: 1px solid var(--well-line);
     border-radius: var(--rad-control);
@@ -488,8 +675,8 @@
   .arb-hint textarea {
     flex: 1 1 auto;
     min-width: 0;
-    min-height: 26px;
-    max-height: 96px;
+    min-height: 24px;
+    max-height: 92px;
     resize: none;
     padding: 3px 0;
     border: 0;
@@ -501,130 +688,54 @@
   }
   .arb-hint textarea:focus {
     outline: none;
-  }
-  .arb-hint textarea:focus {
-    min-height: 52px;
+    min-height: 44px;
   }
   .arb-hint-foot {
-    display: none;
+    display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-2);
-    padding: 2px 0 2px;
-    border-top: 1px dashed var(--line-2);
+    padding: 2px 0;
+    border-top: 0.5px solid var(--line-2);
     font-size: var(--fs-label);
     color: var(--ink-3);
   }
-  .arb-hint:focus-within .arb-hint-foot {
-    display: flex;
+  .arb-hint-foot-acts {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
   }
   .arb-hint-row :global(.arb-send-followup) {
     flex: 0 0 auto;
     height: 22px;
-    font-size: 11px;
+    font-size: var(--fs-label);
+  }
+  .arb-cfg-link {
+    align-self: flex-start;
+    padding: 0 2px;
+    border: 0;
+    background: transparent;
+    color: var(--ink-3);
+    font: inherit;
+    font-size: var(--fs-label);
+    cursor: pointer;
+  }
+  .arb-cfg-link:hover {
+    color: var(--accent-text);
+    text-decoration: underline;
   }
   .arb-running {
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 11.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
   :global(.arb-link) {
     color: var(--accent-text);
     height: 20px;
     padding: 0 var(--sp-1);
-    font-size: 11px;
-  }
-  /* 第三版 = 卡里的一行，不是卡里的卡；用 2px 强调左线标出「这就是结论」，
-     比再套一圈边框省 10px 还不喧哗。 */
-  .arb-card {
-    padding: 1px 0 2px var(--sp-2);
-    border: 0;
-    border-left: 2px solid var(--accent-line);
-    border-radius: 0;
-    background: transparent;
-    min-width: 0;
-  }
-  .arb-card-head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    margin-bottom: 1px;
-  }
-  .arb-card-head :global(.arb-tts) {
-    height: 22px;
-    font-size: 11px;
-  }
-  .arb-text {
-    font-family: var(--font-cue);
-    font-size: 15px;
-    line-height: 1.5;
-    font-weight: 500;
-    color: var(--ink);
-    white-space: pre-wrap;
-    word-break: break-word;
-    letter-spacing: -0.01em;
-    user-select: text;
-    -webkit-user-select: text;
-    cursor: text;
-  }
-  mark {
-    border-radius: 2px;
-    padding: 0 1px;
-    color: inherit;
-  }
-  mark.ins {
-    background: color-mix(in srgb, var(--success) 26%, transparent);
-  }
-  .arb-note {
-    margin: 3px 0 0;
-    color: var(--ink-3);
-    font-size: 11px;
-    line-height: 1.45;
-    user-select: text;
-    -webkit-user-select: text;
-    cursor: text;
-  }
-  .arb-actions {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: var(--sp-1);
-    margin-top: var(--sp-1);
-  }
-  .arb :global(.arb-run) {
-    align-self: flex-start;
-  }
-  .arb-run-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: var(--sp-1);
-  }
-  .arb-run-row :global(.arb-copy-ext) {
-    color: var(--ink-2);
-  }
-  .arb-setup {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
-    min-width: 0;
-  }
-  .arb-setup .arb-tip {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .arb-setup :global(.arb-run.inline) {
-    align-self: center;
-    flex: 0 0 auto;
-    color: var(--accent-text);
-    font-size: 11.5px;
-    padding: 0 6px;
+    font-size: var(--fs-label);
   }
   .spin {
     width: 9px;

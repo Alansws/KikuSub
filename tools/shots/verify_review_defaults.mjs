@@ -101,7 +101,13 @@ const EVAL = String.raw`
       clientH: scroll.clientHeight,
       // 操作区：显示模式 → AI 判定。检查器里已经没有保存卡片了
       // （2026-11-24 Phase 1：暂存移到底栏），所以滚动区本身就是判断基准。
-      opsBottom: box('.second-opinion')?.bottom ?? null,
+      opsBottom: box('.assistant')?.bottom ?? box('.second-opinion')?.bottom ?? null,
+      primaryCount: [...document.querySelectorAll('.inspector button.ui-btn-primary')].filter(
+        (b) => {
+          const r = b.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        },
+      ).length,
       // 2026-12-10：B4 之后检查器只有一条 .cue-actions 高频操作行
       // （旧的 .actions / .actions.edit-row 两行已合并，选择器随之更新）。
       actionTop: rowTops('.cue-actions')[0] ?? null,
@@ -288,6 +294,9 @@ check(
   before.opsBottom !== null && before.opsBottom <= before.clientH,
   { opsBottom: before.opsBottom, clientH: before.clientH },
 );
+check('检查器可见 primary 按钮 <= 1', before.primaryCount <= 1, {
+  primaryCount: before.primaryCount,
+});
 check(
   '检查器底部不再有保存卡片（暂存已移到底栏）',
   before.dockTop === null,
@@ -298,11 +307,12 @@ check(
   statusDock.shown === true && statusDock.readOnly === true && statusDock.label.length > 0,
   statusDock,
 );
-// 同一行 = 顶边相差不超过 3px（select 外壳比按钮矮 2px，垂直居中会差 1px）
-const sameRow = (value) => Math.abs(value - before.actionTop) <= 3;
+// 同一行 = 两个按钮顶边相差不超过 3px（.cue-dock 自身带 8px 顶部内边距）
 check(
   '朗读 / ▾ 与「试听原声」在同一行',
-  sameRow(before.listenTop) && sameRow(before.moreTop),
+  before.listenTop !== null &&
+    before.moreTop !== null &&
+    Math.abs(before.listenTop - before.moreTop) <= 3,
   {
     actionTop: before.actionTop,
     listenTop: before.listenTop,

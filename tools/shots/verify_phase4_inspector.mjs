@@ -177,14 +177,18 @@ const EVAL = String.raw`
     await sleep(150);
     out.ttsModalClosed = !document.querySelector('.tts-modal-card');
 
-    // 9. 检查器操作行：切分已撤掉；导出片段 / 删除直接平铺为 IconButton
+    // 9. 检查器操作行：切分已撤掉；复制 / 导出片段 / 删除收进卡头 ⋯ 菜单
     out.inspectorHasSplitBtn = Boolean(document.querySelector('.cue-actions .split-cue'));
-    const clipBtn = document.querySelector('.cue-actions [data-export-clip]');
-    const delBtn = document.querySelector('.cue-actions [data-cue-delete]');
+    document.querySelector('.cue-more-trigger')?.click();
+    await sleep(160);
+    const clipBtn = document.querySelector('.cue-more-menu [data-export-clip]');
+    const delBtn = document.querySelector('.cue-more-menu [data-cue-delete]');
     out.cueActionsHasExport = Boolean(clipBtn);
-    out.inspectorExportLabel = clipBtn?.getAttribute('aria-label') ?? '';
-    out.inspectorExportTitle = clipBtn?.getAttribute('title') ?? '';
+    out.inspectorExportLabel = (clipBtn?.textContent || '').trim();
+    out.inspectorExportTitle = out.inspectorExportLabel;
     out.inspectorMenuHasDelete = Boolean(delBtn);
+    document.querySelector('.cue-more-trigger')?.click();
+    await sleep(80);
     // 切分仍在右键菜单里（不是消失，只是不再占用检查器的高频操作行）。
     // 2026-12-09 同时修了「表格行右键时切分项不出现」的老 bug（判据原本拿的是
     // 这句的起点）。这里直接从表格行右键，不许先挪播放头。

@@ -33,11 +33,12 @@ describe('核对台主屏「⋯」溢出按钮专业化重构守卫', () => {
     assert.match(src, /data-track-status=/);
   });
 
-  it('CuePane.svelte 移除 .cue-more / cue-more-menu，直接平铺 [data-export-clip] 与 [data-cue-delete] IconButton', () => {
+  it('CuePane.svelte 收拢复制 / 导出片段 / 截取音色 / 删除进顶行 ⋯ 菜单（.cue-more-menu），底坞保持纯净听觉对照', () => {
     const src = read('renderer/src/components/inspector/CuePane.svelte');
-    assert.doesNotMatch(src, /cue-more/);
-    assert.doesNotMatch(src, /name="more"/);
-    assert.match(src, /<IconButton[\s\S]*?data-export-clip/);
-    assert.match(src, /<IconButton[\s\S]*?data-cue-delete/);
+    assert.match(src, /cue-more-menu/);
+    assert.match(src, /data-copy-cue/);
+    assert.match(src, /data-export-clip/);
+    assert.match(src, /data-cue-delete/);
+    assert.match(src, /role="menu"/);
   });
 });
