@@ -894,9 +894,10 @@ export async function openMedia(
     const restoreNote = describeRestoreReport(restored);
     if (restoreNote) toast(`已恢复上次工程${restoreNote}`, 'warn');
     const savedExportUi = bindRes.export_ui ?? restored?.export_ui;
+    exporter.outDir = '';
     if (savedExportUi && Object.keys(savedExportUi).length) applyServerExportUi(savedExportUi);
     else resetExportPanel({ record: false });
-    exporter.outDir = pickVideoExportDir(app.config);
+    if (!exporter.outDir) exporter.outDir = pickVideoExportDir(app.config);
     void syncClientState(false);
     setView('review', { recordHistory: opts.recordHistory });
     app.inspectorTab = 'cue'; app.report = null; app.lastSavedPath = ''; app.lastExportPath = '';

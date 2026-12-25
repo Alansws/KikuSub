@@ -59,6 +59,10 @@ export function syncExportOutDir(): void {
 export function syncExportLangTrack(): boolean {
   const result = resolve();
   exporter.lang = result.lang;
+  if (!app.cues.length) {
+    exporter.track = 'none';
+    return false;
+  }
   if (result.trackSynced) exporter.track = result.track;
   return result.trackSynced;
 }

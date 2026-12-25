@@ -11,7 +11,7 @@ export type PresetReq = <T>(path: string, init?: RequestInit) => Promise<T>;
 /** 一条预设记住的配置（后端 `core/export_presets.py::CONFIG_KEYS` 的镜像）。 */
 export interface ExportPresetConfig {
   mode?: 'burn' | 'soft' | 'copy';
-  track?: 'source' | 'target' | 'both';
+  track?: 'source' | 'target' | 'both' | 'none';
   lang?: string;
   resolution?: 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p';
   /** 感知画质档位（compact / standard / high / near_lossless / archive）。 */

@@ -218,7 +218,7 @@
   const showFitRow = $derived(Boolean(plan?.aspect_changed || exporter.aspect !== 'source'));
 
   $effect(() => {
-    if (!burnMode && subTab === 'style') subTab = 'general';
+    if ((!burnMode || exporter.track === 'none') && subTab === 'style') subTab = 'general';
   });
 
   let subTabOptions = $derived<SegmentOption[]>([
@@ -226,8 +226,12 @@
     {
       value: 'style',
       label: '样式',
-      disabled: !burnMode,
-      title: burnMode ? '硬字幕字体、字号与配色' : '仅烧录硬字幕支持自定义样式',
+      disabled: !burnMode || exporter.track === 'none',
+      title: !burnMode
+        ? '仅烧录硬字幕支持自定义样式'
+        : exporter.track === 'none'
+          ? '无字幕导出无需配置字幕样式'
+          : '硬字幕字体、字号与配色',
     },
     {
       value: 'encode',
@@ -247,9 +251,10 @@
     })),
   );
   let trackOptions = $derived<SegmentOption[]>([
-    { value: 'source', label: '原文' },
+    { value: 'source', label: '原文', disabled: !app.cues.length },
     { value: 'target', label: '译文', disabled: !hasTranslations },
     { value: 'both', label: '双语', disabled: !hasTranslations },
+    { value: 'none', label: '无字幕' },
   ]);
   let fitModeOptions = $derived<SegmentOption[]>(
     fitModeList.map((f) => ({ value: f.key, label: f.label, title: f.hint, disabled: exporter.running })),
@@ -404,11 +409,11 @@
         value={exporter.track}
         options={trackOptions}
         ariaLabel="成片字幕轨"
-        onchange={(v) => setExportTrack(v as 'source' | 'target' | 'both')}
+        onchange={(v) => setExportTrack(v as 'source' | 'target' | 'both' | 'none')}
       />
     </InsetRow>
 
-    {#if exporter.track !== 'source'}
+    {#if exporter.track === 'target' || exporter.track === 'both'}
       <InsetRow label="译文语种" nowrap>
         <SelectControl
           selectClass="insp-select"
@@ -637,7 +642,8 @@
     <InsetRow label="随片字幕">
       <ToggleSwitch
         size="sm"
-        checked={exporter.exportSrt}
+        checked={exporter.exportSrt && exporter.track !== 'none'}
+        disabled={exporter.running || exporter.track === 'none'}
         ariaLabel="同时导出 SRT"
         title="除成片外，另存一份与当前时间轴一致的 SRT 字幕文件"
         onclick={() => setExportSrt(!exporter.exportSrt)}
@@ -651,7 +657,7 @@
     </p>
   {/if}
 {:else if subTab === 'style'}
-  {#if burnMode}
+  {#if burnMode && exporter.track !== 'none'}
     <ExportStyleInline scope="burn" showBilingual={exporter.track === 'both'} />
   {/if}
 {:else if subTab === 'encode'}
@@ -709,7 +715,11 @@
 
       <InsetRow
         label="色彩空间"
-        sublabel={app.media?.is_hdr ? `检测到 ${app.media.hdr_format || 'HDR'}` : undefined}
+        sublabel={app.media?.is_hdr
+          ? exporter.colorSpace === 'keep'
+            ? `检测到 ${app.media.hdr_format || 'HDR'} · 保持 HDR 原色彩`
+            : `检测到 ${app.media.hdr_format || 'HDR'} · 将自动转为标准 SDR`
+          : undefined}
         info={activeColorHint}
         nowrap
       >
@@ -722,13 +732,15 @@
           title={activeColorHint}
         >
           {#each colorSpaceList as cs (cs.key)}
-            <option value={cs.key}>{cs.key === 'auto' ? '自动' : cs.label}</option>
+            <option value={cs.key}>
+              {cs.key === 'auto' ? (app.media?.is_hdr ? '自动（转 SDR）' : '自动') : cs.label}
+            </option>
           {/each}
         </SelectControl>
       </InsetRow>
     </InsetGroup>
 
-    <InsetGroup title="编码与性能" description={plan?.pipeline_hint || ''}>
+    <InsetGroup title="编码与性能">
       <InsetRow label="编码格式" nowrap>
         <SegmentedControl
           size="sm"

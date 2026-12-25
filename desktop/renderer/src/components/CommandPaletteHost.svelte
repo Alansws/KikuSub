@@ -14,7 +14,7 @@
   import { comboOf, formatCombo, shortcuts } from '../lib/shortcuts.svelte';
   import { toggleSidebar } from '../lib/sidebarPrefs.svelte';
   import { loadChapters } from '../lib/chapters.svelte';
-  import { app, redo, setView, startExport, undo } from '../lib/store.svelte';
+  import { app, exporter, redo, setView, startExport, undo } from '../lib/store.svelte';
   import { redoStyleMemory, styleMemory, undoStyleMemory } from '../lib/styleMemory.svelte';
 
   let query = $state('');
@@ -108,7 +108,7 @@
       { id: 'edit.redo', label: '重做下一步', group: '编辑', icon: 'redo', keywords: ['redo', 'chongzuo'], shortcutText: '⇧⌘Z', disabled: !canRedo, run: runRedo },
       // 工具与操作
       { id: 'tool.lexiconLookup', label: '速查个人词库', group: '工具', icon: 'search', keywords: ['lookup', 'sucha', '词典'], shortcutText: sc('review.lexicon'), run: () => openLexiconLookup() },
-      { id: 'tool.exportNow', label: '开始导出成片', group: '工具', icon: 'export', keywords: ['render', 'burn', '开始导出'], disabled: !app.media || !app.cues.length, run: () => { setView('export'); void startExport(); } },
+      { id: 'tool.exportNow', label: '开始导出成片', group: '工具', icon: 'export', keywords: ['render', 'burn', '开始导出'], disabled: !app.media || (exporter.track !== 'none' && !app.cues.length), run: () => { setView('export'); void startExport(); } },
       { id: 'tool.settings', label: '打开偏好设置', group: '工具', icon: 'gear', keywords: ['settings', 'preferences', 'shezhi'], shortcutText: '⌘,', run: () => openSettings() },
       { id: 'tool.shortcuts', label: '打开键盘快捷键面板', group: '工具', icon: 'keyboard', keywords: ['shortcuts', 'keymap', 'kuaijiejian'], shortcutText: sc('shortcuts.open'), run: () => { shortcuts.open = true; } },
       { id: 'tool.toggleSidebar', label: '折叠 / 展开侧栏', group: '工具', icon: 'sidebar', keywords: ['sidebar', 'celan'], shortcutText: sc('global.toggleSidebar'), run: () => toggleSidebar() },

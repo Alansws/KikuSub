@@ -16,7 +16,7 @@
  * 不属于会话历史，放进去只会让 store 更长。
  */
 
-import { app, exportCues, toast } from './store.svelte';
+import { app, exportCues, exporter, toast } from './store.svelte';
 import {
   initSubtitleDefaults,
   subtitleClipRequest,
@@ -113,7 +113,11 @@ export async function runSubtitleExport(
     const requests = subtitleSplitRequests(clip.segments, splitByChapter, base);
     let firstPath = '';
     for (const req of requests) {
-      const res = await exportCues(exportSubtitle.format, { ...shared, ...req });
+      const res = await exportCues(exportSubtitle.format, {
+        ...shared,
+        ...req,
+        outDir: exporter.outDir || undefined,
+      });
       if (res && !firstPath) firstPath = res.path;
     }
     if (firstPath) exportSubtitle.lastPath = firstPath;

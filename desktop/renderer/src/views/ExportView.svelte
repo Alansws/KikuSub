@@ -128,7 +128,9 @@ import { estimateState } from '../lib/estimateState.svelte';
   const hasTranslations = $derived(translationLangs.length > 0);
   const NO_TRANSLATION_HINT = '还没有译文轨';
   const selectedTranslation = $derived(
-    exporter.track === 'source' ? null : (app.translations[exporter.lang] ?? null),
+    exporter.track === 'source' || exporter.track === 'none'
+      ? null
+      : (app.translations[exporter.lang] ?? null),
   );
 
   const duration = $derived(app.media?.duration || 0);
@@ -287,6 +289,7 @@ import { estimateState } from '../lib/estimateState.svelte';
 
   // 当前播放时刻命中的实时字幕（供互动画面叠层显示）
   const liveCaptionLines = $derived.by(() => {
+    if (previewTrack === 'none') return [];
     const t = playTime;
     const cues = app.cues;
     if (!cues.length) return [];
@@ -423,7 +426,8 @@ import { estimateState } from '../lib/estimateState.svelte';
     // 这里直写 exporter.* 会让每进一次导出页就往 50 步撤销栈里塞假记录。
     syncExportOutDir();
     if (!exporter.plan) void refreshExportPlan();
-    anchorSubtitleDefaults(syncExportLangTrack() ? app.track : exporter.track, exporter.lang);
+    const initialTrack = syncExportLangTrack() ? app.track : exporter.track;
+    anchorSubtitleDefaults(initialTrack === 'none' ? 'source' : initialTrack, exporter.lang);
     return () => {
       mounted = false;
       window.removeEventListener('keydown', onKeydown);
@@ -452,7 +456,9 @@ import { estimateState } from '../lib/estimateState.svelte';
    * （旧 $effect 同时读 prop 与本地 $state 的 Bug 根因）。
    */
   $effect(() => {
-    syncSubtitleDefaults({ track: exporter.track, lang: exporter.lang });
+    if (exporter.track !== 'none') {
+      syncSubtitleDefaults({ track: exporter.track, lang: exporter.lang });
+    }
   });
 
   $effect(() => {
@@ -493,7 +499,7 @@ import { estimateState } from '../lib/estimateState.svelte';
   });
 
   const burnMode = $derived(exporter.mode === 'burn');
-  const showStyleEditor = $derived(burnMode || subtitleTabAss);
+  const showStyleEditor = $derived((burnMode && exporter.track !== 'none') || subtitleTabAss);
   /**
    * 导出规格的**单一对象**（2026-12 · G1）。
    *
@@ -904,7 +910,7 @@ import { estimateState } from '../lib/estimateState.svelte';
     </div>
 
     <div class="inspector-body">
-      {#if !hasTranslations}
+      {#if !hasTranslations && (inspectorTab === 'subtitle' || (exporter.track !== 'none' && app.cues.length > 0))}
         <p class="track-note" role="status">
           <Icon name="info" size={13} />
           <span>{NO_TRANSLATION_HINT}</span>
@@ -983,6 +989,11 @@ import { estimateState } from '../lib/estimateState.svelte';
             if (editingName) commitName();
           }}
         />
+        {#if !editingName && !exporter.running}
+          <span class="name-edit-hint" aria-hidden="true">
+            <Icon name="pencil" size={11} />
+          </span>
+        {/if}
         {#if exporter.outputName}
           <MacButton variant="ghost" size="sm" onclick={resetExportOutputName} title="恢复默认文件名">
             恢复
@@ -1012,7 +1023,7 @@ import { estimateState } from '../lib/estimateState.svelte';
             class="go-btn"
             onclick={startExport}
             title={exporter.result ? '会再生成一份带 (2) 的新文件，不覆盖上一份' : undefined}
-            disabled={!app.media || exporter.running || !app.cues.length || (scoped && !scopeSpan.count) || (exporter.track !== 'source' && !selectedTranslation)}
+            disabled={!app.media || exporter.running || (exporter.track !== 'none' && (!app.cues.length || (scoped && !scopeSpan.count) || (exporter.track !== 'source' && !selectedTranslation)))}
           >
             <Icon name="export" size={13} />
             {primaryLabel}
@@ -1210,6 +1221,18 @@ import { estimateState } from '../lib/estimateState.svelte';
   .name-preview.custom {
     color: var(--ink);
     font-weight: 550;
+  }
+  .name-edit-hint {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    color: var(--ink-3);
+    opacity: 0.7;
+    pointer-events: none;
+  }
+  .dock-name:hover .name-edit-hint {
+    opacity: 1;
+    color: var(--ink-2);
   }
   .foot-summary {
     font-size: 11px;

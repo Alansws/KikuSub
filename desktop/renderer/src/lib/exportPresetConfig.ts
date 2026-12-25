@@ -14,7 +14,7 @@ import type { ExportPresetConfig } from './exportPresetsApi';
 /** 导出面板的可预设字段（与 `exporter` 的同名字段一一对应）。 */
 export interface ExportUiSnapshot {
   mode: 'burn' | 'soft' | 'copy';
-  track: 'source' | 'target' | 'both';
+  track: 'source' | 'target' | 'both' | 'none';
   lang: string;
   resolution: string;
   preset: string;

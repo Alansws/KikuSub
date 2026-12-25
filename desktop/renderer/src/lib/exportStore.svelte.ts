@@ -77,7 +77,7 @@ export const initialExportStyle = readSavedExportStyle();
 export const exporter = $state({
   options: null as null | ExportOptionsPayload,
   mode: 'burn' as 'burn' | 'soft' | 'copy',
-  track: 'source' as 'source' | 'target' | 'both',
+  track: 'source' as 'source' | 'target' | 'both' | 'none',
   lang: 'zh-Hans',
   resolution: '1080p' as 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p',
   /** 感知画质档位（Wave 5 的 5 档；旧 small/balanced/high/ultra 由 store 归一）。 */
@@ -561,13 +561,15 @@ export async function startExport() {
     return;
   }
   if (exporter.running) return;
-  if (!deps().app.cues.length) {
-    deps().toast('当前没有字幕可导出', 'warn');
-    return;
-  }
-  if (exporter.track !== 'source' && !deps().app.translations[exporter.lang]?.texts.length) {
-    deps().toast(`还没有 ${exporter.lang} 译文；先在翻译页生成并应用`, 'warn');
-    return;
+  if (exporter.track !== 'none') {
+    if (!deps().app.cues.length) {
+      deps().toast('当前没有字幕可导出', 'warn');
+      return;
+    }
+    if (exporter.track !== 'source' && !deps().app.translations[exporter.lang]?.texts.length) {
+      deps().toast(`还没有 ${exporter.lang} 译文；先在翻译页生成并应用`, 'warn');
+      return;
+    }
   }
   Object.assign(exporter, { error: '', result: null });
   applyExportPhase({ type: 'EXPORT_START' });
