@@ -62,7 +62,7 @@ from .transcribe import (
 log = logging.getLogger(__name__)
 
 FIRERED_REPO = "csukuangfj2/sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26"
-PARAKEET_REPO = "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+PARAKEET_REPO = "mujoosmanovic/sherpa-onnx-transcribepsy2-0.6b-int8"
 _LOAD_LOCK = threading.Lock()
 
 
@@ -784,9 +784,9 @@ class FireRedAsrEngine(_SherpaEngine):
 
 class ParakeetEngine(_SherpaEngine):
     key = "parakeet"
-    label = "Parakeet-TDT v3"
+    label = "TranscribePsy2-0.6B"
     repo_id = PARAKEET_REPO
-    dir_name = "parakeet-tdt-0.6b-v3"
+    dir_name = "transcribepsy2-0.6b"
     env_var = "KIKUSUB_PARAKEET_MODEL"
     allow_patterns = (
         "encoder.int8.onnx",
