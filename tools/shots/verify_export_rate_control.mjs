@@ -73,14 +73,18 @@ const EVAL = String.raw`
 
       // ---- 1. 画质优先默认态 ----
       const rateRow = rowByLabel('码控');
-      result.rateRow = text(rateRow?.querySelector('.ui-row-right'));
-      result.chips = [...document.querySelectorAll('.quality-block .chip')].map((b) => text(b));
-      result.chipRows = new Set(
-        [...document.querySelectorAll('.quality-block .chip')].map((b) =>
-          Math.round(b.getBoundingClientRect().top),
-        ),
-      ).size;
-      result.slider = document.querySelector('.quality-block .slider')?.value ?? null;
+      const rateSelect = rateRow?.querySelector('select');
+      result.rateOptions = rateSelect
+        ? [...rateSelect.options].map((o) => text(o))
+        : [];
+      result.rateValue = rateSelect?.value ?? null;
+      const tierRow = rowByLabel('档位');
+      const tierSelect = tierRow?.querySelector('select');
+      result.tierOptions = tierSelect
+        ? [...tierSelect.options].map((o) => text(o))
+        : [];
+      result.tierValue = tierSelect?.value ?? null;
+      result.slider = document.querySelector('.inspector-body .slider')?.value ?? null;
       const nativeEl = document.querySelector('.inspector-body .meta-pill');
       result.native = text(nativeEl) + ' ' + (nativeEl ? nativeEl.getAttribute('title') || '' : '');
       result.specQuality = text(document.querySelector('.stage-status'));
@@ -96,12 +100,15 @@ const EVAL = String.raw`
       subtab('常规')?.click();
       await sleep(220);
 
-      // ---- 3. 拖画质到 90，任务条与等效刻度都要跟上 ----
-      const slider = document.querySelector('.quality-block .slider');
+      // ---- 3. 拖画质到 90，档位显示「自定义（CQ 90）」，任务条与等效刻度都要跟上 ----
+      const slider = document.querySelector('.inspector-body .slider');
       slider.value = '90';
       slider.dispatchEvent(new Event('input', { bubbles: true }));
       await sleep(1200);
-      result.sliderAfter = document.querySelector('.quality-block .slider')?.value ?? null;
+      result.sliderAfter = document.querySelector('.inspector-body .slider')?.value ?? null;
+      const tierAfter = rowByLabel('档位')?.querySelector('select');
+      result.tierAfterValue = tierAfter?.value ?? null;
+      result.tierAfterLabel = tierAfter ? text(tierAfter.options[tierAfter.selectedIndex]) : '';
       const nativeAfterEl = document.querySelector('.inspector-body .meta-pill');
       result.nativeAfter = text(nativeAfterEl) + ' ' + (nativeAfterEl ? nativeAfterEl.getAttribute('title') || '' : '');
       result.specAfter = text(document.querySelector('.stage-status'));
@@ -115,7 +122,11 @@ const EVAL = String.raw`
         }, 40000)) || rowValue('体积');
 
       // ---- 5. 切码率优先 → 填 8000 → 规格卡变 Mbps ----
-      buttonByText(rowByLabel('码控'), '码率优先')?.click();
+      const rcSelect = rowByLabel('码控')?.querySelector('select');
+      if (rcSelect) {
+        rcSelect.value = 'bitrate';
+        rcSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      }
       await sleep(700);
       const input = document.querySelector('.inspector-body .bitrate');
       result.bitrateInput = Boolean(input);
@@ -129,7 +140,11 @@ const EVAL = String.raw`
       }
 
       // ---- 6. 切回画质优先，状态是连续的（不是重置）----
-      buttonByText(rowByLabel('码控'), '画质优先')?.click();
+      const rcBack = rowByLabel('码控')?.querySelector('select');
+      if (rcBack) {
+        rcBack.value = 'quality';
+        rcBack.dispatchEvent(new Event('change', { bubbles: true }));
+      }
       await sleep(700);
       const backEl = document.querySelector('.inspector-body .meta-pill');
       result.backToQuality = text(backEl) + ' ' + (backEl ? backEl.getAttribute('title') || '' : '');
@@ -220,14 +235,14 @@ if (!res.ok) {
   process.exit(1);
 }
 
-check('码控行有「画质优先 / 码率优先」两个选项', /画质优先/.test(res.rateRow) && /码率优先/.test(res.rateRow), res.rateRow);
-check('五个感知档位都在', res.chips.length === 5, res.chips.join(' / '));
-check('五个感知档位收拢为单行', res.chipRows === 1, res.chipRows);
+check('码控下拉有「画质优先 / 码率优先」两个选项', res.rateOptions.some((o) => /画质优先/.test(o)) && res.rateOptions.some((o) => /码率优先/.test(o)), res.rateOptions.join(' / '));
+check('档位下拉包含 5 个感知档位', res.tierOptions.length === 5, res.tierOptions.join(' / '));
 check('默认画质 = 38（标准均衡）', res.slider === '38', res.slider);
 check('真实引擎 / 原生刻度胶囊照实显示', /软编/.test(res.native) && /CRF 21\.5/.test(res.native), res.native);
 check('任务条说 CQ 而不是编一个码率', /CQ 38/.test(res.specQuality), res.specQuality);
 check('两个色块不展开折叠也可见', res.colorVisible >= 2, `count=${res.colorCount} visible=${res.colorVisible}`);
 check('拖到 90 后滑杆读数跟上', res.sliderAfter === '90', res.sliderAfter);
+check('拖到 90 后档位下拉显示「自定义（CQ 90）」', res.tierAfterValue === 'custom' && /CQ 90/.test(res.tierAfterLabel), `${res.tierAfterValue} / ${res.tierAfterLabel}`);
 check('拖到 90 后原生刻度变成 CRF 16.5', /CRF 16\.5/.test(res.nativeAfter), res.nativeAfter);
 check('拖到 90 后任务条变 CQ 90', /CQ 90/.test(res.specAfter), res.specAfter);
 check('试算体积回填了 ≈ 数值', /≈ .*(MB|GB)/.test(res.estimateRow), res.estimateRow);

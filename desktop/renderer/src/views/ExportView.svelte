@@ -28,6 +28,7 @@
     MacButton,
     SegmentedControl,
     SelectControl,
+    TabBar,
     ToggleSwitch,
     type SegmentOption,
   } from '../components/ui';
@@ -114,8 +115,10 @@ import { estimateState } from '../lib/estimateState.svelte';
   import { isTypingTarget } from '../lib/typing';
 
   type InspectorTab = 'video' | 'subtitle';
+  type VideoSubTab = 'general' | 'style' | 'encode';
 
   let inspectorTab = $state<InspectorTab>('video');
+  let subTab = $state<VideoSubTab>('general');
   let mounted = false;
 
   // 互动视频播放器状态
@@ -500,6 +503,30 @@ import { estimateState } from '../lib/estimateState.svelte';
 
   const burnMode = $derived(exporter.mode === 'burn');
   const showStyleEditor = $derived((burnMode && exporter.track !== 'none') || subtitleTabAss);
+
+  $effect(() => {
+    if ((!burnMode || exporter.track === 'none') && subTab === 'style') subTab = 'general';
+  });
+
+  const subTabOptions = $derived<SegmentOption[]>([
+    { value: 'general', label: '常规' },
+    {
+      value: 'style',
+      label: '样式',
+      disabled: !burnMode || exporter.track === 'none',
+      title: !burnMode
+        ? '仅烧录硬字幕支持自定义样式'
+        : exporter.track === 'none'
+          ? '无字幕导出无需配置字幕样式'
+          : '硬字幕字体、字号与配色',
+    },
+    {
+      value: 'encode',
+      label: '编码',
+      badge: app.media?.is_hdr ? 'HDR' : undefined,
+      badgeTone: 'accent',
+    },
+  ]);
   /**
    * 导出规格的**单一对象**（2026-12 · G1）。
    *
@@ -909,6 +936,18 @@ import { estimateState } from '../lib/estimateState.svelte';
       />
     </div>
 
+    {#if inspectorTab === 'video'}
+      <div class="inspector-subtabs">
+        <TabBar
+          value={subTab}
+          options={subTabOptions}
+          itemClass="exp-subtab"
+          ariaLabel="成片设置分类"
+          onchange={(v) => (subTab = v as VideoSubTab)}
+        />
+      </div>
+    {/if}
+
     <div class="inspector-body">
       {#if !hasTranslations && (inspectorTab === 'subtitle' || (exporter.track !== 'none' && app.cues.length > 0))}
         <p class="track-note" role="status">
@@ -922,6 +961,7 @@ import { estimateState } from '../lib/estimateState.svelte';
 
       {#if inspectorTab === 'video'}
         <ExportVideoPanel
+          {subTab}
           {scoped}
           {scopeLength}
           {hasTranslations}
@@ -1144,6 +1184,19 @@ import { estimateState } from '../lib/estimateState.svelte';
     flex: 0 0 auto;
     position: relative;
     z-index: 1;
+  }
+  .inspector-subtabs {
+    flex: 0 0 auto;
+    height: 30px;
+    padding: 0 var(--sp-3);
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-inspector);
+    display: flex;
+    align-items: stretch;
+  }
+  .inspector-subtabs :global(.ui-tabbar) {
+    width: 100%;
+    border-bottom: 0;
   }
   .inspector-body {
     flex: 1 1 auto;

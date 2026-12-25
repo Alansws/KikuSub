@@ -11,12 +11,10 @@
    * 不在行间铺灰色小字。`copy` 模式整块收起——那几个下拉在仅封装时本来就不生效。
    */
   import {
-    InfoTooltip,
     InsetGroup,
     InsetRow,
     SegmentedControl,
     SelectControl,
-    TabBar,
     ToggleSwitch,
     type SegmentOption,
   } from '../ui';
@@ -70,13 +68,17 @@
   } from '../../lib/store.svelte';
   import { formatBytes, formatDuration } from '../../lib/time';
 
+  type VideoSubTab = 'general' | 'style' | 'encode';
+
   let {
+    subTab = 'general',
     scoped = false,
     scopeLength = 0,
     hasTranslations = false,
     translationLangs = [],
     plan = null,
   }: {
+    subTab?: VideoSubTab;
     scoped?: boolean;
     scopeLength?: number;
     hasTranslations?: boolean;
@@ -114,9 +116,6 @@
       };
     } | null;
   } = $props();
-
-  type VideoSubTab = 'general' | 'style' | 'encode';
-  let subTab = $state<VideoSubTab>('general');
 
   let options = $derived(exporter.options);
   let modesList = $derived(options?.modes ?? []);
@@ -217,30 +216,6 @@
   const qualityMode = $derived(exporter.rateControl === 'quality');
   const showFitRow = $derived(Boolean(plan?.aspect_changed || exporter.aspect !== 'source'));
 
-  $effect(() => {
-    if ((!burnMode || exporter.track === 'none') && subTab === 'style') subTab = 'general';
-  });
-
-  let subTabOptions = $derived<SegmentOption[]>([
-    { value: 'general', label: '常规' },
-    {
-      value: 'style',
-      label: '样式',
-      disabled: !burnMode || exporter.track === 'none',
-      title: !burnMode
-        ? '仅烧录硬字幕支持自定义样式'
-        : exporter.track === 'none'
-          ? '无字幕导出无需配置字幕样式'
-          : '硬字幕字体、字号与配色',
-    },
-    {
-      value: 'encode',
-      label: '编码',
-      badge: app.media?.is_hdr ? 'HDR' : undefined,
-      badgeTone: 'accent',
-    },
-  ]);
-
   let modeOptions = $derived<SegmentOption[]>(
     modesList.map((m) => ({
       value: m.key,
@@ -267,8 +242,17 @@
       disabled: exporter.running,
     })),
   );
-  let rateControlOptions = $derived<SegmentOption[]>(
-    rateControlList.map((r) => ({ value: r.key, label: r.label, title: r.hint })),
+  let rateControlSelectOptions = $derived(
+    rateControlList.map((r) => ({
+      value: r.key,
+      label:
+        r.key === 'quality'
+          ? '画质优先（推荐）'
+          : r.key === 'bitrate'
+            ? '码率优先（平均码率）'
+            : r.label,
+      title: r.hint,
+    })),
   );
   let activeColorHint = $derived(
     colorSpaceList.find((c) => c.key === exporter.colorSpace)?.hint ?? '',
@@ -374,36 +358,19 @@
   }
 </script>
 
-<!-- 预设卡（E4 / P5）：独立一张 surface 卡放在最顶部，不再塞进「导出成片」的
-     InsetGroup 里——那里 0 padding 会让它贴边、和下方「形式」黏连。 -->
-<ExportPresetBar />
-
-<div class="subtab-bar">
-  <TabBar
-    value={subTab}
-    options={subTabOptions}
-    itemClass="exp-subtab"
-    ariaLabel="成片设置分类"
-    onchange={(v) => (subTab = v as VideoSubTab)}
-  />
-</div>
-
 {#if subTab === 'general'}
-  <InsetGroup>
-    <div class="mode-field">
-      <div class="field-head">
-        <span class="field-label">形式</span>
-        <InfoTooltip text={modeInfoText} />
-      </div>
-      <ExportModeCards
-        options={modeOptions}
-        value={exporter.mode}
-        disabled={exporter.running}
-        onchange={(v) => setExportMode(v as 'burn' | 'soft' | 'copy')}
-      />
-    </div>
+  <!-- 预设卡（E4 / P5）：独立一张 surface 卡放在「常规」顶部，不再夹在两层导航之间。 -->
+  <ExportPresetBar />
 
-    <InsetRow label="字幕轨" nowrap>
+  <InsetGroup title="形式" titleInfo={modeInfoText}>
+    <ExportModeCards
+      options={modeOptions}
+      value={exporter.mode}
+      disabled={exporter.running}
+      onchange={(v) => setExportMode(v as 'burn' | 'soft' | 'copy')}
+    />
+
+    <InsetRow label="字幕轨" compact nowrap>
       <SegmentedControl
         size="sm"
         value={exporter.track}
@@ -467,47 +434,54 @@
         {/if}
       {/snippet}
 
-      <InsetRow label="码控" nowrap>
-        <SegmentedControl
-          size="sm"
+      <InsetRow label="码控" compact nowrap>
+        <SelectControl
+          selectClass="insp-select"
           value={exporter.rateControl}
-          options={rateControlOptions}
+          disabled={exporter.running}
+          onchange={(e) => setExportRateControl((e.currentTarget as HTMLSelectElement).value as ExportRateControl)}
           ariaLabel="码率控制方式"
-          onchange={(v) => setExportRateControl(v as ExportRateControl)}
-        />
+        >
+          {#each rateControlSelectOptions as opt (opt.value)}
+            <option value={opt.value} title={opt.title}>{opt.label}</option>
+          {/each}
+        </SelectControl>
       </InsetRow>
 
       {#if qualityMode}
-        <div class="quality-block">
-          <div class="chips">
+        <InsetRow label="档位" compact nowrap>
+          <SelectControl
+            selectClass="insp-select"
+            value={matchedPreset || 'custom'}
+            disabled={exporter.running}
+            onchange={(e) => {
+              const v = (e.currentTarget as HTMLSelectElement).value;
+              if (v && v !== 'custom') setExportQualityPreset(v as ExportPreset);
+            }}
+            ariaLabel="画质档位"
+          >
             {#each presetList as preset (preset.key)}
-              <button
-                type="button"
-                class="chip"
-                class:on={matchedPreset === preset.key}
-                title={`${preset.label}：${preset.hint}`}
-                disabled={exporter.running}
-                onclick={() => setExportQualityPreset(preset.key as ExportPreset)}
-              >
-                {preset.label}
-              </button>
+              <option value={preset.key} title={preset.hint}>{preset.label}</option>
             {/each}
-          </div>
-          <div class="slider-row">
-            <input
-              class="slider"
-              type="range"
-              min="1"
-              max="100"
-              step="1"
-              value={exporter.quality}
-              oninput={onQualityInput}
-              disabled={exporter.running}
-              aria-label="导出画质"
-              title="画质滑杆：左保底清晰（RF25），右高画质（RF15.5）"
-            />
-            <output class="num mono">{exporter.quality}</output>
-          </div>
+            {#if !matchedPreset}
+              <option value="custom" disabled>自定义（CQ {exporter.quality}）</option>
+            {/if}
+          </SelectControl>
+        </InsetRow>
+        <div class="slider-row">
+          <input
+            class="slider"
+            type="range"
+            min="1"
+            max="100"
+            step="1"
+            value={exporter.quality}
+            oninput={onQualityInput}
+            disabled={exporter.running}
+            aria-label="导出画质"
+            title="画质滑杆：左保底清晰（RF25），右高画质（RF15.5）"
+          />
+          <output class="num mono">{exporter.quality}</output>
         </div>
 
         <InsetRow label="体积" nowrap>
@@ -838,35 +812,7 @@
 {/if}
 
 <style>
-  /**
-   * 「形式」字段：标签在上、控件占满整行。
-   *
-   * 与 `InsetRow` 的 padding 对齐（左右 16px），它替代了一行普通 row，
-   * 所以下方第一条 row 的分隔线要自己补（`.ui-row` 的 `::before` 只处理 row 之间）。
-   */
-  .subtab-bar {
-    flex: 0 0 auto;
-    height: 32px;
-    padding: 0 var(--sp-1);
-    border-bottom: 0.5px solid var(--line);
-  }
-  .mode-field {
-    position: relative;
-    padding: 8px var(--sp-4) 12px;
-  }
-  .field-head {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    padding-bottom: var(--sp-2);
-  }
-  .field-label {
-    font-size: var(--fs-ui);
-    font-weight: 450;
-    line-height: 18px;
-    color: var(--ink);
-  }
-  .mode-field + :global(.ui-row)::before {
+  :global(.mode-cards + .ui-row)::before {
     content: '';
     position: absolute;
     top: 0;
@@ -877,55 +823,12 @@
     pointer-events: none;
   }
 
-  .quality-block {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-    padding: var(--sp-2) var(--sp-4) var(--sp-3);
-  }
-  /* Stage 4C：5 个感知档位收拢为单行（11px 档名 + 小内边距，348px 右栏放得下）。 */
-  .chips {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: var(--sp-1);
-  }
-  /* R2：显式居中，不依赖 UA 默认值（.chip 是 grid item，inline-flex 不影响列宽） */
-  .chip {
-    appearance: none;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-    line-height: 1;
-    height: 24px;
-    padding: 0 2px;
-    border: 1px solid var(--btn-line);
-    border-radius: var(--rad-control);
-    background: var(--raise);
-    color: var(--ink-2);
-    font: inherit;
-    font-size: 11px;
-    cursor: default;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .chip:hover:not(:disabled) {
-    border-color: var(--btn-line-hover);
-    color: var(--ink);
-  }
-  .chip.on {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-    color: var(--accent-text);
-  }
-  .chip:disabled {
-    opacity: 0.5;
-  }
   .slider-row {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
+    min-height: 26px;
+    padding: var(--sp-1) var(--sp-4) var(--sp-3);
   }
   .slider {
     -webkit-appearance: none;
@@ -1003,6 +906,38 @@
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--sp-1);
+  }
+  .chip {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    line-height: 1;
+    height: 24px;
+    padding: 0 2px;
+    border: 1px solid var(--btn-line);
+    border-radius: var(--rad-control);
+    background: var(--raise);
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--fs-label);
+    cursor: default;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chip:hover:not(:disabled) {
+    border-color: var(--btn-line-hover);
+    color: var(--ink);
+  }
+  .chip.on {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .chip:disabled {
+    opacity: 0.5;
   }
   .chip.ratio {
     height: 24px;

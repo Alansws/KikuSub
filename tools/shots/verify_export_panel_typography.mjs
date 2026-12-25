@@ -125,6 +125,17 @@ const EVAL = String.raw`
       }
     };
 
+    // 0) 形式卡内圆标光学左缘与下方 InsetRow label 对齐（16px ± 1px，消灭 32px 双缩进）
+    const firstModeCheck = inspector.querySelector('.mode-card .mode-check');
+    const firstRowLabel = inspector.querySelector('.mode-cards ~ .ui-row .ui-row-label');
+    const modeAlign = firstModeCheck && firstRowLabel
+      ? {
+          checkLeft: round(firstModeCheck.getBoundingClientRect().left),
+          rowLeft: round(firstRowLabel.getBoundingClientRect().left),
+          delta: round(firstModeCheck.getBoundingClientRect().left - firstRowLabel.getBoundingClientRect().left),
+        }
+      : null;
+
     // 扫描「常规」
     scanTab();
 
@@ -188,6 +199,7 @@ const EVAL = String.raw`
 
     return JSON.stringify({
       inspectorWidth: Math.round(inspector.getBoundingClientRect().width),
+      modeAlign,
       gridInfo,
       buttonCount: totalButtons,
       clipped,
@@ -274,6 +286,11 @@ if (r.error) {
 
 const g = r.gridInfo;
 check('导出右栏宽度 = 368px', r.inspectorWidth === 368, { w: r.inspectorWidth });
+check(
+  '形式卡左缘与下方 InsetRow 标签对齐（±1px，无双缩进）',
+  Boolean(r.modeAlign) && Math.abs(r.modeAlign.delta) <= 1,
+  r.modeAlign,
+);
 check('六个字幕预设都在', g && g.presetCount === 6, g);
 
 check(

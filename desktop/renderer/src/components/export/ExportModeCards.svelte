@@ -65,7 +65,7 @@
     align-items: center;
     gap: var(--sp-2);
     width: 100%;
-    height: 30px;
+    height: 28px;
     padding: 0 var(--sp-4);
     border: 0;
     background: transparent;

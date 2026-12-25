@@ -204,6 +204,7 @@
 
 <div class="preset-card">
   <div class="preset-main">
+    <span class="preset-label">预设</span>
     <div class="preset-field">
       <SelectControl
         class="preset-select-wrap"
@@ -371,7 +372,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
-    padding: var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
     border-radius: var(--rad-card);
     background: var(--surface);
     box-shadow: var(--shadow-card);
@@ -381,6 +382,13 @@
     align-items: center;
     gap: 6px;
     min-width: 0;
+  }
+  .preset-label {
+    flex: 0 0 auto;
+    font-size: var(--fs-sm);
+    font-weight: 500;
+    color: var(--ink-3);
+    white-space: nowrap;
   }
   .preset-field {
     display: flex;
