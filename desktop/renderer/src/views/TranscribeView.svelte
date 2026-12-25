@@ -2,13 +2,13 @@
   import Icon from '../components/Icon.svelte';
   import {
     CheckBox,
-    InfoTooltip,
     InlineNotice,
     InsetGroup,
     InsetRow,
     MacButton,
     SegmentedControl,
     SelectControl,
+    TabBar,
     ToggleSwitch,
     type SegmentOption,
   } from '../components/ui';
@@ -46,8 +46,14 @@
   import { confirmSheet } from '../lib/confirmSheet.svelte';
   import { type AlignStats, alignDoneText } from '../lib/transcribeJob';
   import { vocalSeparation } from '../lib/vocalSeparation.svelte';
-  import GlossaryTriggerButton from '../components/GlossaryTriggerButton.svelte';
-  import { glossary, loadGlossary } from '../lib/glossary.svelte';
+  import { loadGlossary } from '../lib/glossary.svelte';
+  import {
+    alignerAsset,
+    cancelScriptAlign,
+    scriptAlign,
+    scriptAlignLines,
+    submitScriptAlign,
+  } from '../lib/scriptAlign.svelte';
   import { tick, untrack } from 'svelte';
 
   // 进转写页拉一次词表：入口胶囊上的「已定 N 个专名」必须是真的，不是点了才算。
@@ -56,6 +62,9 @@
     void app.media?.id;
     untrack(() => void loadGlossary());
   });
+
+  type WorkflowTab = 'asr' | 'align';
+  let workflowTab = $state<WorkflowTab>(scriptAlign.running ? 'align' : 'asr');
 
   let { engine = $bindable('whisper') }: { engine?: string } = $props();
 
@@ -145,18 +154,46 @@
     return (app.media?.duration || 0) > 0;
   });
 
+  const estimatedRamGb = $derived(
+    (currentEngine?.min_ram_gb ?? 0) +
+      (vocalSeparation.enabled ? 3.5 : 0) +
+      (transcribeTask.target === 'both' ? 2.0 : 0),
+  );
   const ramWarn = $derived.by(() => {
     const totalRam = app.config?.total_ram_gb ?? 0;
     if (!(totalRam > 0)) return '';
-    const need =
-      (currentEngine?.min_ram_gb ?? 0) +
-      (vocalSeparation.enabled ? 3.5 : 0) +
-      (transcribeTask.target === 'both' ? 2.0 : 0);
-    if (need >= totalRam * 0.85) {
-      return `当前组合预估需约 ${need.toFixed(1)} GB 内存（本机总计 ${totalRam} GB），接近物理内存上限，长片建议关闭人声分离或分段转录。`;
+    if (estimatedRamGb >= totalRam * 0.85) {
+      return `预估需约 ${estimatedRamGb.toFixed(1)} GB，接近物理内存上限，长片建议关闭人声分离或分段转录。`;
     }
     return '';
   });
+
+  const alignAsset = $derived(alignerAsset());
+  const alignLines = $derived(scriptAlignLines());
+  const alignPresetLabel = $derived(scriptAlign.preset === 'dlsite' ? 'DLsite 音声' : '影视通用');
+  const alignBlocked = $derived(
+    !app.media
+      ? '请先在导入页打开媒体'
+      : !alignAsset?.installed
+        ? '请先下载 Qwen3-ForcedAligner-0.6B 对齐模型'
+        : !alignLines.length
+          ? '请先导入或粘贴台本并保留至少一行台词'
+          : '',
+  );
+  const alignDockSummary = $derived(
+    `台本对齐 · ${alignLines.length} 行 · ${alignPresetLabel}`,
+  );
+  const alignDockState = $derived.by<'idle' | 'running' | 'done' | 'error'>(() => {
+    if (scriptAlign.running) return 'running';
+    if (scriptAlign.error) return 'error';
+    if (scriptAlign.result) return 'done';
+    return 'idle';
+  });
+
+  const workflowOptions: SegmentOption[] = [
+    { value: 'asr', label: '语音转写' },
+    { value: 'align', label: '台本对齐' },
+  ];
 
   $effect(() => {
     if (transcribeTask.scope.from !== 'full') rangeEditing = true;
@@ -259,6 +296,11 @@
     return 'idle';
   });
 
+  // 活跃任务优先：任一工作流跑起来时，RunDock 始终显示正在运行的任务进度与取消按钮
+  const showAlignDock = $derived(
+    scriptAlign.running || (workflowTab === 'align' && dockState !== 'running'),
+  );
+
   const doneInfo = $derived.by(() => {
     if (dockState !== 'done' || !app.job) return { text: '', note: '' };
     const result = app.job.result ?? {};
@@ -335,12 +377,6 @@
       label: '送识别',
       title: '分离人声直接送识别，适合人声被重度背景音盖死的段落',
     },
-  ];
-
-  const formatOptions: SegmentOption[] = [
-    { value: 'SRT', label: 'SRT' },
-    { value: 'VTT', label: 'VTT' },
-    { value: 'TXT', label: 'TXT' },
   ];
 
   async function startRangeEditing() {
@@ -446,53 +482,85 @@
 <div class="transcribe-pane">
   <div class="top-strip">
     <div class="top-strip-inner">
-      <RunDock
-        summary={dockSummary}
-        detail={plan.hint}
-        blocked={plan.blocked}
-        buttonLabel={dockState === 'error'
-          ? transcribeTask.target === 'alt'
-            ? '重试生成第二版'
-            : '重试转写'
-          : plan.button}
-        disabled={!app.media || !app.connected || !hasEnabledEngine}
-        state={dockState}
-        {pct}
-        stage={app.job?.stage ?? ''}
-        statusText={doneInfo.text}
-        statusNote={doneInfo.note}
-        error={app.job?.error ?? ''}
-        doneCta={doneCta}
-        savedPath={dockState === 'done' ? app.lastSavedPath : ''}
-        onrun={go}
-        oncancel={cancelJob}
-        onreveal={revealSaved}
-      >
-        {#snippet extraActions()}
-          {#if dockState === 'error'}
-            <MacButton variant="ghost" size="sm" onclick={() => openSettings('env')} title="打开环境与诊断查看日志">
-              <Icon name="doc" size={11} />查看日志
+      {#if showAlignDock}
+        <RunDock
+          summary={alignDockSummary}
+          detail="已有定稿台本按逐字时间精对齐，完成后写进核对台"
+          blocked={alignBlocked}
+          buttonLabel={alignDockState === 'error' ? '重试对齐' : '开始台本对齐'}
+          disabled={!app.media || !app.connected || scriptAlign.parsing || !alignAsset?.installed || !alignLines.length}
+          state={alignDockState}
+          pct={scriptAlign.percent}
+          stage={scriptAlign.stage || '对齐中'}
+          statusText={scriptAlign.result ? `已对齐 ${scriptAlign.result.cue_count} 条字幕` : ''}
+          statusNote={scriptAlign.result?.unmatched ? `未匹配 ${scriptAlign.result.unmatched} 行` : ''}
+          error={scriptAlign.error}
+          doneCta={scriptAlign.result ? { label: '去核对台', onclick: () => setView('review') } : null}
+          savedPath=""
+          onrun={() => void submitScriptAlign()}
+          oncancel={() => cancelScriptAlign()}
+          onreveal={() => {}}
+        />
+      {:else}
+        <RunDock
+          summary={dockSummary}
+          detail={plan.hint}
+          blocked={plan.blocked}
+          buttonLabel={dockState === 'error'
+            ? transcribeTask.target === 'alt'
+              ? '重试生成第二版'
+              : '重试转写'
+            : plan.button}
+          disabled={!app.media || !app.connected || !hasEnabledEngine}
+          state={dockState}
+          {pct}
+          stage={app.job?.stage ?? ''}
+          statusText={doneInfo.text}
+          statusNote={doneInfo.note}
+          error={app.job?.error ?? ''}
+          doneCta={doneCta}
+          savedPath={dockState === 'done' ? app.lastSavedPath : ''}
+          onrun={go}
+          oncancel={cancelJob}
+          onreveal={revealSaved}
+        >
+          {#snippet extraActions()}
+            {#if dockState === 'error'}
+              <MacButton variant="ghost" size="sm" onclick={() => openSettings('env')} title="打开环境与诊断查看日志">
+                <Icon name="doc" size={11} />查看日志
+              </MacButton>
+            {/if}
+            <MacButton
+              variant="secondary"
+              size="sm"
+              onclick={() => setView('report')}
+              disabled={!app.report && !(dockState === 'error' && app.job)}
+              title={dockState === 'error' && app.job
+                ? '查看本次失败的任务报告'
+                : app.report
+                  ? '查看本次转写的任务详报'
+                  : '跑完一次转写后才有报告'}
+            >
+              <Icon name="report" size={11} />任务报告
             </MacButton>
-          {/if}
-          <MacButton
-            variant="secondary"
-            size="sm"
-            onclick={() => setView('report')}
-            disabled={!app.report && !(dockState === 'error' && app.job)}
-            title={dockState === 'error' && app.job
-              ? '查看本次失败的任务报告'
-              : app.report
-                ? '查看本次转写的任务详报'
-                : '跑完一次转写后才有报告'}
-          >
-            <Icon name="report" size={11} />任务报告
-          </MacButton>
-        {/snippet}
-      </RunDock>
+          {/snippet}
+        </RunDock>
+      {/if}
+      <div class="wf-tabbar">
+        <TabBar
+          value={workflowTab}
+          options={workflowOptions}
+          ariaLabel="转写工作流"
+          onchange={(v) => (workflowTab = v as WorkflowTab)}
+        />
+      </div>
     </div>
   </div>
 
   <div class="main-scroll">
+    {#if workflowTab === 'align'}
+      <ScriptAlignCard />
+    {:else}
     <div class="tr-layout">
       <div class="tr-main">
         <OutputModeCards
@@ -501,6 +569,47 @@
           dualCount={dualCandidates.length}
           onchange={(v) => chooseTarget(v)}
         />
+
+        <InsetGroup title="识别引擎">
+          {#snippet headerAction()}
+            <MacButton variant="ghost" size="sm" onclick={() => openSettings('engines')}>
+              <Icon name="gear" size={11} />管理引擎
+            </MacButton>
+          {/snippet}
+
+          <EngineChoiceList
+            bind:engine
+            engines={enabledEngines}
+            onmanage={() => openSettings('engines')}
+          />
+
+          {#if transcribeTask.target === 'both'}
+            <InsetRow label="副引擎" sublabel="写进第二版（只读对照）" compact>
+              <div class="duo-inline">
+                <div class="duo-field">
+                  <SelectControl
+                    selectClass="duo-select"
+                    bind:value={secondaryEngine}
+                    ariaLabel="副引擎"
+                  >
+                    {#each dualCandidates as item (item.key)}
+                      <option value={item.key}>{item.label}</option>
+                    {/each}
+                  </SelectControl>
+                </div>
+                <MacButton
+                  variant="ghost"
+                  size="sm"
+                  onclick={swapRoles}
+                  disabled={!secondaryEngine}
+                  title="交换主 / 副引擎"
+                >
+                  <Icon name="split" size={11} />交换
+                </MacButton>
+              </div>
+            </InsetRow>
+          {/if}
+        </InsetGroup>
 
         <InsetGroup title="范围与波形">
           <WaveformScopeStrip
@@ -514,8 +623,6 @@
             onSelectRange={handleWaveformRange}
           >
             {#snippet actions()}
-              <!-- 范围切换与波形合并成同一组（Stage 4B）：去掉重复的「整片」徽标，
-                   右上只留「整片 / 区间」；波形本身可直接拖选区间。 -->
               <SegmentedControl
                 options={scopeOptions}
                 value={rangeEditing ? 'range' : 'full'}
@@ -601,7 +708,6 @@
             info="用 Demucs 分离人声与伴奏；首次下载 80MB 并自动缓存。"
             compact
           >
-            <!-- P2-3：这是**开关语义**（开 / 关分离），换 ui/ToggleSwitch。 -->
             <ToggleSwitch
               size="sm"
               checked={vocalSeparation.enabled}
@@ -628,112 +734,9 @@
               />
             </InsetRow>
           {/if}
-
-          <InsetRow
-            label="输出格式"
-            info="转写完成后自动写入导出文件夹的字幕格式"
-            compact
-          >
-            <SegmentedControl
-              options={formatOptions}
-              bind:value={outputFormat}
-              size="sm"
-              ariaLabel="输出格式"
-            />
-          </InsetRow>
         </InsetGroup>
 
-        <InsetGroup title="识别引擎">
-          {#snippet headerAction()}
-            <MacButton variant="ghost" size="sm" onclick={() => openSettings('engines')}>
-              <Icon name="gear" size={11} />管理引擎
-            </MacButton>
-          {/snippet}
-
-          <EngineChoiceList
-            bind:engine
-            engines={enabledEngines}
-            onmanage={() => openSettings('engines')}
-          />
-
-          {#if currentEngine && !currentEngine.installed}
-            <InlineNotice tone="warn" class="inline-warn">
-              <span>首次使用会先下载 {currentEngine.approx_label}；下载完成后自动开始，期间可取消。</span>
-            </InlineNotice>
-          {/if}
-        </InsetGroup>
-
-        <!--
-          专名词表（2026-12-13 Q1-S3；Stage 4B 移出「识别引擎」卡独立成行）：
-          它不是第三个引擎，而是词表入口。词表里 `asr_hint=True` 的规范写法会作为
-          ASR 热词偏置的来源；这里只显示「本片已定几个专名」，不改任何转写参数。
-        -->
-        {#if ramWarn}
-          <InlineNotice tone="warn" class="inline-warn">
-            <span>{ramWarn}</span>
-          </InlineNotice>
-        {/if}
-
-        <InsetGroup>
-          <InsetRow
-            label="本片专名"
-            sublabel={glossary.entries.length
-              ? `本片已定 ${glossary.entries.length} 个专名，可作 ASR 热词`
-              : '先定人名，转写时才能按规范写法偏置'}
-          >
-            <GlossaryTriggerButton
-              tab="discover"
-              label={glossary.entries.length ? '维护词表' : '发现人名'}
-              showBadge={false}
-              activeWhenPopulated={false}
-            />
-          </InsetRow>
-        </InsetGroup>
-
-        <ScriptAlignCard />
-
-        {#if transcribeTask.target === 'both'}
-          <InsetGroup
-            title="双引擎配对"
-            description="两遍顺序执行，切换前自动释放上一引擎（建议 ≥ 12 GB 内存）；副稿永远不改核对台。"
-          >
-            {#snippet headerAction()}
-              <MacButton
-                variant="secondary"
-                size="sm"
-                onclick={swapRoles}
-                disabled={!secondaryEngine}
-                title="交换主 / 副引擎"
-              >
-                <Icon name="split" size={11} />交换主副
-              </MacButton>
-            {/snippet}
-
-            <InsetRow label="主引擎" sublabel="写进核对台（主稿）">
-              <span class="duo-primary">{currentEngine?.label ?? engine}</span>
-            </InsetRow>
-
-            <InsetRow label="副引擎" sublabel="写进第二版（只读对照）">
-              <!--
-                N2：统一外壳的原生 select；保留 `.duo-select`（落在 select 自己身上）
-                与 `.duo-field`（外壳的容器类，脚本按它找「副引擎选择器」）作兼容钩子。
-              -->
-              <div class="duo-field">
-                <SelectControl
-                  selectClass="duo-select"
-                  bind:value={secondaryEngine}
-                  ariaLabel="副引擎"
-                >
-                  {#each dualCandidates as item (item.key)}
-                    <option value={item.key}>{item.label}</option>
-                  {/each}
-                </SelectControl>
-              </div>
-            </InsetRow>
-          </InsetGroup>
-        {/if}
-
-        <ExpertParamsDrawer {engine} />
+        <ExpertParamsDrawer {engine} bind:outputFormat />
       </div>
 
       <div class="tr-rail">
@@ -742,12 +745,17 @@
           {primaryEngineLabel}
           target={transcribeTask.target}
           lastRun={lastRunView}
+          {estimatedRamGb}
+          {ramWarn}
+          engineInstalled={currentEngine ? Boolean(currentEngine.installed) : true}
+          engineApproxLabel={currentEngine?.approx_label ?? ''}
           onSuggestAlt={suggestAlt}
           onPickAlt={() => chooseTarget('alt')}
           onReplayAlt={replayLastAsAlt}
         />
       </div>
     </div>
+    {/if}
   </div>
 </div>
 
@@ -774,6 +782,20 @@
     max-width: 1080px;
     margin: 0 auto;
   }
+  .wf-tabbar {
+    height: 34px;
+    display: flex;
+    align-items: stretch;
+    border-top: 0.5px solid var(--line-2);
+  }
+  .wf-tabbar :global(.ui-tabbar) {
+    border-bottom: 0;
+  }
+  .duo-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
 
   .main-scroll {
     overflow-y: auto;
@@ -795,7 +817,7 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--sp-5);
+    gap: var(--sp-4);
   }
   /* 右栏 Sticky 紧凑摘要（Stage 4B）：主列滚动时右栏始终锚定可见；
      窗口太矮时右栏内部自己滚，不把底部入口挤没。 */

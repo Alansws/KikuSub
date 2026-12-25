@@ -100,8 +100,8 @@ const EVAL = String.raw`
       const initial = {
         subtitle,
         rail,
-        railHasPrimary: rail.includes('主稿 · 核对台') && rail.includes('3 条'),
-        railHasNoAlt: rail.includes('第二版 · 对照') && rail.includes('还没有'),
+        railHasPrimary: rail.includes('当前稿件') && /3\s*条\s*·\s*主稿/.test(rail),
+        railHasNoAlt: rail.includes('第二版未生成'),
         plan: dockPlan(),
         button: dockButton(),
       };
@@ -207,7 +207,7 @@ const EVAL = String.raw`
       await sleep(600);
       const suggested = {
         found: Boolean(suggestButton),
-        railHadPrimary: railBeforeSuggest.includes('最近一版来自 Anime Whisper'),
+        railHadPrimary: railBeforeSuggest.includes('Anime Whisper'),
         plan: dockPlan(),
         button: dockButton(),
       };
@@ -340,11 +340,11 @@ console.log(JSON.stringify(r, null, 2));
 // 断言按去空白后的文本匹配，盯的是「有没有 3 条、有没有第二版」，不是排版。
 const railPlain = (r.initial.rail || '').replace(/\s+/g, '');
 check(
-  '首屏：主稿 3 条 / 第二版还没有',
+  '首屏：主稿 3 条 / 第二版未生成',
   railPlain.includes('3条') &&
     railPlain.includes('主稿') &&
     railPlain.includes('第二版') &&
-    railPlain.includes('还没有'),
+    railPlain.includes('未生成'),
   r.initial.rail,
 );
 check('首屏：底栏「整片 → 主稿」', r.initial.plan.includes('整片 → 主稿（核对台）'), r.initial.plan);

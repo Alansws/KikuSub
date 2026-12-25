@@ -1,12 +1,15 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
-  import { InsetGroup, MacButton } from '../ui';
+  import GlossaryTriggerButton from '../GlossaryTriggerButton.svelte';
+  import ReadyCheckCard from './ReadyCheckCard.svelte';
+  import { InsetGroup, InsetRow, MacButton } from '../ui';
   import {
     app,
     importSubtitleFromExport,
     setView,
     toast,
   } from '../../lib/store.svelte';
+  import { glossary } from '../../lib/glossary.svelte';
   import { altEngineLabel, deleteAltReview, dual } from '../../lib/dualReview.svelte';
   import { tcShort } from '../../lib/time';
   import { confirmSheet } from '../../lib/confirmSheet.svelte';
@@ -18,6 +21,10 @@
     primaryEngineLabel = '',
     target = 'primary' as OutputTarget,
     lastRun = null as LastRunView | null,
+    estimatedRamGb = 0,
+    ramWarn = '',
+    engineInstalled = true,
+    engineApproxLabel = '',
     onSuggestAlt,
     onPickAlt,
     onReplayAlt,
@@ -26,6 +33,10 @@
     primaryEngineLabel?: string;
     target?: OutputTarget;
     lastRun?: LastRunView | null;
+    estimatedRamGb?: number;
+    ramWarn?: string;
+    engineInstalled?: boolean;
+    engineApproxLabel?: string;
     onSuggestAlt?: (engineKey: string) => void;
     onPickAlt?: () => void;
     onReplayAlt?: () => void;
@@ -93,22 +104,19 @@
 </script>
 
 <aside class="state" aria-label="现在的稿">
-  <InsetGroup title="主稿 · 核对台">
-    <div class="rail-card">
+  <InsetGroup title="当前稿件">
+    <div class="rail-sec">
       {#if cues.length}
-        <div class="rail-head">
-          <span class="mark ok" aria-hidden="true"></span>
-          <span class="rail-num">{cues.length}<small>条 · 主稿</small></span>
-        </div>
-        <div class="rail-meta">{primarySpanText}</div>
-        <div class="rail-meta">
-          {#if primaryEngineLabel}
-            最近一版来自 {primaryEngineLabel}
-          {:else}
-            <span title="逐章替换选区不会改写主稿来源；以「最近一次」为准">来源未记录</span>
-          {/if}
-        </div>
-        <div class="rail-actions">
+        <div class="rail-row-inline">
+          <div class="rail-info">
+            <div class="rail-head">
+              <span class="mark ok" aria-hidden="true"></span>
+              <span class="rail-num">{cues.length}<small>条 · 主稿</small></span>
+            </div>
+            <div class="rail-meta">
+              {primarySpanText}{#if primaryEngineLabel} · {primaryEngineLabel}{/if}
+            </div>
+          </div>
           <MacButton variant="secondary" size="sm" onclick={() => setView('review')} disabled={running}>
             <Icon name="listcheck" size={11} />去核对台
           </MacButton>
@@ -116,33 +124,35 @@
       {:else}
         <div class="rail-head">
           <span class="mark" aria-hidden="true"></span>
-          <span class="rail-num dim">还没有<small>字幕</small></span>
+          <span class="rail-num dim">还没有<small>主稿字幕</small></span>
         </div>
         <div class="rail-meta">转写完成后自动写进核对台。</div>
       {/if}
     </div>
-  </InsetGroup>
 
-  <InsetGroup title="第二版 · 对照">
-    <div class="rail-card">
+    <div class="rail-sec divided">
       {#if dual.exists}
-        <div class="rail-head">
-          <span class="mark ok" aria-hidden="true"></span>
-          <span class="rail-title">{altEngineLabel()}</span>
-        </div>
-        <div class="rail-meta">{altSpanText}</div>
-        <div class="rail-actions">
-          <MacButton variant="secondary" size="sm" onclick={() => setView('dual')}>
-            <Icon name="rows" size={11} />查看差异
-          </MacButton>
-          <MacButton variant="destructive" size="sm" onclick={dropAlt} disabled={running}>
-            丢弃
-          </MacButton>
+        <div class="rail-row-inline">
+          <div class="rail-info">
+            <div class="rail-head">
+              <span class="mark ok" aria-hidden="true"></span>
+              <span class="rail-title">{altEngineLabel()}</span>
+            </div>
+            <div class="rail-meta">{altSpanText}</div>
+          </div>
+          <div class="rail-btn-pair">
+            <MacButton variant="secondary" size="sm" onclick={() => setView('dual')}>
+              <Icon name="rows" size={11} />查看差异
+            </MacButton>
+            <MacButton variant="destructive" size="sm" onclick={dropAlt} disabled={running}>
+              丢弃
+            </MacButton>
+          </div>
         </div>
       {:else if cues.length}
         <div class="rail-head">
           <span class="mark" aria-hidden="true"></span>
-          <span class="rail-num dim">还没有</span>
+          <span class="rail-num dim">第二版未生成</span>
         </div>
         {#if target === 'alt'}
           <div class="rail-meta">产出已选「第二版」，确认引擎与范围后即可生成。</div>
@@ -165,21 +175,14 @@
       {:else}
         <div class="rail-head">
           <span class="mark" aria-hidden="true"></span>
-          <span class="rail-num dim">还没有</span>
+          <span class="rail-num dim">第二版未生成</span>
         </div>
         <div class="rail-meta">先有一版主稿，第二版才有东西可对照。</div>
-        <div class="rail-actions">
-          <MacButton variant="secondary" size="sm" onclick={() => setView('dual')}>
-            打开双引擎复核
-          </MacButton>
-        </div>
       {/if}
     </div>
-  </InsetGroup>
 
-  {#if lastRun}
-    <InsetGroup title="最近一次">
-      <div class="rail-card">
+    {#if lastRun}
+      <div class="rail-sec divided last-run">
         <div class="rail-head">
           <span class="rail-line">{lastRun.engineLabel} · {lastRun.targetText}</span>
           {#if lastRun.at}<span class="at">{clock(lastRun.at)}</span>{/if}
@@ -187,31 +190,48 @@
         <div class="rail-meta">{lastRun.rangeText} · {lastRun.countText}</div>
         {#if lastRun.canReplay && onReplayAlt}
           <div class="rail-actions">
-            <MacButton variant="secondary" size="sm" onclick={onReplayAlt} disabled={running}>
+            <MacButton variant="ghost" size="sm" onclick={onReplayAlt} disabled={running}>
               <Icon name="refresh" size={11} />作为第二版重跑这段
             </MacButton>
           </div>
         {/if}
       </div>
-    </InsetGroup>
-  {/if}
-
-  <InsetGroup title="已有字幕">
-    <div class="rail-card">
-      <div class="rail-meta">不重新转写，直接导入已有原文或双语字幕进入核对台。</div>
-      <div class="rail-actions col">
-        <MacButton
-          variant="secondary"
-          size="sm"
-          onclick={importSubtitleFromExport}
-          disabled={!app.connected || running}
-          title="支持原文或双语 SRT/VTT/ASS，自动拆分双语轨"
-        >
-          <Icon name="doc" size={11} />导入字幕
-        </MacButton>
-      </div>
-    </div>
+    {/if}
   </InsetGroup>
+
+  <InsetGroup title="转写辅助">
+    <InsetRow
+      label="本片专名"
+      sublabel={glossary.entries.length
+        ? `已定 ${glossary.entries.length} 个专名，可作 ASR 热词`
+        : '先定人名提高专名准确率'}
+      compact
+    >
+      <GlossaryTriggerButton
+        tab="discover"
+        label={glossary.entries.length ? '维护词表' : '发现人名'}
+        showBadge={false}
+        activeWhenPopulated={false}
+      />
+    </InsetRow>
+    <InsetRow
+      label="已有字幕"
+      sublabel="直接导入 SRT/VTT/ASS 进核对台"
+      compact
+    >
+      <MacButton
+        variant="secondary"
+        size="sm"
+        onclick={importSubtitleFromExport}
+        disabled={!app.connected || running}
+        title="支持原文或双语 SRT/VTT/ASS，自动拆分双语轨"
+      >
+        <Icon name="doc" size={11} />导入字幕
+      </MacButton>
+    </InsetRow>
+  </InsetGroup>
+
+  <ReadyCheckCard {estimatedRamGb} {ramWarn} {engineInstalled} {engineApproxLabel} />
 </aside>
 
 <style>
@@ -223,11 +243,46 @@
     gap: var(--sp-3);
   }
 
-  .rail-card {
-    padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  .rail-sec {
+    position: relative;
+    padding: var(--sp-3) var(--sp-4);
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
+  }
+  .rail-sec.divided::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: var(--sp-4);
+    right: 0;
+    height: 0.5px;
+    background: var(--line-2);
+    pointer-events: none;
+  }
+  .rail-sec.last-run {
+    padding-top: var(--sp-2);
+    padding-bottom: var(--sp-2);
+  }
+  .rail-row-inline {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  .rail-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .rail-btn-pair {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    flex: 0 0 auto;
   }
 
   .rail-head {
