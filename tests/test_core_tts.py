@@ -346,3 +346,103 @@ def test_synthesize_keeps_working_when_loudness_fails(
     result = manager.synthesize("こんにちは", voice_id="system:Kyoko")
     assert result["cached"] is False
     assert (manager.cache_dir / result["filename"]).is_file()
+
+
+class _FakeCloneEngine:
+    def __init__(self, key: str, model_dir: Path, *, ready: bool = True) -> None:
+        self.key = key
+        self.label = f"fake-{key}"
+        self.model_dir = model_dir
+        self._ready = ready
+        self.loaded = False
+        self.calls = 0
+        self.unloads = 0
+
+    def available(self) -> bool:
+        return self._ready
+
+    def status(self) -> dict:
+        return {
+            "key": self.key,
+            "label": self.label,
+            "repo": "fake/repo",
+            "model_dir": str(self.model_dir),
+            "approx_label": "1 GB",
+            "min_ram_gb": 8.0,
+            "downloadable": True,
+            "package_installed": self._ready,
+            "installed": self._ready,
+            "loaded": self.loaded,
+            "device": "mlx" if self.key == "zonos3" else "mps",
+            "steps": 0,
+            "error": "",
+        }
+
+    def synthesize(self, text: str, voice: TTSVoice, speed: float, out_path: Path) -> None:
+        self.loaded = True
+        self.calls += 1
+        write_wav(out_path, 0.4)
+
+    def unload(self) -> bool:
+        was = self.loaded
+        self.loaded = False
+        if was:
+            self.unloads += 1
+        return was
+
+    def drop_prompt(self, voice_id: str) -> None:
+        return None
+
+
+def test_dual_clone_engines_share_voice_and_mutually_exclude_memory(tmp_path: Path) -> None:
+    """两套克隆引擎共用音色、缓存按引擎隔离、切换时自动卸载另一套释放内存。"""
+    manager = TTSManager(tmp_path / "out", model_dir=tmp_path / "omni-dir")
+    manager.say = FakeSay()  # type: ignore[assignment]
+    fake_z3 = _FakeCloneEngine("zonos3", tmp_path / "z3-dir")
+    fake_omni = _FakeCloneEngine("omnivoice", tmp_path / "omni-dir")
+    manager.zonos3 = fake_z3  # type: ignore[assignment]
+    manager.clone = fake_omni  # type: ignore[assignment]
+    manager.clone_engines = {"zonos3": fake_z3, "omnivoice": fake_omni}  # type: ignore[assignment]
+
+    ref = write_wav(tmp_path / "ref.wav", 2.0)
+    voice = manager.create_voice_from_file(ref, name="共用角色", ref_text="こんにちは")
+
+    # 默认优先 zonos3（极速）
+    r_z3 = manager.synthesize("雨の音が聞こえる。", voice_id=voice["id"])
+    assert r_z3["engine"] == "zonos3"
+    assert r_z3["cached"] is False
+    assert fake_z3.loaded is True
+    assert fake_omni.loaded is False
+
+    # 同句切到 omnivoice：不撞 zonos3 缓存，且自动先卸载 zonos3
+    r_omni = manager.synthesize("雨の音が聞こえる。", voice_id=voice["id"], clone_engine="omnivoice")
+    assert r_omni["engine"] == "omnivoice"
+    assert r_omni["cached"] is False
+    assert r_omni["filename"] != r_z3["filename"]
+    assert fake_z3.loaded is False and fake_z3.unloads == 1
+    assert fake_omni.loaded is True
+
+    # release() 统一回收
+    assert manager.loaded_clone_engines() == ["omnivoice"]
+    manager.release("test")
+    assert manager.loaded_clone_engines() == []
+    assert fake_omni.loaded is False and fake_omni.unloads == 1
+
+
+def test_uninstall_model_clears_weights_and_resets_status(tmp_path: Path) -> None:
+    """卸载模型应安全删除权重文件并刷新 installed=False。"""
+    z3_dir = tmp_path / "z3"
+    z3_dir.mkdir(parents=True)
+    for name in ("backbone-ptq.gguf", "zac-keep2.gguf", "spk-encoder.gguf"):
+        (z3_dir / name).write_bytes(b"12345678")
+
+    manager = TTSManager(tmp_path / "out", model_dir=tmp_path / "omni", zonos3_model_dir=z3_dir)
+    assert manager.verify_model("zonos3")["installed"] is True
+
+    res = manager.uninstall_model("zonos3")
+    assert res["ok"] is True
+    assert res["freed_bytes"] >= 24
+    assert res["installed"] is False
+    assert manager.verify_model("zonos3")["installed"] is False
+    assert manager.model_download_status("zonos3")["status"] == "idle"
+
