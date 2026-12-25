@@ -1,154 +1,224 @@
 /**
- * 设置页「外观与朗读 → 朗读」的偏好与 OmniVoice 状态机。
+ * 设置页「朗读与音色」的偏好与双克隆引擎（ZONOS3-Mini / OmniVoice）状态机。
  *
- * 状态机从 `views/SettingsView.svelte` 原样搬出（行为不变）：
- * 下载（真实百分比）与校验（不确定进度）共用一条轨道，完成/失败闪一下再回 idle。
- * 搬到模块级是为了切页签不打断进度轮询，也让这块逻辑不再和页面模板纠缠。
+ * 每个克隆引擎独立维护校验 / 下载 / 卸载进度状态，互不干扰，切页签不中断轮询。
  */
 import { api } from '../api';
+import type { CloneEngineKey } from '../ttsApi';
 import { confirmSheet } from '../confirmSheet.svelte';
 import {
-  downloadTtsModel,
   loadTtsVoices,
   setTtsDefaultKind,
   setTtsDefaultVoiceId,
   toast,
   tts,
 } from '../store.svelte';
+import {
+  cloneEngineFullLabel,
+  cloneEngineInfo,
+  downloadTtsModel,
+  setTtsCloneEngine,
+  uninstallTtsModel,
+} from '../ttsStore.svelte';
 
 export type TtsUiState = 'idle' | 'verifying' | 'downloading' | 'done' | 'error';
 
-export const ttsPrefs = $state({
-  uiState: 'idle' as TtsUiState,
-  stageText: '',
-  checking: false,
+export interface EngineUiSlot {
+  uiState: TtsUiState;
+  stageText: string;
+  checking: boolean;
+  uninstalling: boolean;
+}
+
+function emptySlot(): EngineUiSlot {
+  return { uiState: 'idle', stageText: '', checking: false, uninstalling: false };
+}
+
+export const ttsEngineUi = $state<Record<CloneEngineKey, EngineUiSlot>>({
+  zonos3: emptySlot(),
+  omnivoice: emptySlot(),
 });
 
-let uiTimer: ReturnType<typeof setTimeout> | undefined;
-let lastDownloadStatus = '';
+// 兼容旧引用（默认映射到 omnivoice）
+export const ttsPrefs = ttsEngineUi.omnivoice;
 
-export function clearTtsTimer() {
-  if (uiTimer) {
-    clearTimeout(uiTimer);
-    uiTimer = undefined;
+const uiTimers: Partial<Record<CloneEngineKey, ReturnType<typeof setTimeout>>> = {};
+const lastDownloadStatuses: Partial<Record<CloneEngineKey, string>> = {};
+
+export function clearTtsTimer(engine: CloneEngineKey = 'omnivoice') {
+  const t = uiTimers[engine];
+  if (t) {
+    clearTimeout(t);
+    delete uiTimers[engine];
   }
 }
 
-export function showTtsState(state: TtsUiState, stage = '', timeout = 0) {
-  clearTtsTimer();
-  ttsPrefs.uiState = state;
-  ttsPrefs.stageText = stage;
+export function showTtsState(
+  state: TtsUiState,
+  stage = '',
+  timeout = 0,
+  engine: CloneEngineKey = 'omnivoice',
+) {
+  clearTtsTimer(engine);
+  ttsEngineUi[engine].uiState = state;
+  ttsEngineUi[engine].stageText = stage;
   if (timeout > 0) {
-    uiTimer = setTimeout(() => {
-      ttsPrefs.uiState = 'idle';
-      ttsPrefs.stageText = '';
-      uiTimer = undefined;
+    uiTimers[engine] = setTimeout(() => {
+      ttsEngineUi[engine].uiState = 'idle';
+      ttsEngineUi[engine].stageText = '';
+      delete uiTimers[engine];
     }, timeout);
   }
 }
 
-/** 由页签在挂载时调用一次：订阅 store 里的下载状态，转成 UI 状态。 */
-export function syncTtsDownloadState() {
-  const status = tts.download?.status ?? 'idle';
-  if (!lastDownloadStatus) {
-    lastDownloadStatus = status;
-    if (status === 'running') ttsPrefs.uiState = 'downloading';
-    return;
+export function syncTtsDownloadState(engine?: CloneEngineKey) {
+  const keys: CloneEngineKey[] = engine ? [engine] : ['zonos3', 'omnivoice'];
+  for (const key of keys) {
+    const dl = tts.downloads[key] ?? cloneEngineInfo(key)?.download;
+    const status = dl?.status ?? 'idle';
+    const prev = lastDownloadStatuses[key];
+    if (!prev) {
+      lastDownloadStatuses[key] = status;
+      if (status === 'running') ttsEngineUi[key].uiState = 'downloading';
+      continue;
+    }
+    if (status === prev) continue;
+    const label = cloneEngineFullLabel(key);
+    if (status === 'running') {
+      clearTtsTimer(key);
+      ttsEngineUi[key].uiState = 'downloading';
+      ttsEngineUi[key].stageText = '';
+    } else if (
+      status === 'done' &&
+      (prev === 'running' || ttsEngineUi[key].uiState === 'downloading')
+    ) {
+      showTtsState('done', `${label} 模型已就绪`, 1600, key);
+    } else if (
+      status === 'error' &&
+      (prev === 'running' || ttsEngineUi[key].uiState === 'downloading')
+    ) {
+      showTtsState('error', dl?.error || `${label} 下载失败`, 4500, key);
+    }
+    lastDownloadStatuses[key] = status;
   }
-  if (status === lastDownloadStatus) return;
-  if (status === 'running') {
-    clearTtsTimer();
-    ttsPrefs.uiState = 'downloading';
-    ttsPrefs.stageText = '';
-  } else if (status === 'done' && (lastDownloadStatus === 'running' || ttsPrefs.uiState === 'downloading')) {
-    showTtsState('done', 'OmniVoice 模型已就绪', 1600);
-  } else if (status === 'error' && (lastDownloadStatus === 'running' || ttsPrefs.uiState === 'downloading')) {
-    showTtsState('error', tts.download?.error || 'OmniVoice 下载失败', 4500);
-  }
-  lastDownloadStatus = status;
 }
 
-export const ttsPercent = () =>
-  ttsPrefs.uiState === 'downloading'
-    ? (tts.download?.percent ?? 0)
-    : ttsPrefs.uiState === 'done'
+export const ttsPercent = (engine: CloneEngineKey = 'omnivoice') => {
+  const slot = ttsEngineUi[engine];
+  const dl = tts.downloads[engine] ?? cloneEngineInfo(engine)?.download;
+  return slot.uiState === 'downloading'
+    ? (dl?.percent ?? 0)
+    : slot.uiState === 'done'
       ? 100
       : null;
+};
 
-export const ttsBarState = () =>
-  ttsPrefs.uiState === 'done' ? 'done' : ttsPrefs.uiState === 'error' ? 'error' : 'running';
+export const ttsBarState = (engine: CloneEngineKey = 'omnivoice') => {
+  const s = ttsEngineUi[engine].uiState;
+  return s === 'done' ? 'done' : s === 'error' ? 'error' : 'running';
+};
 
-export const ttsRightText = () =>
-  ttsPrefs.uiState === 'verifying'
-    ? '校验中'
-    : ttsPrefs.uiState === 'error'
-      ? '失败'
-      : `${ttsPercent() ?? 0}%`;
+export const ttsRightText = (engine: CloneEngineKey = 'omnivoice') => {
+  const s = ttsEngineUi[engine].uiState;
+  return s === 'verifying' ? '校验中' : s === 'error' ? '失败' : `${ttsPercent(engine) ?? 0}%`;
+};
 
-export const ttsStageLine = () =>
-  ttsPrefs.uiState === 'verifying'
-    ? '正在校验 OmniVoice 权重…'
-    : ttsPrefs.uiState === 'downloading'
-      ? tts.download?.stage || '正在下载 OmniVoice 模型…'
-      : ttsPrefs.stageText;
+export const ttsStageLine = (engine: CloneEngineKey = 'omnivoice') => {
+  const slot = ttsEngineUi[engine];
+  const label = cloneEngineFullLabel(engine);
+  const dl = tts.downloads[engine] ?? cloneEngineInfo(engine)?.download;
+  return slot.uiState === 'verifying'
+    ? `正在校验 ${label} 权重…`
+    : slot.uiState === 'downloading'
+      ? dl?.stage || `正在下载 ${label} 模型…`
+      : slot.stageText;
+};
 
-export const ttsProgressVisible = () => ttsPrefs.uiState !== 'idle';
+export const ttsProgressVisible = (engine: CloneEngineKey = 'omnivoice') =>
+  ttsEngineUi[engine].uiState !== 'idle';
 
-const ttsRunning = () => tts.download?.status === 'running';
+const ttsRunning = (engine: CloneEngineKey) =>
+  (tts.downloads[engine] ?? cloneEngineInfo(engine)?.download)?.status === 'running';
 
-/**
- * OmniVoice 的「校验 / 补齐」。
- *
- * 已安装时先走只读校验：完整就立刻给出结果，缺文件才弹下载确认。之前它无条件
- * 弹「是否下载」，与两个 ASR 引擎的行为不一致（用户明明装好了还会被问一遍）。
- */
-export async function onDownloadTts() {
-  if (ttsRunning() || ttsPrefs.checking) return;
-  let needsDownload = !tts.engine?.installed;
+export async function onDownloadTts(engine: CloneEngineKey = 'omnivoice') {
+  const slot = ttsEngineUi[engine];
+  if (ttsRunning(engine) || slot.checking || slot.uninstalling) return;
+  const info = cloneEngineInfo(engine);
+  const label = cloneEngineFullLabel(engine);
+  const sizeLabel = info?.approx_label ?? (engine === 'zonos3' ? '约 1.1 GB' : '约 3.3 GB');
+  let needsDownload = !info?.installed;
+
   if (!needsDownload) {
-    ttsPrefs.checking = true;
-    showTtsState('verifying', '正在校验 OmniVoice 权重…');
+    slot.checking = true;
+    showTtsState('verifying', `正在校验 ${label} 权重…`, 0, engine);
     const started = Date.now();
     try {
-      const result = await api.verifyTtsModel();
-      // 只读校验通常几十毫秒；给不确定进度至少 450ms，避免进度条一闪而过。
+      const result = await api.verifyTtsModel(engine);
       const remaining = 450 - (Date.now() - started);
       if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
       if (result.installed) {
-        toast('校验完成：OmniVoice 权重文件完整');
+        toast(`校验完成：${label} 权重文件完整`);
         await loadTtsVoices();
-        showTtsState('done', 'OmniVoice 权重完整', 1600);
+        showTtsState('done', `${label} 权重完整`, 1600, engine);
         return;
       }
       const missing = result.missing?.length ? `（缺少 ${result.missing.join('、')}）` : '';
       needsDownload = await confirmSheet({
-        title: '补齐 OmniVoice 权重？',
-        message: `OmniVoice 权重不完整${missing}。\n\n要现在重新下载补齐吗？系统语音不受影响。`,
+        title: `补齐 ${label} 权重？`,
+        message: `${label} 权重不完整${missing}。\n\n要现在重新下载补齐吗？系统语音不受影响。`,
         confirmLabel: '下载补齐',
       });
       if (!needsDownload) {
-        showTtsState('idle');
+        showTtsState('idle', '', 0, engine);
         return;
       }
     } catch (err) {
       toast(`校验失败：${(err as Error).message}`, 'error');
-      showTtsState('error', `校验失败：${(err as Error).message}`, 4000);
+      showTtsState('error', `校验失败：${(err as Error).message}`, 4000, engine);
       return;
     } finally {
-      ttsPrefs.checking = false;
+      slot.checking = false;
     }
   } else if (
     !(await confirmSheet({
-      title: '下载 OmniVoice 克隆模型？',
-      message: '模型约 3.3GB。\n\n下载后可离线使用；系统语音兜底不受影响。',
+      title: `下载 ${label} 模型？`,
+      message: `需下载 ${sizeLabel}。\n\n下载后可离线使用；两套克隆引擎共用同一音色库，系统语音兜底不受影响。`,
       confirmLabel: '下载',
     }))
   ) {
     return;
   }
-  showTtsState('downloading', '准备下载 OmniVoice 模型…');
-  await downloadTtsModel();
-  if (!tts.download) showTtsState('error', '下载没有启动，请查看日志', 4000);
+
+  showTtsState('downloading', `准备下载 ${label} 模型…`, 0, engine);
+  await downloadTtsModel(engine);
+  if (!(tts.downloads[engine] ?? cloneEngineInfo(engine)?.download)) {
+    showTtsState('error', '下载没有启动，请查看日志', 4000, engine);
+  }
+}
+
+export async function onUninstallTts(engine: CloneEngineKey) {
+  const slot = ttsEngineUi[engine];
+  if (ttsRunning(engine) || slot.checking || slot.uninstalling) return;
+  const info = cloneEngineInfo(engine);
+  const label = cloneEngineFullLabel(engine);
+  const sizeLabel = info?.approx_label ?? (engine === 'zonos3' ? '约 1.1 GB' : '约 3.3 GB');
+  const ok = await confirmSheet({
+    title: `卸载 ${label} 模型？`,
+    message: `将删除本地权重文件（释放 ${sizeLabel}）。\n\n你的克隆音色库会保留，之后可随时重新下载。`,
+    confirmLabel: '卸载',
+    destructive: true,
+  });
+  if (!ok) return;
+  slot.uninstalling = true;
+  try {
+    const res = await uninstallTtsModel(engine);
+    const mb = Math.round((res.freed_bytes || 0) / (1024 * 1024));
+    toast(`已卸载 ${label} 模型${mb > 0 ? `（释放 ${mb} MB）` : ''}`);
+  } catch (err) {
+    toast(`卸载失败：${(err as Error).message}`, 'error');
+  } finally {
+    slot.uninstalling = false;
+  }
 }
 
 export function onTtsDefault(kind: 'system' | 'clone') {
@@ -160,11 +230,15 @@ export function onTtsDefault(kind: 'system' | 'clone') {
   toast(kind === 'clone' ? '默认朗读音色已切换为克隆音色' : '默认朗读音色已切换为系统语音');
 }
 
+export function onTtsCloneEngine(engine: CloneEngineKey) {
+  setTtsCloneEngine(engine);
+  toast(`默认克隆引擎已切换为 ${cloneEngineFullLabel(engine)}`);
+}
+
 export function onTtsDefaultVoice(event: Event) {
   setTtsDefaultVoiceId((event.currentTarget as HTMLSelectElement).value);
 }
 
-/** 当前默认克隆音色（找不到时 null：界面显示「最近保存的音色」）。 */
 export function ttsDefaultVoice() {
   return tts.custom.find((voice) => voice.id === tts.defaultVoiceId) ?? null;
 }

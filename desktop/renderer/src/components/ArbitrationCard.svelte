@@ -43,12 +43,11 @@
   import { charDiff } from '../lib/textDiff';
   import {
     app,
-    cloneEngineReady,
     speakTextTagged,
     stopTts,
     tts,
-    ttsVoice,
   } from '../lib/store.svelte';
+  import { activeTtsSummary } from '../lib/ttsStore.svelte';
   import { openSettings } from '../lib/settings/nav.svelte';
 
   let {
@@ -122,8 +121,14 @@
   const tag = $derived(`arb:${index}`);
   const playing = $derived(tts.playing && tts.tag === tag);
   const loading = $derived(tts.loading && tts.tag === tag);
-  const ttsBlocked = $derived(
-    !tts.loaded || !tts.available || (ttsVoice()?.kind === 'clone' && !cloneEngineReady()),
+  const ttsSummary = $derived(activeTtsSummary());
+  const ttsBlocked = $derived(!tts.loaded || !tts.available || !ttsSummary.ready);
+  const ttsTip = $derived(
+    loading
+      ? '再点一次取消生成'
+      : ttsSummary.ready
+        ? `用「${ttsSummary.engineFull} · ${ttsSummary.voiceLabel}」朗读 AI 版`
+        : ttsSummary.reason || '当前朗读引擎未就绪',
   );
   const hintId = $derived(`arb-hint-${index}`);
 
@@ -279,7 +284,7 @@
             class="arb-tts"
             onclick={speakResult}
             disabled={ttsBlocked}
-            title={loading ? '再点一次取消生成' : '用下方 TTS 对照的同一音色朗读 AI 版'}
+            title={ttsTip}
             ariaLabel={playing || loading ? '停止朗读 AI 版' : '朗读 AI 版'}
           >
             {#if loading}
@@ -585,6 +590,7 @@
   .arb-actions {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: var(--sp-1);
     margin-top: var(--sp-1);
   }

@@ -4,30 +4,29 @@
   import TtsPrefList from '../../components/settings/appearance/TtsPrefList.svelte';
   import TtsVoiceManager from '../../components/tts/TtsVoiceManager.svelte';
   import { openPath } from '../../lib/settings/paths.svelte';
-  import { tts } from '../../lib/store.svelte';
 </script>
 
 <div class="sections">
   <SettingsSection
     settingId="voice-model"
-    title="OmniVoice 克隆模型"
-    caption="从视频中截取 3–10 秒人声，本地克隆声线朗读日文台词（可选）。"
+    title="零样本克隆模型"
+    caption="两套本地克隆引擎共用同一音色库：ZONOS3-Mini 极速试听，OmniVoice 高保真复核（均按需下载）。"
   >
-    <VoiceClonePanel onOpenDir={() => openPath(tts.engine?.model_dir ?? '')} />
+    <VoiceClonePanel onOpenDir={(dir) => openPath(dir)} />
   </SettingsSection>
 
   <SettingsSection
     settingId="voice-prefs"
     title="朗读偏好"
-    caption="决定核对台「朗读」默认使用的音色层级。"
+    caption="设置核对台「朗读」默认使用的音色层级与克隆引擎。"
   >
     <TtsPrefList />
   </SettingsSection>
 
   <SettingsSection
     settingId="voice-library"
-    title="克隆音色库"
-    caption="导入参考音频、试听、重命名或删除已保存的克隆音色。"
+    title="共用克隆音色库"
+    caption="建一次音色，ZONOS3 极速与 OmniVoice 高保真都能直接复用。"
   >
     <TtsVoiceManager mode="settings" />
   </SettingsSection>
