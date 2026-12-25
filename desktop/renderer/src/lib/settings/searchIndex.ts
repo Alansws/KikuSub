@@ -107,9 +107,9 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
     anchorId: 'engines-en',
     tab: 'engines',
     tabLabel: '转写引擎',
-    title: '英语与欧洲多语引擎（Parakeet-TDT v3）',
+    title: '英语与欧洲多语引擎（TranscribePsy2-0.6B）',
     desc: '可选装英语及欧洲多语种 ONNX CPU 模型',
-    keywords: 'parakeet tdt english europe multi 英语 多语 欧洲 引擎',
+    keywords: 'transcribepsy2 parakeet tdt english europe multi 英语 多语 欧洲 引擎',
   },
 
   // ── 转写与语音 · 朗读与音色 ──

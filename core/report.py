@@ -399,7 +399,7 @@ def param_pairs(
     family = engine_family or ("qwen" if is_qwen else "whisper")
     if family == "sherpa":
         scheme = (
-            "Parakeet-TDT v3（sherpa-onnx · ONNX · CPU）"
+            "TranscribePsy2-0.6B（sherpa-onnx · ONNX · CPU）"
             if engine_key == "parakeet"
             else "FireRedASR2-AED（sherpa-onnx · ONNX · CPU）"
         )

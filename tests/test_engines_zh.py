@@ -231,9 +231,9 @@ def test_parakeet_engine_contract_and_transducer_load(monkeypatch, tmp_path):
 
     rep = report.build_report_data(
         media_name="talk.mp4",
-        out_filename="talk.Parakeet-v3.srt",
-        out_path="/tmp/talk.Parakeet-v3.srt",
-        engine_name="Parakeet-TDT v3",
+        out_filename="talk.TranscribePsy2.srt",
+        out_path="/tmp/talk.TranscribePsy2.srt",
+        engine_name="TranscribePsy2-0.6B",
         output_format="SRT",
         elapsed_time=8.0,
         cue_count=3,
@@ -243,5 +243,5 @@ def test_parakeet_engine_contract_and_transducer_load(monkeypatch, tmp_path):
         engine_key="parakeet",
         config=config,
     )
-    assert "Parakeet-TDT v3" in rep["raw_text"]
+    assert "TranscribePsy2-0.6B" in rep["raw_text"]
     assert "120" in rep["raw_text"] or "48 字符" in rep["raw_text"]

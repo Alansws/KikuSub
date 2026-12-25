@@ -71,7 +71,7 @@
         "firered.cue_pad_s": 0.1
       }
     },
-    "英文 / 欧美视频：YouTube 口播（Parakeet 默认）": {
+    "英文 / 欧美视频：YouTube 口播（TranscribePsy2 默认）": {
       "引擎": "parakeet",
       "参数": {
         "parakeet.enable_loudnorm": true,
