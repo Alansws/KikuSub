@@ -121,3 +121,31 @@ kikusub style candidates --profile "<id>" --json
 - **纪律**：不要强行把被跳过的旧 AI 初译手工塞进风格校准库的 `bad_zh`。
 - **孤岛条目全量回填（硬规则）**：每次整理或扩充某风格分组（profile）时，必须先全量扫描该 profile 下用户手动添加的历史条目，检查是否存在 `terms`（词锚）为空或 `reason` 为空的「孤岛条目」；发现后先执行 `kikusub backup create --domain style --label "<按本次整理对象与目的自拟原因>" --json`，再逐条通过 `kikusub style update <sty_id> --terms "词1,词2" --reason "<改写原因>" --json` 回填，确保历史手动范例都能被翻译检索召回。
 - **写入前必先展示清单并确认（硬门禁）**：完成候选筛选与风格提炼后、执行任何写盘命令（`style import` / `style add` / `style term-pref add`）前，**必须先停下来向用户展示拟新增的样本与术语偏好清单并确认目标分组**（即使对方已提前指定分组名，仍须先过目清单确认取舍，除非用户明确授权「直接写入无需过目」）；用户确认后再执行 `kikusub backup create --domain style` 并落盘。
+
+---
+
+## 6. 多轨整包入库与分轨接力
+
+- 盘点目录优先选正片（有 SE 版，严禁读封面图）：
+  ```bash
+  kikusub collection create --name "<作品名>" --root-dir "<正片目录>" \
+    --new-style-profile "<作品名>" --inherit-default <track1> <track2> ... --json
+  ```
+- 按序锁定 `project_id`（`project pin` / `--project`），每次串行精修 1–2 轨即汇报等确认；同目录自动共享 `glossary` 与 `style_profile`。
+- 目录内 `台本(仮).pdf` / 简介 / 角色表仅作专名提取与上下文消歧参考，严禁走 `script align`。
+
+---
+
+## 7. 封面 + 发光硬字幕视频导出与试看验收
+
+仅在用户确认封装方式（`burn/soft/copy`）与字幕轨（`both/target/source`）后执行（推荐内置 `neon-glow` 预设，不绕道外部 ffmpeg）：
+
+```bash
+kikusub export video --project <pid> --mode burn --track target --lang zh-Hans \
+  --resolution 1080p --codec h264 --style-preset neon-glow --out-dir ~/Downloads --no-srt --json
+# 自定义发光配色可叠加：
+# --style-json '{"glow":true,"glow_color":"#CC22C8","glow_radius":1.0,"fill":"#FFF5FC","outline_color":"#B91AB5"}'
+```
+
+- 若用户对字幕颜色/风格有主观偏好，先加 `--from 00:00 --to 01:30` 导出 1–2 分钟单轨试看短片供验收；
+- 最终全轨导出完成后，自动清理旧版全片与临时试看片段，保持下载目录整洁。

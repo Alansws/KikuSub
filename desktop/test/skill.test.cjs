@@ -27,23 +27,28 @@ test('随包技能目录是完整的', () => {
   assert.ok(files.includes('references/cli-reference.md'), '缺 cli-reference.md');
   assert.ok(files.includes('references/digest.md'), '缺 digest.md');
   assert.ok(files.includes('references/asset-workflows.md'), '缺 asset-workflows.md');
+  assert.ok(files.includes('references/sensitive-mode.md'), '缺 sensitive-mode.md');
+  assert.ok(files.includes('references/text-triage-fallback.md'), '缺 text-triage-fallback.md');
   assert.ok(files.includes('references/proposal.schema.json'), '缺 schema');
 
   const skillDoc = fs.readFileSync(path.join(SOURCE, 'SKILL.md'), 'utf8');
-  assert.ok(skillDoc.split('\n').length <= 220, 'SKILL.md 超过 220 行预算');
-  assert.ok(skillDoc.length <= 16500, `SKILL.md 超过 16500 字符硬顶（当前 ${skillDoc.length}）`);
+  const sensitiveDoc = fs.readFileSync(path.join(SOURCE, 'references', 'sensitive-mode.md'), 'utf8');
+  const triageDoc = fs.readFileSync(path.join(SOURCE, 'references', 'text-triage-fallback.md'), 'utf8');
+  assert.ok(skillDoc.split('\n').length <= 160, `SKILL.md 超过 160 行精简预算（当前 ${skillDoc.split('\n').length}）`);
+  assert.ok(skillDoc.length <= 12500, `SKILL.md 超过 12500 字符精简硬顶（当前 ${skillDoc.length}）`);
   assert.ok(!skillDoc.includes('kikusub batch'), 'SKILL.md 不应包含被禁用的 kikusub batch');
   assert.ok(!skillDoc.includes('kikusub anki'), 'SKILL.md 不应包含被禁用的 kikusub anki');
   assert.ok(!skillDoc.includes('kikusub ui'), 'SKILL.md 不应包含被禁用的 kikusub ui');
-  assert.ok(skillDoc.includes('Standard Mode SOP'), '缺少 Standard Mode SOP');
-  assert.ok(skillDoc.includes('Sensitive Zero-Leak Mode SOP'), '缺少 Sensitive Zero-Leak Mode SOP');
+  assert.ok(skillDoc.includes('Standard 核心通道'), '缺少 Standard 主链路');
+  assert.ok(skillDoc.includes('references/sensitive-mode.md'), '缺少 Sensitive 模式按需路由指针');
   assert.ok(skillDoc.includes('kikusub mode sensitive'), '缺少强制敏感隔离命令');
-  assert.ok(skillDoc.includes('绝不读取敏感帧原图'), '缺少零泄露红线声明');
-  assert.ok(skillDoc.includes('next_action'), '缺少 rescue next_action 决策表约束');
-  assert.ok(skillDoc.includes('export.exported_path'), '缺少 Tier 3 export.exported_path 精确路径约束');
-  assert.ok(skillDoc.includes('exports[].exported_path'), '缺少 Tier 3 双耳 exports[].exported_path 约束');
-  assert.ok(skillDoc.includes('--export-track L,R'), '缺少 Tier 3 --export-track L,R 双耳独立导出约束');
-  assert.ok(skillDoc.includes('divergence_clusters'), '缺少 cues --with-b divergence_clusters 触发条件');
+  assert.ok(sensitiveDoc.includes('Sensitive Zero-Leak Mode SOP'), '缺少 Sensitive Zero-Leak Mode SOP');
+  assert.ok(sensitiveDoc.includes('绝不读取敏感帧原图'), '缺少零泄露红线声明');
+  assert.ok(triageDoc.includes('next_action'), '缺少 rescue next_action 决策表约束');
+  assert.ok(triageDoc.includes('export.exported_path'), '缺少 Tier 3 export.exported_path 精确路径约束');
+  assert.ok(triageDoc.includes('exports[].exported_path'), '缺少 Tier 3 双耳 exports[].exported_path 约束');
+  assert.ok(triageDoc.includes('--export-track L,R'), '缺少 Tier 3 --export-track L,R 双耳独立导出约束');
+  assert.ok(triageDoc.includes('divergence_clusters'), '缺少 cues --with-b divergence_clusters 触发条件');
   assert.ok(skillDoc.includes('client:view_file'), '缺少 Tier 3 client:view_file 音频读取通道约束');
   assert.ok(skillDoc.includes('style_warnings'), '缺少 style_warnings 核查约束');
   assert.ok(skillDoc.includes('missing_target_count'), '缺少专名未译人工确认约束');
@@ -68,10 +73,11 @@ test('随包技能目录是完整的', () => {
  */
 test('SOP 里有句首语气词收尾这一步', () => {
   const skillDoc = fs.readFileSync(path.join(SOURCE, 'SKILL.md'), 'utf8');
+  const sensitiveDoc = fs.readFileSync(path.join(SOURCE, 'references', 'sensitive-mode.md'), 'utf8');
   assert.ok(skillDoc.includes('kikusub clean-fillers'), 'SOP 缺少 clean-fillers 命令');
   assert.ok(
-    skillDoc.includes('kikusub clean-fillers --chapter "<章名>" --apply --json'),
-    'SOP 缺少 clean-fillers 的应用式（带作用域锁）',
+    sensitiveDoc.includes('kikusub clean-fillers --chapter "<章名>" --apply --json'),
+    'Sensitive SOP 缺少 clean-fillers 的应用式（带作用域锁）',
   );
   // 两条口径：默认安全档（不连带删有实义的词）、删完起点不动
   assert.ok(skillDoc.includes('--tier all'), 'SOP 没有说明 --tier all 的风险');
@@ -111,9 +117,10 @@ test('SOP 里有个人词库这一步，且与 glossary 分得清', () => {
   // 与 glossary 的边界：一个法条、一个提示
   assert.ok(skillDoc.includes('不是法条'), 'SOP 没写清个人词库是提示不是法条');
   // 敏感模式：add 只许 --file
+  const sensitiveDoc = fs.readFileSync(path.join(SOURCE, 'references', 'sensitive-mode.md'), 'utf8');
   assert.ok(
-    skillDoc.includes('kikusub lexicon add --file'),
-    'SOP 没写敏感模式下 lexicon add 只走 --file',
+    sensitiveDoc.includes('kikusub lexicon add --file'),
+    'Sensitive SOP 没写敏感模式下 lexicon add 只走 --file',
   );
 
   const cliRef = fs.readFileSync(path.join(SOURCE, 'references', 'cli-reference.md'), 'utf8');
@@ -132,26 +139,30 @@ test('SOP 里有个人词库这一步，且与 glossary 分得清', () => {
  */
 test('SOP 已瘦身：声道急救优先，移除默认 arbitrate / structure 必跑命令', () => {
   const skillDoc = fs.readFileSync(path.join(SOURCE, 'SKILL.md'), 'utf8');
+  const sensitiveDoc = fs.readFileSync(path.join(SOURCE, 'references', 'sensitive-mode.md'), 'utf8');
+  const triageDoc = fs.readFileSync(path.join(SOURCE, 'references', 'text-triage-fallback.md'), 'utf8');
   assert.ok(
-    skillDoc.includes('kikusub rescue --from T1 --to T2 --engine whisper'),
-    'SOP 缺少声道优先急救命令示例',
+    triageDoc.includes('kikusub rescue --from T1 --to T2 --engine whisper'),
+    '分片急救 SOP 缺少声道优先急救命令示例',
   );
   assert.ok(
-    skillDoc.includes('默认不再执行 `local-llm arbitrate`'),
-    'SOP 未明确移除默认 arbitrate',
+    sensitiveDoc.includes('默认不再执行 `local-llm arbitrate`'),
+    'Sensitive SOP 未明确移除默认 arbitrate',
   );
   assert.ok(
-    skillDoc.includes('默认不再执行 `local-llm structure`'),
-    'SOP 未明确移除默认 structure',
+    sensitiveDoc.includes('默认不再执行 `local-llm structure`'),
+    'Sensitive SOP 未明确移除默认 structure',
   );
-  assert.ok(
-    !skillDoc.includes('kikusub local-llm arbitrate '),
-    'SOP 中不应再把 local-llm arbitrate 写为默认执行命令',
-  );
-  assert.ok(
-    !skillDoc.includes('kikusub local-llm structure '),
-    'SOP 中不应再把 local-llm structure 写为默认执行命令',
-  );
+  for (const doc of [skillDoc, sensitiveDoc, triageDoc]) {
+    assert.ok(
+      !doc.includes('kikusub local-llm arbitrate '),
+      'SOP 中不应再把 local-llm arbitrate 写为默认执行命令',
+    );
+    assert.ok(
+      !doc.includes('kikusub local-llm structure '),
+      'SOP 中不应再把 local-llm structure 写为默认执行命令',
+    );
+  }
 
   const cliRef = fs.readFileSync(path.join(SOURCE, 'references', 'cli-reference.md'), 'utf8');
   assert.ok(cliRef.includes('`kikusub rescue`'), 'cli-reference 表格缺 rescue 一行');
@@ -176,8 +187,9 @@ test('Standard 模式硬约束：严禁走 local-llm 润色翻译、索引防漂
     skillDoc.includes('kikusub qa timeline --json'),
     'SOP 缺少收尾 qa timeline 自检命令',
   );
+  const triageDoc = fs.readFileSync(path.join(SOURCE, 'references', 'text-triage-fallback.md'), 'utf8');
   assert.ok(
-    skillDoc.includes('kikusub qa triage --auto-adopt --json'),
+    triageDoc.includes('kikusub qa triage --auto-adopt --json'),
     'SOP 缺少 QA v2 统一分诊 qa triage 命令',
   );
   assert.ok(
