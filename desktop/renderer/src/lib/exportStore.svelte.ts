@@ -53,6 +53,7 @@ import {
   type ExportPhase,
   type ExportPhaseEvent,
 } from './exportPhase';
+import { emptyTelemetry, type ExportTelemetry } from './exportProgress';
 
 export interface ExportBridge {
   app: any;
@@ -126,6 +127,7 @@ export const exporter = $state({
   outS: 0,
   /** 进度卡的附加读数：剩余秒数与拆章批次（后端 extras 透传）。 */
   run: { etaS: null as number | null, batchIndex: 0, batchTotal: 0, batchLabel: '' },
+  telemetry: emptyTelemetry() as ExportTelemetry,
   result: null as ExportResult | null,
   error: '',
   jobId: '',
@@ -148,8 +150,13 @@ export function applyExportPhase(event: ExportPhaseEvent) {
 }
 
 export function resetExportProgress() {
-  // 一行赋值（原先是四条语句）：腾出的行数给 E5 的 `outputName`，预算只许变短。
-  Object.assign(exporter, { progress: 0, outS: 0, speed: '', run: { etaS: null, batchIndex: 0, batchTotal: 0, batchLabel: '' } });
+  Object.assign(exporter, {
+    progress: 0,
+    outS: 0,
+    speed: '',
+    run: { etaS: null, batchIndex: 0, batchTotal: 0, batchLabel: '' },
+    telemetry: emptyTelemetry(),
+  });
 }
 
 
@@ -571,7 +578,7 @@ export async function startExport() {
       return;
     }
   }
-  Object.assign(exporter, { error: '', result: null });
+  Object.assign(exporter, { error: '', result: null, jobId: '' });
   applyExportPhase({ type: 'EXPORT_START' });
   resetExportProgress();
   exporter.stage = '正在创建导出任务…';

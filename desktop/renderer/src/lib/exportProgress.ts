@@ -156,6 +156,11 @@ const EMPTY_TELEMETRY: ExportTelemetry = {
   paused: false,
 };
 
+/** 返回一份全新的归零遥测快照（新建导出 / 重置面板 / 内核断开时清空上一轮读数）。 */
+export function emptyTelemetry(): ExportTelemetry {
+  return { ...EMPTY_TELEMETRY };
+}
+
 /**
  * 把 `exporter` 上的遥测读成确定形状（store 不用为它加字段）。
  *

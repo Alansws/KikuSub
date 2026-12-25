@@ -781,7 +781,7 @@ export function markSidecarDown() {
     exporter.stage = '导出已中断';
     applyExportPhase({ type: 'EXPORT_ERROR', error: exporter.error });
   }
-  exporter.jobId = '';
+  exporter.jobId = ''; exportStreamUnsub?.(); exportStreamUnsub = null;
   resetExportProgress();
   play.time = 0;
   play.playing = false;
@@ -1591,12 +1591,14 @@ export async function cancelJob() {
   }
 }
 
+let exportStreamUnsub: (() => void) | null = null;
 function watchJob(initial: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export') {
   const jobProjectId = initial.project_id || getActiveProjectId();
   app.job = initial;
   app.jobKind = kind;
 
-  api.streamJob(
+  if (kind === 'export') { exportStreamUnsub?.(); exportStreamUnsub = null; }
+  const unsub = api.streamJob(
     initial.id,
     async (ev) => {
       const isActive = !jobProjectId || getActiveProjectId() === jobProjectId;
@@ -1624,6 +1626,7 @@ function watchJob(initial: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export')
         }
         return;
       }
+      if (kind === 'export' && initial.id !== exporter.jobId) return;
       if (ev.job) app.job = ev.job;
       if (ev.type === 'progress' && (kind === 'transcribe' || kind === 'proxy') && app.job) {
         app.job = applyJobProgress(app.job, ev);
@@ -1638,6 +1641,7 @@ function watchJob(initial: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export')
         if (ev.type === 'done') applyExportPhase({ type: 'EXPORT_DONE' });
         else if (ev.type === 'error') applyExportPhase({ type: 'EXPORT_ERROR', error: ev.message || '导出失败' });
         else if (ev.type === 'cancelled') applyExportPhase({ type: 'EXPORT_CANCELLED' });
+        if (ev.type === 'done' || ev.type === 'error' || ev.type === 'cancelled') { exporter.jobId = ''; exportStreamUnsub = null; }
         if (ev.type === 'done') {
           toast(
             `成片已导出：${exporter.result?.name ?? ''}${exporter.result?.srt_path ? '（含 SRT）' : ''}`,
@@ -1670,6 +1674,7 @@ function watchJob(initial: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export')
       /* 连接关闭：终态已在 done/error 里处理过 */
     },
   );
+  if (kind === 'export') exportStreamUnsub = unsub;
 }
 
 async function onJobDone(job: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export') {

@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   applyProgressEvent,
   batchLabel,
+  emptyTelemetry,
   etaLabel,
   isTerminalEvent,
   progressPercent,
@@ -240,4 +241,79 @@ test('遥测：缺字段保留上一次，暂停态可下发', () => {
   assert.equal(second.telemetry.paused, true);
   // run 的形状保持不变（既有 11 条断言依赖它）
   assert.deepEqual(Object.keys(second.run).sort(), ['batchIndex', 'batchLabel', 'batchTotal', 'etaS']);
+});
+
+test('emptyTelemetry() 每次返回独立归零对象', () => {
+  const a = emptyTelemetry();
+  assert.deepEqual(a, {
+    percentFloat: 0,
+    fps: 0,
+    avgFps: 0,
+    speedX: 0,
+    writtenBytes: 0,
+    bitrateKbps: 0,
+    outS: 0,
+    elapsedS: 0,
+    totalS: 0,
+    targetName: '',
+    phaseIndex: 0,
+    phaseTotal: 0,
+    phaseLabel: '',
+    paused: false,
+  });
+  a.percentFloat = 88.5;
+  a.targetName = 'mutated.mp4';
+  a.paused = true;
+  const b = emptyTelemetry();
+  assert.equal(b.percentFloat, 0);
+  assert.equal(b.targetName, '');
+  assert.equal(b.paused, false);
+});
+
+test('取消后重跑：重置 telemetry 后新任务从真实低百分比起步而不卡在旧进度', () => {
+  const first = applyProgressEvent(EMPTY, {
+    percent: 45,
+    progress_pct: 45.2,
+    paused: true,
+    total_size: 150_000_000,
+    target_name: 'old.mp4',
+    total_s: 600,
+    phase_index: 2,
+    phase_total: 2,
+    phase_label: '视频编码',
+  });
+  assert.equal(first.telemetry.percentFloat, 45.2);
+  // 模拟取消终态（terminalPatch 本身不抹 telemetry）
+  assert.deepEqual(terminalPatch({ type: 'cancelled' }), {
+    running: false,
+    error: '',
+    stage: '已取消',
+  });
+  assert.equal(first.telemetry.percentFloat, 45.2);
+
+  // 模拟 startExport() 调用 resetExportProgress()
+  const reset = { ...EMPTY, telemetry: emptyTelemetry() };
+  const second = applyProgressEvent(reset, {
+    percent: 1,
+    progress_pct: 1.25,
+    out_s: 3,
+    target_name: 'new.mp4',
+    total_s: 240,
+  });
+  assert.equal(second.telemetry.percentFloat, 1.25);
+  assert.equal(second.telemetry.paused, false);
+  assert.equal(second.telemetry.targetName, 'new.mp4');
+  assert.equal(second.telemetry.writtenBytes, 0);
+  assert.equal(second.telemetry.totalS, 240);
+  assert.equal(second.telemetry.phaseIndex, 0);
+});
+
+test('完成后二次导出：重置 telemetry 后新任务不卡死在 100%', () => {
+  const first = applyProgressEvent(EMPTY, { percent: 99, progress_pct: 99.1, target_name: 'done.mp4' });
+  const done = terminalPatch({ type: 'done', job: { result: { name: 'done.mp4' } } }, first);
+  assert.equal(done.telemetry.percentFloat, 100);
+
+  const reset = { ...EMPTY, telemetry: emptyTelemetry() };
+  const second = applyProgressEvent(reset, { percent: 2, progress_pct: 2.5 });
+  assert.equal(second.telemetry.percentFloat, 2.5);
 });
