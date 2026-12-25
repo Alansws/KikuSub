@@ -175,7 +175,7 @@ All speech recognition and alignment run locally. Models download on demand with
 | **Anime Whisper** | Japanese | Natural spoken flow, hallucination filtering, great for anime & audio drama | ~2.8 GB | ≥ 12 GB |
 | **Qwen3-ASR + CTC** | Japanese | Character-level alignment, tight timing, Apple Silicon MPS | ~3.8 GB | ≥ 8 GB |
 | **FireRedASR2-AED** *(optional)* | Chinese, 20+ dialects, ZH/EN | High-accuracy Chinese ASR with punctuation, ITN & alignment | ~1.3 GB | ≥ 8 GB |
-| **Parakeet-TDT v3** *(optional)* | English + 25 European languages | Auto language detection, native casing, punctuation & word timestamps | ~670 MB | ≥ 4 GB |
+| **TranscribePsy2-0.6B** *(optional)* | English + 25 European languages | Fine-tuned upgrade over Parakeet-TDT v3, auto language detection, native casing, punctuation & word timestamps | ~670 MB | ≥ 4 GB |
 
 > Recommended hardware: 8 GB RAM minimum (12 GB+ for dual-engine workflows). Disk space depends on selected models (~4–5 GB for a single engine; 10–15 GB if installing multiple engines).
 

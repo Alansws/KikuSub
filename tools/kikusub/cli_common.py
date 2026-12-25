@@ -598,7 +598,7 @@ def _current_engine_key(session: dict) -> str:
         return "qwen"
     if "firered" in raw:
         return "firered"
-    if "parakeet" in raw:
+    if "parakeet" in raw or "transcribepsy" in raw:
         return "parakeet"
     return "whisper"
 

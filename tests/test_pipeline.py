@@ -280,8 +280,8 @@ def test_parakeet_output_gets_its_own_suffix(media, tmp_path, monkeypatch):
         output_dir=tmp_path,
         engine=_FakeEngine(),
     )
-    assert result.out_filename == "episode.Parakeet-v3.srt"
-    assert "Parakeet-TDT v3" in result.report_text
+    assert result.out_filename == "episode.TranscribePsy2.srt"
+    assert "TranscribePsy2-0.6B" in result.report_text
 
 
 def test_engine_family_comes_from_registry(media, tmp_path, monkeypatch):

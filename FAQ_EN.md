@@ -43,7 +43,7 @@ KikuSub packs many pro tools, but the everyday workflow only takes three steps:
 **Yes.** You can choose any folder (including an external drive) during the first-run setup wizard, or change it anytime under **Settings → Engines & Storage**. All model downloads support resuming if interrupted.
 
 ### Q5: How much RAM do I need?
-**8 GB RAM** works smoothly for single-engine transcription (e.g., Qwen3-ASR, FireRedASR2, or Parakeet-TDT). For **dual-engine cross-checking** or local voice-clone playback, **12 GB RAM or more** is recommended.
+**8 GB RAM** works smoothly for single-engine transcription (e.g., Qwen3-ASR, FireRedASR2, or TranscribePsy2). For **dual-engine cross-checking** or local voice-clone playback, **12 GB RAM or more** is recommended.
 
 ---
 
