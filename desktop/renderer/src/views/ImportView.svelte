@@ -437,7 +437,7 @@
           {#snippet children({ close })}
             <div class="more-menu">
               <button type="button" class="more-item" onclick={() => { close(); openExportFolder(); }}>打开导出文件夹</button>
-              <button type="button" class="more-item" onclick={() => { close(); openSettings('storage'); }}>设置导入策略（原位 / 拷贝入库）</button>
+              <button type="button" class="more-item" onclick={() => { close(); openSettings('storage'); }}>设置导入策略</button>
             </div>
           {/snippet}
         </PopoverControl>
@@ -464,7 +464,7 @@
           {#snippet children({ close })}
             <div class="more-menu">
               <button type="button" class="more-item" onclick={() => { close(); openExportFolder(); }}>打开导出文件夹</button>
-              <button type="button" class="more-item" onclick={() => { close(); openSettings('storage'); }}>设置导入策略（原位 / 拷贝入库）</button>
+              <button type="button" class="more-item" onclick={() => { close(); openSettings('storage'); }}>设置导入策略</button>
             </div>
           {/snippet}
         </PopoverControl>
