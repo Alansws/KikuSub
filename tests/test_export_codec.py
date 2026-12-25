@@ -232,3 +232,43 @@ def test_compute_video_bitrate_accepts_legacy_and_new_presets() -> None:
     assert new == legacy
     with pytest.raises(KeyError):
         export_codec.tier_of("turbo")
+
+
+def test_hdr_tonemap_filter_appends_sidedata_delete_when_supported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core import export_compose
+
+    # zscale + tonemap 分支：支持 sidedata 时追加清理，不支持时降级
+    monkeypatch.setattr(
+        export_compose, "ffmpeg_has_filter",
+        lambda name, binary=None: name in {"zscale", "tonemap", "sidedata"},
+    )
+    chain_z = export_compose.hdr_tonemap_filter()
+    assert "tonemap=tonemap=hable" in chain_z
+    assert chain_z.endswith(",sidedata=mode=delete")
+
+    monkeypatch.setattr(
+        export_compose, "ffmpeg_has_filter",
+        lambda name, binary=None: name in {"zscale", "tonemap"},
+    )
+    chain_z_no_sd = export_compose.hdr_tonemap_filter()
+    assert "tonemap=tonemap=hable" in chain_z_no_sd
+    assert "sidedata" not in chain_z_no_sd
+
+    # colorspace 回退分支：同样按 sidedata 能力探测决定是否追加
+    monkeypatch.setattr(
+        export_compose, "ffmpeg_has_filter",
+        lambda name, binary=None: name in {"colorspace", "sidedata"},
+    )
+    chain_c = export_compose.hdr_tonemap_filter()
+    assert chain_c.startswith("colorspace=all=bt709")
+    assert chain_c.endswith(",sidedata=mode=delete")
+
+    monkeypatch.setattr(
+        export_compose, "ffmpeg_has_filter",
+        lambda name, binary=None: name == "colorspace",
+    )
+    chain_c_no_sd = export_compose.hdr_tonemap_filter()
+    assert chain_c_no_sd.startswith("colorspace=all=bt709")
+    assert "sidedata" not in chain_c_no_sd

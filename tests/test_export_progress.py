@@ -201,3 +201,54 @@ def test_pump_keeps_float_percent_instead_of_truncating_to_int():
     # 浮点读数保留了真实进度，`video_export.progress` 靠它算比例
     assert seen[-1]["extras"]["progress_pct"] == pytest.approx(99.99)
 
+
+def test_phase_for_burn_without_subtitles_is_single_phase():
+    assert ep.phase_for("burn", 0.5, 0.0, "正在转码导出…") == (1, 1, ep.PHASE_ENCODE)
+
+
+def test_video_export_progress_emits_total_s_and_speed_x(tmp_path, monkeypatch):
+    """进度回调必须透出 total_s（等于 plan.duration）与数值倍速 speed_x。"""
+    import io
+    from pathlib import Path
+
+    from core import video_export
+
+    src = tmp_path / "sample.mp4"
+    src.write_bytes(b"0" * 4096)
+    info = video_export.SourceInfo(
+        width=640, height=360, duration=948.167, has_video=True, has_audio=False,
+        video_codec="h264", fps=30.0, size=4096,
+    )
+    options = video_export.ExportOptions(
+        mode="burn", track="none", resolution="source", preset="standard",
+        export_srt=False, write_chapters=False,
+    )
+
+    class FakePopen:
+        def __init__(self, cmd, **_kwargs):
+            out_arg = Path(cmd[-1])
+            if out_arg.suffix.lower() in {".mp4", ".mkv"} and out_arg.is_absolute():
+                out_arg.write_bytes(b"x" * 2048)
+            self.stdout = io.StringIO(
+                "speed=3.45x\nframe=120\nfps=64.0\nout_time_us=256000000\nprogress=continue\n"
+            )
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    monkeypatch.setattr("subprocess.Popen", FakePopen)
+    events: list[dict] = []
+    video_export.run_export(
+        src, [], info, options, tmp_path / "out",
+        on_progress=lambda ratio, stage, extra: events.append(dict(extra or {})),
+    )
+    with_speed = [ev for ev in events if "speed_x" in ev]
+    assert with_speed, f"缺少 speed_x 遥测：{events}"
+    assert with_speed[0]["speed_x"] == pytest.approx(3.45)
+    assert with_speed[0]["total_s"] == pytest.approx(948.167)
+    assert with_speed[0]["phase_index"] == 1 and with_speed[0]["phase_total"] == 1
+

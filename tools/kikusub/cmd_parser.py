@@ -1092,6 +1092,7 @@ def build_parser(
         action="store_true",
         help="分章或片段导出时保留原片绝对时间轴（默认归零为片段相对时间，配单章切片视频）",
     )
+    exp_srt.add_argument("--out-dir", default="", help="自定义字幕导出目录")
     exp_srt.set_defaults(func=cmds["cmd_export"])
 
     exp_vid = export_sub.add_parser("video", parents=[child], help="规划或压制带字幕成片")
@@ -1099,17 +1100,70 @@ def build_parser(
     exp_vid.add_argument("--mode", choices=["burn", "soft", "copy"], default="burn", help="字幕封装方式（默认 burn）")
     exp_vid.add_argument(
         "--track",
-        choices=["source", "target", "both"],
+        choices=["source", "target", "both", "none"],
         default="source",
-        help="字幕轨道（默认 source）",
+        help="字幕轨道：source / target / both / none（无字幕纯视频转码，默认 source）",
     )
     exp_vid.add_argument("--lang", default="", help="译文语种（track=target|both 必填，如 zh-Hans）")
     exp_vid.add_argument(
         "--preset",
-        choices=["small", "balanced", "high", "ultra"],
-        default="balanced",
-        help="码率画质档位（默认 balanced）",
+        choices=[
+            "compact",
+            "standard",
+            "high",
+            "near_lossless",
+            "archive",
+            "small",
+            "balanced",
+            "ultra",
+        ],
+        default="standard",
+        help="画质档位（默认 standard；兼容旧档位 small/balanced/ultra）",
     )
+    exp_vid.add_argument(
+        "--rate-control",
+        choices=["quality", "bitrate"],
+        default="quality",
+        help="码控方式：quality（画质优先，默认）/ bitrate（码率优先）",
+    )
+    exp_vid.add_argument(
+        "--quality",
+        type=float,
+        default=None,
+        help="画质优先刻度 0–100（省略则使用服务端默认值）",
+    )
+    exp_vid.add_argument(
+        "--bitrate-kbps",
+        type=int,
+        default=0,
+        help="码率优先平均码率（kbps；0 为按档位自动）",
+    )
+    exp_vid.add_argument(
+        "--encoder-engine",
+        choices=["auto", "hardware", "software"],
+        default="auto",
+        help="编码引擎策略（默认 auto 智能推荐）",
+    )
+    exp_vid.add_argument(
+        "--container",
+        choices=["auto", "mp4", "mkv"],
+        default="auto",
+        help="封装容器（默认 auto）",
+    )
+    exp_vid.add_argument(
+        "--audio-track",
+        default="auto",
+        help="音轨选择（auto / all / none / 流序号）",
+    )
+    exp_vid.add_argument(
+        "--fps-mode",
+        choices=["source", "cap_30", "cap_24", "30", "60"],
+        default="source",
+        help="帧率策略（默认 source）",
+    )
+    exp_vid.add_argument("--cfr", action="store_true", help="启用固定帧率（CFR）")
+    exp_vid.add_argument("--output-name", default="", help="自定义输出文件名")
+    exp_vid.add_argument("--split-by-chapter", action="store_true", help="按章拆分为独立文件")
     exp_vid.add_argument(
         "--resolution",
         choices=["source", "2160p", "1440p", "1080p", "720p", "480p"],
@@ -1181,9 +1235,37 @@ def build_parser(
     ep_d.set_defaults(func=cmds["cmd_export"])
     exp_est = export_sub.add_parser("estimate", parents=[child], help="预估导出成片体积")
     exp_est.add_argument("--mode", default="soft", help="导出模式")
-    exp_est.add_argument("--preset", default="fast", help="编码预设")
+    exp_est.add_argument(
+        "--preset",
+        choices=[
+            "compact",
+            "standard",
+            "high",
+            "near_lossless",
+            "archive",
+            "small",
+            "balanced",
+            "ultra",
+        ],
+        default="standard",
+        help="画质档位（默认 standard）",
+    )
     exp_est.add_argument("--resolution", default="1080p", help="分辨率")
     exp_est.add_argument("--codec", default="h264", help="编码器")
+    exp_est.add_argument(
+        "--rate-control",
+        choices=["quality", "bitrate"],
+        default="quality",
+        help="码控方式（默认 quality）",
+    )
+    exp_est.add_argument("--quality", type=float, default=None, help="画质刻度 0–100")
+    exp_est.add_argument("--bitrate-kbps", type=int, default=0, help="平均码率（kbps）")
+    exp_est.add_argument(
+        "--encoder-engine",
+        choices=["auto", "hardware", "software"],
+        default="auto",
+        help="编码引擎策略（默认 auto）",
+    )
     exp_est.set_defaults(func=cmds["cmd_export"])
     exp_ac = export_sub.add_parser("audio-clip", parents=[child], help="抽取指定区间 WAV 音频切片")
     exp_ac.add_argument("--from", dest="start", type=parse_timecode, required=True, help="起点时间码")
