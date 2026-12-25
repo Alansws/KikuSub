@@ -557,7 +557,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   },
   {
     id: 'review.captureStyle',
-    label: '把当前句记入风格库',
+    label: '把当前句记入风格样本',
     group: '核对、标记与收集',
     scope: 'review',
     // 与「记入风格校准」按钮同一个入口（lib/styleMemory.svelte.ts::openStyleCapture）。

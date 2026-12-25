@@ -488,10 +488,10 @@
         onclick={captureStyleHere}
         role="menuitem"
         data-ctx-style
-        title="收录本句译法到风格校准库"
+        title="收录本句译法到译文风格"
       >
         <Icon name="star" size={12} />
-        <span class="ctx-label">记入风格库</span>
+        <span class="ctx-label">记入风格样本</span>
       </button>
       <div class="ctx-sep"></div>
     {/if}

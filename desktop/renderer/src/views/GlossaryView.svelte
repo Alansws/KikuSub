@@ -54,7 +54,7 @@
   const KIND_LABELS: Record<GlossaryEntity['kind'], string> = {
     person: '人名',
     place: '地名',
-    term: '术语',
+    term: '设定',
     other: '其他',
   };
 
@@ -526,7 +526,7 @@
           : '可点击「导入常用日语人名」一键填充高频姓氏，或在当前工程将角色「存到总库」。'}
       />
     {:else}
-      <div class="glv-table" role="table" aria-label="专名词表">
+      <div class="glv-table" role="table" aria-label="本片专名">
         <div class="glv-tr glv-th" role="row">
           <span role="columnheader">正名 / 读音</span>
           <span role="columnheader">译名</span>

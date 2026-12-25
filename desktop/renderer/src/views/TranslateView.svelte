@@ -481,7 +481,7 @@
       templates={{
         items: translateTemplates,
         value: prompts.selected,
-        title: '翻译提示词模板（在提示词库的「翻译」页签里编辑）',
+        title: '翻译提示词模板（在译制规范 · 提示词模板里编辑）',
         onchange: (id) => void selectPromptTemplate(id, 'translate'),
       }}
       showStrictCount={!isGapMode}
@@ -564,8 +564,8 @@
       label={stylePreviewEnabled
         ? '预览本次校准示范'
         : styleProfileChoice.value === STYLE_OFF
-          ? '风格校准已关闭，开启后可预览示范'
-          : '风格校准库暂无样本'}
+          ? '译文风格已关闭，开启后可预览示范'
+          : '译文风格暂无样本'}
       onclick={() => {
         const span = aiScopeSpan();
         void previewStyleBatch(span.from, span.to);

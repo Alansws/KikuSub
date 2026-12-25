@@ -333,7 +333,7 @@
                 : '未填写（可选，仅作当前工程翻译/润色参考）'}
             </span>
           {:else}
-            <span class="ph-muted">仅作当前工程翻译/润色参考；个人文风偏好请使用左侧『风格校准库』</span>
+            <span class="ph-muted">仅作当前工程翻译/润色参考；个人文风偏好请使用「译文风格」</span>
           {/if}
         </div>
         <MacButton variant="ghost" size="sm" onclick={() => (bgExpanded = !bgExpanded)}>

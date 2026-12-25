@@ -257,12 +257,12 @@
     </div>
   </section>
 
-  <section class="card terms-card" aria-label="术语偏好规则">
+  <section class="card terms-card" aria-label="译法偏好">
     <div class="card-head">
       <div class="card-title-wrap">
-        <h2>术语偏好规则</h2>
+        <h2>译法偏好</h2>
         <span class="card-sub">
-          本组 {ownPrefs.length} 条{#if effectiveInherited.length || overriddenInherited.length} · 继承通用默认生效 {effectiveInherited.length} 条{#if overriddenInherited.length}（另有 {overriddenInherited.length} 条已由本组覆写）{/if}{/if}
+          仅控制译文用词偏好，不改日语原文；人名、地名与作品设定请录在「本片专名」 · 本组 {ownPrefs.length} 条{#if effectiveInherited.length || overriddenInherited.length} · 继承通用默认生效 {effectiveInherited.length} 条{#if overriddenInherited.length}（另有 {overriddenInherited.length} 条已由本组覆写）{/if}{/if}
         </span>
       </div>
       <MacButton

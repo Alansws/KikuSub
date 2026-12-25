@@ -63,13 +63,13 @@ kikusub export-windows --out <ws> --from-time 00:00 --to-time 15:00 --window 50 
 4. **长片单棒接力**：单会话连续精听上限 **12–15 分钟（或约 150 条台词，先到为准）**；超 20 分钟用 `--to-time` 分棒。本棒全部写回并同步 `glossary` 后主动停步，汇报已校区间与待决项并给出下一棒起点，全片收尾再走 §3.3 质检。
 
 ### 2.3 通道 B · 人工疑难句专场复核（已有黄旗直奔此处）
-1. **拉齐上下文与规则**：`kikusub uncertain list --status open --with-context 10 --include-rules --json`（一步取回黄旗、`note`、`context_windows[]`、专名词表与 `style_rules`）。
+1. **拉齐上下文与规则**：`kikusub uncertain list --status open --with-context 10 --include-rules --json`（一步取回黄旗、`note`、`context_windows[]`、本片专名与 `style_rules`）。
 2. **全员必听原声校验原文**：无论备注写的是审译文、调风格还是重断句，一律跑 `kikusub uncertain export-clips --out <ws> --json`（默认 `--channels auto`，疑难段按 §1 阶梯叠加 `--vocals` / `--channels lr|side`；>15s 超长句用 `export-windows` 分窗精听），并行 `client:view_file` 试听 `clips[].files[]` 先确认原文 100% 准确再修译文/时间轴/断句。
 3. **原子写回并清理**：`kikusub uncertain apply --file /tmp/uncertain_fixes.json --json`（优先稳定 `cue_id`，只认 `ja_after`/`zh_after`/`start`/`end`/`status`/`agent_note`/`splits`，禁传 `text`/`translation`，完整契约见 `cli-reference.md`；确定标 `reviewed` 🟢，拿不准标 `needs_human` 🔴），随后删临时音频。
 
 ## 3. 词表、独立润色翻译与收尾交付
 
-### 3.1 专名词表（`glossary`）与个人词库（`lexicon`）
+### 3.1 本片专名（`glossary`）与个人词库（`lexicon`）
 - **`glossary`（本片法条，润色前落盘）**：仅收录真实人名/地名/机构/独创设定及译法有分歧的专名（禁塞普通短语；错写挂 `--alias`）。翻译前 CLI 自动硬拦截空 `target`（`missing_target_count > 0`），须补齐或停步确认；**风格库 `term_prefs` 与 `glossary` 冲突时以当前激活风格库优先**。媒体同目录附属文档（简介/角色表）仅作专名与消歧参考，严禁走 `script align`。
   ```bash
   kikusub glossary list --json && kikusub glossary global list --json && kikusub glossary discover --json

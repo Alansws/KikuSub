@@ -27,7 +27,7 @@
 
   <SettingsSection
     settingId="ai-prompts"
-    title="提示词库"
+    title="提示词模板"
     caption="管理单源/双源润色、断句重排与翻译使用的提示词模板。"
   >
     <InsetGroup>

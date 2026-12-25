@@ -92,7 +92,7 @@
   );
   const tabOptions: SegmentOption[] = $derived([
     { value: 'examples', label: '对比样本', badge: allActive.length },
-    { value: 'rules', label: '规则与禁词', badge: rulesBadgeCount },
+    { value: 'rules', label: '译法与禁词', badge: rulesBadgeCount },
   ]);
 
   onMount(() => {

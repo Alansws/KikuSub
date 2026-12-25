@@ -676,7 +676,7 @@
 
         <InsetGroup>
           <InsetRow
-            label="专名词表"
+            label="本片专名"
             sublabel={glossary.entries.length
               ? `本片已定 ${glossary.entries.length} 个专名，可作 ASR 热词`
               : '先定人名，转写时才能按规范写法偏置'}

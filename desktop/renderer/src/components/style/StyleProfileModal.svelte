@@ -118,7 +118,7 @@
         <div class="profile-toggle-copy">
           <span class="profile-toggle-title">继承「通用默认」规则</span>
           <span class="profile-toggle-desc">
-            开启后，翻译与疑难句复核会自动合并通用默认的术语偏好、全局禁词与示范样本（列表仍只展示本分组自有条目）
+            开启后，翻译与疑难句复核会自动合并通用默认的译法偏好、全局禁词与示范样本（列表仍只展示本分组自有条目）
           </span>
         </div>
         <ToggleSwitch
