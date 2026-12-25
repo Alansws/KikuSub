@@ -190,7 +190,10 @@ def test_pipeline_run_transcription_persists_to_project_dir(tmp_path: Path, monk
 
 
 def test_evidence_gaps_prefers_project_dir_when_session_qa_payload_empty(tmp_path: Path, monkeypatch):
+    from server import routes_evidence
+
     client, _, session, media, _, legacy_path, project_dir = _setup_app(tmp_path, monkeypatch)
+    monkeypatch.setattr(routes_evidence, "_load_coverage_vad", lambda: object())
     # 故意让 legacy 保留 pending ensemble，而 project_dir 里的 ensemble 已消项
     done_payload = make_audit_payload(
         "episode.wav",

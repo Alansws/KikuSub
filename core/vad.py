@@ -107,7 +107,15 @@ def _load_silero():
                 from silero_vad import load_silero_vad
             except Exception as exc:  # pragma: no cover - 依赖缺失
                 raise VadBackendError(f"Silero VAD 不可用：{exc}") from exc
-            _silero_model = load_silero_vad()
+            try:
+                _silero_model = load_silero_vad()
+            except AttributeError as jit_exc:
+                # PyTorch 2.16+ 移除了 torch.jit.load；回退到 Silero 内置 ONNX 模型。
+                log.warning("Silero JIT 不可用（%s），回退到 ONNX", jit_exc)
+                try:
+                    _silero_model = load_silero_vad(onnx=True)
+                except Exception as exc:
+                    raise VadBackendError(f"Silero VAD 不可用：{exc}") from exc
         return _silero_model
 
 
