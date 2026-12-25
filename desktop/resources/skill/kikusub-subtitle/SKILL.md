@@ -29,8 +29,8 @@ description: >
 
 - **共享 · 多模态原生听觉铁律（Standard 模式适用，Sensitive 物理 403 硬拦截）**：
   - 切片统一落盘 `$GEMINI_WORKSPACE_DIR`（先 `client:list_dir("$GEMINI_WORKSPACE_DIR")` 取 `<ws>`）；一律通过 **`client:view_file`** 试听（**严禁使用 `local-code-mcp:view_file`**，不支持 `.wav`；勿硬编码 `clip.wav` 防误听旧文件）。
-  - 并行试听上限 **≤ 3 窗**（单窗 25s 稳定零超时），听完立即删除临时 WAV；读切片超时先重试 1 次，仍失败必须 `handoff add` 闭环，禁静默跳过或仅口头备注。
-  - 全片速扫（通道 A）默认 `--channels mono`（每窗 1 个 `_M.wav`，3 窗正好 3 文件一轮听完）；仅在贴耳低语、明显偏耳或强 BGM 模糊处单窗切 `--channels lr` 强制双声道，仍不清再补跑 `rescue`（疑难句单点复核用 `--channels auto`）。无原生音频读取能力的纯文本 Agent 跳过通道 A，改走通道 C（`handoff add --skip-ear`）或 Sensitive 模式。
+  - 并行试听上限 **≤ 3 窗**（默认单窗 25s；长片或留白/BGM 较多素材可用 `--window 45`–`60` 配 `--count 2`，单批总时长 ≤ 120s），听完立即删除临时 WAV；读切片超时先重试 1 次，仍失败必须 `handoff add` 闭环，禁静默跳过或仅口头备注。
+  - 全片速扫（通道 A）默认 `--channels mono`（每窗 1 个 `_M.wav`，单批 2–3 文件一轮听完）；仅在贴耳低语、明显偏耳或强 BGM 模糊处单窗切 `--channels lr` 强制双声道，仍不清再补跑 `rescue`（疑难句单点复核用 `--channels auto`）。无原生音频读取能力的纯文本 Agent 跳过通道 A，改走通道 C（`handoff add --skip-ear`）或 Sensitive 模式。
 
 ### 1.1 双引擎转写（会话为空时）
 ```bash
@@ -41,15 +41,16 @@ kikusub transcribe --engine qwen --dual whisper --json
 
 ### 1.2 听音核对双通道（按片长与底稿质量选其一；已有黄旗直奔 §1.6）
 
-#### 通道 A · 全片亲耳听音长程精校（10–40 min 音声 / 识别底稿较差 / 未打黄旗首选）
+#### 通道 A · 全片亲耳听音精校（追求全片无遗漏精听 / 音声或底稿较差 / 未打黄旗首选）
 ```bash
 kikusub checkpoint "全片亲耳听音精校前" --json
 kikusub style status --json && kikusub glossary list --json
-kikusub export-windows --out <ws> --from-time 00:00 --window 25 --overlap 0.5 --count 3 --channels mono --json
+# 密集音声用 --window 25 --count 3；长片/含留白与 BGM 素材用 --window 50 --count 2（超 20 min 用 --to-time 分棒）
+kikusub export-windows --out <ws> --from-time 00:00 --to-time 15:00 --window 50 --overlap 0.5 --count 2 --channels mono --json
 ```
-1. **逐批连续听音（防上下文膨胀）**：每次只切 3 窗（`export-windows` 仅随附当窗 A/B 轨与主译文，不拉全片字幕），并行 `client:view_file` 试听当窗 `files[]` 后即删 WAV，顺带排查句间漏词、双引擎同错与声优语气/演技；下一批直接传返回的 `next_from_tc` 推进直至 `has_more == false`。
-2. **落盘进度账本（防压缩返工）**：每听完 1 窗立即追加写入 `/tmp/kikusub_audit_<project_id>.jsonl`（记录 `window`、条号范围、听音确认日文、语气备注与中文精修）；若遇上下文压缩或中断续跑，直接读账本末行游标接着往下听，绝不返工。
-3. **每约 50 条（5–6 窗）原子写回**：若本批有 **2 处及以上** `merge`/`delete`/`insert` 结构调整，优先用 `kikusub cues-patch --file /tmp/patch.json --json` 一步原子落盘（仅占 1 步撤销栈），再**重新执行 `kikusub cues --json` 刷新条号**；随后结合风格库与专名词表（**译法冲突时风格库 `term_prefs` 优先于 `glossary`**）执行 `propose polish --apply` 与 `propose translate --apply`。全片写完后直接走 §1.5 收尾质检。
+1. **逐批连续听音（控窗防膨胀）**：单批切 2–3 窗且总音频 ≤ 120s（仅随附当窗 A/B 轨与主译文，不拉全片字幕），并行 `client:view_file` 试听当窗 `files[]` 后即删 WAV，排查句间漏词、双引擎同错与语气；遇强 BGM 遮盖、偏耳或模糊处单窗切 `--channels lr` 或补跑 `kikusub rescue` 核实；用返回的 `next_from_tc` 推进至本棒终点。
+2. **双红线高频写回（禁久听不落盘）**：每听完 **约 4–6 分钟音频（2–3 批）或累计满 40–50 条台词，先到者即触发**，必须立刻落盘写回，严禁连听十余分钟只记本地日志不提交（保证软件托管动态实时刷新且防中断返工）。有 **2 处及以上** `merge`/`delete`/`insert` 结构调整时优先 `kikusub cues-patch --file /tmp/patch.json --json`（占 1 步撤销栈），再**重新执行 `kikusub cues --json` 刷新条号**；随后结合风格库与词表（**译法冲突时风格库 `term_prefs` 优先于 `glossary`**）执行 `propose polish --apply`（需译文时同步 `propose translate --apply`），并将本段游标追加写入 `/tmp/kikusub_audit_<project_id>.jsonl`。
+3. **长片单棒上限与会话接力（防上下文疲劳）**：单会话连续精听上限 **12–15 分钟（或约 150 条台词，先到为准）**；片长超 20 分钟时严禁单会话硬扛到底，须用 `--to-time` 截断本棒。本棒全部写回并同步 `glossary` 后主动停步，汇报已校区间与待决项并给出下一棒续跑起点（如 `--from-time 15:00 --to-time 30:00`），由新会话接力直至全片收尾再走 §1.5 质检。
 
 #### 通道 C · 50 条分片聚焦与局部急救（长片 / 识别底稿较干净时）
 ```bash
