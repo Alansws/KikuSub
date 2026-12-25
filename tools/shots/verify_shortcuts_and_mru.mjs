@@ -77,10 +77,22 @@ const EVAL = String.raw`
       }));
       await sleep(opts.wait ?? 240);
     };
-    const sidebar = (label) =>
-      [...document.querySelectorAll('.sb-item')].find((el) =>
+    const sidebar = (label) => {
+      if (label === '风格校准' || label === '译文风格') {
+        const btn = document.querySelector('.sb-item[data-sb-view="style"]');
+        if (btn) {
+          btn.click();
+          const styleTab = [...document.querySelectorAll('.rh-tab')].find((el) =>
+            (el.textContent || '').includes('译文风格'),
+          );
+          if (styleTab) return styleTab;
+        }
+        return btn;
+      }
+      return [...document.querySelectorAll('.sb-item')].find((el) =>
         (el.getAttribute('aria-label') || '').startsWith(label),
       );
+    };
     const video = () => document.querySelector('video');
     const out = {};
 

@@ -102,7 +102,7 @@ const PROBE = `
   out.inspectorAutoCollapsed = !!inspectorBefore && (!inspector || inspector.w < inspectorBefore.w);
 
   // ---- 切页后专名抽屉必须自动关闭、不粘滞 ----
-  const promptsNav = byText(document.querySelector('.sidebar') || document, 'button, a', '提示词库');
+  const promptsNav = byText(document.querySelector('.sidebar') || document, 'button, a', '提示词模板');
   if (promptsNav) {
     promptsNav.click();
     await sleep(300);
