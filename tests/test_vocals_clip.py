@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from core import audio_cache, separate, vocals_clip
+from core import audio_cache, separate
 from core.audio_clip import ClipRange
 from core.sensitive import MODE_SENSITIVE
 from core.subtitles import SubtitleCue
@@ -411,3 +410,69 @@ def test_sensitive_mode_blocks_before_demucs_on_all_three_routes(tmp_path: Path,
     )
     assert r3.status_code == 403
     assert called["count"] == 0
+
+
+def test_export_windows_and_uncertain_vocals_with_side_channel_and_mono_fallback(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setattr(audio_cache, "CACHE_DIR", tmp_path / "cache")
+    _app, client, sess, _media = _make_app_with_media(tmp_path, duration=300.0)
+    sess.uncertain = [{"id": sess.review_cues[0].id, "status": "open"}]
+
+    def fake_sep(_media_path, out_wav, *, start, end, **_kwargs):
+        _write_fake_wav(Path(out_wav))
+        return Path(out_wav)
+
+    seen_kwargs: list[dict] = []
+
+    def fake_extract(src_path, clip, out_dir, stem, **kwargs):
+        seen_kwargs.append(dict(kwargs))
+        src_ch = kwargs.get("source_channels")
+        tag = "_M" if src_ch == 1 else ("_S" if kwargs.get("channel_mode") == "side" else "_M")
+        p = Path(out_dir) / f"{stem}{tag}.mp3"
+        _write_fake_wav(p)
+        return [p]
+
+    monkeypatch.setattr(separate, "available", lambda: True)
+    monkeypatch.setattr(separate, "separate_to_wav", fake_sep)
+    monkeypatch.setattr("core.pipeline.release_engine", lambda _k: False)
+    monkeypatch.setattr("server.uncertain_ops.extract_wav_variants", fake_extract)
+
+    # 1. 立体声原片 + vocals + side -> 产出 _S.mp3，窗口上报 channel_mode="side"
+    monkeypatch.setattr("server.uncertain_ops.probe_audio_channels", lambda _p: 2)
+    r_win = client.post(
+        "/api/cues/export-windows",
+        headers=AUTH,
+        json={
+            "out_dir": str(tmp_path / "w_side"),
+            "from_time": 10.0,
+            "window": 20.0,
+            "count": 1,
+            "channels": "side",
+            "vocals": True,
+        },
+    )
+    assert r_win.status_code == 200, r_win.text
+    win0 = r_win.json()["windows"][0]
+    assert win0["channel_mode"] == "side"
+    assert "channel_fallback" not in win0
+    assert Path(win0["files"][0]).stem.endswith("_vocals_S")
+    assert seen_kwargs[-1]["source_channels"] == 2
+
+    # 2. 单声道原片 + vocals + side -> 即使 Demucs 产物是 2ch，也因 orig_channels=1 退回 _M 并上报 channel_fallback
+    monkeypatch.setattr("server.uncertain_ops.probe_audio_channels", lambda _p: 1)
+    r_unc = client.post(
+        "/api/cues/uncertain/export-clips",
+        headers=AUTH,
+        json={
+            "out_dir": str(tmp_path / "u_side_mono"),
+            "channels": "side",
+            "vocals": True,
+        },
+    )
+    assert r_unc.status_code == 200, r_unc.text
+    clip0 = r_unc.json()["clips"][0]
+    assert clip0["channel_mode"] == "mono"
+    assert clip0["channel_fallback"] == "mono_source"
+    assert Path(clip0["files"][0]).stem.endswith("_vocals_M")
+    assert seen_kwargs[-1]["source_channels"] == 1

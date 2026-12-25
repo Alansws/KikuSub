@@ -60,9 +60,9 @@ def register_cues_extra_parser(
     u_ec.add_argument("--status", default="open", help="筛选状态（默认 open）")
     u_ec.add_argument(
         "--channels",
-        choices=["auto", "lr", "mono"],
+        choices=["auto", "lr", "mono", "side"],
         default="auto",
-        help="声道导出模式（默认 auto：居中单声道导 1 轨，偏耳/双耳拆 L,R）",
+        help="声道导出模式（auto=居中单轨/偏耳拆L,R，mono=混单声道，lr=拆左右，side=消中央声道提取侧声道）",
     )
     u_ec.add_argument(
         "--format",
@@ -98,9 +98,9 @@ def register_cues_extra_parser(
     ew_p.add_argument("--count", type=int, default=3, help="本次导出连续窗数量（默认 3，上限 10）")
     ew_p.add_argument(
         "--channels",
-        choices=["auto", "lr", "mono"],
+        choices=["auto", "lr", "mono", "side"],
         default="auto",
-        help="声道模式（默认 auto：居中单轨，偏耳/双耳拆 L,R）",
+        help="声道模式（auto=居中单轨/偏耳拆L,R，mono=混单声道，lr=拆左右，side=消中央声道提取侧声道）",
     )
     ew_p.add_argument(
         "--format",

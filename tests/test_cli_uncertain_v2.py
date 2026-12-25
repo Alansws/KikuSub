@@ -1154,6 +1154,10 @@ def test_export_windows_pagination_channels_and_sensitive_block(tmp_path, monkey
             p_l.write_bytes(b"ID3" if ext == ".mp3" else b"RIFF")
             p_r.write_bytes(b"ID3" if ext == ".mp3" else b"RIFF")
             return [p_l, p_r]
+        if channel_mode == "side":
+            p_s = dest_dir / f"{stem}_S{ext}"
+            p_s.write_bytes(b"ID3" if ext == ".mp3" else b"RIFF")
+            return [p_s]
         p_m = dest_dir / f"{stem}_M{ext}"
         p_m.write_bytes(b"ID3" if ext == ".mp3" else b"RIFF")
         return [p_m]
@@ -1226,6 +1230,33 @@ def test_export_windows_pagination_channels_and_sensitive_block(tmp_path, monkey
     assert len(res2["windows"][0]["files"]) == 2
     assert res2["windows"][0]["files"][0].endswith("_L.mp3")
     assert [c["i"] for c in res2["windows"][0]["cues"]] == [6]
+
+    # 第三批传 --channels side 侧声道提取
+    out3 = tmp_path / "win_batch3"
+    assert (
+        _run_cli(
+            monkeypatch,
+            tc,
+            [
+                "export-windows",
+                "--out",
+                str(out3),
+                "--from-time",
+                "00:00",
+                "--window",
+                "25",
+                "--count",
+                "1",
+                "--channels",
+                "side",
+                "--json",
+            ],
+        )
+        == 0
+    )
+    res3 = json.loads(capsys.readouterr().out)
+    assert res3["windows"][0]["channel_mode"] == "side"
+    assert res3["windows"][0]["files"][0].endswith("_S.mp3")
 
     # 敏感模式物理 403 拦截
     assert tc.post("/api/session/mode", headers=AUTH, json={"mode": MODE_SENSITIVE}).status_code == 200
