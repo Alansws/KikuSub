@@ -44,36 +44,29 @@
 
 ## 主な機能
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="assets/images/dual-view.jpg" alt="デュアルエンジン照合と3系統音声聴き比べ" width="100%">
-      <br><br>
-      <strong>デュアルエンジン照合と聴き比べ</strong><br>
-      2 つのローカル音声認識エンジンを連続実行し、句読点差を除いた語レベルの差分だけを抽出。任意の字幕行で<strong>元音声 / 現在稿の読み上げ / 別エンジンの読み上げ</strong>（ゼロショット声質クローン対応）を聴き比べでき、Apple Vision OCR による画面内テキスト抽出にも対応します。
-    </td>
-    <td width="50%" valign="top">
-      <img src="assets/images/style.jpg" alt="訳調スタイルメモリと用語集" width="100%">
-      <br><br>
-      <strong>訳調スタイルメモリと用語集</strong><br>
-      校正しながら「原文 / AI 下訳 / 理想訳」の対比サンプルを作品・シリーズ別に蓄積。ピン留めしたお手本と語彙ルールを以降の翻訳へ自動反映するため、毎回長いプロンプトを貼り直す必要がありません。人名・固有名詞の一括統一にも対応します。
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="assets/images/lexicon.jpg" alt="パーソナル単語帳と SRS 復習" width="100%">
-      <br><br>
-      <strong>無字幕動画からの語学学習</strong><br>
-      字幕のない動画や音声をローカルで文字起こしし、視聴しながら単語カードを作成。例文・読み・切り出し音声を自動保存し、別の動画で再登場すると字幕リストと映像上でハイライト表示します。内蔵 SRS 復習に加え、Anki やオフライン HTML 形式での書き出しに対応。
-    </td>
-    <td width="50%" valign="top">
-      <img src="assets/images/export.jpg" alt="プレビューとハードウェア書き出し" width="100%">
-      <br><br>
-      <strong>高速タイムコード調整・書き出し・DLsite 準拠</strong><br>
-      ホイールでの境界微調整、<code>R</code> キーでの再生ヘッド吸着、コマ送り、0.25×–4× 倍速確認に対応。SRT / VTT / ASS / TXT 出力や Apple ハードウェアエンコードによる焼き込み・ソフト字幕出力のほか、DLsite 11 項目チェック、既存台本の強制アライメント、ボーカル分離も内蔵しています。
-    </td>
-  </tr>
-</table>
+### 1. デュアルエンジン照合と聴き比べ
+
+2 つのローカル音声認識エンジンを連続実行し、句読点差を除いた語レベルの差分だけを抽出。任意の字幕行で**元音声 / 現在稿の読み上げ / 別エンジンの読み上げ**（ゼロショット声質クローン対応）を聴き比べでき、Apple Vision OCR による画面内テキスト抽出にも対応します。
+
+![デュアルエンジン照合と3系統音声聴き比べ](assets/images/dual-view.jpg)
+
+### 2. 訳調スタイルメモリと用語集
+
+校正しながら「原文 / AI 下訳 / 理想訳」の対比サンプルを作品・シリーズ別に蓄積。ピン留めしたお手本と語彙ルールを以降の翻訳へ自動反映するため、毎回長いプロンプトを貼り直す必要がありません。人名・固有名詞の一括統一にも対応します。
+
+![訳調スタイルメモリと用語集](assets/images/style.jpg)
+
+### 3. 無字幕動画からの語学学習
+
+字幕のない動画や音声をローカルで文字起こしし、視聴しながら単語カードを作成。例文・読み・切り出し音声を自動保存し、別の動画で再登場すると字幕リストと映像上でハイライト表示します。内蔵 SRS 復習に加え、Anki やオフライン HTML 形式での書き出しに対応。
+
+![パーソナル単語帳と SRS 復習](assets/images/lexicon.jpg)
+
+### 4. 高速タイムコード調整・書き出し・DLsite 準拠
+
+ホイールでの境界微調整、`R` キーでの再生ヘッド吸着、コマ送り、0.25×–4× 倍速確認に対応。SRT / VTT / ASS / TXT 出力や Apple ハードウェアエンコードによる焼き込み・ソフト字幕出力のほか、DLsite 11 項目チェック、既存台本の強制アライメント、ボーカル分離も内蔵しています。
+
+![プレビューとハードウェア書き出し](assets/images/export.jpg)
 
 <br>
 
@@ -146,20 +139,13 @@ xattr -dr com.apple.quarantine /Applications/KikuSub.app
 
 <br>
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="assets/images/transcribe.jpg" alt="ローカル文字起こしと台本アライメント" width="100%">
-      <br>
-      <sub><strong>ローカル文字起こし・台本アライメント</strong> · 単体/デュアル認識、ボーカル分離、既存台本の時間合わせ</sub>
-    </td>
-    <td width="50%" valign="top">
-      <img src="assets/images/settings.jpg" alt="環境設定：ローカルハードウェアとエンジン一覧" width="100%">
-      <br>
-      <sub><strong>ハードウェアとエンジン一覧</strong> · Apple Silicon MPS 状態と各モデルの導入状況を一覧表示</sub>
-    </td>
-  </tr>
-</table>
+**ローカル文字起こし・台本アライメント** — 単体/デュアル認識、ボーカル分離、既存台本の時間合わせ
+
+![ローカル文字起こしと台本アライメント](assets/images/transcribe.jpg)
+
+**ハードウェアとエンジン一覧** — Apple Silicon MPS 状態と各モデルの導入状況を一覧表示
+
+![環境設定：ローカルハードウェアとエンジン一覧](assets/images/settings.jpg)
 
 </details>
 

@@ -44,36 +44,29 @@
 
 ## Core Workflow
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="assets/images/dual-view.jpg" alt="Dual-engine word-level diff review and 3-way audio compare" width="100%">
-      <br><br>
-      <strong>Dual-Engine Cross-Check &amp; Audio Comparison</strong><br>
-      Run two local engines back-to-back, filter punctuation noise, and surface only real word-level differences. Audition <strong>original speech / current text TTS / second-engine TTS</strong> side by side (with zero-shot voice cloning), and extract on-screen text via Apple Vision OCR.
-    </td>
-    <td width="50%" valign="top">
-      <img src="assets/images/style.jpg" alt="Style Memory library with pinned examples" width="100%">
-      <br><br>
-      <strong>Reusable Style Memory &amp; Glossary</strong><br>
-      Save revised cues as <code>source / raw / preferred</code> triplets organized by project or series. Future batches automatically apply pinned examples and wording preferences without re-pasting long prompts, while the glossary scans and unifies names and terms.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="assets/images/lexicon.jpg" alt="Personal Lexicon with SRS flashcards" width="100%">
-      <br><br>
-      <strong>Language Learning from Raw Media</strong><br>
-      Transcribe unsubtitled videos locally and collect vocabulary as you watch—preserving sentence context, reading, and clipped audio. Saved words highlight live in future videos with one-click replay, backed by built-in SRS flashcards, Anki export, and offline HTML packs.
-    </td>
-    <td width="50%" valign="top">
-      <img src="assets/images/export.jpg" alt="Live preview and hardware-accelerated export" width="100%">
-      <br><br>
-      <strong>Precision Timing, Export &amp; DLsite Support</strong><br>
-      Scroll-wheel seam rolling, <code>R</code> to snap seams to the playhead, frame stepping, and 0.25×–4× review. Export SRT / VTT / ASS / TXT or hardware-accelerated hardsub / softsub video, plus built-in 11-point DLsite QA, official script alignment, vocal separation, and stereo checks.
-    </td>
-  </tr>
-</table>
+### 1. Dual-Engine Cross-Check & Audio Comparison
+
+Run two local engines back-to-back, filter punctuation noise, and surface only real word-level differences. Audition **original speech / current text TTS / second-engine TTS** side by side (with zero-shot voice cloning), and extract on-screen text via Apple Vision OCR.
+
+![Dual-engine word-level diff review and 3-way audio compare](assets/images/dual-view.jpg)
+
+### 2. Reusable Style Memory & Glossary
+
+Save revised cues as `source / raw / preferred` triplets organized by project or series. Future batches automatically apply pinned examples and wording preferences without re-pasting long prompts, while the glossary scans and unifies names and terms.
+
+![Style Memory library with pinned examples](assets/images/style.jpg)
+
+### 3. Language Learning from Raw Media
+
+Transcribe unsubtitled videos locally and collect vocabulary as you watch—preserving sentence context, reading, and clipped audio. Saved words highlight live in future videos with one-click replay, backed by built-in SRS flashcards, Anki export, and offline HTML packs.
+
+![Personal Lexicon with SRS flashcards](assets/images/lexicon.jpg)
+
+### 4. Precision Timing, Export & DLsite Support
+
+Scroll-wheel seam rolling, `R` to snap seams to the playhead, frame stepping, and 0.25×–4× review. Export SRT / VTT / ASS / TXT or hardware-accelerated hardsub / softsub video, plus built-in 11-point DLsite QA, official script alignment, vocal separation, and stereo checks.
+
+![Live preview and hardware-accelerated export](assets/images/export.jpg)
 
 <br>
 
@@ -146,20 +139,13 @@ All speech recognition and alignment run locally. Models download on demand with
 
 <br>
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="assets/images/transcribe.jpg" alt="Local Transcription and Script Alignment" width="100%">
-      <br>
-      <sub><strong>Local Transcription &amp; Script Alignment</strong> · Single/dual engines, vocal separation &amp; forced alignment</sub>
-    </td>
-    <td width="50%" valign="top">
-      <img src="assets/images/settings.jpg" alt="Preferences: Local Hardware Acceleration and Engine Overview" width="100%">
-      <br>
-      <sub><strong>Hardware &amp; Engine Overview</strong> · Automatic Apple Silicon MPS detection &amp; model status</sub>
-    </td>
-  </tr>
-</table>
+**Local Transcription & Script Alignment** — Single/dual engines, vocal separation, and forced script alignment
+
+![Local Transcription and Script Alignment](assets/images/transcribe.jpg)
+
+**Hardware & Engine Overview** — Automatic Apple Silicon MPS detection and local model status
+
+![Preferences: Local Hardware Acceleration and Engine Overview](assets/images/settings.jpg)
 
 </details>
 
