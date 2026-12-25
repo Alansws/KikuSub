@@ -79,7 +79,7 @@ const EVAL = String.raw`
     }
 
     // 点侧栏「导入」→ 点影片 B
-    document.querySelectorAll('.sb-item')[0]?.click();
+    document.querySelector('.sb-item[data-sb-view="import"]')?.click();
     if (!(await until(() => [...document.querySelectorAll('.recent-main .rn')].some((el) => el.textContent?.includes('film_b.mp4'))))) {
       return JSON.stringify({ error: '导入页未列出 film_b.mp4' });
     }
@@ -90,7 +90,7 @@ const EVAL = String.raw`
     const filmB_cues = document.querySelectorAll('.row').length;
 
     // 3. 切回导入页 → 点影片 A，验证自动恢复修改后的原文 + 译文 + 双语模式
-    document.querySelectorAll('.sb-item')[0]?.click();
+    document.querySelector('.sb-item[data-sb-view="import"]')?.click();
     await until(() => [...document.querySelectorAll('.recent-main .rn')].some((el) => el.textContent?.includes('film_a.mp4')));
     await sleep(350);
     const recentProgressA =
@@ -113,7 +113,7 @@ const EVAL = String.raw`
       ?.textContent?.trim() || '';
 
     // 停在导入页截一张最近打开进度摘要图
-    document.querySelectorAll('.sb-item')[0]?.click();
+    document.querySelector('.sb-item[data-sb-view="import"]')?.click();
     await until(() => document.querySelectorAll('.recent-row').length >= 2);
     await sleep(350);
 

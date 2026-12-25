@@ -78,7 +78,7 @@ shot() {  # $1=theme $2=tab $3=名字后缀 $4=额外 JS
   eval_js=$(cat <<JS
 (async () => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  document.querySelectorAll('.sb-item')[9]?.click();   // 侧栏「设置」
+  document.querySelector('[data-settings-toggle]')?.click();   // 顶栏「设置」
   await sleep(700);
   document.querySelector('#set-tab-appearance')?.click();
   await sleep(600);

@@ -120,6 +120,7 @@
           {#each group.items as item (item.view)}
             <button
               class="sb-item"
+              data-sb-view={item.view}
               class:active={isActive(item.view)}
               class:has-key={Boolean(keyOf(item.view))}
               onpointerdown={onItemPointerDown}
@@ -167,6 +168,7 @@
       {#each UTILITY_ITEMS as item (item.view)}
         <button
           class="sb-item"
+          data-sb-view={item.view}
           class:active={isActive(item.view)}
           class:has-key={Boolean(keyOf(item.view))}
           onpointerdown={onItemPointerDown}

@@ -263,7 +263,7 @@ const EVAL = String.raw`
 
     // 导入页「最近打开」上的续接摘要（读 localStorage 摘要）；
     // 点同一行重新打开 = 走一遍真实的「关掉软件再打开这部片」，断点应从边车恢复。
-    document.querySelectorAll('.sb-item')[0]?.click();
+    document.querySelector('.sb-item[data-sb-view="import"]')?.click();
     await sleep(700);
     const resumeHint = document.querySelector('.recent .recent-resume')?.textContent.replace(/\s+/g, ' ').trim() ?? '';
     document.querySelector('.recent .recent-main')?.click();
