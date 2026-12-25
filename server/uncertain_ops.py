@@ -15,6 +15,15 @@ from typing import Any, Sequence
 from fastapi import HTTPException
 
 from core.audio_clip import AGENT_WAV_SAMPLE_RATE, AudioClipError, ClipRange, extract_wav_variants, plan_clip_range
+from core.vocals_clip import (
+    MAX_VOCALS_SPAN_S,
+    VocalsClipError,
+    VocalsSource,
+    VocalsUnavailableError,
+    find_full_track_vocals_cache,
+    resolve_vocals_source,
+    shift_clip_for_source,
+)
 from core.glossary import load_entities
 from core.review_flags import (
     _UNSET,
@@ -962,8 +971,9 @@ def export_uncertain_clips(
     merge_gap: float = 2.0,
     max_window: float = 15.0,
     audio_format: str = "mp3",
+    vocals: bool = False,
 ) -> dict:
-    """聚窗批量切出疑难句的归一化单/双声道音频（默认 MP3，支持 WAV；敏感模式 403 硬拒）。"""
+    """聚窗批量切出疑难句的归一化单/双声道音频（默认 MP3，支持 WAV 与按需纯人声；敏感模式 403 硬拒）。"""
     if getattr(session, "mode", "standard") == MODE_SENSITIVE:
         raise HTTPException(status_code=403, detail="敏感模式下禁止导出疑难句音频片段")
 
@@ -990,6 +1000,14 @@ def export_uncertain_clips(
         })
 
     if not matching:
+        if vocals:
+            return {
+                "clips": [],
+                "count": 0,
+                "window_count": 0,
+                "vocals": True,
+                "vocals_cache_hit": False,
+            }
         return {"clips": [], "count": 0, "window_count": 0}
 
     windows = cluster_flag_windows(
@@ -999,19 +1017,65 @@ def export_uncertain_clips(
         max_window=max_window,
         duration=duration,
     )
-    clips_out: list[dict] = []
-    dest_dir = Path(out_dir).expanduser()
+    planned: list[tuple[int, dict, ClipRange]] = []
     for w_idx, win in enumerate(windows):
         try:
             clip = plan_clip_range(win["start"], win["end"], duration, pad=0.0)
         except AudioClipError:
             clip = ClipRange(start=win["start"], end=max(win["start"] + 0.05, win["end"]), pad=0.0)
-        stem = f"uncertain_w{w_idx + 1:02d}_{secrets.token_hex(3)}"
-        fmt = str(audio_format or "mp3").strip().lower()
+        planned.append((w_idx, win, clip))
+
+    vocals_sources: list[VocalsSource | None] = [None] * len(planned)
+    vocals_cache_hit = False
+    if vocals and planned:
+        full_hit = find_full_track_vocals_cache(media_path, duration)
+        if full_hit is not None:
+            vocals_sources = [full_hit] * len(planned)
+            vocals_cache_hit = True
+        else:
+            total_span = sum(c.duration for _, _, c in planned)
+            if total_span > MAX_VOCALS_SPAN_S + 1e-6:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"单次同步纯人声分离总时长过长（{total_span:.1f}s > {MAX_VOCALS_SPAN_S:.0f}s），"
+                        f"请拆小窗口或分批导出（单次 ≤ {MAX_VOCALS_SPAN_S:.0f}s）。"
+                    ),
+                )
+            env_start = min(c.start for _, _, c in planned)
+            env_end = max(c.end for _, _, c in planned)
+            try:
+                if env_end - env_start <= 60.0:
+                    merged_src = resolve_vocals_source(media_path, duration, env_start, env_end)
+                    vocals_sources = [merged_src] * len(planned)
+                    vocals_cache_hit = bool(merged_src.cache_hit)
+                else:
+                    resolved: list[VocalsSource] = []
+                    for _, _, clip in planned:
+                        resolved.append(resolve_vocals_source(media_path, duration, clip.start, clip.end))
+                    vocals_sources = list(resolved)
+                    vocals_cache_hit = all(src.cache_hit for src in resolved)
+            except VocalsUnavailableError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+            except VocalsClipError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    clips_out: list[dict] = []
+    dest_dir = Path(out_dir).expanduser()
+    fmt = str(audio_format or "mp3").strip().lower()
+    for (w_idx, win, clip), v_src in zip(planned, vocals_sources):
+        suffix = "_vocals" if vocals else ""
+        stem = f"uncertain_w{w_idx + 1:02d}_{secrets.token_hex(3)}{suffix}"
         try:
+            if v_src is not None:
+                src_media: str | Path = v_src.path
+                extract_clip = shift_clip_for_source(clip, v_src)
+            else:
+                src_media = media_path
+                extract_clip = clip
             files = extract_wav_variants(
-                media_path,
-                clip,
+                src_media,
+                extract_clip,
                 dest_dir,
                 stem,
                 split_lr=True,
@@ -1037,6 +1101,8 @@ def export_uncertain_clips(
         "clips": clips_out,
         "count": len(matching),
         "window_count": len(clips_out),
+        "vocals": bool(vocals),
+        "vocals_cache_hit": bool(vocals_cache_hit),
     }
 
 
@@ -1062,8 +1128,9 @@ def export_audio_windows(
     with_b: bool = True,
     lang: str = "",
     audio_format: str = "mp3",
+    vocals: bool = False,
 ) -> dict:
-    """按连续时间窗分批导出归一化单/双声道音频（默认 MP3，支持 WAV）与当窗字幕（敏感模式 403 硬拒）。"""
+    """按连续时间窗分批导出归一化单/双声道音频（默认 MP3，支持 WAV 与按需纯人声）与当窗字幕（敏感模式 403 硬拒）。"""
     if getattr(session, "mode", "standard") == MODE_SENSITIVE:
         raise HTTPException(status_code=403, detail="敏感模式下禁止导出连续听音音频窗口")
 
@@ -1094,11 +1161,12 @@ def export_audio_windows(
             "next_from_time": None,
             "next_from_tc": None,
             "translation_lang": tr_lang,
+            "vocals": bool(vocals),
+            "vocals_cache_hit": False,
             "windows": [],
         }
 
-    dest_dir = Path(out_dir).expanduser()
-    windows_out: list[dict] = []
+    planned: list[tuple[int, float, float, ClipRange]] = []
     cursor = start_bound
     w_idx = 0
     while cursor < end_bound - 0.05 and w_idx < max_cnt:
@@ -1108,13 +1176,40 @@ def export_audio_windows(
             clip = plan_clip_range(cursor, clip_end, dur, pad=0.0)
         except AudioClipError:
             clip = ClipRange(start=cursor, end=max(cursor + 0.05, clip_end), pad=0.0)
+        planned.append((w_idx, cursor, step_end, clip))
+        cursor = step_end
+        w_idx += 1
 
-        stem = f"win_{int(round(cursor)):05d}_{secrets.token_hex(3)}"
-        fmt = str(audio_format or "mp3").strip().lower()
+    v_src: VocalsSource | None = None
+    if vocals and planned:
         try:
-            files = extract_wav_variants(
+            v_src = resolve_vocals_source(
                 media_path,
-                clip,
+                dur,
+                planned[0][3].start,
+                planned[-1][3].end,
+            )
+        except VocalsUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except VocalsClipError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    dest_dir = Path(out_dir).expanduser()
+    fmt = str(audio_format or "mp3").strip().lower()
+    windows_out: list[dict] = []
+    for w_idx, win_cursor, step_end, clip in planned:
+        suffix = "_vocals" if vocals else ""
+        stem = f"win_{int(round(win_cursor)):05d}_{secrets.token_hex(3)}{suffix}"
+        try:
+            if v_src is not None:
+                src_media: str | Path = v_src.path
+                extract_clip = shift_clip_for_source(clip, v_src)
+            else:
+                src_media = media_path
+                extract_clip = clip
+            files = extract_wav_variants(
+                src_media,
+                extract_clip,
                 dest_dir,
                 stem,
                 split_lr=True,
@@ -1128,7 +1223,7 @@ def export_audio_windows(
 
         win_cues: list[dict] = []
         for idx0, cue in enumerate(cues):
-            if float(cue.start) < step_end and float(cue.end) > cursor:
+            if float(cue.start) < step_end and float(cue.end) > win_cursor:
                 item: dict[str, Any] = {
                     "i": idx0 + 1,
                     "id": cue.id,
@@ -1156,8 +1251,6 @@ def export_audio_windows(
             "cue_range": cue_range,
             "cues": win_cues,
         })
-        cursor = step_end
-        w_idx += 1
 
     has_more = cursor < end_bound - 0.05
     next_from = round(cursor, 3) if has_more else None
@@ -1170,5 +1263,7 @@ def export_audio_windows(
         "next_from_time": next_from,
         "next_from_tc": _fmt_mmss(next_from) if next_from is not None else None,
         "translation_lang": tr_lang,
+        "vocals": bool(vocals),
+        "vocals_cache_hit": bool(v_src.cache_hit) if v_src else False,
         "windows": windows_out,
     }

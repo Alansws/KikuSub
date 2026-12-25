@@ -1276,6 +1276,17 @@ def build_parser(
     exp_ac.add_argument("--overwrite", action="store_true", help="允许覆盖同名文件")
     exp_ac.add_argument("--split-lr", action="store_true", help="拆分为左右单声道 WAV（单声道退化为 _M.wav）")
     exp_ac.add_argument("--normalize", action="store_true", help="应用弱人声动态归一化（dynaudnorm）")
+    exp_ac.add_argument(
+        "--vocals",
+        action="store_true",
+        help="先走 Demucs 分离局部纯人声再切片，遇强 BGM/歌曲压人声时使用（单次 ≤ 120s）",
+    )
+    exp_ac.add_argument(
+        "--format",
+        choices=["wav", "mp3"],
+        default="wav",
+        help="导出音频格式（默认 wav；Agent 听音可选 mp3）",
+    )
     exp_ac.set_defaults(func=cmds["cmd_export"])
 
     # ---- ui（Agent 语义遥控与原生截屏）----

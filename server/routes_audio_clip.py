@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -27,6 +28,13 @@ from core.audio_clip import (
     unique_target,
 )
 from core.sensitive import MODE_SENSITIVE
+from core.vocals_clip import (
+    VocalsClipError,
+    VocalsSource,
+    VocalsUnavailableError,
+    resolve_vocals_source,
+    shift_clip_for_source,
+)
 
 from .deps import get_session, note_actor_activity, request_actor
 from .payloads import _info_or_400
@@ -62,6 +70,9 @@ class AudioClipRequest(BaseModel):
     # 可选拆左右声道（L/R 或 M）及弱人声归一化。
     split_lr: bool = False
     normalize: bool = False
+    # 可选先按需 Demucs 纯人声分离再切片，以及导出格式（默认 wav 兼容桌面端原生保存框）。
+    vocals: bool = False
+    format: Literal["wav", "mp3"] = "wav"
 
 
 def _media_for(request: Request, session: Session, media_id: str):
@@ -139,11 +150,14 @@ def export_audio_clip(
     if index < 0:
         index = _cue_index_for(session, payload.start, payload.end)
 
+    fmt = str(payload.format or "wav").strip().lower()
+    ext = ".mp3" if fmt == "mp3" else ".wav"
+
     explicit = str(payload.path or "").strip()
     if explicit:
         requested = Path(explicit).expanduser()
-        if requested.suffix.lower() != ".wav":
-            requested = requested.with_suffix(".wav")
+        if requested.suffix.lower() != ext:
+            requested = requested.with_suffix(ext)
     else:
         directory = str(payload.target_dir or "").strip()
         if not directory:
@@ -157,27 +171,45 @@ def export_audio_clip(
                 max(0, index),
                 clip.start,
                 clip.end,
+                suffix=ext,
             )
-        if not name.lower().endswith(".wav"):
-            name = f"{name}.wav"
+            if payload.vocals:
+                name = f"{Path(name).stem}_vocals{ext}"
+        elif not name.lower().endswith(ext):
+            name = f"{name}{ext}"
         requested = Path(directory).expanduser() / Path(name).name
 
-    use_variants = bool(payload.split_lr or payload.normalize)
+    v_src: VocalsSource | None = None
+    extract_src: str | Path = info.path
+    extract_clip = clip
+    if payload.vocals:
+        try:
+            v_src = resolve_vocals_source(info.path, info.duration, clip.start, clip.end)
+            extract_src = v_src.path
+            extract_clip = shift_clip_for_source(clip, v_src)
+        except VocalsUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except VocalsClipError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    use_variants = bool(payload.split_lr or payload.normalize or fmt == "mp3")
     try:
         if use_variants:
             written_list = extract_wav_variants(
-                info.path,
-                clip,
+                extract_src,
+                extract_clip,
                 requested.parent,
                 requested.stem,
                 split_lr=payload.split_lr,
                 normalize=payload.normalize,
                 overwrite=payload.overwrite,
+                audio_format=fmt,
+                sample_rate=None,
             )
             written = written_list[0]
         else:
             target = requested if payload.overwrite else unique_target(requested)
-            written = extract_wav(info.path, target, clip)
+            written = extract_wav(extract_src, target, extract_clip)
             written_list = [written]
     except AudioClipError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -202,4 +234,6 @@ def export_audio_clip(
         "pad": clamp_pad(payload.pad),
         "index": index,
         "media_name": info.name,
+        "vocals": bool(payload.vocals),
+        "vocals_cache_hit": bool(v_src.cache_hit) if v_src else False,
     }

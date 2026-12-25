@@ -686,6 +686,8 @@ def cmd_export(client: Client, args) -> dict:
         return payload
 
     if action == "audio-clip":
+        vocals_flag = bool(getattr(args, "vocals", False))
+        fmt_arg = str(getattr(args, "format", "wav") or "wav").strip().lower()
         body: dict = {
             "start": float(args.start),
             "end": float(args.end),
@@ -693,12 +695,18 @@ def cmd_export(client: Client, args) -> dict:
             "overwrite": bool(getattr(args, "overwrite", False)),
             "split_lr": bool(getattr(args, "split_lr", False)),
             "normalize": bool(getattr(args, "normalize", False)),
+            "vocals": vocals_flag,
         }
+        if fmt_arg != "wav":
+            body["format"] = fmt_arg
         out_arg = str(getattr(args, "out", "") or "").strip()
         if out_arg:
             body["path"] = str(Path(out_arg).expanduser().resolve())
         endpoint = "/api/audio-clip/plan" if getattr(args, "plan_only", False) else "/api/audio-clip"
-        payload = client.post(endpoint, body)
+        if vocals_flag and not getattr(args, "plan_only", False):
+            payload = client.post(endpoint, body, timeout=180)
+        else:
+            payload = client.post(endpoint, body)
         if args.json:
             _json_out(payload)
         else:

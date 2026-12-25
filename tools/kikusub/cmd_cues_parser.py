@@ -72,6 +72,11 @@ def register_cues_extra_parser(
     )
     u_ec.add_argument("--pad", type=float, default=0.5, help="前后留白秒数")
     u_ec.add_argument("--merge-gap", type=float, default=2.0, help="聚窗合并间隔秒数")
+    u_ec.add_argument(
+        "--vocals",
+        action="store_true",
+        help="先走 Demucs 分离局部纯人声再切片，遇强 BGM/歌曲压人声时使用（单次总长 ≤ 120s）",
+    )
     u_ec.set_defaults(func=cmds["cmd_uncertain"])
 
     u_ap = usub.add_parser("apply", parents=[child], help="全校验原子写回疑难句复核结果")
@@ -105,6 +110,11 @@ def register_cues_extra_parser(
     )
     ew_p.add_argument("--no-b", action="store_true", help="不附带 B 轨文本")
     ew_p.add_argument("--lang", default="", help="指定随附译文语种（默认自动选主译文轨）")
+    ew_p.add_argument(
+        "--vocals",
+        action="store_true",
+        help="先走 Demucs 分离局部纯人声再切片，遇强 BGM/歌曲压人声时使用（单次总长 ≤ 120s）",
+    )
     ew_p.set_defaults(func=cmds["cmd_export_windows"])
 
     dr_p = sub.add_parser("draft", parents=[child], help="字幕草稿状态、保存与恢复")

@@ -122,8 +122,13 @@ def cmd_uncertain(client: Client, args) -> dict:
             "format": str(getattr(args, "format", "mp3") or "mp3"),
             "pad": float(getattr(args, "pad", 0.5)),
             "merge_gap": float(getattr(args, "merge_gap", 2.0)),
+            "vocals": bool(getattr(args, "vocals", False)),
         }
-        payload = client.post("/api/cues/uncertain/export-clips", body, timeout=120)
+        payload = client.post(
+            "/api/cues/uncertain/export-clips",
+            body,
+            timeout=180 if body["vocals"] else 120,
+        )
         if args.json:
             _json_out(payload)
         else:
@@ -196,11 +201,16 @@ def cmd_export_windows(client: Client, args) -> dict:
         "format": str(getattr(args, "format", "mp3") or "mp3"),
         "with_b": not bool(getattr(args, "no_b", False)),
         "lang": str(getattr(args, "lang", "") or ""),
+        "vocals": bool(getattr(args, "vocals", False)),
     }
     to_time = getattr(args, "to_time", None)
     if to_time is not None:
         body["to_time"] = float(to_time)
-    payload = client.post("/api/cues/export-windows", body, timeout=120)
+    payload = client.post(
+        "/api/cues/export-windows",
+        body,
+        timeout=180 if body["vocals"] else 120,
+    )
     if args.json:
         _json_out(payload)
     else:

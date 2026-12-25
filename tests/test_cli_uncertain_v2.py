@@ -1235,3 +1235,55 @@ def test_export_windows_pagination_channels_and_sensitive_block(tmp_path, monkey
         json={"out_dir": str(tmp_path / "win_sens"), "from_time": 0.0, "count": 1},
     )
     assert r_sens.status_code == 403
+
+
+def test_cli_vocals_flag_passthrough_and_timeout(tmp_path, monkeypatch, capsys):
+    """CLI --vocals 与 --format 透传与 180s 超时校验（三条切片命令）。"""
+    recorded: list[tuple[str, dict, float]] = []
+
+    class _SpyClient:
+        command = ""
+
+        def post(self, path: str, body: dict | None = None, *, actor_label: str = "", timeout: float = 30.0):
+            recorded.append((path, dict(body or {}), float(timeout)))
+            if path == "/api/cues/export-windows":
+                return {"window_count": 1, "vocals": bool((body or {}).get("vocals")), "vocals_cache_hit": False}
+            if path == "/api/cues/uncertain/export-clips":
+                return {"window_count": 1, "count": 1, "vocals": bool((body or {}).get("vocals")), "vocals_cache_hit": False}
+            return {"path": str(tmp_path / "out.mp3"), "vocals": bool((body or {}).get("vocals")), "vocals_cache_hit": False}
+
+    monkeypatch.setattr(kikusub, "connect", lambda *_a, **_kw: _SpyClient())
+
+    # 1) export-windows --vocals
+    assert kikusub.main(["export-windows", "--out", str(tmp_path / "w"), "--vocals", "--json"]) == 0
+    capsys.readouterr()
+    assert recorded[-1][0] == "/api/cues/export-windows"
+    assert recorded[-1][1]["vocals"] is True
+    assert recorded[-1][2] == 180.0
+
+    # 2) uncertain export-clips --vocals
+    assert kikusub.main(["uncertain", "export-clips", "--out", str(tmp_path / "u"), "--vocals", "--json"]) == 0
+    capsys.readouterr()
+    assert recorded[-1][0] == "/api/cues/uncertain/export-clips"
+    assert recorded[-1][1]["vocals"] is True
+    assert recorded[-1][2] == 180.0
+
+    # 3) export audio-clip --vocals --format mp3
+    assert (
+        kikusub.main(
+            ["export", "audio-clip", "--from", "00:10", "--to", "00:25", "--vocals", "--format", "mp3", "--json"]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert recorded[-1][0] == "/api/audio-clip"
+    assert recorded[-1][1]["vocals"] is True
+    assert recorded[-1][1]["format"] == "mp3"
+    assert recorded[-1][2] == 180.0
+
+    # 4) 默认不传 --vocals 时为 False 且维持默认超时
+    assert kikusub.main(["export-windows", "--out", str(tmp_path / "w2"), "--json"]) == 0
+    capsys.readouterr()
+    assert recorded[-1][1]["vocals"] is False
+    assert recorded[-1][2] == 120.0
+
