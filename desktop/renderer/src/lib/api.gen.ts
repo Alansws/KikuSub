@@ -156,6 +156,8 @@ export interface AudioClipRequest {
   overwrite?: boolean;
   split_lr?: boolean;
   normalize?: boolean;
+  vocals?: boolean;
+  format?: string;
 }
 
 /** AI 补全：给一个词条，回建议的读音 / 罗马音 / 释义（**不落盘**）。 */
@@ -547,7 +549,7 @@ export interface ExamplesRequest {
   card?: Record<string, unknown>;
 }
 
-/** 按连续时间窗分批导出归一化单/双声道 WAV 与当窗字幕。 */
+/** 按连续时间窗分批导出归一化单/双声道音频（默认 MP3，支持 WAV 与按需纯人声）与当窗字幕。 */
 export interface ExportWindowsRequest {
   out_dir?: string;
   from_time?: number;
@@ -556,8 +558,10 @@ export interface ExportWindowsRequest {
   overlap?: number;
   count?: number;
   channels?: string;
+  format?: string;
   with_b?: boolean;
   lang?: string;
+  vocals?: boolean;
 }
 
 export interface ExtractRequest {
@@ -1151,6 +1155,7 @@ export interface RescueExportRequest {
   media_name?: string;
   label?: string;
   overwrite?: boolean;
+  format?: string;
 }
 
 export interface ReshapeCue {
@@ -1463,14 +1468,16 @@ export interface UncertainBatchRequest {
   label?: string;
 }
 
-/** 批量聚窗切出疑难句归一化单/双声道 WAV。 */
+/** 批量聚窗切出疑难句归一化单/双声道音频（默认 MP3，支持 WAV 与按需纯人声）。 */
 export interface UncertainExportClipsRequest {
   out_dir?: string;
   status?: string;
   channels?: string;
+  format?: string;
   pad?: number;
   merge_gap?: number;
   max_window?: number;
+  vocals?: boolean;
 }
 
 /** 局部更新疑难句备注或状态。 */
