@@ -49,8 +49,9 @@ kikusub style status --json && kikusub glossary list --json
 kikusub export-windows --out <ws> --from-time 00:00 --to-time 15:00 --window 50 --overlap 0.5 --count 2 --channels mono --json
 ```
 1. **逐批连续听音（控窗防膨胀）**：单批切 2–3 窗且总音频 ≤ 120s（仅随附当窗 A/B 轨与主译文，不拉全片字幕），并行 `client:view_file` 试听当窗 `files[]` 后即删 WAV，排查句间漏词、双引擎同错与语气；遇强 BGM 遮盖、偏耳或模糊处单窗切 `--channels lr` 或补跑 `kikusub rescue` 核实；用返回的 `next_from_tc` 推进至本棒终点。
-2. **双红线高频写回（禁久听不落盘）**：每听完 **约 4–6 分钟音频（2–3 批）或累计满 40–50 条台词，先到者即触发**，必须立刻落盘写回，严禁连听十余分钟只记本地日志不提交（保证软件托管动态实时刷新且防中断返工）。有 **2 处及以上** `merge`/`delete`/`insert` 结构调整时优先 `kikusub cues-patch --file /tmp/patch.json --json`（占 1 步撤销栈），再**重新执行 `kikusub cues --json` 刷新条号**；随后结合风格库与词表（**译法冲突时风格库 `term_prefs` 优先于 `glossary`**）执行 `propose polish --apply`（需译文时同步 `propose translate --apply`），并将本段游标追加写入 `/tmp/kikusub_audit_<project_id>.jsonl`。
-3. **长片单棒上限与会话接力（防上下文疲劳）**：单会话连续精听上限 **12–15 分钟（或约 150 条台词，先到为准）**；片长超 20 分钟时严禁单会话硬扛到底，须用 `--to-time` 截断本棒。本棒全部写回并同步 `glossary` 后主动停步，汇报已校区间与待决项并给出下一棒续跑起点（如 `--from-time 15:00 --to-time 30:00`），由新会话接力直至全片收尾再走 §1.5 质检。
+2. **同步整理断句（双人拆 + 同人合/挪边界）**：除拆开粘连的双人对话外，同说话人断句同步遵守三原则：① 严禁悬在助词/连体词尾巴硬断（如 `は/が/を/に/には/って` 后断开）；② 间隙 ≤ 0.4s 且合完 ≤ 28 字 / ≤ 5s 的完整意群优先 `merge`，消除机械切碎；③ 切割点落错意群边界（把下句开头吸进上句尾）时顺手挪词并微调两句分界时间。
+3. **双红线高频写回（禁久听不落盘）**：每听完 **约 4–6 分钟音频（2–3 批）或累计满 40–50 条台词，先到者即触发**，必须立刻落盘写回，严禁连听十余分钟只记本地日志不提交（保证软件托管动态实时刷新且防中断返工）。有 **2 处及以上** `merge`/`delete`/`insert` 结构调整时优先 `kikusub cues-patch --file /tmp/patch.json --json`（占 1 步撤销栈），再**重新执行 `kikusub cues --json` 刷新条号**；随后结合风格库与词表（**译法冲突时风格库 `term_prefs` 优先于 `glossary`**）执行 `propose polish --apply`（需译文时同步 `propose translate --apply`），并将本段游标追加写入 `/tmp/kikusub_audit_<project_id>.jsonl`。
+4. **长片单棒上限与会话接力（防上下文疲劳）**：单会话连续精听上限 **12–15 分钟（或约 150 条台词，先到为准）**；片长超 20 分钟时严禁单会话硬扛到底，须用 `--to-time` 截断本棒。本棒全部写回并同步 `glossary` 后主动停步，汇报已校区间与待决项并给出下一棒续跑起点（如 `--from-time 15:00 --to-time 30:00`），由新会话接力直至全片收尾再走 §1.5 质检。
 
 #### 通道 C · 50 条分片聚焦与局部急救（长片 / 识别底稿较干净时）
 ```bash
