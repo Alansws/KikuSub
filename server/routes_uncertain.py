@@ -62,7 +62,7 @@ class UncertainBatchRequest(BaseModel):
 
 
 class UncertainExportClipsRequest(BaseModel):
-    """批量聚窗切出疑难句归一化单/双声道音频（默认 MP3，支持 WAV）。"""
+    """批量聚窗切出疑难句归一化单/双声道音频（默认 MP3，支持 WAV 与按需纯人声）。"""
 
     out_dir: str = ""
     status: str = "open"
@@ -71,10 +71,11 @@ class UncertainExportClipsRequest(BaseModel):
     pad: float = Field(default=0.5, ge=0.0, le=5.0)
     merge_gap: float = Field(default=2.0, ge=0.0, le=10.0)
     max_window: float = Field(default=15.0, ge=1.0, le=60.0)
+    vocals: bool = False
 
 
 class ExportWindowsRequest(BaseModel):
-    """按连续时间窗分批导出归一化单/双声道音频（默认 MP3，支持 WAV）与当窗字幕。"""
+    """按连续时间窗分批导出归一化单/双声道音频（默认 MP3，支持 WAV 与按需纯人声）与当窗字幕。"""
 
     out_dir: str = ""
     from_time: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
@@ -86,6 +87,7 @@ class ExportWindowsRequest(BaseModel):
     format: Literal["mp3", "wav"] = "mp3"
     with_b: bool = True
     lang: str = ""
+    vocals: bool = False
 
 
 class UncertainSplitSegment(BaseModel):
@@ -246,6 +248,7 @@ def export_uncertain_clips(
         merge_gap=payload.merge_gap,
         max_window=payload.max_window,
         audio_format=payload.format,
+        vocals=payload.vocals,
     )
 
 
@@ -279,6 +282,7 @@ def export_audio_windows(
         with_b=payload.with_b,
         lang=payload.lang,
         audio_format=payload.format,
+        vocals=payload.vocals,
     )
 
 
