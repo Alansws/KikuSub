@@ -309,6 +309,8 @@ def _encoder_args(*args, **kwargs):
 
 
 def _subtitle_cues(cues: list[SubtitleCue], track: str, texts: list[str] | None):
+    if track == "none":
+        return [], 0
     if track == "target":
         result, skipped = target_cues(cues, texts or [])
         if not result:
@@ -345,7 +347,7 @@ def run_export(
     - 不相邻多章 + `split_by_chapter=True` → :func:`run_export_batch` 逐章出独立文件。
     """
     options.validate()
-    if not cues:
+    if not cues and options.track != "none":
         raise ExportError("当前没有字幕，先转写或导入一份再导出")
     seg_list = options.plans_segments(info.duration)
     if seg_list and options.split_by_chapter:
@@ -409,7 +411,9 @@ def _run_export_one(
     与按章拆分都要各自定名）。
     """
     options.validate()
-    if not cues:
+    no_sub = options.track == "none"
+    embed_subtitles = embed_subtitles and not no_sub
+    if not cues and not no_sub:
         raise ExportError("当前没有字幕，先转写或导入一份再导出")
     resolved_window = options.window(info.duration) if window is _UNSET else window
     window = resolved_window
@@ -443,7 +447,7 @@ def _run_export_one(
             selection.cues, translation_texts, window.start, window.end
         )
     plan = plan_export(info, options, list(chapters or []))
-    if options.mode == "burn":
+    if options.mode == "burn" and not no_sub:
         # 提前确认字体可用，别等编码到一半才报错
         _ensure_style_font(options.style)
 
@@ -475,7 +479,7 @@ def _run_export_one(
     track_cues, skipped = _subtitle_cues(cues, options.track, translation_texts)
     # 空字幕不烧进画面
     track_cues = [cue for cue in track_cues if str(cue.text or "").strip()]
-    if not track_cues:
+    if not track_cues and not no_sub:
         raise ExportError("当前字幕轨没有文本可导出")
     # 硬字幕双语烧录改走 BILINGUAL_SEP 显式隔离，避免原文自带 \n 时串入底部中文主行；
     # 软字幕与随片 SRT 仍走纯文本（绝不把控制符写进任何字幕文件）。
@@ -541,18 +545,19 @@ def _run_export_one(
         # 内嵌字幕的中间文件：MKV 用 ASS（保住字体/描边/双语主副行样式），MP4 只能 SRT。
         ass_text = (
             ass.cues_to_ass(
-                cues,
-                translations=translation_texts,
-                track=options.track,
-                style=options.style,
-                play_res=(plan.width, plan.height),
+                cues, translations=translation_texts, track=options.track,
+                style=options.style, play_res=(plan.width, plan.height),
             )
-            if plan.container == "mkv" and options.mode != "burn"
+            if (not no_sub and plan.container == "mkv" and options.mode != "burn")
             else ""
         )
-        srt_path = export_container.write_subtitle_sidecar(
-            tmpdir, "subtitles", container=plan.container,
-            srt_text=cues_to_srt(track_cues), ass_text=ass_text,
+        srt_path = (
+            export_container.write_subtitle_sidecar(
+                tmpdir, "subtitles", container=plan.container,
+                srt_text=cues_to_srt(track_cues), ass_text=ass_text,
+            )
+            if not no_sub
+            else None
         )
 
         def build_prefix(hw_decode: bool, *, output_format: str = "") -> list[str]:
@@ -597,7 +602,7 @@ def _run_export_one(
         audio_maps = export_container.audio_map_args(
             options.audio_track, input_index=media_index
         )
-        if options.mode == "burn":
+        if options.mode == "burn" and not no_sub:
             # 双语也只按两行排版：源/译各一行，长句由 _fit_lines 自动缩字号。
             lines_per_cue = 2
             # 静态封面在进 FFmpeg 前已被 `export_still.prepare_cover_frame` 做成最终
@@ -639,27 +644,27 @@ def _run_export_one(
             )
             map_args = ["-map", "[vout]", *audio_maps]
             stage = "正在烧录字幕并编码…"
-        elif options.mode == "soft":
-            if zero_copy:
-                # 帧本来就是 videotoolbox_vld，**不进 CPU 滤镜图**：不需要 setpts/format，
-                # 硬编直接吃显存帧。这是 1080p 同尺寸软字幕最快的一条路。
-                filter_complex = ""
-                map_args = ["-map", "0:v:0", *audio_maps]
-                if embed_subtitles:
-                    map_args += ["-map", f"{media_index + 1}:s:0"]
-                stage = "正在零拷贝封装软字幕…"
-            else:
-                filter_complex = compose_video_filter(
-                    "0:v", "v",
-                    src_w=plan.width if still else info.width, src_h=plan.height if still else info.height,
-                    dst_w=plan.width, dst_h=plan.height,
-                    fit_mode=options.fit_mode, tonemap_hdr=plan.tonemap_hdr,
-                    ensure_yuv420p=not keep_10bit_hdr, rgb_input_bt709=(still and not plan.tonemap_hdr),
-                )
-                map_args = ["-map", "[v]", *audio_maps]
-                if embed_subtitles:
-                    map_args += ["-map", f"{media_index + 1}:s:0"]
-                stage = "正在封装软字幕并编码…"
+        elif options.mode == "soft" and zero_copy:
+            # 帧本来就是 videotoolbox_vld，**不进 CPU 滤镜图**：不需要 setpts/format，
+            # 硬编直接吃显存帧。这是 1080p 同尺寸软字幕最快的一条路。
+            filter_complex = ""
+            map_args = ["-map", "0:v:0", *audio_maps]
+            if embed_subtitles:
+                map_args += ["-map", f"{media_index + 1}:s:0"]
+            stage = "正在零拷贝转码…" if no_sub else "正在零拷贝封装软字幕…"
+        elif options.mode in ("burn", "soft"):
+            v_lbl = "vout" if options.mode == "burn" else "v"
+            filter_complex = compose_video_filter(
+                "0:v", v_lbl,
+                src_w=plan.width if still else info.width, src_h=plan.height if still else info.height,
+                dst_w=plan.width, dst_h=plan.height,
+                fit_mode=options.fit_mode, tonemap_hdr=plan.tonemap_hdr,
+                ensure_yuv420p=not keep_10bit_hdr, rgb_input_bt709=(still and not plan.tonemap_hdr),
+            )
+            map_args = ["-map", f"[{v_lbl}]", *audio_maps]
+            if embed_subtitles:
+                map_args += ["-map", f"{media_index + 1}:s:0"]
+            stage = "正在转码导出…" if no_sub else "正在封装软字幕并编码…"
         else:  # copy
             map_args = ["-map", "0:v:0", *audio_maps]
             if embed_subtitles:
@@ -783,8 +788,8 @@ def _run_export_one(
             frac = (float(exact) if exact is not None else float(pct or 0)) / 100.0
             cap = 0.985 if has_chapter_phase else 0.995
             ratio = progress_base + max(0.0, min(1.0, frac)) * (cap - progress_base)
-            payload: dict = {"out_s": out_s, "progress_pct": round(ratio * 100.0, 2)}
-            for key in ("speed", "fps", "eta_s", "avg_speed", "avg_fps",
+            payload: dict = {"out_s": out_s, "total_s": round(plan.duration, 3), "progress_pct": round(ratio * 100.0, 2)}
+            for key in ("speed", "speed_x", "fps", "eta_s", "avg_speed", "avg_fps",
                         "total_size", "bitrate_kbps", "frame", "elapsed_s"):
                 value = (extras or {}).get(key)
                 # `eta_s == 0.0` 是「就剩最后一帧」，不能被当成空值丢掉。
@@ -910,8 +915,8 @@ def _run_export_one(
         # 编码段只封顶到 0.995：落盘后必须补一次 100%，否则界面与 Dock 永远停在 99.x%
         # 等一个不会来的事件（多段拼接那条路自己会发）。
         if on_progress is not None:
-            done_extra = {"out_s": round(plan.duration, 3), "progress_pct": 100.0,
-                          "eta_s": 0.0, "target_name": out_path.name}
+            done_extra = {"out_s": round(plan.duration, 3), "total_s": round(plan.duration, 3),
+                          "progress_pct": 100.0, "eta_s": 0.0, "target_name": out_path.name}
             on_progress(1.0, "成片已导出", done_extra)
 
         log.info(
@@ -956,14 +961,14 @@ def _run_export_one(
             "chapters": len(chapter_intervals),
             "clip": dict(plan.clip),
             "skipped": skipped,
-            "style": options.style.to_dict() if options.mode == "burn" else {},
+            "style": options.style.to_dict() if options.mode == "burn" and not no_sub else {},
             # 真实管线（E6）：计划是硬编不代表真跑了硬编，回退次数要能被用户看到。
             "pipeline": export_codec.pipeline_info(
                 cmd=run_cmd, engine=plan.encoder_engine, zero_copy=zero_copy,
                 audio_copy=audio_copy, fallbacks=attempt,
             ),
         }
-        if options.export_srt:
+        if options.export_srt and not no_sub:
             try:
                 with obs.stage("export.srt", cues=len(track_cues)):
                     srt_out = next_available_path(out_dir / f"{stem}{suffix}{tag_part}.srt")
@@ -1064,15 +1069,16 @@ def _run_export_merged(
     - `copy` 段用 `-c copy` 快速切，拼接后再 remux 注入字幕与章节；
     - 任一段失败 / 取消：立即清掉 `.part` 与临时目录，不留半成品。
     """
-    if not cues:
+    no_sub = options.track == "none"
+    if not cues and not no_sub:
         raise ExportError("当前没有字幕，先转写或导入一份再导出")
     options.validate()
-    if options.mode == "burn" and not _pillow_available():
+    if options.mode == "burn" and not no_sub and not _pillow_available():
         raise ExportError(
             "当前内核缺少 Pillow，无法烧录硬字幕；请改用「软字幕 MP4 / 仅封装」，"
             "或重新安装 requirements.txt 依赖。"
         )
-    if options.mode == "burn":
+    if options.mode == "burn" and not no_sub:
         _ensure_style_font(options.style)
 
     media_path = Path(media_path)
@@ -1152,7 +1158,7 @@ def _run_export_merged(
         ]
         srt_path = tmpdir / "merged.srt"
         chapter_meta: Path | None = None
-        embed = options.mode in ("soft", "copy")
+        embed = options.mode in ("soft", "copy") and not no_sub
         if embed:
             track_cues, skipped = _subtitle_cues(merged_cues, options.track, merged_texts)
             track_cues = [cue for cue in track_cues if str(cue.text or "").strip()]
@@ -1212,15 +1218,15 @@ def _run_export_merged(
             "tonemap_hdr": plan.tonemap_hdr,
             "performance": plan.performance,
             "container": plan.container,
-            "subtitle_count": len(merged_cues),
+            "subtitle_count": 0 if no_sub else len(merged_cues),
             "chapters": len(plan.chapters),
             "clip": dict(plan.clip),
             "segments": [seg.to_dict() for seg in seg_list],
             "output_count": 1,
             "skipped": 0,
-            "style": options.style.to_dict() if options.mode == "burn" else {},
+            "style": options.style.to_dict() if options.mode == "burn" and not no_sub else {},
         }
-        if options.export_srt:
+        if options.export_srt and not no_sub:
             try:
                 with obs.stage("export.srt", cues=len(merged_cues), mode="batch"):
                     srt_out = next_available_path(out_dir / f"{media_path.stem}{tag and '.' + tag or ''}.srt")
@@ -1264,7 +1270,7 @@ def run_export_batch(
     **已完成的整章文件保留落盘**并在结果 `outputs` 里列出，未完成的那一章清掉半成品。
     """
     options.validate()
-    if not cues:
+    if not cues and options.track != "none":
         raise ExportError("当前没有字幕，先转写或导入一份再导出")
     seg_list = options.plans_segments(info.duration)
     if len(seg_list) < 2:

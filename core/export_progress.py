@@ -381,7 +381,7 @@ def phase_for(
 
     纯函数，返回 ``(index, total, label)``；界面直接显示，不再各自推算。
     """
-    if mode == "burn":
+    if mode == "burn" and progress_base > 0:
         if ratio < progress_base:
             return 1, 2, PHASE_BURN_LAYER
         return 2, 2, PHASE_ENCODE

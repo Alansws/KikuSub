@@ -50,14 +50,18 @@ def ffmpeg_has_filter(name: str, binary: str | None = None) -> bool:
 def hdr_tonemap_filter(binary: str | None = None) -> str:
     """返回把 HLG / PQ HDR 映射到标准 Rec.709 SDR 的滤镜链。"""
     if ffmpeg_has_filter("zscale", binary) and ffmpeg_has_filter("tonemap", binary):
-        return (
+        chain = (
             "zscale=t=linear:npl=100,format=gbrpf32le,"
             "zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
             "zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
         )
-    if ffmpeg_has_filter("colorspace", binary):
-        return "colorspace=all=bt709:iall=bt2020:fast=0,format=yuv420p"
-    return "format=yuv420p"
+    elif ffmpeg_has_filter("colorspace", binary):
+        chain = "colorspace=all=bt709:iall=bt2020:fast=0,format=yuv420p"
+    else:
+        return "format=yuv420p"
+    if ffmpeg_has_filter("sidedata", binary):
+        chain += ",sidedata=mode=delete"
+    return chain
 
 
 def compose_video_filter(

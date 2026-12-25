@@ -301,7 +301,7 @@ class ExportOptions:
     def validate(self) -> None:
         if self.mode not in MODES:
             raise ExportError(f"未知导出模式：{self.mode}")
-        if self.track not in ("source", "target", "both"):
+        if self.track not in ("source", "target", "both", "none"):
             raise ExportError(f"未知字幕轨：{self.track}")
         if self.resolution not in RESOLUTIONS:
             raise ExportError(f"未知分辨率：{self.resolution}")
@@ -349,7 +349,7 @@ class ExportOptions:
         else:
             self.window()
         self.style.validate()
-        if self.track != "source" and not self.lang.strip():
+        if self.track not in ("source", "none") and not self.lang.strip():
             raise ExportError("导出译文时必须指定语种")
 
 
@@ -774,7 +774,7 @@ def plan_export(
             "静态封面合成视频需要编码视频流，不支持「仅封装（不重编码）」；"
             "请改用「烧录硬字幕」或「软字幕」。"
         )
-    if options.mode == "burn":
+    if options.mode == "burn" and options.track != "none":
         if not _pillow_available():
             raise ExportError(
                 "当前内核缺少 Pillow，无法烧录硬字幕；请改用「软字幕 MP4 / 仅封装」，"

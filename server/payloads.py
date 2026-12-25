@@ -371,7 +371,9 @@ def arbitrate_target(settings: dict) -> tuple[str, str, bool]:
 # 前端因此只能画整数百分比。
 _EXPORT_PROGRESS_KEYS = (
     "out_s",
+    "total_s",
     "speed",
+    "speed_x",
     "eta_s",
     "avg_speed",
     "fps",
