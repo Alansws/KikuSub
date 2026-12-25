@@ -43,7 +43,7 @@ kikusub transcribe --engine qwen --dual whisper --json
 
 #### 通道 A · 全片亲耳听音精校（追求全片无遗漏精听 / 音声或底稿较差 / 未打黄旗首选）
 ```bash
-kikusub checkpoint "全片亲耳听音精校前" --json
+kikusub checkpoint "<按本次实际任务与区间自拟简短说明>" --json
 kikusub style status --json && kikusub glossary list --json
 # 密集音声用 --window 25 --count 3；长片/含留白与 BGM 素材用 --window 50 --count 2（超 20 min 用 --to-time 分棒）
 kikusub export-windows --out <ws> --from-time 00:00 --to-time 15:00 --window 50 --overlap 0.5 --count 2 --channels mono --json
@@ -64,7 +64,7 @@ kikusub cues --with-b --from 1 --to 50 --json        # 硬卡 50 条分片，同
   | :--- | :--- |
   | `adopt` | `kikusub rescue --from-job <id> --adopt <recommended_track> --json` 零重跑落盘 |
   | `skip_empty` | 仅限纯静音/空结果时 `kikusub qa mark --ids <id> --status skipped --resolution not-speech --json`；若 `ensemble` 合议项仍有非空文字，须先 Tier 3 听原声确认 |
-  | `tier3_ear` 或拟入 `handoff` | 按 `export_hint` 跑 `kikusub rescue --from-job <id> --export-track L,R --out <ws>/clip.mp3 --json`（双轨取 **`exports[].exported_path`**，单轨取 **`export.exported_path`**），用 `client:view_file` 听清后直接 `edit`/`insert` 落盘，仍不清再 `handoff add --tried "multimodal-ear(<ID>)"` |
+  | `tier3_ear` 或拟入 `handoff` | 按 `export_hint` 跑 `kikusub rescue --from-job <id> --export-track L,R --out <ws>/<唯一文件名>.mp3 --json`（双轨取 **`exports[].exported_path`**，单轨取 **`export.exported_path`**），用 `client:view_file` 听清后直接 `edit`/`insert` 落盘，仍不清再 `handoff add --tried "multimodal-ear(<ID>)"` |
   | `review` | 结合上下文与 B 轨择优采纳或 `edit`；有 `export_hint` 且存疑时按上条试听确认 |
 - 每读完 50 条清零本段疑点并顺手提交 1–2 段 `propose polish`，禁拉完全片再集中润色。
 
@@ -157,11 +157,11 @@ kikusub handoff list --chapter "<章名>" --json && kikusub local-llm traces --l
 ```
 
 ## 3. 撤销安全网与交付规范
-- **统一历史**：`kikusub checkpoint "<说明>" --json`、`kikusub undo --json`、`kikusub history --jump N --json`。
+- **统一历史**：`kikusub checkpoint "<说明>" --json`（说明须由 Agent 根据当次实际执行的任务、区间或动作动态自拟，禁照抄文档示例文案）、`kikusub undo --json`、`kikusub history --jump N --json`。
 - **全局资产备份硬规则**：批量/破坏性资产修改（`lexicon merge/batch-delete/tags`、`style delete/batch-delete/profile delete/import`、`prompts update/delete`、`glossary global set`）前必先 `kikusub backup create --domain <domain> --label "<原因>" --json`，交付附 `snapshot_id` 与回滚命令。
 - **交付摘要（5 项，`sensitive` 零正文）**：1) 模式与路径；2) 补漏/修订/译文覆盖率（`missing`/`stale`）、`clean-fillers`/`clean-punct` 与 `qa timeline`/`qa final`；3) 导出路径（若有）与撤销保障；4) 人耳交接（`range_tc` + `between_cues.label`，`MM:SS`/`HH:MM:SS`）；5) 本机模型 `trace_html`。
 
 ## 4. 进阶资产、多轨整包与台本工作流
 - **多轨整包入库与分轨接力**：盘点目录优先选正片（有 SE 版，严禁读封面图）→ `kikusub collection create --name "<作品名>" --root-dir "<正片目录>" --new-style-profile "<作品名>" --inherit-default <track1> <track2> ... --json` → 按序锁定 `project_id`（`project pin`/`--project`，同 §0.1）每次串行精修 1–2 轨即汇报等确认（同目录自动共享 `glossary` 与 `style_profile`；`台本(仮).pdf` 仅作参考不走 `script align`）。
-- **风格校准库孤岛条目全量回填**：每次整理或扩充某 `profile` 时，必须先全量扫描该分组下用户手动添加的历史条目，检查是否存在 `terms`（词锚）为空或 `reason` 为空的「孤岛条目」；发现后先执行 `kikusub backup create --domain style --label "回填孤岛风格条目词锚与理由" --json`，再逐条通过 `kikusub style update <sty_id> --terms "词1,词2" --reason "<改写原因>" --json` 回填，确保历史手动范例都能被翻译检索召回。
+- **风格校准库孤岛条目全量回填**：每次整理或扩充某 `profile` 时，必须先全量扫描该分组下用户手动添加的历史条目，检查是否存在 `terms`（词锚）为空或 `reason` 为空的「孤岛条目」；发现后先执行 `kikusub backup create --domain style --label "<按本次整理对象与目的自拟原因>" --json`，再逐条通过 `kikusub style update <sty_id> --terms "词1,词2" --reason "<改写原因>" --json` 回填，确保历史手动范例都能被翻译检索召回。
 - **详细资产 SOP 见 `references/asset-workflows.md`**：个人词库重构与双语切音（`lexicon export/update/family/tags/capture-clip`）、多风格融合与提示词 V3（`style export/import/batch-move` → `prompts create`）、官方台本对齐与收割（`script parse` → `script align --preset dlsite` → `qa timeline --align` → `qa final`）、以及 `style status|profiles|preview|mine`、`glossary discover|scan|apply|global`、`system memory|release|unload-llm`。
