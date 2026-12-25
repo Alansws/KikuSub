@@ -66,7 +66,9 @@ KikuSub 不只是一个独立桌面编辑器，还内置了 `kikusub` CLI 与配
 - **不限工具，支持完全离线**：不带音频输入的纯文本 Agent 同样可以走双引擎分歧与文本精校；处理隐私或敏感素材时，开启**敏感模式**即可将画面与正文留在本地，交由本机 LM Studio 离线执行。
 - **实时同步，随时撤销**：Agent 的每一步操作都会实时刷新到桌面界面和底栏活动时间线，并完整进入 **200 步 `⌘Z` 撤销栈**与历史快照。
 
-![Gemini 听原声核对并实时写回 KikuSub（含历史一键回退）](assets/images/agent-demo.gif)
+![Gemini 听原声核对并实时写回 KikuSub（含历史一键回退）](assets/images/
+https://github.com/user-attachments/assets/4ec02951-7d17-462b-a326-40430e0b9315
+)
 
 ```bash
 # 连接正在运行的 KikuSub 窗口，把重复校对交给 Agent
