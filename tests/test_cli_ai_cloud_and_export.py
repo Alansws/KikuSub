@@ -114,6 +114,13 @@ def test_export_presets_and_audio_clip(server, tmp_path, capsys):
     capsys.readouterr()
     assert seen_clip[0]["path"] == str(out_wav.resolve())
     assert "format" not in seen_clip[0]
+    assert "channels" not in seen_clip[0]
+
+    assert kikusub.main(["export", "audio-clip", "--from", "1.0", "--to", "3.5", "--channels", "side", "--vocals", "--format", "mp3", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert seen_clip[1]["channels"] == "side"
+    assert seen_clip[1]["vocals"] is True
+    assert seen_clip[1]["format"] == "mp3"
 
 
 def test_lexicon_merge_and_anki_push(server, tmp_path, capsys):

@@ -14,7 +14,15 @@ from typing import Any, Sequence
 
 from fastapi import HTTPException
 
-from core.audio_clip import AGENT_WAV_SAMPLE_RATE, AudioClipError, ClipRange, extract_wav_variants, plan_clip_range
+from core.audio_clip import (
+    AGENT_WAV_SAMPLE_RATE,
+    AudioClipError,
+    ClipRange,
+    extract_wav_variants,
+    infer_output_channel_mode,
+    plan_clip_range,
+    probe_audio_channels,
+)
 from core.vocals_clip import (
     MAX_VOCALS_SPAN_S,
     VocalsClipError,
@@ -1063,6 +1071,7 @@ def export_uncertain_clips(
     clips_out: list[dict] = []
     dest_dir = Path(out_dir).expanduser()
     fmt = str(audio_format or "mp3").strip().lower()
+    orig_channels = probe_audio_channels(media_path) if (vocals and planned) else 0
     for (w_idx, win, clip), v_src in zip(planned, vocals_sources):
         suffix = "_vocals" if vocals else ""
         stem = f"uncertain_w{w_idx + 1:02d}_{secrets.token_hex(3)}{suffix}"
@@ -1073,6 +1082,11 @@ def export_uncertain_clips(
             else:
                 src_media = media_path
                 extract_clip = clip
+            extra_kw: dict[str, Any] = (
+                {"source_channels": orig_channels}
+                if (v_src is not None and orig_channels > 0)
+                else {}
+            )
             files = extract_wav_variants(
                 src_media,
                 extract_clip,
@@ -1083,19 +1097,24 @@ def export_uncertain_clips(
                 normalize=True,
                 audio_format=fmt,
                 sample_rate=AGENT_WAV_SAMPLE_RATE if fmt == "wav" else None,
+                **extra_kw,
             )
         except AudioClipError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        clips_out.append({
+        actual_mode = infer_output_channel_mode(files)
+        clip_entry: dict[str, Any] = {
             "window_index": w_idx + 1,
             "start": clip.start,
             "end": clip.end,
             "range_tc": f"{format_srt_timestamp(clip.start)} --> {format_srt_timestamp(clip.end)}",
             "indices": win["indices"],
             "cue_ids": win["cue_ids"],
-            "channel_mode": "lr" if len(files) == 2 else "mono",
+            "channel_mode": actual_mode,
             "files": [str(p) for p in files],
-        })
+        }
+        if channels == "side" and actual_mode != "side":
+            clip_entry["channel_fallback"] = "mono_source"
+        clips_out.append(clip_entry)
 
     return {
         "clips": clips_out,
@@ -1196,6 +1215,7 @@ def export_audio_windows(
 
     dest_dir = Path(out_dir).expanduser()
     fmt = str(audio_format or "mp3").strip().lower()
+    orig_channels = probe_audio_channels(media_path) if (vocals and planned) else 0
     windows_out: list[dict] = []
     for w_idx, win_cursor, step_end, clip in planned:
         suffix = "_vocals" if vocals else ""
@@ -1207,6 +1227,11 @@ def export_audio_windows(
             else:
                 src_media = media_path
                 extract_clip = clip
+            extra_kw_w: dict[str, Any] = (
+                {"source_channels": orig_channels}
+                if (v_src is not None and orig_channels > 0)
+                else {}
+            )
             files = extract_wav_variants(
                 src_media,
                 extract_clip,
@@ -1217,6 +1242,7 @@ def export_audio_windows(
                 normalize=True,
                 audio_format=fmt,
                 sample_rate=AGENT_WAV_SAMPLE_RATE if fmt == "wav" else None,
+                **extra_kw_w,
             )
         except AudioClipError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1240,17 +1266,21 @@ def export_audio_windows(
                 win_cues.append(item)
 
         cue_range = [win_cues[0]["i"], win_cues[-1]["i"]] if win_cues else []
-        windows_out.append({
+        actual_mode = infer_output_channel_mode(files)
+        win_entry: dict[str, Any] = {
             "window_index": w_idx + 1,
             "start": round(clip.start, 3),
             "end": round(clip.end, 3),
             "step_end": round(step_end, 3),
             "range_tc": f"{format_srt_timestamp(clip.start)} --> {format_srt_timestamp(clip.end)}",
-            "channel_mode": "lr" if len(files) == 2 else "mono",
+            "channel_mode": actual_mode,
             "files": [str(p) for p in files],
             "cue_range": cue_range,
             "cues": win_cues,
-        })
+        }
+        if channels == "side" and actual_mode != "side":
+            win_entry["channel_fallback"] = "mono_source"
+        windows_out.append(win_entry)
 
     has_more = cursor < end_bound - 0.05
     next_from = round(cursor, 3) if has_more else None

@@ -1274,7 +1274,13 @@ def build_parser(
     exp_ac.add_argument("--plan-only", action="store_true", help="仅规划不写盘")
     exp_ac.add_argument("--out", default="", help="输出 WAV 文件路径")
     exp_ac.add_argument("--overwrite", action="store_true", help="允许覆盖同名文件")
-    exp_ac.add_argument("--split-lr", action="store_true", help="拆分为左右单声道 WAV（单声道退化为 _M.wav）")
+    exp_ac.add_argument(
+        "--channels",
+        choices=["auto", "lr", "mono", "side"],
+        default=None,
+        help="声道模式（auto=自动判偏耳，mono=混单声道，lr=拆左右，side=消中央声道提取侧声道）",
+    )
+    exp_ac.add_argument("--split-lr", action="store_true", help="拆分为左右单声道（兼容旧参数，等价于 --channels lr）")
     exp_ac.add_argument("--normalize", action="store_true", help="应用弱人声动态归一化（dynaudnorm）")
     exp_ac.add_argument(
         "--vocals",

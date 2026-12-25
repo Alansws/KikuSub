@@ -688,6 +688,7 @@ def cmd_export(client: Client, args) -> dict:
     if action == "audio-clip":
         vocals_flag = bool(getattr(args, "vocals", False))
         fmt_arg = str(getattr(args, "format", "wav") or "wav").strip().lower()
+        channels_arg = getattr(args, "channels", None)
         body: dict = {
             "start": float(args.start),
             "end": float(args.end),
@@ -697,6 +698,8 @@ def cmd_export(client: Client, args) -> dict:
             "normalize": bool(getattr(args, "normalize", False)),
             "vocals": vocals_flag,
         }
+        if channels_arg:
+            body["channels"] = str(channels_arg).strip().lower()
         if fmt_arg != "wav":
             body["format"] = fmt_arg
         out_arg = str(getattr(args, "out", "") or "").strip()

@@ -24,7 +24,9 @@ from core.audio_clip import (
     clip_filename,
     extract_wav,
     extract_wav_variants,
+    infer_output_channel_mode,
     plan_clip_range,
+    probe_audio_channels,
     unique_target,
 )
 from core.sensitive import MODE_SENSITIVE
@@ -67,7 +69,8 @@ class AudioClipRequest(BaseModel):
     cue_index: int = -1
     # 同名文件已存在时自动编号（默认 true）。用户明确要覆盖才传 false。
     overwrite: bool = False
-    # 可选拆左右声道（L/R 或 M）及弱人声归一化。
+    # 可选声道模式（auto/lr/mono/side）、兼容旧参数 split_lr 及弱人声归一化。
+    channels: Literal["auto", "lr", "mono", "side"] | None = None
     split_lr: bool = False
     normalize: bool = False
     # 可选先按需 Demucs 纯人声分离再切片，以及导出格式（默认 wav 兼容桌面端原生保存框）。
@@ -192,7 +195,13 @@ def export_audio_clip(
         except VocalsClipError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    use_variants = bool(payload.split_lr or payload.normalize or fmt == "mp3")
+    use_variants = bool(payload.channels is not None or payload.split_lr or payload.normalize or fmt == "mp3")
+    orig_channels = (
+        probe_audio_channels(info.path)
+        if (v_src is not None and (payload.channels is not None or payload.split_lr))
+        else 0
+    )
+    extra_kw = {"source_channels": orig_channels} if orig_channels > 0 else {}
     try:
         if use_variants:
             written_list = extract_wav_variants(
@@ -201,10 +210,12 @@ def export_audio_clip(
                 requested.parent,
                 requested.stem,
                 split_lr=payload.split_lr,
+                channel_mode=payload.channels,
                 normalize=payload.normalize,
                 overwrite=payload.overwrite,
                 audio_format=fmt,
                 sample_rate=None,
+                **extra_kw,
             )
             written = written_list[0]
         else:
@@ -223,7 +234,7 @@ def export_audio_clip(
         size = written.stat().st_size
     except OSError:
         size = 0
-    return {
+    result = {
         "path": str(written),
         "files": [str(p) for p in written_list],
         "filename": written.name,
@@ -237,3 +248,9 @@ def export_audio_clip(
         "vocals": bool(payload.vocals),
         "vocals_cache_hit": bool(v_src.cache_hit) if v_src else False,
     }
+    if payload.channels is not None or payload.split_lr:
+        actual_mode = infer_output_channel_mode(written_list)
+        result["channel_mode"] = actual_mode
+        if payload.channels == "side" and actual_mode != "side":
+            result["channel_fallback"] = "mono_source"
+    return result

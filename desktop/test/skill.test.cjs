@@ -49,8 +49,10 @@ test('随包技能目录是完整的', () => {
   assert.ok(skillDoc.includes('missing_target_count'), '缺少专名未译人工确认约束');
   assert.ok(skillDoc.includes('active_profile'), '缺少 style status active_profile 核对约束');
   assert.ok(skillDoc.includes('KIKUSUB_PROJECT'), '缺少多工程并行锁定指引');
+  assert.ok(skillDoc.includes('--vocals --channels side'), '缺少侧声道与纯人声联用听音阶梯指引');
   const cliRef = fs.readFileSync(path.join(SOURCE, 'references', 'cli-reference.md'), 'utf8');
   assert.ok(cliRef.includes('--project'), 'cli-reference.md 缺少 --project 说明');
+  assert.ok(cliRef.includes('--channels auto\\|lr\\|mono\\|side'), 'cli-reference.md 缺少 side 声道模式说明');
   assert.ok(cliRef.includes('items'), 'cli-reference.md 缺少 cues --json items 字段说明');
   assert.ok(cliRef.includes('--no-metrics'), 'cli-reference.md 缺少 cues --no-metrics 说明');
   assert.ok(cliRef.includes('divergence_clusters'), 'cli-reference.md 缺少 divergence_clusters 说明');

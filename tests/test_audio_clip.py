@@ -574,3 +574,128 @@ def test_extract_wav_variants_mp3_falls_back_to_16k_wav_when_lame_missing(
     assert outs[0].is_file()
     assert len(calls) == 2
     assert "-ar" in calls[1] and "16000" in calls[1]
+
+
+def test_extract_wav_variants_side_channel_and_mono_fallback(tmp_path: Path, monkeypatch):
+    from core import audio_clip
+
+    src = tmp_path / "ep.mkv"
+    src.write_bytes(b"fake-media")
+    clip = audio_clip.ClipRange(start=1.0, end=3.0, pad=0.0)
+    calls: list[list[str]] = []
+
+    monkeypatch.setattr(audio_clip, "probe_audio_stream", lambda _p: True)
+
+    def _must_not_probe(*_a, **_kw):
+        raise AssertionError("side 模式不应调用立体声分歧探针")
+
+    monkeypatch.setattr(audio_clip, "probe_clip_stereo_divergence", _must_not_probe)
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        part = Path(cmd[-1])
+        part.write_bytes(b"RIFF" + b"\x00" * 64)
+        return type("Proc", (), {"returncode": 0, "stderr": ""})()
+
+    monkeypatch.setattr(audio_clip, "run_command", fake_run)
+
+    # 1. 立体声源 + side -> 输出 _S.wav 且含 pan=mono|c0=0.5*c0-0.5*c1 + dynaudnorm
+    monkeypatch.setattr(audio_clip, "probe_audio_channels", lambda _p: 2)
+    out_side = audio_clip.extract_wav_variants(
+        src, clip, tmp_path / "out_s", "seg", channel_mode="side", normalize=True
+    )
+    assert [p.name for p in out_side] == ["seg_S.wav"]
+    assert audio_clip.infer_output_channel_mode(out_side) == "side"
+    assert "pan=mono|c0=0.5*c0-0.5*c1,dynaudnorm=" in " ".join(calls[-1])
+
+    # 2. 同名编号文件 seg_S (2).wav 仍能正确识别为 side
+    assert audio_clip.infer_output_channel_mode([tmp_path / "seg_S (2).wav"]) == "side"
+
+    # 3. 单声道源（或显式传入 source_channels=1 覆写 Demucs 2ch 输出）-> 优雅退回 _M.wav
+    calls.clear()
+    out_mono_override = audio_clip.extract_wav_variants(
+        src,
+        clip,
+        tmp_path / "out_m",
+        "seg_m",
+        channel_mode="side",
+        normalize=True,
+        source_channels=1,
+    )
+    assert [p.name for p in out_mono_override] == ["seg_m_M.wav"]
+    assert audio_clip.infer_output_channel_mode(out_mono_override) == "mono"
+    assert "pan=mono|c0=c0,dynaudnorm=" in " ".join(calls[-1])
+
+
+@pytest.mark.needs_ffmpeg
+@pytest.mark.skipif(not _ffmpeg_available(), reason="需要 ffmpeg/ffprobe")
+def test_extract_wav_variants_side_cancels_center_signal_and_audio_clip_route(tmp_path: Path):
+    import numpy as np
+    from core.audio_clip import extract_wav_variants
+
+    # 合成 2s 立体声：中央 440Hz（L=R）+ 左声道独有 880Hz（模拟旁白压背景对话）
+    sr = 16000
+    t = np.linspace(0, 2.0, sr * 2, endpoint=False, dtype=np.float64)
+    center = 0.5 * np.sin(2 * np.pi * 440.0 * t)
+    side_only = 0.2 * np.sin(2 * np.pi * 880.0 * t)
+    left = np.clip(center + side_only, -1.0, 1.0)
+    right = np.clip(center, -1.0, 1.0)
+    pcm = (np.stack([left, right], axis=1) * 32767.0).astype("<i2")
+
+    stereo_wav = tmp_path / "center_plus_side.wav"
+    with wave.open(str(stereo_wav), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm.tobytes())
+
+    clip = plan_clip_range(0.2, 1.8, 2.0, pad=0.0)
+    outs = extract_wav_variants(
+        stereo_wav, clip, tmp_path / "s_out", "demo", channel_mode="side", normalize=False
+    )
+    assert len(outs) == 1 and outs[0].name == "demo_S.wav"
+
+    with wave.open(str(outs[0]), "rb") as wf:
+        assert wf.getnchannels() == 1
+        data = np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2").astype(np.float64) / 32768.0
+    # FFT 检验：440Hz 中央信号被大幅抵消，880Hz 偏置信号成为主峰
+    freqs = np.fft.rfftfreq(len(data), d=1.0 / sr)
+    mag = np.abs(np.fft.rfft(data))
+    mag_440 = float(mag[np.argmin(np.abs(freqs - 440.0))])
+    mag_880 = float(mag[np.argmin(np.abs(freqs - 880.0))])
+    assert mag_880 > mag_440 * 20.0
+
+    # 路由层检验：/api/audio-clip 传 channels="side" 正常返回 channel_mode="side"
+    client = _client(tmp_path)
+    media = client.post("/api/media", headers=AUTH, json={"path": str(stereo_wav)}).json()
+    client.post("/api/session/bind", headers=AUTH, json={"media_id": media["id"]})
+    resp = client.post(
+        "/api/audio-clip",
+        headers=AUTH,
+        json={"start": 0.2, "end": 1.8, "pad": 0.0, "channels": "side", "format": "mp3"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["channel_mode"] == "side"
+    assert "channel_fallback" not in body
+    assert Path(body["path"]).stem.endswith("_S")
+
+    # 单声道源通过 /api/audio-clip 请求 channels="side" -> 安全退回 mono + channel_fallback
+    mono_wav = tmp_path / "mono_only.wav"
+    with wave.open(str(mono_wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes((center * 32767.0).astype("<i2").tobytes())
+    media_m = client.post("/api/media", headers=AUTH, json={"path": str(mono_wav)}).json()
+    client.post("/api/session/bind", headers=AUTH, json={"media_id": media_m["id"]})
+    resp_m = client.post(
+        "/api/audio-clip",
+        headers=AUTH,
+        json={"start": 0.2, "end": 1.8, "pad": 0.0, "channels": "side"},
+    )
+    assert resp_m.status_code == 200, resp_m.text
+    body_m = resp_m.json()
+    assert body_m["channel_mode"] == "mono"
+    assert body_m["channel_fallback"] == "mono_source"
+    assert Path(body_m["path"]).stem.endswith("_M")
