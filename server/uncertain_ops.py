@@ -210,6 +210,9 @@ def patch_uncertain_flag(
     """局部更新已打旗标的备注或状态；无实际变更时不压空历史。"""
     target_id = str(cue_id or "").strip()
     with session.lock:
+        from .chapter_leases import assert_session_writable
+
+        assert_session_writable(session, "uncertain")
         if not any(c.id == target_id for c in session.review_cues):
             raise HTTPException(status_code=404, detail="这句字幕不在当前表里")
         if not any(item.get("id") == target_id for item in session.uncertain):
@@ -249,6 +252,9 @@ def batch_update_uncertain(
 ) -> dict:
     """原子批量标记、取消标记或更新疑难句备注（整批仅占 1 步历史）。"""
     with session.lock:
+        from .chapter_leases import assert_session_writable
+
+        assert_session_writable(session, "uncertain")
         by_id = {cue.id: cue for cue in session.review_cues}
         valid_ids: list[str] = []
         seen: set[str] = set()
@@ -326,6 +332,9 @@ def batch_update_uncertain(
 def accept_reviewed_flags(session, *, label: str = "验收已复核疑难句") -> dict:
     """一键清除所有 ``status == 'reviewed'`` 的绿旗，保留黄旗与红旗。"""
     with session.lock:
+        from .chapter_leases import assert_session_writable
+
+        assert_session_writable(session, "uncertain")
         kept = [item for item in session.uncertain if item.get("status") != "reviewed"]
         removed = len(session.uncertain) - len(kept)
         if removed == 0:
@@ -623,6 +632,9 @@ def apply_uncertain_batch(
             }
 
     with session.lock:
+        from .chapter_leases import assert_session_writable
+
+        assert_session_writable(session, "uncertain")
         cues = session.review_cues
         idx_by_id = {c.id: idx for idx, c in enumerate(cues)}
         flagged_ids = {str(f.get("id") or "") for f in session.uncertain}

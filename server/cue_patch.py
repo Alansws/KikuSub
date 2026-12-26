@@ -51,6 +51,10 @@ def patch_session_cues(
     传入 ``chapter_window`` 时按章内 ``1..N`` 寻址并校验时间边界不越界。
     """
     with session.lock:
+        if not dry_run:
+            from .chapter_leases import assert_session_writable
+
+            assert_session_writable(session, "patch")
         full_total = len(session.review_cues)
         if chapter_window is not None:
             from .chapter_parallel import chapter_source_digest, cues_owned_by_chapter, map_local_index

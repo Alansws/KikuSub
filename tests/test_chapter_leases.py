@@ -112,3 +112,138 @@ def test_pending_auto_milestones_isolated_per_lease_and_tolerate_rev_bump(tmp_pa
     # 无 key 路径保持严格相等
     session.set_pending_auto_milestone("ms-legacy", 10, key="")
     assert session.consume_pending_auto_milestone(11, key="") == ""
+
+
+def test_second_line_of_defense_blocks_direct_calls_and_preserves_cursor(tmp_path):
+    from server.cue_patch import patch_session_cues
+    from server.cue_resplit import resplit_session_cues
+    from server.errors import ApiError
+    from server.session_history import jump_history_state
+    from server.uncertain_ops import accept_reviewed_flags
+
+    _, _, session, _ = _build(tmp_path)
+    session.review_cues = [
+        SubtitleCue(start=10.0, end=15.0, text="P1-1"),
+        SubtitleCue(start=15.0, end=20.0, text="P1-2"),
+        SubtitleCue(start=110.0, end=115.0, text="P2-1"),
+    ]
+    session.update_cue(0, 10.0, 15.0, "P1-1-init")
+    cursor_before = session.history_cursor
+
+    session.chapter_leases.claim("ch-p1", "P1", start=0.0, end=100.0)
+
+    def _expect_locked(fn):
+        try:
+            fn()
+            assert False, f"{fn} 应抛 PARALLEL_MODE_LOCKED"
+        except ApiError as exc:
+            assert exc.code == "PARALLEL_MODE_LOCKED"
+
+    _expect_locked(lambda: patch_session_cues(session, ops=[{"op": "delete", "indices": [1]}], dry_run=False))
+    _expect_locked(lambda: resplit_session_cues(session, indices=[0, 1], at=14.0, left_text="a", right_text="b"))
+    _expect_locked(lambda: accept_reviewed_flags(session))
+    _expect_locked(lambda: session.set_bookmark({"index": 0}))
+    _expect_locked(lambda: session.update_cue(0, 10.0, 15.0, "bad"))
+    _expect_locked(lambda: jump_history_state(session, index=0))
+    assert session.history_cursor == cursor_before
+
+
+def test_six_thread_parallel_chapter_stress(tmp_path):
+    import threading
+    from core import ai_proposal as proposals
+
+    client, headers, session, _ = _build(tmp_path)
+    session.chapters = [
+        ChapterMark(id=f"ch-p{i}", start=float(i * 100), end=float((i + 1) * 100), title=f"P{i}")
+        for i in range(6)
+    ]
+    cues = []
+    for i in range(6):
+        for j in range(10):
+            s = i * 100.0 + j * 5.0 + 1.0
+            cues.append(SubtitleCue(start=s, end=s + 2.0, text=f"P{i}-{j + 1}"))
+    session.review_cues = cues
+
+    leases = {}
+    for i in range(6):
+        r = client.post("/api/chapters/claim", headers=headers, json={"chapter": f"P{i}"})
+        assert r.status_code == 200
+        leases[i] = r.json()["lease_id"]
+
+    errors: list[str] = []
+
+    def worker(idx: int) -> None:
+        ch = f"P{idx}"
+        hdr = {**headers, "X-KikuSub-Lease": leases[idx]}
+        try:
+            # 1. insert
+            r1 = client.post(
+                "/api/cues/batch-ops",
+                headers=hdr,
+                json={
+                    "chapter": ch,
+                    "ops": [
+                        {
+                            "op": "insert",
+                            "start": idx * 100.0 + 90.0,
+                            "end": idx * 100.0 + 92.0,
+                            "text": f"P{idx}-ins",
+                            "after": 10,
+                        }
+                    ],
+                },
+            )
+            assert r1.status_code == 200, r1.text
+
+            # 2. polish subwindow 1..5
+            ch_cues = client.get("/api/cues", params={"chapter": ch}, headers=hdr).json()["cues"]
+            sub_texts = [c["text"] for c in ch_cues[:5]]
+            prop = proposals.build_proposal(
+                kind="polish",
+                src_lang="ja",
+                texts=sub_texts,
+                items=[{"i": k, "after": f"{sub_texts[k - 1]}R"} for k in range(1, 6)],
+                cue_span=(1, 5),
+            )
+            r2 = client.post(
+                "/api/ai/apply",
+                headers=hdr,
+                json={"kind": "polish", "chapter": ch, "proposal": prop},
+            )
+            assert r2.status_code == 200, r2.text
+
+            # 3. translate subwindow 1..5
+            r_texts = [f"{sub_texts[k - 1]}R" for k in range(1, 6)]
+            tr_prop = proposals.build_proposal(
+                kind="translate",
+                src_lang="ja",
+                dst_lang="zh-Hans",
+                texts=r_texts,
+                items=[{"i": k, "after": f"中-{ch}-{k}"} for k in range(1, 6)],
+                cue_span=(1, 5),
+            )
+            r3 = client.post(
+                "/api/translations",
+                headers=hdr,
+                json={"lang": "zh-Hans", "chapter": ch, "proposal": tr_prop},
+            )
+            assert r3.status_code == 201, r3.text
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{ch}: {exc}")
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, errors
+    assert len(session.review_cues) == 66
+    for i in range(6):
+        ch_cues = [c for c in session.review_cues if i * 100.0 <= c.start < (i + 1) * 100.0]
+        assert len(ch_cues) == 11
+        assert ch_cues[0].text == f"P{i}-1R"
+        assert ch_cues[-1].text == f"P{i}-ins"
+    track = session.translations["zh-Hans"]
+    assert len(track.texts) == 66
+    assert sum(1 for t in track.texts if t.startswith("中-P")) == 30

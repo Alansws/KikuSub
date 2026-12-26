@@ -186,6 +186,9 @@ def get_active_scope(self) -> dict | None:
         return dict(self.active_scope) if isinstance(self.active_scope, dict) else None
 
 def set_active_scope(self, scope: dict | None) -> dict | None:
+    from .chapter_leases import assert_session_writable
+
+    assert_session_writable(self, "workspace scope")
     with self.lock:
         prev_key = (
             (self.active_scope.get("kind"), self.active_scope.get("chapter_id"), self.active_scope.get("label"))

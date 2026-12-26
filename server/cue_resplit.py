@@ -31,6 +31,9 @@ def resplit_session_cues(
     成功返回新前半句的下标 ``first``；参数不合法返回 ``-1``。
     """
     with session.lock:
+        from .chapter_leases import assert_session_writable
+
+        assert_session_writable(session, "resplit")
         ordered = sorted({int(i) for i in indices})
         if len(ordered) < 2:
             return -1

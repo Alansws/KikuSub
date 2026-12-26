@@ -17,6 +17,7 @@ from core.review_flags import (
     split_flag,
 )
 from core.subtitles import SubtitleCue, join_cue_texts
+from .chapter_leases import assert_session_writable
 from .translation_track import TRACK_UNDO_LIMIT, TranslationTrack, _align_ai_initial_pair
 
 log = logging.getLogger("kikusub.workspace")
@@ -98,6 +99,7 @@ def replace_review(
     确定性 id 让「导入同一份 SRT 再撤销」这类操作保留标记；真正换了一版稿
     （id 全换、文本也变）时标记会被清除，路由据 ``uncertain_dropped`` 提示用户。
     """
+    assert_session_writable(self, "replace_review")
     with self.lock:
         self._ensure_baseline()
         previous = self.review_cues
@@ -145,6 +147,7 @@ def replace_range(
     （旧译文对不上新原文），若覆盖前后文本 1:1 相同则原译文保留。这样局部
     重排不会让后半片的译文全部消失；``⌘Z`` 仍由统一历史一次退回。
     """
+    assert_session_writable(self, "replace_range")
     start = max(1, int(from_index))
     end = int(to_index)
     with self.lock:
@@ -359,6 +362,7 @@ def update_cue(
 
     只改标点 / 空白时不算「原文改了」：base 跟着更新，译文的过期提示不弹。
     """
+    assert_session_writable(self, "update_cue")
     with self.lock:
         if not 0 <= index < len(self.review_cues):
             return None
@@ -383,6 +387,7 @@ def update_cue(
 
 def delete_cue(self, index: int, label: str = "") -> bool:
     """删除一条：译文轨同步删掉同一位置，后面的译文不会整体前移一条。"""
+    assert_session_writable(self, "delete_cue")
     with self.lock:
         if not 0 <= index < len(self.review_cues):
             return False
@@ -408,6 +413,7 @@ def delete_cue(self, index: int, label: str = "") -> bool:
 
 def delete_cues(self, indices: list[int], label: str = "") -> int:
     """批量删除（底部轨道多选）：一次历史、译文轨同步。返回实际删除条数。"""
+    assert_session_writable(self, "delete_cues")
     with self.lock:
         valid = sorted(
             {int(i) for i in indices if 0 <= int(i) < len(self.review_cues)},
@@ -446,6 +452,7 @@ def insert_cue(
     会话已存在**的语种；不存在的 lang 直接忽略，绝不凭空新建一条残缺的轨。
     每个语种的 ``base`` 原样写回，过期状态不会被粘贴洗掉。
     """
+    assert_session_writable(self, "insert_cue")
     with self.lock:
         if not 0 <= index <= len(self.review_cues):
             return False
@@ -490,6 +497,7 @@ def split_cue(self, index: int, at: float, min_duration: float = 0.05) -> int:
     再由用户分别删减。译文同样复制一份，双语轨道不会错位。
     返回新插入的后半段下标；失败返回 -1。
     """
+    assert_session_writable(self, "split_cue")
     with self.lock:
         if not 0 <= index < len(self.review_cues):
             return -1
@@ -548,6 +556,7 @@ def merge_cues(self, indices: list[int]) -> int:
     双语时译文按同样规则拼接，合并后仍然逐条对齐。返回合并后的下标；
     不足两条或下标不连续时返回 -1。
     """
+    assert_session_writable(self, "merge_cues")
     with self.lock:
         ordered = sorted({int(i) for i in indices})
         if len(ordered) < 2:
@@ -596,6 +605,7 @@ def merge_cues(self, indices: list[int]) -> int:
         return first
 
 def clear_review(self, label: str = "清空全部字幕") -> None:
+    assert_session_writable(self, "clear_review")
     with self.lock:
         self._ensure_baseline()
         had_translations = bool(self.translations)
@@ -650,7 +660,8 @@ def reset_for_media(self) -> None:
         self._last_persisted_history_cursor = -1
         self._timeline_seq = 0
         self._last_persisted_timeline_seq = -1
-        self._pending_auto_milestone = None
+        self._pending_auto_milestones.clear()
+        self.chapter_leases.release(all_leases=True)
         self.bump("cues", "translations", "qa", "chapters", "glossary", "alt")
 
 def set_translation(
@@ -674,6 +685,7 @@ def set_translation(
     - 都不给：沿用上一轨的 `ai_initial`，上方空位用本次文本补齐（首次整轨应用）。
     人工改单句走 :meth:`patch_translation`，永不经过这里、也永不覆盖它。
     """
+    assert_session_writable(self, "set_translation")
     with self.lock:
         if record:
             self._ensure_baseline()
@@ -697,6 +709,7 @@ def set_translation(
 
 def undo_translation(self, lang: str) -> bool:
     """把该语种退回到上一版译文；这次退回本身也记一步，⌘Z 可再回来。"""
+    assert_session_writable(self, "undo_translation")
     with self.lock:
         stack = self.translation_undo.get(lang) or []
         if not stack:
@@ -715,6 +728,7 @@ def patch_translation(self, lang: str, index: int, text: str, label: str = "") -
     人工改完译文就算「已同步」：把 ``base[index]`` 更新成当前原文，
     这样「原文改过了，译文可能需要同步」的提示会随这一次保存消失。
     """
+    assert_session_writable(self, "patch_translation")
     with self.lock:
         track = self.translations.get(lang)
         if track is None or not 0 <= index < len(track.texts):
@@ -749,6 +763,7 @@ def patch_translation(self, lang: str, index: int, text: str, label: str = "") -
         return True
 
 def drop_translation(self, lang: str, label: str = "", *, record: bool = True) -> bool:
+    assert_session_writable(self, "drop_translation")
     with self.lock:
         if lang not in self.translations:
             return False
