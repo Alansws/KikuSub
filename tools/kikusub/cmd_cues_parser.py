@@ -20,6 +20,7 @@ def register_cues_extra_parser(
     cp.add_argument("--file", required=True, help="JSON 文件路径（{\"ops\": [...]} 或直接数组 [...]）")
     cp.add_argument("--dry-run", action="store_true", help="仅预演校验，不落盘不压撤销栈")
     cp.add_argument("--label", default="", help="可选撤销栈说明")
+    cp.add_argument("--chapter", default="", help="并行分章模式专用：指定章节并按章内 1..N 寻址（须配合 --lease）")
     cp.set_defaults(func=cmds["cmd_cues_patch"])
 
     ra = sub.add_parser("replace-all", parents=[child], help="全片字幕查找替换（默认 dry-run 预览）")
