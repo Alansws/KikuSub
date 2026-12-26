@@ -409,11 +409,58 @@ function classifyShellOpenTarget(target) {
   return { kind: 'path', target: s };
 }
 
+function isPermissionError(err) {
+  return Boolean(err && (err.code === 'EACCES' || err.code === 'EPERM'));
+}
+
+function modelsPresent(dir, onPermissionError) {
+  if (!dir) return false;
+  const whisper = path.join(dir, 'anime-whisper', 'model.safetensors');
+  try {
+    fs.accessSync(whisper, fs.constants.R_OK);
+    return true;
+  } catch (err) {
+    if (isPermissionError(err) && typeof onPermissionError === 'function') {
+      onPermissionError(whisper, err);
+    }
+  }
+  const qwenDir = path.join(dir, 'qwen3-asr-ja-anime');
+  try {
+    fs.accessSync(path.join(qwenDir, 'config.json'), fs.constants.R_OK);
+    return fs.readdirSync(qwenDir).some((name) => name.endsWith('.safetensors'));
+  } catch (err) {
+    if (isPermissionError(err) && typeof onPermissionError === 'function') {
+      onPermissionError(qwenDir, err);
+    }
+    return false;
+  }
+}
+
+function findToolInDirs(name, dirs, onPermissionError) {
+  if (!name || !Array.isArray(dirs)) return null;
+  for (const dir of dirs) {
+    if (!dir) continue;
+    const candidate = path.join(dir, name);
+    try {
+      fs.accessSync(candidate, fs.constants.F_OK);
+      return candidate;
+    } catch (err) {
+      if (isPermissionError(err) && typeof onPermissionError === 'function') {
+        onPermissionError(candidate, err);
+      }
+    }
+  }
+  return null;
+}
+
 module.exports = {
   ORPHAN_PROXY_PART_AGE_MS,
   classifyShellOpenTarget,
   computeDefaultKeep,
+  findToolInDirs,
+  isPermissionError,
   mediaStemOf,
+  modelsPresent,
   resolveKeepByConfig,
   resolveKeepByPolicy,
   summarizeCleanup,

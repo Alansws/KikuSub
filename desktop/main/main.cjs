@@ -39,7 +39,8 @@ const { createSidecarLifecycle } = require('./sidecarLifecycle.cjs');
 const { createQuitCoordinator } = require('./quitCoordinator.cjs');
 const { createCleanupPolicyStore, createRendererFlusher, registerQuitIpc, quitPayload } = require('./quitCleanup.cjs');
 const {
-  classifyShellOpenTarget, deleteCleanupCandidates, listCleanupCandidates, pruneLogs, resolveKeepByPolicy,
+  classifyShellOpenTarget, deleteCleanupCandidates, findToolInDirs, listCleanupCandidates,
+  modelsPresent: modelsPresentInDir, pruneLogs, resolveKeepByPolicy,
 } = require('./files.cjs');
 const { createPrefs } = require('./prefs.cjs');
 const { attachRendererConsoleThrottle } = require('./logThrottle.cjs');
@@ -339,29 +340,10 @@ function modelsDir() {
 }
 
 /** 目录里至少有任一引擎的**必需文件**，才算“老用户已经装过”，不再弹首次向导。 */
-function isPermissionError(err) {
-  return Boolean(err && (err.code === 'EACCES' || err.code === 'EPERM'));
-}
-
 function modelsPresent(dir) {
-  const whisper = path.join(dir, 'anime-whisper', 'model.safetensors');
-  try {
-    if (fs.existsSync(whisper)) return true;
-  } catch (err) {
-    if (isPermissionError(err)) {
-      mainLog('warn', `modelsPresent: 无权限访问 ${whisper} (${err.code})`);
-    }
-  }
-  const qwenDir = path.join(dir, 'qwen3-asr-ja-anime');
-  try {
-    if (!fs.existsSync(path.join(qwenDir, 'config.json'))) return false;
-    return fs.readdirSync(qwenDir).some((name) => name.endsWith('.safetensors'));
-  } catch (err) {
-    if (isPermissionError(err)) {
-      mainLog('warn', `modelsPresent: 无权限访问 ${qwenDir} (${err.code})`);
-    }
-    return false;
-  }
+  return modelsPresentInDir(dir, (target, err) => {
+    mainLog('warn', `modelsPresent: 无权限访问 ${target} (${err.code})`);
+  });
 }
 
 function shouldFirstRun() {
@@ -436,17 +418,9 @@ function augmentedPath() {
 
 /** 在 PATH 里找可执行文件，找不到返回 null（用于启动时把话说清楚）。 */
 function findTool(name) {
-  for (const dir of augmentedPath().split(':')) {
-    const candidate = path.join(dir, name);
-    try {
-      if (fs.existsSync(candidate)) return candidate;
-    } catch (err) {
-      if (isPermissionError(err)) {
-        mainLog('warn', `findTool(${name}): 无权限访问 ${candidate} (${err.code})`);
-      }
-    }
-  }
-  return null;
+  return findToolInDirs(name, augmentedPath().split(':'), (candidate, err) => {
+    mainLog('warn', `findTool(${name}): 无权限访问 ${candidate} (${err.code})`);
+  });
 }
 
 function pythonPath() {
