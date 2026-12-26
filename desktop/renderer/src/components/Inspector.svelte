@@ -33,6 +33,7 @@
     setInspectorTab,
   } from '../lib/store.svelte';
   import { chapterCount, refreshChapterCoverage } from '../lib/chapters.svelte';
+  import { garble, refreshGarble } from '../lib/garble.svelte';
   import { handoff, refreshHandoff } from '../lib/handoff.svelte';
   import { glossary } from '../lib/glossary.svelte';
   import { summarizeQaState } from '../lib/qaSummary';
@@ -58,6 +59,7 @@
       qaPayload: qa.payload,
       reviewSourceKind: app.reviewSource?.kind,
       handoffPending: handoff.pending,
+      garbleErrorCount: garble.errors.length,
       cues: app.cues,
       videoFps: app.media?.video_fps,
       translations: activeTranslationTexts,
@@ -95,7 +97,18 @@
       void loadTranslations();
       void loadTtsVoices();
       void refreshHandoff();
+      void refreshGarble();
     }
+  });
+
+  /** 本地编辑字幕后防抖 200ms 刷新乱码检测，手工修掉乱码字符即自动消红。 */
+  $effect(() => {
+    void app.cuesRevision;
+    if (!app.connected || !app.media) return;
+    const timer = window.setTimeout(() => {
+      untrack(() => void refreshGarble());
+    }, 200);
+    return () => window.clearTimeout(timer);
   });
 
   /**

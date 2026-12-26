@@ -265,6 +265,8 @@
       (app.job?.result?.align_stats ?? null) as AlignStats | null,
       String(
         app.job?.result?.report?.quality?.engine_family ??
+          app.report?.diagnostics?.engine_details?.engine_family ??
+          app.report?.last_run?.primary_engine ??
           app.report?.quality?.engine_family ??
           '',
       ),

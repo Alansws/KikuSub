@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 
 from core import garble_qa
 from core import qa
+from core import qa_v2
 from core import timeline_qa
 from core.audit import _audit_counts, empty_audit_payload, load_audit_payload
 
@@ -132,12 +133,14 @@ def get_qa(
     to_index: int | None = Query(default=None, ge=1),
     chapter: str = Query(default=""),
     all_scopes: bool = Query(default=False),
+    mode: Literal["raw", "v2"] = Query(default="raw"),
     session: Session = Depends(get_session),
 ) -> dict:
     """读当前媒体的质检队列（从磁盘 payload 恢复，跨请求一致）。
 
     支持按 ``chapter`` / ``start`` / ``end`` / ``from_index`` / ``to_index``
-    或会话 ``active_scope`` 过滤；传入 ``all_scopes=true`` 时返回整片全部质检项。
+    或会话 ``active_scope`` 过滤；传入 ``all_scopes=true`` 时返回整片全部质检项；
+    传入 ``mode=v2`` 时在 ``scope`` 切片前应用 QA v2 同源过滤与去重。
     """
     if not session.media_id:
         return _parse(empty_audit_payload())
@@ -149,6 +152,20 @@ def get_qa(
     # 当时的质检状态，⌘Z 才能把「删除此句」和它的待核状态一起退回。
     session.set_qa_payload(payload_text)
     parsed = _parse(payload_text)
+    if mode == "v2":
+        before = list(parsed.get("items") or [])
+        filtered = qa_v2.filter_actionable_qa_items(
+            before,
+            parsed.get("statuses") or {},
+            session.review_cues,
+            rescued_ranges=qa_helpers.rescued_ranges(request, session),
+            handoff_ranges=qa_helpers.handoff_ranges(request, session),
+            include_done=True,
+        )
+        parsed["items"] = filtered
+        parsed["counts"] = _audit_counts(filtered)
+        parsed["filter_mode"] = "v2"
+        parsed["filtered_out_count"] = len(before) - len(filtered)
     scope = resolve_scope(
         session,
         request=request,
@@ -597,6 +614,7 @@ def post_qa_garble_dismiss(
     """按稳定 cue.id 或 1-based 全局条号放行乱码告警（支持 reset 清空）。"""
     g_state = garble_state(request, session)
     dismissed: set[str] = g_state["dismissed_ids"]
+    before = set(dismissed)
     if payload.reset:
         dismissed.clear()
     for cid in payload.cue_ids or []:
@@ -607,6 +625,8 @@ def post_qa_garble_dismiss(
         idx = int(raw_idx) - 1
         if 0 <= idx < len(cues) and cues[idx].id:
             dismissed.add(str(cues[idx].id))
+    if dismissed != before:
+        session.bump("qa")
     return {
         "ok": True,
         "dismissed_count": len(dismissed),

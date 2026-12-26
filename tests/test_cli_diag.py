@@ -691,4 +691,37 @@ def test_qa_mark_ids_space_and_comma_mixed(server, tmp_path, capsys):
     assert seen[-1]["ids"] == ["id1", "id2", "id3"]
 
 
+def test_qa_list_defaults_to_mode_v2_and_supports_raw_flag(server, tmp_path, capsys, monkeypatch):
+    seen_paths: list[str] = []
+    from tools.kikusub.cli_common import Client
+
+    orig_get = Client.get
+
+    def _spy_get(self, path: str, *args, **kwargs):
+        seen_paths.append(path)
+        return orig_get(self, path, *args, **kwargs)
+
+    monkeypatch.setattr(Client, "get", _spy_get)
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("GET", "/api/qa"): lambda h, b: (
+            200,
+            {"phase": "done", "engine": "whisper", "items": [], "statuses": {}, "counts": {"pending": 0}},
+        ),
+    }
+    path = _runtime(tmp_path, server)
+
+    assert kikusub.main(["qa", "--json", "--runtime", str(path)]) == 0
+    capsys.readouterr()
+    qa_paths = [p for p in seen_paths if p.startswith("/api/qa")]
+    assert qa_paths[-1] == "/api/qa?mode=v2"
+
+    assert kikusub.main(["qa", "--raw", "--json", "--runtime", str(path)]) == 0
+    capsys.readouterr()
+    qa_paths = [p for p in seen_paths if p.startswith("/api/qa")]
+    assert qa_paths[-1] == "/api/qa?mode=raw"
+
+
+
 

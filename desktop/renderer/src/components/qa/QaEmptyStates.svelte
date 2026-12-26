@@ -10,7 +10,6 @@
     detachedSource,
     hasItems,
     phase,
-    reportFindings,
     scanned,
     missCount,
     lowCount,
@@ -24,7 +23,6 @@
     detachedSource: string;
     hasItems: boolean;
     phase: string;
-    reportFindings: number;
     scanned: any;
     missCount: number;
     lowCount: number;
@@ -54,13 +52,7 @@
 {:else if !hasItems}
   <div class="empty">
     <div class="empty-icon"><Icon name={phase === 'idle' ? 'wave' : 'check'} size={18} /></div>
-    {#if phase === 'idle' && reportFindings > 0}
-      <div class="empty-title">队列为空，但报告里有 {reportFindings} 处待核</div>
-      <div class="empty-sub">
-        这通常是旧版本局部转写没有把队列落盘。请重新转写一次；若仍为空，到「设置 →
-        日志与诊断」复制日志反馈。
-      </div>
-    {:else if phase === 'idle'}
+    {#if phase === 'idle'}
       <div class="empty-title">还没有可核对的转写</div>
       <div class="empty-sub">转写完成后，这里会列出需要人工试听确认的片段；入口会一直保留。</div>
     {:else}
@@ -73,9 +65,6 @@
     <div class="coverage">
       <span class="cov" class:off={missCount === 0}>漏检 <b>{missCount}</b></span>
       <span class="cov" class:off={lowCount === 0}>低置信 <b>{lowCount}</b></span>
-      <span class="cov off">
-        空 {scanned.missed ?? 0} / 删 {scanned.dropped ?? 0} / 短 {scanned.suspect ?? 0}
-      </span>
     </div>
   </div>
 {:else}
@@ -96,7 +85,7 @@
           ? '主 VAD 切片里没有发现新的空白语音；可切到「低置信」查看切片内异常。'
           : '当前范围没有未覆盖空白或双引擎补漏项。'}
       {:else if effectiveGroup === 'low' && lowCount === 0}
-        切片内没有空结果 / 短句 / 误删。
+        当前范围没有高置信待核片段。
       {:else}
         可以切到「全部」回看已处理的记录。
       {/if}

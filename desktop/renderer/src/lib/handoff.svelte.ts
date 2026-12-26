@@ -6,6 +6,7 @@
  */
 import { api, type LocalVisionOcrResponse } from './api';
 import { openQaPanel } from './qaView.svelte';
+import { refreshQa } from './qaStore.svelte';
 import { registerProjectResetHook } from './projectLifecycle.svelte';
 import { app, loadTranslations, refreshCues, toast } from './store.svelte';
 
@@ -186,6 +187,7 @@ export async function setHandoffStatus(
       ...(resolution !== undefined ? { resolution } : {}),
     });
     applyPayload(res);
+    void refreshQa();
     toast(status === 'resolved' ? '已标记为已解决' : '已重新放回待核');
     return true;
   } catch (err: any) {
@@ -198,6 +200,7 @@ export async function removeHandoffItem(id: string): Promise<boolean> {
   try {
     const res = await api.deleteHandoff(id);
     applyPayload(res);
+    void refreshQa();
     toast('已移除这条人耳交接记录');
     return true;
   } catch (err: any) {

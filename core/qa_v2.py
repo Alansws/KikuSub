@@ -92,12 +92,16 @@ def _is_actionable_gap(kind: str, dur: float, peak: float | None) -> bool:
 
 
 def _dedupe_acoustic_gaps(candidates: list[dict]) -> list[dict]:
-    """按时间重叠 `overlap / min_dur >= 0.5` 去重，保留能量或时长更高者。"""
+    """按时间重叠 `overlap / min_dur >= 0.5` 去重，保留高优先级、能量或时长更高者。"""
     if not candidates:
         return []
     ranked = sorted(
         candidates,
-        key=lambda x: (float(x.get("_score", 0.0)), float(x.get("duration", 0.0))),
+        key=lambda x: (
+            1 if x.get("priority") == "high" else 0,
+            float(x.get("_score", 0.0)),
+            float(x.get("duration", 0.0)),
+        ),
         reverse=True,
     )
     kept: list[dict] = []
@@ -117,6 +121,156 @@ def _dedupe_acoustic_gaps(candidates: list[dict]) -> list[dict]:
         if not dup:
             kept.append(cand)
     return kept
+
+
+def _classify_ensemble_item(raw: dict, start: float, end: float, dur: float) -> tuple[bool, dict | None]:
+    """判定 ensemble 条目质量。返回 (is_clean, summary_dict_or_none)。"""
+    item_cues = raw.get("cues") or (
+        [{"start": start, "end": end, "text": str(raw.get("text") or "")}]
+        if raw.get("text")
+        else []
+    )
+    if retry_quality.is_auto_adoptable_ensemble(item_cues):
+        return True, {
+            "id": str(raw.get("id") or ""),
+            "kind": "ensemble",
+            "severity": "advisory",
+            "start": round(start, 3),
+            "end": round(end, 3),
+            "duration": round(dur, 2),
+            "quality_flag": "clean",
+            "text": str(raw.get("text") or ""),
+        }
+    q_flag = str(retry_quality.assess_retry_cues(item_cues).get("quality_flag") or "weak")
+    if q_flag in {"clean", "weak"}:
+        return False, {
+            "id": str(raw.get("id") or ""),
+            "kind": "ensemble",
+            "severity": "advisory",
+            "start": round(start, 3),
+            "end": round(end, 3),
+            "duration": round(dur, 2),
+            "quality_flag": q_flag,
+            "text": str(raw.get("text") or ""),
+        }
+    return False, None
+
+
+def _make_gap_candidate(raw: dict, kind: str, start: float, end: float, dur: float) -> dict:
+    """构造声学空档候选记录（供分诊与 /api/qa?mode=v2 同源打分去重）。"""
+    raw_rms = raw.get("rms")
+    raw_peak = raw.get("peak")
+    raw_peak_float = float(raw_peak) if isinstance(raw_peak, (int, float)) else None
+    energy = (
+        float(raw_rms)
+        if isinstance(raw_rms, (int, float))
+        else (raw_peak_float if raw_peak_float is not None else 0.05)
+    )
+    score = (
+        (energy if energy > 0 else 0.05) * dur
+        if (raw_rms is not None or raw_peak is not None)
+        else dur
+    )
+    priority = "high" if _is_actionable_gap(kind, dur, raw_peak_float) else "low"
+    return {
+        "id": str(raw.get("id") or ""),
+        "kind": kind,
+        "severity": "advisory",
+        "priority": priority,
+        "start": round(start, 3),
+        "end": round(end, 3),
+        "duration": round(dur, 2),
+        "rms": round(float(raw_rms), 4) if isinstance(raw_rms, (int, float)) else None,
+        "peak": round(raw_peak_float, 3) if raw_peak_float is not None else None,
+        "_score": score,
+    }
+
+
+def filter_actionable_qa_items(
+    raw_items: Sequence[dict] | None,
+    statuses: dict | None,
+    cues: Sequence,
+    *,
+    rescued_ranges: Sequence[tuple[float, float]] = (),
+    handoff_ranges: Sequence[tuple[float, float]] = (),
+    include_done: bool = True,
+) -> list[dict]:
+    """按 QA v2 同源口径过滤待核队列条目，并同步 `item['status']` 与去重声学空档。
+
+    与 `build_triage_report()` 保持 100% 一致的判定与去重规则：
+    - 仅保留 `ensemble`（clean/weak，剔除 noisy）、`coverage`、高置信 `missed`；
+    - 剔除 `dropped`、`suspect`、`nonverbal` 与低能短促 `missed`；
+    - 对 `pending` 项剔除已被现有字幕（>=30%）、急救区间或人耳交接区间覆盖的条目；
+    - 对保留的 `pending` 态 `coverage`/`missed` 执行同源 `_dedupe_acoustic_gaps()` 去重；
+    - `include_done=True` 时保留 `status in {'done', 'skipped'}` 的上述 3 类项便于回看。
+    """
+    cue_list = list(cues or [])
+    statuses_map = statuses if isinstance(statuses, dict) else {}
+    rescued = list(rescued_ranges or [])
+    handoff = list(handoff_ranges or [])
+
+    out: list[dict] = []
+    pending_gap_cands: list[dict] = []
+    pending_gap_refs: dict[int, dict] = {}
+
+    for raw in raw_items or []:
+        if not isinstance(raw, dict):
+            continue
+        kind = str(raw.get("kind") or "").strip().lower()
+        if kind not in {"ensemble", "missed", "coverage"}:
+            continue
+        status = _status_of(raw, statuses_map)
+        start = float(raw.get("start", 0.0) or 0.0)
+        end = float(raw.get("end", start) or start)
+        dur = max(0.0, float(raw.get("dur") if raw.get("dur") is not None else (end - start)))
+
+        if kind == "ensemble":
+            _, entry = _classify_ensemble_item(raw, start, end, dur)
+            if entry is None:
+                continue
+            if status == "pending":
+                if end > start and _overlap_ratio(start, end, cue_list) >= 0.3:
+                    continue
+                if _range_covered_by(start, end, rescued) or _range_covered_by(start, end, handoff):
+                    continue
+                item_copy = dict(raw)
+                item_copy["status"] = status
+                out.append(item_copy)
+            elif include_done and status in {"done", "skipped"}:
+                item_copy = dict(raw)
+                item_copy["status"] = status
+                out.append(item_copy)
+        else:
+            if end <= start:
+                continue
+            cand = _make_gap_candidate(raw, kind, start, end, dur)
+            if cand["priority"] != "high":
+                continue
+            if status == "pending":
+                if _overlap_ratio(start, end, cue_list) >= 0.3:
+                    continue
+                if _range_covered_by(start, end, rescued) or _range_covered_by(start, end, handoff):
+                    continue
+                item_copy = dict(raw)
+                item_copy["status"] = status
+                cand_key = id(cand)
+                pending_gap_refs[cand_key] = item_copy
+                cand["_ref_key"] = cand_key
+                pending_gap_cands.append(cand)
+            elif include_done and status in {"done", "skipped"}:
+                item_copy = dict(raw)
+                item_copy["status"] = status
+                out.append(item_copy)
+
+    if pending_gap_cands:
+        deduped = _dedupe_acoustic_gaps(pending_gap_cands)
+        kept_keys = {g["_ref_key"] for g in deduped if "_ref_key" in g}
+        for cand in pending_gap_cands:
+            key = cand.get("_ref_key")
+            if key in kept_keys:
+                out.append(pending_gap_refs[key])
+
+    return out
 
 
 def build_triage_report(
@@ -184,40 +338,13 @@ def build_triage_report(
                     continue
                 if _range_covered_by(start, end, rescued) or _range_covered_by(start, end, handoff):
                     continue
-                item_cues = raw.get("cues") or (
-                    [{"start": start, "end": end, "text": str(raw.get("text") or "")}]
-                    if raw.get("text")
-                    else []
-                )
-                if retry_quality.is_auto_adoptable_ensemble(item_cues):
-                    ensemble_clean.append(
-                        {
-                            "id": str(raw.get("id") or ""),
-                            "kind": "ensemble",
-                            "severity": "advisory",
-                            "start": round(start, 3),
-                            "end": round(end, 3),
-                            "duration": round(dur, 2),
-                            "quality_flag": "clean",
-                            "text": str(raw.get("text") or ""),
-                        }
-                    )
+                is_clean, entry = _classify_ensemble_item(raw, start, end, dur)
+                if is_clean and entry is not None:
+                    ensemble_clean.append(entry)
                 else:
                     ensemble_noisy_count += 1
-                    q_flag = str(retry_quality.assess_retry_cues(item_cues).get("quality_flag") or "weak")
-                    if q_flag in {"clean", "weak"}:
-                        ensemble_pending.append(
-                            {
-                                "id": str(raw.get("id") or ""),
-                                "kind": "ensemble",
-                                "severity": "advisory",
-                                "start": round(start, 3),
-                                "end": round(end, 3),
-                                "duration": round(dur, 2),
-                                "quality_flag": q_flag,
-                                "text": str(raw.get("text") or ""),
-                            }
-                        )
+                    if entry is not None:
+                        ensemble_pending.append(entry)
             elif kind in {"missed", "coverage"}:
                 if end <= start:
                     continue
@@ -225,30 +352,7 @@ def build_triage_report(
                     continue
                 if _range_covered_by(start, end, rescued) or _range_covered_by(start, end, handoff):
                     continue
-                raw_rms = raw.get("rms")
-                raw_peak = raw.get("peak")
-                raw_peak_float = float(raw_peak) if isinstance(raw_peak, (int, float)) else None
-                energy = (
-                    float(raw_rms)
-                    if isinstance(raw_rms, (int, float))
-                    else (raw_peak_float if raw_peak_float is not None else 0.05)
-                )
-                score = (energy if energy > 0 else 0.05) * dur if (raw_rms is not None or raw_peak is not None) else dur
-                priority = "high" if _is_actionable_gap(kind, dur, raw_peak_float) else "low"
-                gap_candidates.append(
-                    {
-                        "id": str(raw.get("id") or ""),
-                        "kind": kind,
-                        "severity": "advisory",
-                        "priority": priority,
-                        "start": round(start, 3),
-                        "end": round(end, 3),
-                        "duration": round(dur, 2),
-                        "rms": round(float(raw_rms), 4) if isinstance(raw_rms, (int, float)) else None,
-                        "peak": round(raw_peak_float, 3) if raw_peak_float is not None else None,
-                        "_score": score,
-                    }
-                )
+                gap_candidates.append(_make_gap_candidate(raw, kind, start, end, dur))
         deduped_gaps = _dedupe_acoustic_gaps(gap_candidates)
         deduped_gaps.sort(
             key=lambda x: (

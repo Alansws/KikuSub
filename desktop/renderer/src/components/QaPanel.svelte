@@ -31,6 +31,7 @@
     toast,
     transcribeRange,
   } from '../lib/store.svelte';
+  import { garble } from '../lib/garble.svelte';
   import { glossary, loadGlossary } from '../lib/glossary.svelte';
   import { timelineQaCounts, timelineQaIssues } from '../lib/timelineQa';
   import { dismissedSetFor, mediaDismissKey } from '../lib/timelineQaDismiss.svelte';
@@ -156,10 +157,6 @@
     typeof window === 'undefined' ||
     !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  const reportFindings = $derived(
-    Number(app.report?.quality?.coverage ?? 0) +
-      Number(app.report?.quality?.low_confidence ?? 0),
-  );
   const mediaKey = $derived(mediaDismissKey(app.media));
 
   $effect(() => {
@@ -224,8 +221,8 @@
     {
       value: 'timeline',
       label: '时间轴',
-      count: timelineCount,
-      title: '时间轴体检：阅读速度（含译文）、单条超时、闪轴、碰撞与句内硬换行（实时计算）',
+      count: timelineCount + garble.errors.length,
+      title: '时间轴体检：阅读速度（含译文）、单条超时、闪轴、碰撞、句内硬换行与客观乱码（实时计算）',
     },
     {
       value: 'listen',
@@ -467,7 +464,6 @@
             {detachedSource}
             hasItems={items.length > 0}
             {phase}
-            {reportFindings}
             {scanned}
             {missCount}
             {lowCount}

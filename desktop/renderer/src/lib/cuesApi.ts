@@ -19,6 +19,30 @@ export interface ChapterCoverage {
   qa_pending: number;
 }
 
+export interface QaGarbleItem {
+  id: string;
+  cue_id: string;
+  cue_index: number;
+  start: number;
+  end: number;
+  severity: 'error' | 'warn' | string;
+  kind: string;
+  detail?: string;
+  text?: string;
+}
+
+export interface QaGarbleResponse {
+  errors: QaGarbleItem[];
+  warnings: QaGarbleItem[];
+  exempted_count?: number;
+  error_count?: number;
+  warn_count?: number;
+  sensitive?: boolean;
+  redacted?: boolean;
+  mode?: string;
+  scope?: Record<string, any> | null;
+}
+
 export interface ChapterGap {
   start: number;
   end: number;
@@ -746,7 +770,15 @@ export function cuesApi(req: CuesReq) {
       method: 'POST',
     }),
 
-  getQa: () => req<Record<string, any>>('/api/qa'),
+  getQa: () => req<Record<string, any>>('/api/qa?mode=v2'),
+
+  getQaGarble: () => req<QaGarbleResponse>('/api/qa/garble?all_scopes=1'),
+
+  dismissQaGarble: (body: { cue_ids?: string[]; cue_indices?: number[]; reset?: boolean }) =>
+    req<{ ok: boolean; dismissed_count: number; reset: boolean }>('/api/qa/garble/dismiss', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   // ---- 双引擎复核（第二版）-----------------------------------------------
   /**

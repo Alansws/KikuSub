@@ -141,6 +141,56 @@ test('summarizeQaState: dismissedTimelineIds 扣减时间轴问题数', () => {
   assert.equal(after.totalBadge, 0);
 });
 
+test('summarizeQaState: garbleErrorCount 联动 totalBadge、danger 色调与 title', () => {
+  const withGarble = summarizeQaState({
+    qaPayload: { counts: { pending: 0 } },
+    handoffPending: 1,
+    garbleErrorCount: 2,
+    cues: [],
+    videoFps: 30,
+  });
+  assert.equal(withGarble.garbleErrors, 2);
+  assert.equal(withGarble.mustPending, 3);
+  assert.equal(withGarble.totalBadge, 3);
+  assert.equal(withGarble.badgeTone, 'danger');
+  assert.equal(
+    withGarble.title,
+    '质检待核队列（乱码 2 · 人耳交接 1 · 时间轴 0 · 听写补漏 0）',
+  );
+
+  const noGarble = summarizeQaState({
+    qaPayload: { counts: { pending: 0 } },
+    handoffPending: 1,
+    garbleErrorCount: 0,
+    cues: [],
+    videoFps: 30,
+  });
+  assert.equal(noGarble.garbleErrors, 0);
+  assert.equal(noGarble.totalBadge, 1);
+  assert.equal(noGarble.badgeTone, 'warn');
+  assert.equal(
+    noGarble.title,
+    '质检待核队列（人耳交接 1 · 时间轴 0 · 听写补漏 0）',
+  );
+});
+
+test('workspaceSync 接入 refreshGarble 静态守卫', () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const syncSrc = fs.readFileSync(
+    path.join(dir, '../renderer/src/lib/workspaceSync.svelte.ts'),
+    'utf8',
+  );
+  assert.match(syncSrc, /import\s*\{[^}]*\brefreshGarble\b[^}]*\}\s*from\s*'\.\/garble\.svelte'/);
+  assert.match(
+    syncSrc,
+    /async function syncMediaSwitch[\s\S]*?Promise\.allSettled\(\[[\s\S]*?refreshGarble\(\)/,
+  );
+  assert.match(
+    syncSrc,
+    /if\s*\(qaAdvanced\)\s*\{[\s\S]*?refreshGarble\(\)/,
+  );
+});
+
 test('isQaButtonActive: 停靠与浮窗模式激活态判定', () => {
   assert.equal(
     isQaButtonActive({ floating: true, open: true, inspectorOpen: false, inspectorTab: 'cue', view: 'export' }),
