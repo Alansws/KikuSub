@@ -123,7 +123,7 @@ kikusub handoff list --json
 | :--- | :--- |
 | 敏感片零泄露 + 本机 LM Studio 盲操 | [references/sensitive-mode.md](references/sensitive-mode.md) |
 | 并行分章模式（同片多 Agent 锁区并发） | [references/parallel-chapters.md](references/parallel-chapters.md) |
-| 纯文本 Agent / 50 条分片 + `rescue` 急救（通道 C） | [references/text-triage-fallback.md](references/text-triage-fallback.md) |
+| 纯文本 Agent / 50 条分片 + `rescue` 急救（通道 C） | [references/text-triage-fallback.md](references/text-triage-fallback.md)（并行分章态下与 [references/parallel-chapters.md](references/parallel-chapters.md) 联合阅读其「并行分章模式」小节） |
 | 个人词库重构与切音 / 风格库孤岛回填与融合 / 多轨整包入库 / 官方台本对齐 / 封面发光硬字幕导出 | [references/asset-workflows.md](references/asset-workflows.md) |
 | 全量 CLI 命令参数与 `--json` 字段速查 | [references/cli-reference.md](references/cli-reference.md) |
 | 提案源指纹 `digest` 算法与 JSON Schema | [references/digest.md](references/digest.md) · [references/proposal.schema.json](references/proposal.schema.json) |
