@@ -35,6 +35,33 @@ class _MemoryGlossaryClient:
         return out
 
     def post(self, path: str, body: dict):
+        if path == "/api/glossary/upsert":
+            from core.glossary import GlossaryEntity, upsert_entity
+
+            self.last_post_body = body
+            if "scope" in body and body["scope"]:
+                self.scope = body["scope"]
+            ents = [GlossaryEntity.from_mapping(e) for e in self.entities]
+            updated, meta = upsert_entity(
+                ents,
+                canonical=body.get("canonical", ""),
+                target=body.get("target", ""),
+                aliases=body.get("aliases") or [],
+                note=body.get("note", ""),
+                alias_only=bool(body.get("alias_only", False)),
+                match_dst_as_canonical=bool(body.get("match_dst_as_canonical", False)),
+            )
+            self.entities = [e.to_dict() for e in updated]
+            snap = self.get("/api/glossary")
+            snap.update(
+                {
+                    "status": meta["status"],
+                    "warning": meta["warning"],
+                    "entity": meta["entity"],
+                    "conflict_count": sum(1 for e in updated if e.conflict_candidates),
+                }
+            )
+            return snap
         assert path == "/api/glossary"
         self.last_post_body = body
         if "scope" in body:

@@ -168,3 +168,114 @@ def test_cues_patch_requires_lease_with_chapter_and_clean_fillers_forwards_lease
         ),
     )
     assert "lease" not in c_leg.calls[-1][2]
+
+
+def test_prompts_render_chapter_requires_lease_and_isolates_state_files(tmp_path):
+    from tools.kikusub import cmd_prompts
+
+    class _PromptClient(_FakeClient):
+        def get(self, path: str, **kwargs):
+            self.calls.append(("GET", path, None))
+            return {
+                "category": "translate",
+                "lang": "zh-Hans",
+                "from": 1,
+                "to": 50,
+                "total": 100,
+                "prompt": "ok",
+                "chapter": "P2" if "chapter=P2" in path else "P1",
+            }
+
+    with pytest.raises(CliError):
+        cmd_prompts.cmd_prompts(
+            _PromptClient(lease=""),
+            SimpleNamespace(
+                prompts_action="render", kind="translate", lang="zh-Hans", mode="single",
+                template_id="", from_index=1, to_index=50, indices="", style_profile="",
+                background="", chapter="P2", out="", json=True,
+            ),
+        )
+
+    c1 = _PromptClient(lease="L-1")
+    c2 = _PromptClient(lease="L-2")
+    cmd_prompts.cmd_prompts(
+        c1,
+        SimpleNamespace(
+            prompts_action="render", kind="translate", lang="zh-Hans", mode="single",
+            template_id="", from_index=1, to_index=50, indices="", style_profile="",
+            background="", chapter="P1", out="", json=True,
+        ),
+    )
+    cmd_prompts.cmd_prompts(
+        c2,
+        SimpleNamespace(
+            prompts_action="render", kind="translate", lang="zh-Hans", mode="single",
+            template_id="", from_index=1, to_index=50, indices="", style_profile="",
+            background="", chapter="P2", out="", json=True,
+        ),
+    )
+    p1_path = cmd_prompts.prompt_state_path(c1, "P1")
+    p2_path = cmd_prompts.prompt_state_path(c2, "P2")
+    assert p1_path != p2_path
+    assert p1_path.exists() and p2_path.exists()
+    assert json.loads(p1_path.read_text(encoding="utf-8"))["translate"]["chapter"] == "P1"
+    assert json.loads(p2_path.read_text(encoding="utf-8"))["translate"]["chapter"] == "P2"
+
+
+def test_propose_chapter_requires_lease_and_maps_garble_globally(tmp_path):
+    from tools.kikusub import cmd_ai
+
+    prop_file = tmp_path / "p.json"
+    prop_file.write_text(
+        json.dumps({"items": [{"i": 1, "after": "这是一句很流畅的中文译文测试"}]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(CliError):
+        cmd_ai.cmd_propose(
+            _FakeClient(lease=""),
+            SimpleNamespace(
+                kind="translate", file=str(prop_file), lang="zh-Hans", chapter="P2",
+                apply=False, auto_digest=True, start=1, end=1,
+                allow_missing_glossary=True, allow_unreviewed=True, style_profile="off", json=True,
+            ),
+        )
+
+    class _ProposeClient(_FakeClient):
+        def get(self, path: str, **kwargs):
+            self.calls.append(("GET", path, None))
+            if path.startswith("/api/cues?chapter=P2"):
+                return {
+                    "chapter": "P2",
+                    "chapter_id": "ch-p2",
+                    "chapter_count": 2,
+                    "cues": [
+                        {"start": 102.0, "end": 105.0, "text": "あいう", "index": 11, "local_index": 1},
+                        {"start": 110.0, "end": 115.0, "text": "えお", "index": 12, "local_index": 2},
+                    ],
+                }
+            if path.startswith("/api/qa/garble"):
+                return {"errors": [], "warnings": [{"cue_index": 11}]}
+            return {}
+
+        def post(self, path: str, body: dict | None = None, **kwargs):
+            self.calls.append(("POST", path, body))
+            if path == "/api/ai/proposal":
+                return {"path": "/tmp/p.json", "count": 1, "warnings": []}
+            if path == "/api/style-memory/lint":
+                return {"warnings": [], "warning_count": 0}
+            return {}
+
+    cp = _ProposeClient(lease="L-p2")
+    res = cmd_ai.cmd_propose(
+        cp,
+        SimpleNamespace(
+            kind="translate", file=str(prop_file), lang="zh-Hans", chapter="P2",
+            apply=False, auto_digest=True, start=1, end=1,
+            allow_missing_glossary=True, allow_unreviewed=True, style_profile="off", json=True,
+        ),
+    )
+    # /api/qa/garble 查询应使用映射后的全局条号 11..11
+    assert any("/api/qa/garble?from_index=11&to_index=11" == p for _, p, _ in cp.calls)
+    # 反脑补软提醒命中章内 i=1（对应全局 11）
+    assert res["source_mismatch_warnings"][0]["i"] == 1
