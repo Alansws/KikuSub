@@ -21,10 +21,12 @@ from pydantic import BaseModel, Field
 
 from core import chapters as chapter_store
 from core import handoff as handoff_store
+from core import qa_v2
 from core import settings as settings_store
 from core.audit import load_audit_payload
 from core.dual_scope import format_clock
 
+from . import qa_helpers
 from .deps import get_session, note_actor_activity, settings_path
 from .payloads import _output_dir
 from .security import require_token
@@ -249,16 +251,21 @@ def _payload(session: Session, request: Request) -> dict:
     )
     qa_items: list[dict] = []
     qa_statuses: dict = {}
-    review_kind = str((session.review_source or {}).get("kind") or "")
-    if session.media_path and review_kind != "import":
+    if session.media_path and not qa_helpers.is_detached(session, session.media_path):
         raw_qa = session.qa_payload or load_audit_payload(
             session.media_path, project_dir=session.project_dir or None
         )
         try:
             parsed_qa = json.loads(raw_qa or "{}")
             if isinstance(parsed_qa, dict):
-                qa_items = [it for it in (parsed_qa.get("items") or []) if isinstance(it, dict)]
-                qa_statuses = dict(parsed_qa.get("statuses") or {})
+                qa_items = qa_v2.filter_actionable_qa_items(
+                    [it for it in (parsed_qa.get("items") or []) if isinstance(it, dict)],
+                    parsed_qa.get("statuses") or {},
+                    session.review_cues,
+                    rescued_ranges=qa_helpers.rescued_ranges(request, session),
+                    handoff_ranges=qa_helpers.handoff_ranges(request, session),
+                    include_done=False,
+                )
         except ValueError:
             pass
 

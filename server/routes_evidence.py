@@ -280,6 +280,9 @@ def evidence_gaps(
 
     pending_ensemble_count = 0
     try:
+        from core import qa_v2
+
+        from . import qa_helpers
         from .payloads import is_qa_detached
 
         if not is_qa_detached(session, media):
@@ -287,19 +290,16 @@ def evidence_gaps(
                 media, project_dir=getattr(session, "project_dir", None) or None
             )
             qa_data = json.loads(raw_qa) if raw_qa else {}
-            qa_statuses = qa_data.get("statuses") or {}
-            for qit in qa_data.get("items") or []:
+            actionable = qa_v2.filter_actionable_qa_items(
+                qa_data.get("items") or [],
+                qa_data.get("statuses") or {},
+                session.review_cues,
+                rescued_ranges=qa_helpers.rescued_ranges(request, session),
+                handoff_ranges=qa_helpers.handoff_ranges(request, session),
+                include_done=False,
+            )
+            for qit in actionable:
                 if str(qit.get("kind") or "") != "ensemble":
-                    continue
-                qid = str(qit.get("id") or "")
-                st_rec = qa_statuses.get(qid)
-                if isinstance(st_rec, dict):
-                    st = str(st_rec.get("status") or "pending")
-                elif isinstance(st_rec, str) and st_rec:
-                    st = st_rec
-                else:
-                    st = str(qit.get("status") or "pending")
-                if st != "pending":
                     continue
                 qs = float(qit.get("start", 0.0) or 0.0)
                 qe = float(qit.get("end", qs) or qs)
