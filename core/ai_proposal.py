@@ -74,20 +74,31 @@ def proposal_path(
     lang: str = "",
     *,
     project_dir: Path | str | None = None,
+    chapter_id: str = "",
 ) -> Path:
-    """提案文件位置（文档 §3.3）。润色与翻译用不同后缀，互不覆盖。"""
+    """提案文件位置（文档 §3.3）。润色与翻译用不同后缀，互不覆盖。
+
+    传入 ``chapter_id`` 时按章隔离文件名，避免并发写互相覆盖，也不会命中
+    常规 ``polish.json`` / ``*.translate.json`` 轮询。
+    """
+    safe_id = ""
+    if str(chapter_id or "").strip():
+        import re
+
+        safe_id = re.sub(r"[^A-Za-z0-9_-]+", "_", str(chapter_id).strip()).strip("_") or "ch"
+    suffix_tag = f".{safe_id}" if safe_id else ""
     if project_dir:
         pdir = Path(project_dir) / "proposals"
         if kind == "translate":
             code = str(lang or "").strip() or "und"
-            return pdir / f"{code}.translate.json"
-        return pdir / "polish.json"
+            return pdir / f"{code}.translate{suffix_tag}.json"
+        return pdir / f"polish{suffix_tag}.json"
     base = str(stem or "").strip() or "subtitles"
     root = Path(output_dir)
     if kind == "translate":
         code = str(lang or "").strip() or "und"
-        return root / f"{base}.{code}.ai-translate.json"
-    return root / f"{base}.ai-polish.json"
+        return root / f"{base}.{code}.ai-translate{suffix_tag}.json"
+    return root / f"{base}.ai-polish{suffix_tag}.json"
 
 
 # --------------------------------------------------------------------------- 片段范围

@@ -151,7 +151,9 @@ def note_actor_activity(
     pre_rev = getattr(request.state, "pre_workspace_rev", None)
     cur_seq = session.current_history_seq()
     history_seq = cur_seq if (cur_seq and (pre_seq is None or cur_seq != pre_seq)) else None
-    effective_ms = milestone_id or session.consume_pending_auto_milestone(pre_rev)
+    from .chapter_leases import extract_lease_token
+
+    effective_ms = milestone_id or session.consume_pending_auto_milestone(pre_rev, key=extract_lease_token(request))
     return session.note_activity(
         source=actor,
         label=effective_label,

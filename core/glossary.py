@@ -116,6 +116,7 @@ class GlossaryEntity:
     aliases: list[str] = field(default_factory=list)
     note: str = ""
     asr_hint: bool = True
+    conflict_candidates: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -127,6 +128,7 @@ class GlossaryEntity:
             "aliases": list(self.aliases),
             "note": self.note,
             "asr_hint": bool(self.asr_hint),
+            "conflict_candidates": list(self.conflict_candidates),
         }
 
     @classmethod
@@ -141,6 +143,13 @@ class GlossaryEntity:
                 aliases=[_clean(a, MAX_TERM) for a in raw.aliases if _clean(a, MAX_TERM)],
                 note=_clean(raw.note, MAX_NOTE),
                 asr_hint=bool(raw.asr_hint),
+                conflict_candidates=list(
+                    dict.fromkeys(
+                        _clean(c, MAX_TERM)
+                        for c in (raw.conflict_candidates or [])
+                        if _clean(c, MAX_TERM)
+                    )
+                ),
             )
         data = raw or {}
         kind = str(data.get("kind") or "person").strip().lower()
@@ -163,6 +172,13 @@ class GlossaryEntity:
         )
         target = _clean(data.get("target") or data.get("dst"), MAX_TERM)
         aliases = [a for a in aliases if a != canonical][:MAX_ALIASES]
+        raw_conflicts = data.get("conflict_candidates")
+        conflicts: list[str] = []
+        if isinstance(raw_conflicts, (list, tuple)):
+            for item in raw_conflicts:
+                c = _clean(item, MAX_TERM)
+                if c and c not in conflicts:
+                    conflicts.append(c)
         return cls(
             id=_clean(data.get("id"), 40) or f"ent_{_id_token()}",
             kind=kind,
@@ -172,6 +188,7 @@ class GlossaryEntity:
             aliases=aliases,
             note=_clean(data.get("note"), MAX_NOTE),
             asr_hint=bool(data.get("asr_hint", True)),
+            conflict_candidates=conflicts,
         )
 
 
@@ -335,6 +352,10 @@ def normalize_entities(raw: Iterable[dict | GlossaryEntity] | None) -> list[Glos
                     host.target = entity.target
                 if not host.reading and entity.reading:
                     host.reading = entity.reading
+                if entity.conflict_candidates:
+                    host.conflict_candidates = list(
+                        dict.fromkeys([*host.conflict_candidates, *entity.conflict_candidates])
+                    )
             continue
         if entity.canonical in deduped:
             deduped[entity.canonical] = entity
@@ -974,3 +995,94 @@ def merge_glossaries(
         claimed.add(item.canonical)
         claimed.update(item.aliases)
     return list(merged.values())
+
+
+def upsert_entity(
+    entities: list[GlossaryEntity],
+    *,
+    canonical: str,
+    target: str = "",
+    aliases: list[str] | None = None,
+    note: str = "",
+    alias_only: bool = False,
+    match_dst_as_canonical: bool = False,
+) -> tuple[list[GlossaryEntity], dict]:
+    """原子幂等追加/合并专名词条（绝不静默覆盖既有不同译名）。
+
+    返回 ``(新实体列表, 元信息 dict)``，其中 ``meta["status"]`` 为：
+    ``added`` / ``noop`` / ``merged_aliases`` / ``filled`` / ``conflict``。
+    """
+    canon = _clean(canonical, MAX_TERM)
+    tgt = _clean(target, MAX_TERM)
+    nt = _clean(note, MAX_NOTE)
+    extra_aliases = [
+        _clean(a, MAX_TERM)
+        for a in (aliases or [])
+        if _clean(a, MAX_TERM)
+    ]
+    result = [GlossaryEntity.from_mapping(e) for e in (entities or [])]
+    if not canon:
+        return result, {"status": "noop", "warning": "", "entity": None}
+
+    by_canon = {e.canonical: e for e in result}
+
+    def _merge_meta(host: GlossaryEntity, new_aliases: list[str], new_note: str) -> bool:
+        changed = False
+        cur = list(host.aliases)
+        for a in new_aliases:
+            if a and a != host.canonical and a not in cur and len(cur) < MAX_ALIASES:
+                cur.append(a)
+                changed = True
+        if changed:
+            host.aliases = cur
+        if new_note and not host.note:
+            host.note = new_note
+            changed = True
+        return changed
+
+    # 兼容现有 `glossary add <错词> <正词>`：目标已作为 canonical 存在时归为别名
+    if match_dst_as_canonical and tgt and canon not in by_canon and tgt in by_canon:
+        host = by_canon[tgt]
+        _merge_meta(host, [canon, *extra_aliases], nt)
+        return result, {"status": "merged_aliases", "warning": "", "entity": host.to_dict()}
+
+    host = by_canon.get(canon)
+    if host is None:
+        if alias_only and not tgt:
+            tgt = ""
+        new_ent = GlossaryEntity(
+            canonical=canon,
+            target="" if alias_only else tgt,
+            aliases=list(dict.fromkeys([a for a in extra_aliases if a != canon]))[:MAX_ALIASES],
+            note=nt,
+        )
+        result.append(new_ent)
+        return result, {"status": "added", "warning": "", "entity": new_ent.to_dict()}
+
+    alias_changed = _merge_meta(host, extra_aliases, nt)
+    if alias_only or not tgt:
+        return result, {
+            "status": "merged_aliases" if alias_changed else "noop",
+            "warning": "",
+            "entity": host.to_dict(),
+        }
+
+    if not host.target:
+        host.target = tgt
+        return result, {"status": "filled", "warning": "", "entity": host.to_dict()}
+
+    if host.target == tgt:
+        return result, {
+            "status": "merged_aliases" if alias_changed else "noop",
+            "warning": "",
+            "entity": host.to_dict(),
+        }
+
+    # 同名异译：不覆盖原 target，记录进 conflict_candidates 并给出 warning
+    if tgt not in host.conflict_candidates:
+        host.conflict_candidates.append(tgt)
+    warning = (
+        f"词条「{canon}」已有译名「{host.target}」，新译名「{tgt}」已记入 conflict_candidates，"
+        "未覆盖原译名；请继续沿用已有译名，待收尾统一裁决。"
+    )
+    return result, {"status": "conflict", "warning": warning, "entity": host.to_dict()}

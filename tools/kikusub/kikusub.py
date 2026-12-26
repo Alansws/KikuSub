@@ -114,6 +114,7 @@ def main(argv: list[str] | None = None) -> int:
         client = connect(
             args.runtime,
             project_id=getattr(args, "project", None),
+            lease=getattr(args, "lease", None),
             require_project=not _allows_no_project(args),
         )
         cmd_name = str(getattr(args, "command", "") or "")

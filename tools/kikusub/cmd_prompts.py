@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import tempfile
 import time
 import urllib.parse
@@ -36,21 +38,27 @@ def _detect_placeholders(content: str) -> list[str]:
     return [tok for tok in candidates if tok in str(content or "")]
 
 
-def _record_prompt_render_state(client: Client, payload: dict) -> None:
-    """将最近一次 prompts render 元信息按 (port, project_id) 隔离落盘，供 propose 做新鲜度提醒。"""
+def prompt_state_path(client: Client, chapter: str = "") -> Path:
+    ch = str(chapter or "").strip()
+    suffix = f"_{hashlib.sha1(ch.encode('utf-8')).hexdigest()[:8]}" if ch else ""
+    return (
+        Path(tempfile.gettempdir())
+        / f"kikusub_prompt_state_{client.port}_{client.project_id or 'default'}{suffix}.json"
+    )
+
+
+def _record_prompt_render_state(client: Client, payload: dict, *, chapter: str = "") -> None:
+    """将最近一次 prompts render 元信息按 (port, project_id, chapter_hash) 原子隔离落盘。"""
     try:
         kind = str(payload.get("category") or "").strip()
-        # normalize category -> CLI kind slot
         if kind.startswith("polish"):
             slot = "polish"
         elif kind == "translate":
             slot = "translate"
         else:
             slot = kind or "translate"
-        state_path = (
-            Path(tempfile.gettempdir())
-            / f"kikusub_prompt_state_{client.port}_{client.project_id or 'default'}.json"
-        )
+        ch = str(chapter or payload.get("chapter") or "").strip()
+        state_path = prompt_state_path(client, ch)
         existing: dict = {}
         if state_path.exists():
             try:
@@ -65,9 +73,21 @@ def _record_prompt_render_state(client: Client, payload: dict) -> None:
             "from": int(payload.get("from") or 1),
             "to": int(payload.get("to") or 0),
             "total": int(payload.get("total") or 0),
+            "chapter": ch,
             "ts": time.time(),
         }
-        state_path.write_text(json.dumps(existing, ensure_ascii=False), encoding="utf-8")
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".kikusub_ps_", dir=str(state_path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(existing, ensure_ascii=False))
+            os.replace(tmp_name, state_path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
     except Exception:  # noqa: BLE001 - 新鲜度记录失败绝不阻断渲染
         pass
 
@@ -247,9 +267,16 @@ def cmd_prompts(client: Client, args) -> dict:
             if sensitive:
                 raise CliError("敏感隔离模式下禁止通过 --background 传入明文背景")
             params["background"] = background
+        chapter_arg = str(getattr(args, "chapter", "") or "").strip()
+        if chapter_arg:
+            if not getattr(client, "lease", ""):
+                raise CliError(
+                    "prompts render --chapter 为并行分章章内 1..N 专用，请先 `chapters claim` 并传 --lease"
+                )
+            params["chapter"] = chapter_arg
         qs = urllib.parse.urlencode(params)
         payload = client.get(f"/api/ai/prompt?{qs}")
-        _record_prompt_render_state(client, payload)
+        _record_prompt_render_state(client, payload, chapter=chapter_arg)
         prompt_text = str(payload.get("prompt") or "")
         if out_arg:
             out_path = Path(out_arg).expanduser()
@@ -311,6 +338,7 @@ def register_prompts_parser(sub, child: argparse.ArgumentParser, cmds: dict) -> 
         help="可选：指定风格记忆分组 ID（translate 默认 auto 自动使用当前活跃分组；传 off 关闭）",
     )
     pren.add_argument("--background", default="", help="可选：补充作品背景说明（敏感模式禁用）")
+    pren.add_argument("--chapter", default="", help="并行分章模式专用：指定章节（须配合 --lease）")
     pren.add_argument("--out", default="", help="可选：将渲染后的完整提示词写入文件（敏感模式必填）")
     pren.set_defaults(func=cmds["cmd_prompts"])
 

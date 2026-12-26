@@ -42,17 +42,40 @@ def patch_session_cues(
     label: str = "",
     dry_run: bool = False,
     expected_digest: str = "",
+    chapter_window: dict | None = None,
 ) -> dict:
     """在单把锁内对 ``session.review_cues`` 执行批量合并、删除与插入。
 
     所有入参条号均为相对本次 patch 前快照的 **1-based** 编号；
     ``insert.after`` 允许 ``0``（插在最前）或 ``1..total``（禁止落入 ``merge`` 内部）。
+    传入 ``chapter_window`` 时按章内 ``1..N`` 寻址并校验时间边界不越界。
     """
     with session.lock:
-        total = len(session.review_cues)
-        current_digest = source_digest([c.text for c in session.review_cues])
-        if expected_digest and expected_digest != current_digest:
-            raise DigestMismatchError("源字幕已变化，请先刷新条号再提交批量修订")
+        if not dry_run:
+            from .chapter_leases import assert_session_writable
+
+            assert_session_writable(session, "patch")
+        full_total = len(session.review_cues)
+        if chapter_window is not None:
+            from .chapter_parallel import chapter_source_digest, cues_owned_by_chapter, map_local_index
+
+            win_start = float(chapter_window["start"])
+            win_end = float(chapter_window["end"])
+            win_label = str(chapter_window.get("label") or "").strip()
+            global_indices = cues_owned_by_chapter(session.review_cues, win_start, win_end)
+            total = len(global_indices)
+            current_digest = chapter_source_digest(session.review_cues, global_indices)
+            if expected_digest and expected_digest != current_digest:
+                raise DigestMismatchError("章节字幕已变化，请先刷新本章条号再提交批量修订")
+        else:
+            win_start = 0.0
+            win_end = math.inf
+            win_label = ""
+            global_indices = []
+            total = full_total
+            current_digest = source_digest([c.text for c in session.review_cues])
+            if expected_digest and expected_digest != current_digest:
+                raise DigestMismatchError("源字幕已变化，请先刷新条号再提交批量修订")
         if not ops:
             raise ValueError("ops 不能为空")
 
@@ -104,6 +127,11 @@ def patch_session_cues(
                 end = _parse_time(op.get("end"), "end")
                 if start < 0 or end <= start:
                     raise ValueError(f"insert 时间范围非法：start={start}, end={end}")
+                if chapter_window is not None and not (win_start <= start < win_end):
+                    raise ValueError(
+                        f"insert.start={start:.3f} 超出章节「{win_label}」时间范围 "
+                        f"[{win_start:.3f}, {win_end:.3f})"
+                    )
                 raw_after = op.get("after")
                 after: int | None
                 if raw_after is None:
@@ -133,16 +161,31 @@ def patch_session_cues(
         merged_count = len(merge_specs)
         deleted_count = len(delete_indices)
         inserted_count = len(insert_specs)
-        count_before = total
-        count_after = (
-            count_before
-            - sum(last_1 - first_1 for first_1, last_1, _ in merge_specs)
+        count_before = full_total
+        chapter_count_before = total
+        delta_count = (
+            -sum(last_1 - first_1 for first_1, last_1, _ in merge_specs)
             - deleted_count
             + inserted_count
         )
+        count_after = count_before + delta_count
+        chapter_count_after = chapter_count_before + delta_count
+
+        if chapter_window is not None:
+            for first_1, last_1, _ in merge_specs:
+                g_first = map_local_index(global_indices, first_1)
+                g_last = map_local_index(global_indices, last_1)
+                merged_start = min(
+                    session.review_cues[g - 1].start
+                    for g in range(g_first, g_last + 1)
+                )
+                if not (win_start <= merged_start < win_end):
+                    raise ValueError(
+                        f"merge 后起始时间 {merged_start:.3f} 超出章节「{win_label}」范围"
+                    )
 
         if dry_run:
-            return {
+            out: dict = {
                 "count_before": count_before,
                 "count_after": count_after,
                 "applied_ops": len(ops),
@@ -155,6 +198,17 @@ def patch_session_cues(
                 "undo_label": session.undo_label(),
                 "edited_cue_ids": [],
             }
+            if chapter_window is not None:
+                out.update(
+                    {
+                        "chapter": win_label,
+                        "chapter_id": str(chapter_window.get("chapter_id") or ""),
+                        "chapter_count_before": chapter_count_before,
+                        "chapter_count_after": chapter_count_after,
+                        "chapter_digest": current_digest,
+                    }
+                )
+            return out
 
         session._ensure_baseline()
         for track in session.translations.values():
@@ -170,11 +224,38 @@ def patch_session_cues(
         orig_tags: list[int | None] = list(range(1, count_before + 1))
         edited_cue_ids: list[str] = []
 
+        # 章内模式下把所有索引映射回全局 1-based 下标，同时保留章首定位基准。
+        if chapter_window is not None:
+            resolved_merge_specs = [
+                (
+                    map_local_index(global_indices, first_1),
+                    map_local_index(global_indices, last_1),
+                    text_override,
+                )
+                for first_1, last_1, text_override in merge_specs
+            ]
+            resolved_delete_indices = [
+                map_local_index(global_indices, idx_1) for idx_1 in delete_indices
+            ]
+            resolved_insert_specs: list[tuple[float, float, str, int | None]] = []
+            for start, end, text, after in insert_specs:
+                if after is None:
+                    resolved_after = None
+                elif after == 0:
+                    resolved_after = (global_indices[0] - 1) if global_indices else None
+                else:
+                    resolved_after = map_local_index(global_indices, after)
+                resolved_insert_specs.append((start, end, text, resolved_after))
+        else:
+            resolved_merge_specs = merge_specs
+            resolved_delete_indices = delete_indices
+            resolved_insert_specs = insert_specs
+
         # 第一步：将 merge 与单点 delete 按 0-based 起始下标降序原子执行，避免下标偏移。
         units: list[tuple[int, int, str, tuple[int, int, str] | None]] = []
-        for first_1, last_1, text_override in merge_specs:
+        for first_1, last_1, text_override in resolved_merge_specs:
             units.append((first_1 - 1, last_1 - 1, "merge", (first_1, last_1, text_override)))
-        for idx_1 in delete_indices:
+        for idx_1 in resolved_delete_indices:
             units.append((idx_1 - 1, idx_1 - 1, "delete", None))
         units.sort(key=lambda item: item[0], reverse=True)
 
@@ -222,7 +303,7 @@ def patch_session_cues(
                     del track.ai_initial_base[first_0]
 
         # 第二步：按 ops 输入顺序执行全部 insert。
-        for start, end, text, after in insert_specs:
+        for start, end, text, after in resolved_insert_specs:
             if after is None:
                 pos = len(session.review_cues)
                 for idx, cue in enumerate(session.review_cues):
@@ -250,14 +331,44 @@ def patch_session_cues(
         # 第三步：持久化与单步历史记录。
         session._persist_uncertain()
         session._drop_translation_undo()
-        resolved_label = (label or "").strip()[:120] or (
+        base_label = (label or "").strip()[:120] or (
             f"批量结构修订（合并 {merged_count} · 删除 {deleted_count} · 插入 {inserted_count}）"
         )
+        if win_label and not base_label.startswith(f"[{win_label}]"):
+            resolved_label = f"[{win_label}] {base_label}"[:120]
+        else:
+            resolved_label = base_label
         session._record(resolved_label)
         if session.translations:
             session.bump("cues", "translations")
         else:
             session.bump("cues")
+
+        if chapter_window is not None:
+            new_global_indices = cues_owned_by_chapter(
+                session.review_cues, win_start, win_end
+            )
+            new_chapter_digest = chapter_source_digest(
+                session.review_cues, new_global_indices
+            )
+            return {
+                "count_before": count_before,
+                "count_after": len(session.review_cues),
+                "applied_ops": len(ops),
+                "merged": merged_count,
+                "deleted": deleted_count,
+                "inserted": inserted_count,
+                "dry_run": False,
+                "cues_digest": new_chapter_digest,
+                "chapter": win_label,
+                "chapter_id": str(chapter_window.get("chapter_id") or ""),
+                "chapter_count_before": chapter_count_before,
+                "chapter_count_after": len(new_global_indices),
+                "chapter_digest": new_chapter_digest,
+                "can_undo": session.can_undo,
+                "undo_label": session.undo_label(),
+                "edited_cue_ids": edited_cue_ids,
+            }
 
         new_digest = source_digest([c.text for c in session.review_cues])
         return {

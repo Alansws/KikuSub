@@ -138,6 +138,46 @@ def clear_pinned_project() -> tuple[bool, Path | None]:
     return False, path
 
 
+def session_lease_path() -> Path | None:
+    """会话级租约文件路径：仅认 ``KIKUSUB_LEASE_FILE`` 或 ``GEMINI_WORKSPACE_DIR``，绝不落共享路径。"""
+    lease_file = os.environ.get("KIKUSUB_LEASE_FILE", "").strip()
+    if lease_file:
+        return Path(lease_file).expanduser()
+    ws_dir = os.environ.get("GEMINI_WORKSPACE_DIR", "").strip()
+    if ws_dir:
+        return Path(ws_dir).expanduser() / ".kikusub_lease"
+    return None
+
+
+def read_session_lease() -> str:
+    path = session_lease_path()
+    if path is None or not path.is_file():
+        return ""
+    try:
+        lines = path.read_text("utf-8").splitlines()
+    except (OSError, ValueError):
+        return ""
+    return lines[0].strip() if lines else ""
+
+
+def write_session_lease(lease_id: str) -> Path | None:
+    lid = str(lease_id or "").strip()
+    path = session_lease_path()
+    if not lid or path is None:
+        return None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{lid}\n", encoding="utf-8")
+    return path
+
+
+def clear_session_lease() -> tuple[bool, Path | None]:
+    path = session_lease_path()
+    if path is not None and path.exists():
+        path.unlink()
+        return True, path
+    return False, path
+
+
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
@@ -151,7 +191,7 @@ def _pid_alive(pid: int) -> bool:
 
 
 class Client:
-    def __init__(self, runtime: dict, *, actor: str | None = None) -> None:
+    def __init__(self, runtime: dict, *, actor: str | None = None, lease: str = "") -> None:
         self.port = int(runtime.get("port") or 0)
         self.token = str(runtime.get("token") or "")
         self.project_id = str(runtime.get("active_project_id") or runtime.get("session_id") or "")
@@ -160,6 +200,7 @@ class Client:
         self.pid = int(runtime.get("pid") or 0)
         self.version = str(runtime.get("api_version") or "")
         self.actor = str(actor or os.environ.get("KIKUSUB_ACTOR") or "cli").strip() or "cli"
+        self.lease = str(lease or "").strip()
         self.command = ""
         self.base = f"http://127.0.0.1:{self.port}"
         self._sensitive_cache: bool | None = None
@@ -182,6 +223,8 @@ class Client:
             request.add_header("X-Kikusub-Project", self.project_id)
         if self.actor:
             request.add_header("X-Kikusub-Actor", self.actor)
+        if self.lease:
+            request.add_header("X-KikuSub-Lease", self.lease)
         if self.command:
             request.add_header("X-Kikusub-Command", self.command[:64])
         if actor_label:
@@ -235,6 +278,8 @@ class Client:
             request.add_header("X-Kikusub-Project", self.project_id)
         if self.actor:
             request.add_header("X-Kikusub-Actor", self.actor)
+        if self.lease:
+            request.add_header("X-KikuSub-Lease", self.lease)
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 headers = {k.lower(): v for k, v in response.headers.items()}
@@ -301,8 +346,13 @@ def connect(
     explicit: str | None,
     *,
     project_id: str | None = None,
+    lease: str | None = None,
     require_project: bool = False,
 ) -> Client:
+    arg_lease = str(lease or "").strip()
+    env_lease = os.environ.get("KIKUSUB_LEASE", "").strip()
+    file_lease = read_session_lease()
+    resolved_lease = arg_lease or env_lease or file_lease
     arg_pid = str(project_id or "").strip()
     env_pid = os.environ.get("KIKUSUB_PROJECT", "").strip()
     pin_pid = read_pinned_project()
@@ -326,7 +376,7 @@ def connect(
         if not _pid_alive(pid):
             tried.append(f"{path}（pid {pid} 已退出，是旧文件）")
             continue
-        client = Client(data)
+        client = Client(data, lease=resolved_lease)
         client.project_source = project_source
         client.project_pinned = project_pinned
         if override_pid:

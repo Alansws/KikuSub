@@ -461,7 +461,7 @@ def _detect_divergence_clusters(
         run.clear()
 
     for cue in window_cues:
-        idx = cue["i"]
+        idx = cue.get("global_index", cue["i"])
         row = alt_map.get(idx)
         if not row:
             _flush()
@@ -516,19 +516,42 @@ def _load_translation_map(client: Client, lang_arg: str) -> tuple[str, list[str]
 def cmd_cues(client: Client, args) -> dict:
     sensitive = client.is_sensitive()
     with_tr_arg = str(getattr(args, "with_translation", "") or "").strip()
-    snapshot = client.get("/api/cues")
-    cues = snapshot.get("cues") or []
-    total = len(cues)
-    start, end, scope_meta = _resolve_cli_scope_cues(
-        client,
-        cues,
-        chapter=str(getattr(args, "chapter", "") or "").strip(),
-        from_time=getattr(args, "from_time", None),
-        to_time=getattr(args, "to_time", None),
-        from_index=getattr(args, "start", None),
-        to_index=getattr(args, "end", None),
-        all_scopes=bool(getattr(args, "all_scopes", False)),
-    )
+    chapter_arg = str(getattr(args, "chapter", "") or "").strip()
+    parallel_local = bool(chapter_arg and getattr(client, "lease", ""))
+    if parallel_local:
+        import urllib.parse
+
+        snapshot = client.get(f"/api/cues?chapter={urllib.parse.quote(chapter_arg, safe='')}")
+        cues = snapshot.get("cues") or []
+        total = len(cues)
+        req_from = getattr(args, "start", None)
+        req_to = getattr(args, "end", None)
+        start = max(1, int(req_from)) if req_from is not None else 1
+        end = min(total, int(req_to)) if req_to is not None else total
+        if total == 0:
+            start, end = 1, 0
+        scope_meta = {
+            "kind": "chapter",
+            "chapter_id": snapshot.get("chapter_id"),
+            "label": snapshot.get("chapter") or chapter_arg,
+            "start": snapshot.get("chapter_start"),
+            "end": snapshot.get("chapter_end"),
+            "chapter_local": True,
+        }
+    else:
+        snapshot = client.get("/api/cues")
+        cues = snapshot.get("cues") or []
+        total = len(cues)
+        start, end, scope_meta = _resolve_cli_scope_cues(
+            client,
+            cues,
+            chapter=chapter_arg,
+            from_time=getattr(args, "from_time", None),
+            to_time=getattr(args, "to_time", None),
+            from_index=getattr(args, "start", None),
+            to_index=getattr(args, "end", None),
+            all_scopes=bool(getattr(args, "all_scopes", False)),
+        )
     orig_start, orig_end = start, end
     truncated = False
     has_more = False
@@ -543,15 +566,24 @@ def cmd_cues(client: Client, args) -> dict:
 
     window = cues[start - 1 : end] if total > 0 and start <= end else []
     for offset, cue in enumerate(window, start=start):
-        cue["i"] = offset
+        if parallel_local:
+            cue["global_index"] = int(cue.get("index") or offset)
+            cue["i"] = int(cue.get("local_index") or offset)
+        else:
+            cue["i"] = offset
 
-    metric_payload = _cue_metrics(client, start, end, not args.no_metrics)
+    if parallel_local and window:
+        g_list = [int(c["global_index"]) for c in window]
+        metric_payload = _cue_metrics(client, min(g_list), max(g_list), not args.no_metrics)
+    else:
+        metric_payload = _cue_metrics(client, start, end, not args.no_metrics)
     metrics = metric_payload["items"]
     alt = _alt_rows(client) if args.with_b else {}
     resolved_lang, tr_texts = _load_translation_map(client, with_tr_arg) if with_tr_arg else ("", [])
     items = []
     for cue in window:
         index = cue["i"]
+        g_index = int(cue.get("global_index", index))
         text = str(cue.get("text") or "")
         item: dict = {
             "i": index,
@@ -559,15 +591,17 @@ def cmd_cues(client: Client, args) -> dict:
             "end": cue.get("end"),
             "start_tc": _tc(cue.get("start") or 0.0),
             "end_tc": _tc(cue.get("end") or 0.0),
-            "raw_dbfs": (metrics.get(index) or {}).get("raw_dbfs"),
-            "vocals_dbfs": (metrics.get(index) or {}).get("vocals_dbfs"),
+            "raw_dbfs": (metrics.get(g_index) or {}).get("raw_dbfs"),
+            "vocals_dbfs": (metrics.get(g_index) or {}).get("vocals_dbfs"),
         }
+        if parallel_local:
+            item["global_index"] = g_index
         if sensitive:
             item["char_count"] = _redact_text_meta(text)
         else:
             item["text"] = text
         if args.with_b:
-            row = alt.get(index)
+            row = alt.get(g_index)
             if sensitive:
                 item["b_char_count"] = _redact_text_meta((row or {}).get("b_text")) if row else 0
                 item["b_kind"] = (row or {}).get("kind")
@@ -578,7 +612,7 @@ def cmd_cues(client: Client, args) -> dict:
             if (row or {}).get("b_flag"):
                 item["b_flag"] = row["b_flag"]
         if with_tr_arg:
-            zh = tr_texts[index - 1] if 0 <= index - 1 < len(tr_texts) else ""
+            zh = tr_texts[g_index - 1] if 0 <= g_index - 1 < len(tr_texts) else ""
             if sensitive:
                 item["translation_char_count"] = _redact_text_meta(zh)
             else:
@@ -957,6 +991,14 @@ def cmd_cues_patch(client: Client, args) -> dict:
         "dry_run": bool(getattr(args, "dry_run", False)),
         "label": str(getattr(args, "label", "") or "").strip(),
     }
+    chapter_arg = str(getattr(args, "chapter", "") or "").strip()
+    if chapter_arg:
+        if not getattr(client, "lease", ""):
+            raise CliError(
+                "cues-patch --chapter 为并行分章章内 1..N 专用，请先 `chapters claim` 并传 --lease；非并行单会话请直接用全局条号"
+            )
+        body["chapter"] = chapter_arg
+        body["lease"] = client.lease
     if expected_digest:
         body["expected_digest"] = expected_digest
 
@@ -1172,6 +1214,78 @@ def _resolve_chapter_mark(marks: list[dict], query: str) -> tuple[int, dict]:
 
 def cmd_chapters(client: Client, args) -> dict:
     action = str(getattr(args, "chapters_action", "") or "").strip()
+
+    if action == "claim":
+        from .cli_common import write_session_lease
+
+        target = str(getattr(args, "target", "") or "").strip()
+        res = client.post(
+            "/api/chapters/claim",
+            {"chapter": target, "owner": str(getattr(args, "owner", "") or "").strip()},
+        )
+        saved_path = write_session_lease(str(res.get("lease_id") or ""))
+        res["lease_persisted"] = bool(saved_path is not None)
+        if saved_path is not None:
+            res["lease_file"] = str(saved_path)
+        else:
+            res["usage_hint"] = f"--lease {res.get('lease_id')}"
+        if args.json:
+            _json_out(res)
+            return res
+        print(f"已锁定章节「{res.get('title')}」  lease={res.get('lease_id')}")
+        return res
+
+    if action == "release":
+        from .cli_common import clear_session_lease
+
+        req_body: dict = {"all": bool(getattr(args, "all", False))}
+        arg_lease = str(getattr(args, "lease", "") or getattr(client, "lease", "") or "").strip()
+        arg_chapter = str(getattr(args, "chapter", "") or "").strip()
+        if not req_body["all"]:
+            if arg_lease:
+                req_body["lease_id"] = arg_lease
+            elif arg_chapter:
+                req_body["chapter"] = arg_chapter
+        res = client.post("/api/chapters/release", req_body)
+        if req_body["all"] or arg_lease:
+            clear_session_lease()
+        if args.json:
+            _json_out(res)
+            return res
+        print(f"已释放 {res.get('released', 0)} 个租约")
+        return res
+
+    if action == "leases":
+        res = client.get("/api/chapters/leases")
+        if args.json:
+            _json_out(res)
+            return res
+        items = res.get("items") or []
+        print(f"当前活跃租约：{len(items)} 个")
+        for it in items:
+            print(f"  - {it.get('lease_id')}  {it.get('chapter_title')}  owner={it.get('owner') or '-'}")
+        return res
+
+    if action == "auto-split":
+        body = {
+            "start": float(getattr(args, "start", 0.0) or 0.0),
+            "end": getattr(args, "end", None),
+            "parts": getattr(args, "parts", None),
+            "chunk_min": float(getattr(args, "chunk_min", 15.0) or 15.0),
+            "prefix": str(getattr(args, "prefix", "P") or "P").strip(),
+            "dry_run": bool(getattr(args, "dry_run", False)),
+        }
+        res = client.post("/api/chapters/auto-split", body)
+        if args.json:
+            _json_out(res)
+            return res
+        print(f"自动分章完成（{res.get('parts')} 章{' · 预演' if res.get('dry_run') else ''}）：")
+        for ch in res.get("chapters") or []:
+            print(f"  - {ch['title']}  {ch['range_tc']}  ({ch['cue_count']} 条)")
+        print("派单词：")
+        for p in res.get("prompts") or []:
+            print(f"  {p}")
+        return res
 
     if action == "pin":
         pid = str(
@@ -1641,6 +1755,8 @@ def cmd_clean_fillers(client: Client, args) -> dict:
     }
     if indices is not None:
         body["indices"] = indices
+    if getattr(client, "lease", ""):
+        body["lease"] = client.lease
 
     payload = client.post("/api/cues/clean-fillers", body, timeout=60)
     if args.json:

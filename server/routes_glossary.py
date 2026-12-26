@@ -49,6 +49,7 @@ class GlossaryEntityPayload(BaseModel):
     aliases: list[str] = Field(default_factory=list, max_length=glossary_store.MAX_ALIASES)
     note: str = Field(default="", max_length=glossary_store.MAX_NOTE)
     asr_hint: bool = True
+    conflict_candidates: list[str] = Field(default_factory=list, max_length=glossary_store.MAX_ALIASES)
 
 
 class GlossaryEntryPayload(BaseModel):
@@ -560,3 +561,61 @@ def extract_glossary_via_api(
     except ai_client.AiError as exc:
         raise HTTPException(status_code=exc.status or 424, detail=exc.message) from exc
     return {"candidates": candidates, "count": len(candidates)}
+
+
+class GlossaryUpsertRequest(BaseModel):
+    scope: str = Field(default="", max_length=16)
+    canonical: str = Field(..., min_length=1, max_length=glossary_store.MAX_TERM)
+    target: str = Field(default="", max_length=glossary_store.MAX_TERM)
+    aliases: list[str] = Field(default_factory=list, max_length=glossary_store.MAX_ALIASES)
+    note: str = Field(default="", max_length=glossary_store.MAX_NOTE)
+    alias_only: bool = False
+    match_dst_as_canonical: bool = False
+
+
+@router.post("/api/glossary/upsert")
+def upsert_glossary_entity(
+    payload: GlossaryUpsertRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """线程安全、幂等追加/合并单条专名（同名异译写入 ``conflict_candidates`` 不覆盖原译）。"""
+    out_dir = _output_dir(request)
+    cid = resolve_project_collection_id(request, session)
+    eff_scope = _effective_scope(request, session, payload.scope)
+    with glossary_store._LOCK:
+        existing = glossary_store.load_entities(
+            out_dir,
+            session.media_path,
+            scope=eff_scope,
+            project_dir=session.project_dir or None,
+            collection_id=cid,
+        )
+        updated, meta = glossary_store.upsert_entity(
+            existing,
+            canonical=payload.canonical,
+            target=payload.target,
+            aliases=payload.aliases,
+            note=payload.note,
+            alias_only=payload.alias_only,
+            match_dst_as_canonical=payload.match_dst_as_canonical,
+        )
+        glossary_store.save_entities(
+            out_dir,
+            session.media_path,
+            updated,
+            scope=eff_scope,
+            project_dir=session.project_dir or None,
+            collection_id=cid,
+        )
+    session.bump("glossary")
+    missing_count = len(glossary_store.missing_target_canonicals(updated))
+    conflict_count = sum(1 for e in updated if e.conflict_candidates)
+    return {
+        "status": meta["status"],
+        "warning": meta["warning"],
+        "entity": meta["entity"],
+        "count": len(updated),
+        "missing_target_count": missing_count,
+        "conflict_count": conflict_count,
+    }

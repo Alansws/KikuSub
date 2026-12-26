@@ -55,10 +55,12 @@ class CleanFillerRequest(BaseModel):
 
     #: 两级词表：安全档默认开、敏感档默认关（敏感档可能是应答 / 实义）。
     tier: str = "safe"  # "safe" | "all"
-    #: 只提交这些下标（0 基，作用于**整表**）。None = 作用域内全量。
+    #: 只提交这些下标（0 基，作用于**整表**；并行章内模式时作用于本章 0 基）。None = 作用域内全量。
     indices: list[int] | None = Field(default=None, max_length=MAX_INDICES)
     dry_run: bool = False
     label: str = ""
+    lease: str = ""
+    chapter_local: bool = False
 
 
 class FillersRequest(BaseModel):
@@ -157,111 +159,262 @@ def clean_fillers(
     if tier not in {"safe", "all"}:
         raise HTTPException(status_code=422, detail=f"无效的 tier 参数：{payload.tier}")
 
-    total = len(session.review_cues)
-    if total == 0:
-        raise HTTPException(status_code=409, detail="当前没有可清理的字幕")
+    from contextlib import nullcontext
 
-    resolved_scope = resolve_scope(
-        session,
-        request=request,
-        chapter=payload.chapter or None,
-        from_time=payload.start,
-        to_time=payload.end,
-        from_index=payload.from_index,
-        to_index=payload.to_index,
-        all_scopes=payload.all_scopes,
-        use_active_scope=True,
+    from .chapter_leases import allow_chapter_lease_write
+    from .chapter_parallel import cues_owned_by_chapter, enforce_chapter_write_guard
+
+    win, lease_id = enforce_chapter_write_guard(
+        session, request, chapter=payload.chapter, lease=payload.lease
     )
-    if resolved_scope is not None:
-        if resolved_scope.get("cue_count", 0) == 0 or resolved_scope.get("cue_from") is None:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "作用域「"
-                    f"{resolved_scope.get('label') or resolved_scope.get('range_tc')}"
-                    "」内暂无字幕"
-                ),
-            )
-        lo = int(resolved_scope["cue_from"]) - 1
-        hi = int(resolved_scope["cue_to"]) - 1
-    else:
-        lo = 0
-        hi = total - 1
+    use_chapter_local = bool(lease_id or payload.chapter_local)
+    chapter_q = str(payload.chapter or "").strip()
+    is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
 
-    # 词表：内置档 + 用户自加（`extra` 一律归安全档），`muted` 优先级最高。
     fillers = lexicon_store.load_fillers()
     extra_terms = list(fillers.get("extra") or [])
     muted_terms = list(fillers.get("muted") or [])
 
-    texts = [str(cue.text or "") for cue in session.review_cues]
-    plan = filler_clean.plan_clean(
-        texts,
-        include_safe=True,
-        include_sensitive=tier == "all",
-        extra=extra_terms,
-        muted=muted_terms,
-    )
-
-    # 命中按作用域夹一遍：预览与提交共用这一份，不会出现「预览说 11 条、实际清 3 条」。
-    in_scope = [hit for hit in plan.hits if lo <= hit.index <= hi]
-
-    is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
-
-    wanted: list[int] | None = None
-    if payload.indices is not None:
-        wanted_set = {
-            int(index)
-            for index in payload.indices
-            if isinstance(index, (int, float)) and not isinstance(index, bool)
-        }
-        wanted = sorted(
-            index for index in wanted_set if 0 <= index < total and lo <= index <= hi
+    if use_chapter_local and win is not None:
+        write_ctx = (
+            allow_chapter_lease_write(session, lease_id)
+            if (lease_id and not payload.dry_run)
+            else nullcontext()
         )
+        with write_ctx, session.lock:
+            full_total = len(session.review_cues)
+            if full_total == 0:
+                raise HTTPException(status_code=409, detail="当前没有可清理的字幕")
+            global_indices = cues_owned_by_chapter(
+                session.review_cues, win["start"], win["end"]
+            )
+            if not global_indices:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"作用域「{win['label']}」内暂无字幕",
+                )
+            chapter_texts = [
+                str(session.review_cues[g - 1].text or "") for g in global_indices
+            ]
+            plan = filler_clean.plan_clean(
+                chapter_texts,
+                include_safe=True,
+                include_sensitive=tier == "all",
+                extra=extra_terms,
+                muted=muted_terms,
+            )
+            in_scope = list(plan.hits)
+            ch_total = len(global_indices)
+            wanted: list[int] | None = None
+            if payload.indices is not None:
+                wanted_set = set()
+                for index in payload.indices:
+                    if isinstance(index, (int, float)) and not isinstance(index, bool):
+                        idx = int(index)
+                        if idx < 0 or idx >= ch_total:
+                            raise HTTPException(
+                                status_code=422,
+                                detail=f"章内下标 {idx} 超出范围 0..{ch_total - 1}",
+                            )
+                        wanted_set.add(idx)
+                wanted = sorted(wanted_set)
 
-    selected = (
-        in_scope
-        if wanted is None
-        else [hit for hit in in_scope if hit.index in set(wanted)]
-    )
-
-    changed = bool(selected) and not payload.dry_run
-    label = ""
-    applied_indices: list[int] = []
-
-    if changed:
-        label = (payload.label or "").strip()[:120] or _default_label(selected, resolved_scope)
-        selected_set = {hit.index for hit in selected}
-        new_cues: list[SubtitleCue] = []
-        for index, cue in enumerate(session.review_cues):
-            if index in selected_set:
-                # BUG-1：`id` 必须原样回传，否则这一步会静默丢掉疑难句标记。
-                new_cues.append(
+            selected = (
+                in_scope
+                if wanted is None
+                else [hit for hit in in_scope if hit.index in set(wanted)]
+            )
+            changed = bool(selected) and not payload.dry_run
+            label = ""
+            applied_indices: list[int] = []
+            resolved_scope = {
+                "kind": "chapter",
+                "chapter_id": win["chapter_id"],
+                "label": win["label"],
+                "range_tc": win["range_tc"],
+                "start": win["start"],
+                "end": win["end"],
+                "cue_count": ch_total,
+            }
+            if changed:
+                base_label = (payload.label or "").strip()[:120] or _default_label(
+                    selected, resolved_scope
+                )
+                label = (
+                    base_label
+                    if base_label.startswith(f"[{win['label']}]")
+                    else f"[{win['label']}] {base_label}"[:120]
+                )
+                local_to_text = {hit.index: plan.texts[hit.index] for hit in selected}
+                global_replace: dict[int, str] = {}
+                for local_idx, new_text in local_to_text.items():
+                    global_replace[global_indices[local_idx] - 1] = new_text
+                    applied_indices.append(local_idx)
+                applied_indices.sort()
+                new_cues = [
                     SubtitleCue(
                         start=cue.start,
                         end=cue.end,
-                        text=plan.texts[index],
+                        text=global_replace[g0] if g0 in global_replace else cue.text,
                         id=cue.id,
                     )
+                    for g0, cue in enumerate(session.review_cues)
+                ]
+                session.replace_review(new_cues, label=label, record=True)
+                note_actor_activity(
+                    request,
+                    session,
+                    label,
+                    category="edit",
+                    stage="polish",
+                    scope_label=win["label"],
+                    delta=f"清理 {len(applied_indices)} 条",
                 )
-                applied_indices.append(index)
-            else:
-                new_cues.append(
-                    SubtitleCue(start=cue.start, end=cue.end, text=cue.text, id=cue.id)
-                )
-        session.replace_review(new_cues, label=label, record=True)
-        note_actor_activity(
-            request,
+            snapshot = {} if is_sensitive else _snapshot(session)
+
+        resp: dict = {
+            **snapshot,
+            "cues_omitted": is_sensitive,
+            "count": full_total,
+            "applied": changed,
+            "dry_run": bool(payload.dry_run),
+            "tier": tier,
+            "scope": resolved_scope,
+            "chapter": win["label"],
+            "chapter_id": win["chapter_id"],
+            "chapter_local": True,
+            "range": {"from": 1, "to": ch_total},
+            "total": ch_total,
+            "total_in_scope": ch_total,
+            "changed": [hit.index for hit in in_scope],
+            "applied_indices": applied_indices,
+            "removed": sum(len(hit.removed) for hit in in_scope),
+            "label": label,
+            "can_undo": session.can_undo,
+            "undo_label": session.undo_label(),
+            "words": {
+                "extra": len(extra_terms),
+                "muted": len(muted_terms),
+            },
+            "sensitive": is_sensitive,
+            "redacted": is_sensitive,
+        }
+        if not is_sensitive:
+            resp["hits"] = [hit.to_dict() for hit in in_scope]
+            resp["samples"] = [
+                {
+                    "index": hit.index + 1,
+                    "before": hit.before,
+                    "after": hit.after,
+                    "removed": list(hit.removed),
+                }
+                for hit in in_scope[:5]
+            ]
+        else:
+            resp["hits"] = [
+                {"index": hit.index, "removed_count": len(hit.removed)} for hit in in_scope
+            ]
+        return resp
+
+    with session.lock:
+        total = len(session.review_cues)
+        if total == 0:
+            raise HTTPException(status_code=409, detail="当前没有可清理的字幕")
+
+        resolved_scope = resolve_scope(
             session,
-            label,
-            category="edit",
-            stage="polish",
-            scope_label=str((resolved_scope or {}).get("label") or ""),
-            delta=f"清理 {len(applied_indices)} 条",
+            request=request,
+            chapter=payload.chapter or None,
+            from_time=payload.start,
+            to_time=payload.end,
+            from_index=payload.from_index,
+            to_index=payload.to_index,
+            all_scopes=payload.all_scopes,
+            use_active_scope=True,
+        )
+        if resolved_scope is not None:
+            if resolved_scope.get("cue_count", 0) == 0 or resolved_scope.get("cue_from") is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "作用域「"
+                        f"{resolved_scope.get('label') or resolved_scope.get('range_tc')}"
+                        "」内暂无字幕"
+                    ),
+                )
+            lo = int(resolved_scope["cue_from"]) - 1
+            hi = int(resolved_scope["cue_to"]) - 1
+        else:
+            lo = 0
+            hi = total - 1
+
+        texts = [str(cue.text or "") for cue in session.review_cues]
+        plan = filler_clean.plan_clean(
+            texts,
+            include_safe=True,
+            include_sensitive=tier == "all",
+            extra=extra_terms,
+            muted=muted_terms,
         )
 
-    # 快照里装着整表字幕正文：sensitive 模式下只回「结构 + 统计」，
-    # 一条 `cues` 都不给（前端此时也不需要，它会重新拉一次零正文的计数）。
-    snapshot = {} if is_sensitive else _snapshot(session)
+        # 命中按作用域夹一遍：预览与提交共用这一份，不会出现「预览说 11 条、实际清 3 条」。
+        in_scope = [hit for hit in plan.hits if lo <= hit.index <= hi]
+
+        wanted = None
+        if payload.indices is not None:
+            wanted_set = {
+                int(index)
+                for index in payload.indices
+                if isinstance(index, (int, float)) and not isinstance(index, bool)
+            }
+            wanted = sorted(
+                index for index in wanted_set if 0 <= index < total and lo <= index <= hi
+            )
+
+        selected = (
+            in_scope
+            if wanted is None
+            else [hit for hit in in_scope if hit.index in set(wanted)]
+        )
+
+        changed = bool(selected) and not payload.dry_run
+        label = ""
+        applied_indices = []
+
+        if changed:
+            label = (payload.label or "").strip()[:120] or _default_label(selected, resolved_scope)
+            selected_set = {hit.index for hit in selected}
+            new_cues = []
+            for index, cue in enumerate(session.review_cues):
+                if index in selected_set:
+                    # BUG-1：`id` 必须原样回传，否则这一步会静默丢掉疑难句标记。
+                    new_cues.append(
+                        SubtitleCue(
+                            start=cue.start,
+                            end=cue.end,
+                            text=plan.texts[index],
+                            id=cue.id,
+                        )
+                    )
+                    applied_indices.append(index)
+                else:
+                    new_cues.append(
+                        SubtitleCue(start=cue.start, end=cue.end, text=cue.text, id=cue.id)
+                    )
+            session.replace_review(new_cues, label=label, record=True)
+            note_actor_activity(
+                request,
+                session,
+                label,
+                category="edit",
+                stage="polish",
+                scope_label=str((resolved_scope or {}).get("label") or ""),
+                delta=f"清理 {len(applied_indices)} 条",
+            )
+
+        # 快照里装着整表字幕正文：sensitive 模式下只回「结构 + 统计」，
+        # 一条 `cues` 都不给（前端此时也不需要，它会重新拉一次零正文的计数）。
+        snapshot = {} if is_sensitive else _snapshot(session)
     resp: dict = {
         **snapshot,
         "cues_omitted": is_sensitive,

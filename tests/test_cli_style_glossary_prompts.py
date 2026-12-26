@@ -189,11 +189,37 @@ def test_glossary_add_preserves_existing_v2_translation_entities(server, tmp_pat
         store["entities"] = [dict(x) for x in b["entities"]]
         return (200, {"entities": list(store["entities"]), "count": len(store["entities"])})
 
+    def _post_glossary_upsert(h, b):
+        from core.glossary import GlossaryEntity, upsert_entity
+
+        ents = [GlossaryEntity.from_mapping(e) for e in store["entities"]]
+        updated, meta = upsert_entity(
+            ents,
+            canonical=b.get("canonical", ""),
+            target=b.get("target", ""),
+            aliases=b.get("aliases") or [],
+            note=b.get("note", ""),
+            alias_only=bool(b.get("alias_only", False)),
+            match_dst_as_canonical=bool(b.get("match_dst_as_canonical", False)),
+        )
+        store["entities"] = [e.to_dict() for e in updated]
+        return (
+            200,
+            {
+                "status": meta["status"],
+                "warning": meta["warning"],
+                "entity": meta["entity"],
+                "count": len(store["entities"]),
+                "conflict_count": sum(1 for e in updated if e.conflict_candidates),
+            },
+        )
+
     _Handler.routes = {
         ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
         ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
         ("GET", "/api/glossary"): _get_glossary,
         ("POST", "/api/glossary"): _post_glossary,
+        ("POST", "/api/glossary/upsert"): _post_glossary_upsert,
     }
     rt = _runtime(tmp_path, server)
 

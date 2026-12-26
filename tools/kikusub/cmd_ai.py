@@ -48,12 +48,20 @@ def _check_prompt_freshness(
     kind: str,
     min_i: int | None,
     max_i: int | None,
+    *,
+    chapter: str = "",
 ) -> str:
     """检查最近一次 `prompts render` 是否覆盖当前提交批次（软提醒，读取失败静默跳过）。"""
     try:
+        ch = str(chapter or "").strip()
+        if ch:
+            ch_hash = hashlib.sha1(ch.encode("utf-8")).hexdigest()[:8]
+            suffix = f"_{ch_hash}"
+        else:
+            suffix = ""
         state_path = (
             Path(tempfile.gettempdir())
-            / f"kikusub_prompt_state_{client.port}_{client.project_id or 'default'}.json"
+            / f"kikusub_prompt_state_{client.port}_{client.project_id or 'default'}{suffix}.json"
         )
         if not state_path.exists():
             return f"尚未检测到 {kind} 模板渲染记录，建议先执行 `kikusub prompts render --kind {kind}`。"
@@ -67,8 +75,14 @@ def _check_prompt_freshness(
         rendered_total = int(slot.get("total") or 0)
         if rendered_total > 0:
             try:
-                cues_res = client.get("/api/cues")
-                cur_total = len(cues_res.get("cues") or []) if isinstance(cues_res, dict) else 0
+                if ch:
+                    import urllib.parse
+
+                    cues_res = client.get(f"/api/cues?chapter={urllib.parse.quote(ch, safe='')}")
+                    cur_total = int(cues_res.get("chapter_count") or len(cues_res.get("cues") or [])) if isinstance(cues_res, dict) else 0
+                else:
+                    cues_res = client.get("/api/cues")
+                    cur_total = len(cues_res.get("cues") or []) if isinstance(cues_res, dict) else 0
                 if cur_total > 0 and cur_total != rendered_total:
                     return f"字幕总条数已变化（渲染时 {rendered_total} 条 → 当前 {cur_total} 条），建议重新渲染模板。"
             except CliError:
@@ -97,6 +111,7 @@ def _hydrate_auto_digest_proposal(
     start: int | None = None,
     end: int | None = None,
     lang: str = "",
+    chapter: str = "",
 ) -> dict:
     """将轻量补丁 JSON 补全为标准提案结构（自动拉取实时原文并计算 source.digest）。
 
@@ -166,7 +181,13 @@ def _hydrate_auto_digest_proposal(
     if out_of_range:
         raise CliError(f"轻量提案包含超出区间 {lo}–{hi} 的条号：{out_of_range[:5]}")
 
-    cues_res = client.get("/api/cues")
+    ch_q = str(chapter or "").strip()
+    if ch_q:
+        import urllib.parse
+
+        cues_res = client.get(f"/api/cues?chapter={urllib.parse.quote(ch_q, safe='')}")
+    else:
+        cues_res = client.get("/api/cues")
     live_cues = list(cues_res.get("cues") or cues_res.get("items") or []) if isinstance(cues_res, dict) else []
     total = len(live_cues)
     if total == 0:
@@ -288,6 +309,12 @@ def cmd_propose(client: Client, args) -> dict:
             raise CliError(f"不是合法的提案 JSON：{path}（{exc}）") from exc
         if not isinstance(data, dict):
             raise CliError("提案 JSON 顶层必须是对象（见 docs/contracts/ai-proposal.md）")
+        chapter_arg = str(getattr(args, "chapter", "") or "").strip()
+        if chapter_arg and not getattr(client, "lease", ""):
+            raise CliError(
+                "propose --chapter 为并行分章章内 1..N 专用，请先 `chapters claim` 并传 --lease"
+            )
+        local_to_global: dict[int, int] = {}
         if getattr(args, "auto_digest", False):
             data = _hydrate_auto_digest_proposal(
                 client,
@@ -296,6 +323,7 @@ def cmd_propose(client: Client, args) -> dict:
                 start=getattr(args, "start", None),
                 end=getattr(args, "end", None),
                 lang=str(getattr(args, "lang", "") or ""),
+                chapter=chapter_arg,
             )
         if args.kind == "translate":
             raw_items = data.get("items") if isinstance(data.get("items"), list) else []
@@ -345,11 +373,32 @@ def cmd_propose(client: Client, args) -> dict:
             # 硬门禁 2：当前提交条号区间内仅拦截高置信乱码 error（声学空档 missed 已降级为 advisory）
             garble_all_indices: set[int] = set()
             garble_errors: list[dict] = []
-            qs_range = f"?from_index={min_i}&to_index={max_i}" if (min_i is not None and max_i is not None) else ""
+            if chapter_arg:
+                import urllib.parse
+
+                ch_snap = client.get(f"/api/cues?chapter={urllib.parse.quote(chapter_arg, safe='')}")
+                for idx_1, row in enumerate((ch_snap.get("cues") or []) if isinstance(ch_snap, dict) else [], start=1):
+                    loc_i = int(row.get("local_index") or idx_1)
+                    g_i = int(row.get("index") or idx_1)
+                    local_to_global[loc_i] = g_i
+                global_slice = [local_to_global[i] for i in item_indices if i in local_to_global]
+                g_set = set(global_slice)
+                qs_range = (
+                    f"?from_index={min(global_slice)}&to_index={max(global_slice)}"
+                    if global_slice
+                    else ""
+                )
+            else:
+                g_set = set(item_indices)
+                qs_range = f"?from_index={min_i}&to_index={max_i}" if (min_i is not None and max_i is not None) else ""
             try:
                 g_res = client.get(f"/api/qa/garble{qs_range}")
                 if isinstance(g_res, dict):
-                    garble_errors = list(g_res.get("errors") or [])
+                    raw_errors = list(g_res.get("errors") or [])
+                    garble_errors = [
+                        e for e in raw_errors
+                        if (not g_set) or (e.get("cue_index") is not None and int(e["cue_index"]) in g_set)
+                    ]
                     for entry in garble_errors + list(g_res.get("warnings") or []):
                         if isinstance(entry, dict) and entry.get("cue_index") is not None:
                             garble_all_indices.add(int(entry["cue_index"]))
@@ -371,6 +420,8 @@ def cmd_propose(client: Client, args) -> dict:
                 )
 
         body = {"kind": args.kind, "proposal": data}
+        if chapter_arg:
+            body["chapter"] = chapter_arg
         if args.kind == "translate":
             body["lang"] = args.lang
         if apply_now:
@@ -417,7 +468,10 @@ def cmd_propose(client: Client, args) -> dict:
                 mismatch_warnings: list[dict] = []
                 for it in lint_items:
                     raw_i = it.get("i")
-                    if raw_i is None or int(raw_i) not in garble_all_indices:
+                    if raw_i is None:
+                        continue
+                    check_i = local_to_global.get(int(raw_i), int(raw_i)) if chapter_arg else int(raw_i)
+                    if check_i not in garble_all_indices:
                         continue
                     if len(_clean_re.sub("", str(it.get("after") or ""))) >= 6:
                         entry = {"i": int(raw_i), "kind": "source_garble_fluent_target"}
@@ -427,7 +481,7 @@ def cmd_propose(client: Client, args) -> dict:
                 if mismatch_warnings:
                     summary["source_mismatch_warnings"] = mismatch_warnings
             # prompts render 批次新鲜度软提醒
-            freshness_warn = _check_prompt_freshness(client, "translate", min_i, max_i)
+            freshness_warn = _check_prompt_freshness(client, "translate", min_i, max_i, chapter=chapter_arg)
             if freshness_warn:
                 summary["prompt_freshness_warning"] = freshness_warn
             if glossary_is_empty:
@@ -455,19 +509,23 @@ def cmd_propose(client: Client, args) -> dict:
                 except CliError:
                     pass
         if apply_now:
+            ch_prefix = f"[{chapter_arg}] " if chapter_arg else ""
             if args.kind == "polish":
-                auto_checkpoint(client, "应用 polish 提案前")
-                applied = client.post("/api/ai/apply", {"kind": "polish", "proposal": data})
+                auto_checkpoint(client, f"{ch_prefix}应用 polish 提案前")
+                apply_body: dict = {"kind": "polish", "proposal": data}
+                if chapter_arg:
+                    apply_body["chapter"] = chapter_arg
+                applied = client.post("/api/ai/apply", apply_body)
                 summary["applied"] = True
                 summary["changed"] = applied.get("changed", 0)
                 summary["output_count"] = applied.get("count")
                 summary["can_undo"] = bool(applied.get("can_undo"))
             elif args.kind == "translate":
-                auto_checkpoint(client, f"应用 translate/{args.lang} 提案前")
-                applied = client.post(
-                    "/api/translations",
-                    {"lang": args.lang, "proposal": data},
-                )
+                auto_checkpoint(client, f"{ch_prefix}应用 translate/{args.lang} 提案前")
+                tr_body: dict = {"lang": args.lang, "proposal": data}
+                if chapter_arg:
+                    tr_body["chapter"] = chapter_arg
+                applied = client.post("/api/translations", tr_body)
                 summary["applied"] = True
                 summary["applied_count"] = applied.get("applied", 0)
                 summary["changed"] = applied.get("changed", 0)
@@ -1560,143 +1618,59 @@ def cmd_glossary(client: Client, args) -> dict:
         written_entity: dict | None = None
         needs_target = False
         if "entities" in current:
-            entities = [dict(item) for item in (current.get("entities") or []) if isinstance(item, dict)]
-            updated = False
+            # 并发安全原子 upsert：保留 existing_dst_target / alias_only / src==dst 语义
             if mode == "explicit":
-                for item in entities:
-                    if str(item.get("canonical") or "").strip() == explicit_canonical:
-                        aliases = [str(a).strip() for a in (item.get("aliases") or []) if str(a).strip()]
-                        for a in extra_aliases:
-                            if a not in aliases:
-                                aliases.append(a)
-                        item["aliases"] = aliases
-                        if explicit_target:
-                            item["target"] = explicit_target
-                        if note:
-                            item["note"] = note
-                        written_entity = item
-                        needs_target = not str(item.get("target") or "").strip()
-                        updated = True
-                        break
-                if not updated:
-                    written_entity = {
-                        "canonical": explicit_canonical,
-                        "target": explicit_target,
-                        "aliases": extra_aliases,
-                        "note": note,
-                    }
-                    needs_target = not explicit_target
-                    entities.append(written_entity)
+                upsert_body: dict = {
+                    "canonical": explicit_canonical,
+                    "target": explicit_target,
+                    "aliases": extra_aliases,
+                    "note": note,
+                    "alias_only": alias_only,
+                    "match_dst_as_canonical": False,
+                }
             elif alias_only:
-                target_canon = dst
-                for item in entities:
-                    if str(item.get("canonical") or "").strip() == target_canon:
-                        aliases = [str(a).strip() for a in (item.get("aliases") or []) if str(a).strip()]
-                        for a in [src, *extra_aliases]:
-                            if a and a != target_canon and a not in aliases:
-                                aliases.append(a)
-                        item["aliases"] = aliases
-                        if note:
-                            item["note"] = note
-                        written_entity = item
-                        needs_target = not str(item.get("target") or "").strip()
-                        updated = True
-                        break
-                if not updated:
-                    init_aliases = [a for a in [src, *extra_aliases] if a and a != target_canon]
-                    written_entity = {
-                        "canonical": target_canon,
-                        "target": "",
-                        "aliases": init_aliases,
-                        "note": note,
-                    }
-                    needs_target = True
-                    entities.append(written_entity)
+                upsert_body = {
+                    "canonical": dst,
+                    "target": "",
+                    "aliases": [a for a in [src, *extra_aliases] if a and a != dst],
+                    "note": note,
+                    "alias_only": True,
+                    "match_dst_as_canonical": False,
+                }
             elif extra_aliases:
-                target_val = "" if src == dst else dst
-                for item in entities:
-                    if str(item.get("canonical") or "").strip() == src:
-                        aliases = [str(a).strip() for a in (item.get("aliases") or []) if str(a).strip()]
-                        for a in extra_aliases:
-                            if a not in aliases:
-                                aliases.append(a)
-                        item["aliases"] = aliases
-                        if target_val:
-                            item["target"] = target_val
-                        if note:
-                            item["note"] = note
-                        written_entity = item
-                        needs_target = not str(item.get("target") or "").strip()
-                        updated = True
-                        break
-                if not updated:
-                    written_entity = {
-                        "canonical": src,
-                        "target": target_val,
-                        "aliases": extra_aliases,
-                        "note": note,
-                    }
-                    needs_target = not target_val
-                    entities.append(written_entity)
+                upsert_body = {
+                    "canonical": src,
+                    "target": "" if src == dst else dst,
+                    "aliases": extra_aliases,
+                    "note": note,
+                    "alias_only": False,
+                    "match_dst_as_canonical": False,
+                }
             elif src == dst:
-                for item in entities:
-                    if str(item.get("canonical") or "").strip() == src:
-                        if note:
-                            item["note"] = note
-                        written_entity = item
-                        needs_target = not str(item.get("target") or "").strip()
-                        updated = True
-                        break
-                if not updated:
-                    written_entity = {
-                        "canonical": src,
-                        "target": explicit_target,
-                        "aliases": [],
-                        "note": note,
-                    }
-                    needs_target = not explicit_target
-                    entities.append(written_entity)
+                upsert_body = {
+                    "canonical": src,
+                    "target": explicit_target,
+                    "aliases": [],
+                    "note": note,
+                    "alias_only": False,
+                    "match_dst_as_canonical": False,
+                }
             else:
-                # 仅保留 existing_dst_target 兼容规则；彻底移除 has_kana_dst 启发式。
-                canonicals = {str(item.get("canonical") or "").strip() for item in entities}
-                existing_dst_target = (dst in canonicals) and (src not in canonicals)
-                if existing_dst_target:
-                    for item in entities:
-                        if str(item.get("canonical") or "").strip() == dst:
-                            aliases = [str(a).strip() for a in (item.get("aliases") or []) if str(a).strip()]
-                            if src not in aliases:
-                                aliases.append(src)
-                            item["aliases"] = aliases
-                            if note:
-                                item["note"] = note
-                            written_entity = item
-                            needs_target = not str(item.get("target") or "").strip()
-                            updated = True
-                            break
-                else:
-                    for item in entities:
-                        if str(item.get("canonical") or "").strip() == src:
-                            item["target"] = dst
-                            if note:
-                                item["note"] = note
-                            written_entity = item
-                            needs_target = not str(item.get("target") or "").strip()
-                            updated = True
-                            break
-                    if not updated:
-                        written_entity = {
-                            "canonical": src,
-                            "target": dst,
-                            "aliases": [],
-                            "note": note,
-                        }
-                        needs_target = False
-                        entities.append(written_entity)
-            post_body: dict = {"entities": entities}
+                upsert_body = {
+                    "canonical": src,
+                    "target": dst,
+                    "aliases": [],
+                    "note": note,
+                    "alias_only": False,
+                    "match_dst_as_canonical": True,
+                }
             if cur_scope:
-                post_body["scope"] = cur_scope
-            saved = client.post("/api/glossary", post_body)
-            count = saved.get("count", len(entities))
+                upsert_body["scope"] = cur_scope
+            saved = client.post("/api/glossary/upsert", upsert_body)
+            count = saved.get("count", len(current.get("entities") or []))
+            written_entity = saved.get("entity")
+            needs_target = not str((written_entity or {}).get("target") or "").strip()
+            updated = saved.get("status") not in ("added",)
         else:
             entries = list(current.get("entries") or [])
             updated = False

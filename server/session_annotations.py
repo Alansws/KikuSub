@@ -3,6 +3,7 @@
 from __future__ import annotations
 from dataclasses import dataclass, field
 from core.dual_scope import format_clock
+from .chapter_leases import assert_session_writable
 from .session_cues import _copy
 
 import copy
@@ -178,12 +179,7 @@ def set_chapters(
     label: str,
     duration: float = 0.0,
 ) -> list[ChapterMark]:
-    """整表替换章节并记一步历史（新建 / 改名 / 改时间 / 删除都走这里）。
-
-    为什么接受整表：四个操作在前端都很容易表达成「新列表」，而逐个动作
-    接口会让「改名 + 微调时间」变成两步历史。整表 + 一个有意义的 label
-    才是「一次操作 = 一步 ⌘Z」。
-    """
+    assert_session_writable(self, "chapters")
     with self.lock:
         # 在写入新章节前固定起始状态：否则首次编辑时基线会记成新值，⌘Z 退不回原状。
         self._ensure_baseline()
@@ -291,10 +287,7 @@ def sync_bookmark(
         return copy.deepcopy(self.bookmark)
 
 def set_bookmark(self, data: dict | None, *, label: str = "") -> dict:
-    """设置 / 推进 / 清除校对断点，并记一步统一历史。
-
-    ``data`` 为空对象 = 清除断点（空态也进历史，⌘Z 能把上一个水位线退回来）。
-    """
+    assert_session_writable(self, "bookmark")
     with self.lock:
         # 先建基线再改：第一次标记断点时 ⌘Z 要能退回「没有断点」。
         self.ensure_baseline()
@@ -390,7 +383,7 @@ def set_uncertain(
     label: str = "",
     record: bool = True,
 ) -> list[dict]:
-    """按 id 列表整组替换疑难标记（主体在 ``server/uncertain_ops.py``）。"""
+    assert_session_writable(self, "uncertain")
     from . import uncertain_ops
 
     return uncertain_ops.set_uncertain(self, cue_ids, label=label, record=record)
@@ -404,7 +397,7 @@ def toggle_uncertain(
     note: str | None = None,
     status: str | None = None,
 ) -> list[dict] | None:
-    """切换某一句的疑难标记（主体在 ``server/uncertain_ops.py``）。"""
+    assert_session_writable(self, "uncertain")
     from . import uncertain_ops
 
     return uncertain_ops.toggle_uncertain(
@@ -468,6 +461,7 @@ def set_alt_review(
     from core.cues import _unique_sorted_cues
 
     with self.lock:
+        assert_session_writable(self, "alt_review")
         merged = _copy(cues)
         if replace_range is not None and self.alt_review is not None:
             start, end = replace_range
@@ -510,6 +504,7 @@ def clear_alt_review(
 ) -> bool:
     """丢弃第二版：内存必清，磁盘边车默认一起删（下次切回不再出现）。"""
     with self.lock:
+        assert_session_writable(self, "alt_review")
         existed = self.alt_review is not None
         self._reset_alt_memory()
         if remove_cache and media_path and output_dir:

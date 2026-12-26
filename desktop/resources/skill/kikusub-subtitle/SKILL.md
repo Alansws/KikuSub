@@ -24,6 +24,7 @@ updated: 2026-12-26 17:40
 4. **撤销栈与条号防漂移铁律**：大段润色/翻译必须走 `propose` 原子批提交（禁循环单条 `edit`/`translate edit` 冲爆 200 步撤销栈）。任何改条数操作（`delete`/`insert`/`merge`/`split`/`qa adopt`）后，**必须重新执行 `kikusub cues --json` 刷新条号**再提交后续编辑或译文。
 5. **范围、导出与时间码纪律**：
    - **章节锁与缺章停步**：单章作业先 `kikusub chapters list --json`；**若目标章节不存在或 `chapters` 为空，严禁自行新建覆盖全片的假章节或擅自改做全片，必须立刻停下来向用户确认目标章节/起止时间后再继续**；确认存在后 `kikusub scope set --chapter "<章名>" --json`，后续显式带 `--chapter`，转写用 `--apply replace_range`。
+   - **并行分章模式（多 Agent 同片并发）**：先读 [references/parallel-chapters.md](references/parallel-chapters.md)；开工先 `chapters claim "<章名>" --json`，后续所有命令显式带 `--chapter "<章名>" --lease <lease_id>`（章内 `1..N` 寻址），禁调 `scope set`，完工即 `chapters release --lease <lease_id> --json` 停步。
    - **不越界 + 导出前确认门禁**：未要求翻译不擅自翻译；未要求导出不执行 `export`。导出成片时**封装方式（`burn/soft/copy`）与字幕轨（`both/target/source`）为两项硬必填项**，缺任一项严禁猜默认值开压（样式可先跑 `kikusub export styles --json` 供选）。
    - **长任务与时间码**：macOS 无 GNU `timeout`，长任务用 `--timeout` 或 `--async` + 单路 `kikusub job wait <job_id> --json`（短超时调用方可用 `--timeout 8 --soft-timeout --json`）；`handoff` 与汇报只写实际跑过的步骤；面向用户时间一律用 `MM:SS`（超 1 小时用完整 `HH:MM:SS`，禁总秒数或把 `02:21:48` 简写成 `2:21`）。
 
@@ -121,6 +122,7 @@ kikusub handoff list --json
 | 场景 | 参考文档 |
 | :--- | :--- |
 | 敏感片零泄露 + 本机 LM Studio 盲操 | [references/sensitive-mode.md](references/sensitive-mode.md) |
+| 并行分章模式（同片多 Agent 锁区并发） | [references/parallel-chapters.md](references/parallel-chapters.md) |
 | 纯文本 Agent / 50 条分片 + `rescue` 急救（通道 C） | [references/text-triage-fallback.md](references/text-triage-fallback.md) |
 | 个人词库重构与切音 / 风格库孤岛回填与融合 / 多轨整包入库 / 官方台本对齐 / 封面发光硬字幕导出 | [references/asset-workflows.md](references/asset-workflows.md) |
 | 全量 CLI 命令参数与 `--json` 字段速查 | [references/cli-reference.md](references/cli-reference.md) |

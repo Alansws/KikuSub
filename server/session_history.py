@@ -417,6 +417,9 @@ def jump_history_state(
     index: int | None = None,
     seq: int | None = None,
 ) -> str | None:
+    from .chapter_leases import assert_session_writable
+
+    assert_session_writable(session, "history")
     session._ensure_baseline()
     target_idx: int | None = None
     if seq is not None:
@@ -472,6 +475,9 @@ def apply_milestone_snapshot(
     session: Session,
     milestone: dict[str, Any],
 ) -> None:
+    from .chapter_leases import assert_session_writable
+
+    assert_session_writable(session, "history")
     snap = milestone.get("snapshot") or {}
     cues: list[SubtitleCue] = []
     for raw in snap.get("cues") or []:

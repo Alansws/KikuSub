@@ -28,6 +28,7 @@ from core.review_flags import (
 )
 from core.sensitive import MODE_STANDARD
 from core.subtitles import SubtitleCue
+from .chapter_leases import ChapterLeaseRegistry, assert_session_writable
 from .session_history import (
     REQUEST_ACTOR,
     HistoryState,
@@ -86,21 +87,15 @@ class Session:
     collection_id: str = ""
     # 最近一次转写结果
     latest_cues: list[SubtitleCue] = field(default_factory=list)
-    # 核对基线（可编辑，所有 cue 增删改都作用在它上面）
     review_cues: list[SubtitleCue] = field(default_factory=list)
-    # 当前核对表的来源：{kind, name, path, job_id, at}。
-    # 右侧检查器的「质检速览 / 生效参数 / 输出」必须据此判断能不能引用
-    # 最近一次转写的报告；导入了一版别的字幕时，绝不能继续展示上一次的质检数字。
     review_source: dict = field(default_factory=dict)
-    # 可回溯时间线：history[0] 是「起始状态」，之后每一步是一次操作后的完整快照。
-    # 不用双栈，是因为界面要列「每一步是什么」并且允许点任意一步跳过去；
-    # 双栈只保留了「上一步」，没有可回溯的中间态可展示。
     history: list[HistoryState] = field(default_factory=list)
     history_cursor: int = -1
     _history_seq: int = 0
     _last_persisted_history_seq: int = -1
     _last_persisted_history_cursor: int = -1
-    _pending_auto_milestone: tuple[str, int, float] | None = None
+    _pending_auto_milestones: dict[str, tuple[str, int, float]] = field(default_factory=dict, repr=False)
+    chapter_leases: ChapterLeaseRegistry = field(default_factory=ChapterLeaseRegistry, repr=False)
     updated_at: float = field(default_factory=time.time)
     # 转写任务在 worker 线程里回写结果，请求线程同时在读；一把会话锁避免
     # 「列表一半是旧结果一半是新结果」这种撕裂。
@@ -271,26 +266,20 @@ class Session:
                 return int(self.history[self.history_cursor].seq or 0)
             return int(self._history_seq or 0)
 
-    def set_pending_auto_milestone(self, milestone_id: str, rev: int) -> None:
+    def set_pending_auto_milestone(self, milestone_id: str, rev: int, key: str = "") -> None:
         with self.lock:
-            self._pending_auto_milestone = (str(milestone_id), int(rev), time.time())
-
-    def clear_pending_auto_milestone(self) -> None:
+            self._pending_auto_milestones[str(key or "")] = (str(milestone_id), int(rev), time.time())
+    def clear_pending_auto_milestone(self, key: str = "") -> None:
         with self.lock:
-            self._pending_auto_milestone = None
-
-    def consume_pending_auto_milestone(self, pre_rev: int | None) -> str:
+            self._pending_auto_milestones.pop(str(key or ""), None)
+    def consume_pending_auto_milestone(self, pre_rev: int | None, key: str = "") -> str:
         with self.lock:
-            pending = self._pending_auto_milestone
-            self._pending_auto_milestone = None
-            if pending is None:
-                return ""
+            k = str(key or "")
+            pending = self._pending_auto_milestones.pop(k, None)
+            if pending is None: return ""
             ms_id, p_rev, p_at = pending
-            if pre_rev is not None and int(pre_rev) != p_rev:
-                return ""
-            if time.time() - p_at > 60.0:
-                return ""
-            return ms_id
+            if pre_rev is not None and ((int(pre_rev) < p_rev) if k else (int(pre_rev) != p_rev)): return ""
+            return "" if (time.time() - p_at > 60.0) else ms_id
 
     def _state(
         self,
@@ -368,7 +357,7 @@ class Session:
             )
 
     def _apply_state(self, state: HistoryState) -> None:
-        """把一份快照写回会话；撤销 / 重做 / 跳转共用。"""
+        assert_session_writable(self, "history")
         previous_qa = self.qa_payload
         self.review_cues = _copy(state.cues)
         self.review_source = dict(state.source)

@@ -478,11 +478,38 @@ def test_cli_glossary_add_alias_preserve_and_kanji_fallback(server, tmp_path, ca
         saved_scopes.append(body.get("scope", ""))
         return 200, {"ok": True, "scope": body.get("scope", "project"), "count": len(store), "entities": list(store)}
 
+    def post_glossary_upsert(headers, body):
+        from core.glossary import GlossaryEntity, upsert_entity
+
+        _assert_auth(headers)
+        ents = [GlossaryEntity.from_mapping(e) for e in store]
+        updated, meta = upsert_entity(
+            ents,
+            canonical=body.get("canonical", ""),
+            target=body.get("target", ""),
+            aliases=body.get("aliases") or [],
+            note=body.get("note", ""),
+            alias_only=bool(body.get("alias_only", False)),
+            match_dst_as_canonical=bool(body.get("match_dst_as_canonical", False)),
+        )
+        store.clear()
+        store.extend(e.to_dict() for e in updated)
+        saved_scopes.append(body.get("scope", ""))
+        return 200, {
+            "status": meta["status"],
+            "warning": meta["warning"],
+            "entity": meta["entity"],
+            "scope": body.get("scope", "project"),
+            "count": len(store),
+            "conflict_count": sum(1 for e in updated if e.conflict_candidates),
+        }
+
     _Handler.routes = {
         ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
         ("GET", "/api/session"): lambda h, b: (200, {"mode": "standard"}),
         ("GET", "/api/glossary"): get_glossary,
         ("POST", "/api/glossary"): post_glossary,
+        ("POST", "/api/glossary/upsert"): post_glossary_upsert,
     }
     rt = _runtime(tmp_path, server)
 

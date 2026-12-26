@@ -43,11 +43,13 @@ def build_parser(
     common.add_argument("--json", action="store_true", help="输出机器可读 JSON（agent 默认用它）")
     common.add_argument("--runtime", default=None, help="runtime.json 路径（默认自动发现）")
     common.add_argument("--project", default=None, help="目标工程 ID（也可设环境变量 KIKUSUB_PROJECT）")
+    common.add_argument("--lease", default=None, help="并行分章租约 ID（也可设环境变量 KIKUSUB_LEASE）")
 
     child = argparse.ArgumentParser(add_help=False)
     child.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     child.add_argument("--runtime", default=argparse.SUPPRESS)
     child.add_argument("--project", default=argparse.SUPPRESS)
+    child.add_argument("--lease", default=argparse.SUPPRESS)
 
     parser = argparse.ArgumentParser(
         prog="kikusub",
@@ -324,6 +326,7 @@ def build_parser(
     )
     polish.add_argument("--from", dest="start", type=int, default=None, help="与 --auto-digest 配合指定起始条号（1-based）")
     polish.add_argument("--to", dest="end", type=int, default=None, help="与 --auto-digest 配合指定结束条号（1-based，含）")
+    polish.add_argument("--chapter", default="", help="并行分章模式专用：指定章节（须配合 --lease）")
     polish.set_defaults(func=cmds["cmd_propose"])
 
     translate = propose_sub.add_parser("translate", parents=[child], help="翻译提案 JSON")
@@ -337,6 +340,7 @@ def build_parser(
     )
     translate.add_argument("--from", dest="start", type=int, default=None, help="与 --auto-digest 配合指定起始条号（1-based）")
     translate.add_argument("--to", dest="end", type=int, default=None, help="与 --auto-digest 配合指定结束条号（1-based，含）")
+    translate.add_argument("--chapter", default="", help="并行分章模式专用：指定章节（须配合 --lease）")
     translate.add_argument("--allow-missing-glossary", action="store_true", help="显式跳过术语表空 target 硬门禁")
     translate.add_argument("--allow-unreviewed", action="store_true", help="显式跳过区间乱码 error / 未处理 missed 硬门禁")
     translate.add_argument(
@@ -870,6 +874,28 @@ def build_parser(
         help="拆分后是否按时间自动重排模板编号（默认跟随系统设置）",
     )
     ch_split.set_defaults(func=cmds["cmd_chapters"])
+
+    ch_claim = chapters_sub.add_parser("claim", parents=[child], help="认领区间章节的并行锁区租约（TTL 2 小时）")
+    ch_claim.add_argument("target", help="章节 ID 或标题")
+    ch_claim.add_argument("--owner", default="", help="可选占用者标识")
+    ch_claim.set_defaults(func=cmds["cmd_chapters"])
+
+    ch_rel = chapters_sub.add_parser("release", parents=[child], help="释放并行分章租约（幂等）")
+    ch_rel.add_argument("--chapter", default="", help="按章节 ID/标题释放")
+    ch_rel.add_argument("--all", action="store_true", help="释放当前工程全部租约")
+    ch_rel.set_defaults(func=cmds["cmd_chapters"])
+
+    ch_leases = chapters_sub.add_parser("leases", parents=[child], help="查看当前工程所有活跃租约")
+    ch_leases.set_defaults(func=cmds["cmd_chapters"])
+
+    ch_as = chapters_sub.add_parser("auto-split", parents=[child], help="按条数均衡 + 最大静音空档自动切分章节")
+    ch_as.add_argument("--from", dest="start", type=float, default=0.0, help="起始秒数（默认 0）")
+    ch_as.add_argument("--to", dest="end", type=float, default=None, help="结束秒数（默认片尾）")
+    ch_as.add_argument("--parts", type=int, default=None, help="切分章数（>=2）")
+    ch_as.add_argument("--chunk-min", dest="chunk_min", type=float, default=15.0, help="未传 --parts 时每章目标分钟数")
+    ch_as.add_argument("--prefix", default="P", help="章节前缀（默认 P）")
+    ch_as.add_argument("--dry-run", action="store_true", help="仅预演不写入章节")
+    ch_as.set_defaults(func=cmds["cmd_chapters"])
 
     scope_p = sub.add_parser("scope", parents=[child], help="锁定/查看/解除会话级活跃作用域（章节或时间区间）")
     scope_sub = scope_p.add_subparsers(dest="scope_action", required=True)
