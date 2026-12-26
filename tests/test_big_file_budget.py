@@ -150,9 +150,10 @@ BUDGET = {
     #              搬进 `core/video_export_plan.py`；`video_export.py` 只留编码执行并
     #              原样再导出全部符号，实测 3145 → 2509 → 1379，预算按实测下调。
     "core/video_export.py": 1379,
-    "core/transcribe.py": 2289,
+    "core/transcribe.py": 1125,
     "core/ai_local_batch.py": 832,
     "core/qwen_ctc.py": 1786,
+    "core/translation_style.py": 1584,
     "core/agent_diag.py": 1227,
     "core/lexicon.py": 1078,
     # server/ 里最大的 4 个（路由 + 单槽任务 + 会话状态）：
