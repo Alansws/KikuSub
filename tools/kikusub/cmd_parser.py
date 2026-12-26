@@ -336,6 +336,12 @@ def build_parser(
     translate.add_argument("--to", dest="end", type=int, default=None, help="与 --auto-digest 配合指定结束条号（1-based，含）")
     translate.add_argument("--allow-missing-glossary", action="store_true", help="显式跳过术语表空 target 硬门禁")
     translate.add_argument("--allow-unreviewed", action="store_true", help="显式跳过区间乱码 error / 未处理 missed 硬门禁")
+    translate.add_argument(
+        "--style-profile",
+        dest="style_profile",
+        default="auto",
+        help="可选：风格库质检分组 ID（默认 auto 跟随工程绑定或当前活跃分组；传 default 用通用分组，传 off 关闭）",
+    )
     translate.set_defaults(func=cmds["cmd_propose"])
 
     structure = propose_sub.add_parser("structure", parents=[child], help='结构建议 {"ops":[...]}')
