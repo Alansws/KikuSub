@@ -45,10 +45,14 @@
     cueClip,
     pasteCueAtPlayhead,
   } from '../../lib/cueClipboard.svelte';
-  import { cueInlineMetrics, trackLangLabel } from '../../lib/cueTimeNudge';
+  import {
+    cueInlineMetrics,
+    formatCompactCueRange,
+    trackLangLabel,
+  } from '../../lib/cueTimeNudge';
   import { hasStyleDiff, openStyleCapture } from '../../lib/styleMemory.svelte';
   import { flattenNewlines } from '../../lib/punctuation';
-  import { tc, tcShort } from '../../lib/time';
+  import { tc } from '../../lib/time';
   import { comboOf, formatCombo } from '../../lib/shortcuts.svelte';
   import { registerCueDraftCommit } from '../../lib/cueDraftCommit';
   import { requestCueDelete } from '../../lib/reviewDelete';
@@ -74,7 +78,7 @@
   const flagBanner = $derived(
     activeFlag
       ? flagBannerMeta(flagStatusOf(activeFlag), activeFlag.note || '', activeFlag.agent_note || '')
-      : { show: false, tone: 'warn' as const, label: '', text: '' },
+      : { show: false, tone: 'warn' as const, label: '', text: '', actionLabel: '' },
   );
   const clipHasTranslation = $derived(
     Boolean(
@@ -153,10 +157,16 @@
   let draft = $state('');
   let draftTr = $state('');
   let syncKey = $state('');
+  let flagNoteExpanded = $state(false);
   let sourceEl = $state<HTMLTextAreaElement | null>(null);
   let targetEl = $state<HTMLTextAreaElement | null>(null);
   let pendingSourceKey = '';
   let pendingTargetKey = '';
+
+  $effect(() => {
+    void play.selected;
+    flagNoteExpanded = false;
+  });
 
   const sourceDirty = $derived(Boolean(cue && app.track !== 'target' && draft !== cue.text));
   const targetDirty = $derived(
@@ -302,23 +312,32 @@
           class:error={srcMetrics.tone === 'error'}
           title={`阅读速度 ${srcMetrics.cps.toFixed(1)} 字/秒（推荐上限 ${srcMetrics.warnLimit}，明显超速 ${srcMetrics.errorLimit}）`}
         >
-          {srcMetrics.chars}字 · {srcMetrics.cps.toFixed(1)}字/s
+          {#if srcMetrics.tone === 'ok'}
+            {srcMetrics.chars}字
+          {:else}
+            {srcMetrics.chars}字 · {srcMetrics.cps.toFixed(1)}字/s
+          {/if}
         </span>
-      {/if}
-      {#if srcMetrics.hasNewline}
-        <MacButton
-          variant="ghost"
-          size="sm"
-          class="flat-btn"
-          onmousedown={(e) => e.preventDefault()}
-          onclick={flattenSource}
-          title="去掉句内硬换行合并为单行（⌘Z 可撤回）"
-        >
-          合为单行
-        </MacButton>
       {/if}
     </div>
   </div>
+{/snippet}
+
+{#snippet sourceFooter()}
+  {#if srcMetrics.hasNewline}
+    <div class="field-quick-bar">
+      <MacButton
+        variant="ghost"
+        size="sm"
+        class="flat-btn"
+        onmousedown={(e) => e.preventDefault()}
+        onclick={flattenSource}
+        title="去掉句内硬换行合并为单行（⌘Z 可撤回）"
+      >
+        合为单行
+      </MacButton>
+    </div>
+  {/if}
 {/snippet}
 
 {#snippet translateHeader(isFirst: boolean)}
@@ -332,44 +351,24 @@
           class:error={trMetrics.tone === 'error'}
           title={`译文阅读速度 ${trMetrics.cps.toFixed(1)} 字/秒（推荐上限 ${trMetrics.warnLimit}，明显超速 ${trMetrics.errorLimit}）`}
         >
-          {trMetrics.chars}字 · {trMetrics.cps.toFixed(1)}字/s
+          {#if trMetrics.tone === 'ok'}
+            {trMetrics.chars}字
+          {:else}
+            {trMetrics.chars}字 · {trMetrics.cps.toFixed(1)}字/s
+          {/if}
         </span>
+        <span class="metric-sep" aria-hidden="true"></span>
       {/if}
-      {#if trMetrics.hasNewline}
-        <MacButton
-          variant="ghost"
-          size="sm"
-          class="flat-btn"
-          onmousedown={(e) => e.preventDefault()}
-          onclick={flattenTarget}
-          title="去掉译文句内硬换行合并为单行（⌘Z 可撤回）"
+      {#if cue?.text.trim() && !hasStyleDiff(play.selected)}
+        <IconButton
+          class="style-star"
+          label="记入风格库"
+          hint="⌘↵ 提交"
+          onclick={() => openStyleCapture()}
+          data-style-capture
         >
-          合为单行
-        </MacButton>
-      {/if}
-      {#if cue?.text.trim()}
-        {#if hasStyleDiff(play.selected)}
-          <MacButton
-            variant="ghost"
-            size="sm"
-            class="ai-btn"
-            data-style-capture
-            onclick={() => openStyleCapture()}
-            title="把「AI 初译 vs 你改后的译文」记入风格样本"
-          >
-            记入风格库
-          </MacButton>
-        {:else}
-          <IconButton
-            class="style-star"
-            label="记入风格库"
-            hint="⌘↵ 提交"
-            onclick={() => openStyleCapture()}
-            data-style-capture
-          >
-            <Icon name="star" size={11} />
-          </IconButton>
-        {/if}
+          <Icon name="star" size={11} />
+        </IconButton>
       {/if}
       <MacButton
         variant="ghost"
@@ -379,6 +378,7 @@
         disabled={cueTranslate.busy}
         title="用本地单句模型翻这一条并写入译文轨（⌘Z 可撤销）"
       >
+        <Icon name="sparkle" size={11} />
         {#if cueTranslate.busy && cueTranslate.index === play.selected}
           正在译…
         {:else if translationAt(play.selected)}
@@ -392,6 +392,35 @@
 {/snippet}
 
 {#snippet translateFooter()}
+  {#if trMetrics.hasNewline || (cue?.text.trim() && hasStyleDiff(play.selected))}
+    <div class="field-quick-bar">
+      {#if trMetrics.hasNewline}
+        <MacButton
+          variant="ghost"
+          size="sm"
+          class="flat-btn"
+          onmousedown={(e) => e.preventDefault()}
+          onclick={flattenTarget}
+          title="去掉译文句内硬换行合并为单行（⌘Z 可撤回）"
+        >
+          合为单行
+        </MacButton>
+      {/if}
+      {#if cue?.text.trim() && hasStyleDiff(play.selected)}
+        <MacButton
+          variant="ghost"
+          size="sm"
+          class="style-capture-btn"
+          data-style-capture
+          onclick={() => openStyleCapture()}
+          title="把「AI 初译 vs 你改后的译文」记入风格样本"
+        >
+          <Icon name="star" size={11} />
+          记入风格库
+        </MacButton>
+      {/if}
+    </div>
+  {/if}
   {#if cueTranslate.error && cueTranslate.index === play.selected}
     <div class="edit-hint">{cueTranslate.error}</div>
   {:else if isTranslationStale(play.selected)}
@@ -411,10 +440,9 @@
         title={`${tc(cue.start)} → ${tc(cue.end)} · 时长 ${cueDuration.toFixed(2)}s`}
         data-cue-time
       >
-        {cue.end >= 3600 ? tc(cue.start) : tcShort(cue.start)} → {cue.end >= 3600
-          ? tc(cue.end)
-          : tcShort(cue.end)} · {cueDuration.toFixed(2)}s
+        {formatCompactCueRange(cue.start, cue.end)}
       </span>
+      <span class="cue-dur">{cueDuration.toFixed(1)}s</span>
       <div class="cue-head-acts">
         <IconButton
           class="focus-cue"
@@ -425,7 +453,7 @@
           <Icon name="target" size={12} />
         </IconButton>
         <IconButton
-          class="flag-toggle"
+          class={`flag-toggle${flagBanner.tone === 'ok' ? ' flag-ok' : flagBanner.tone === 'bad' ? ' flag-bad' : ''}`}
           active={currentIsFlagged()}
           disabled={flagFilter.busy}
           label={flagTitle(currentIsFlagged())}
@@ -537,16 +565,35 @@
       >
         <i class="cfb-dot" aria-hidden="true"></i>
         <b class="cfb-label">{flagBanner.label}</b>
-        <span class="cfb-text" title={flagBanner.text}>{flagBanner.text}</span>
+        <span
+          class="cfb-text"
+          class:expanded={flagNoteExpanded}
+          role="button"
+          tabindex="0"
+          aria-expanded={flagNoteExpanded}
+          title={flagBanner.text}
+          onclick={() => (flagNoteExpanded = !flagNoteExpanded)}
+          onkeydown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              e.stopPropagation();
+              flagNoteExpanded = !flagNoteExpanded;
+            }
+          }}
+        >
+          {flagBanner.text}
+        </span>
         <MacButton
           variant="ghost"
           size="sm"
           class="cfb-accept"
           disabled={flagFilter.busy}
           onclick={() => void toggleCurrentFlag()}
-          title="验收并取消当前句的疑难标记（⌘Z 可撤回）"
+          title={flagBanner.tone === 'ok'
+            ? '验收并取消当前句的疑难标记（⌘Z 可撤回）'
+            : '取消当前句的疑难标记（⌘Z 可撤回）'}
         >
-          验收取消
+          {flagBanner.actionLabel}
         </MacButton>
       </div>
     {/if}
@@ -569,6 +616,7 @@
         spellcheck="false"
         rows="2"
       ></textarea>
+      {@render sourceFooter()}
     {:else if app.track === 'target'}
       {@render translateHeader(true)}
       <textarea
@@ -606,6 +654,7 @@
         spellcheck="false"
         rows="2"
       ></textarea>
+      {@render sourceFooter()}
       {@render translateHeader(false)}
       <textarea
         class="cue-text sub"
@@ -744,26 +793,65 @@
     font-variant-numeric: tabular-nums;
   }
   .cue-tc {
-    flex: 1 1 auto;
+    flex: 0 1 auto;
     min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
     font-family: var(--font-mono);
     font-size: var(--fs-mono);
     line-height: 16px;
     color: var(--ink-2);
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.02em;
-    overflow-wrap: anywhere;
+  }
+  .cue-dur {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: var(--fs-label);
+    line-height: 16px;
+    color: var(--ink-3);
+    background: var(--fill);
+    padding: 1px var(--sp-1);
+    border-radius: 4px;
+    font-variant-numeric: tabular-nums;
   }
   .cue-head-acts {
     flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
-    gap: var(--sp-1);
+    gap: 2px;
     margin-left: auto;
   }
-  .cue-head-acts :global(.flag-toggle.ui-icon-active) {
+  .cue-head-acts :global(.flag-toggle.ui-btn-active) {
     color: var(--warn);
     background: var(--warn-soft);
+    border-color: color-mix(in srgb, var(--warn) 30%, transparent);
+  }
+  .cue-head-acts :global(.flag-toggle.ui-btn-active:hover:not(:disabled)) {
+    color: var(--warn);
+    background: color-mix(in srgb, var(--warn) 22%, transparent);
+    border-color: color-mix(in srgb, var(--warn) 38%, transparent);
+  }
+  .cue-head-acts :global(.flag-toggle.flag-ok.ui-btn-active) {
+    color: var(--success);
+    background: color-mix(in srgb, var(--success) 13%, transparent);
+    border-color: color-mix(in srgb, var(--success) 30%, transparent);
+  }
+  .cue-head-acts :global(.flag-toggle.flag-ok.ui-btn-active:hover:not(:disabled)) {
+    color: var(--success);
+    background: color-mix(in srgb, var(--success) 20%, transparent);
+    border-color: color-mix(in srgb, var(--success) 38%, transparent);
+  }
+  .cue-head-acts :global(.flag-toggle.flag-bad.ui-btn-active) {
+    color: var(--danger);
+    background: var(--danger-soft);
+    border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+  }
+  .cue-head-acts :global(.flag-toggle.flag-bad.ui-btn-active:hover:not(:disabled)) {
+    color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 20%, transparent);
+    border-color: color-mix(in srgb, var(--danger) 38%, transparent);
   }
   .cm-menu {
     display: flex;
@@ -826,16 +914,16 @@
     background: var(--line);
   }
 
-  /* 疑难句 / Agent 备注内联条（28px） */
+  /* 疑难句 / Agent 备注内联条（支持两行展示与点击展开全文） */
   .cue-flag-banner {
     margin-top: var(--sp-1);
-    height: 28px;
-    padding: 0 var(--sp-1) 0 var(--sp-2);
+    min-height: 30px;
+    padding: 3px 6px 3px var(--sp-2);
     border-radius: var(--rad-control);
     background: var(--warn-soft);
     color: var(--warn);
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 6px;
     min-width: 0;
     font-size: var(--fs-label);
@@ -852,24 +940,39 @@
     flex: 0 0 6px;
     width: 6px;
     height: 6px;
+    margin-top: 9px;
     border-radius: 50%;
     background: currentColor;
   }
   .cfb-label {
     flex: 0 0 auto;
+    padding: var(--sp-1) 0;
+    line-height: 16px;
     font-weight: 600;
     white-space: nowrap;
   }
   .cfb-text {
     flex: 1 1 auto;
     min-width: 0;
+    margin: var(--sp-1) 0;
+    padding: 0;
+    line-height: 16px;
     color: var(--ink-2);
-    white-space: nowrap;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
     overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    word-break: break-word;
+    cursor: pointer;
+  }
+  .cfb-text.expanded {
+    -webkit-line-clamp: unset;
+    display: block;
   }
   .cue-flag-banner :global(.cfb-accept) {
     flex: 0 0 auto;
+    align-self: flex-start;
     white-space: nowrap;
   }
 
@@ -882,6 +985,10 @@
     align-items: center;
     gap: var(--sp-1);
     min-width: 0;
+  }
+  .edit-label > span {
+    white-space: nowrap;
+    flex: 0 0 auto;
   }
   .edit-label.first {
     margin-top: var(--sp-1);
@@ -904,20 +1011,63 @@
   .metric-pill.warn {
     color: var(--warn);
     font-weight: 600;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: var(--warn-soft);
   }
   .metric-pill.error {
     color: var(--danger);
     font-weight: 600;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: var(--danger-soft);
   }
-  .edit-metrics :global(.flat-btn) {
+  .metric-sep {
+    width: 1px;
+    height: 11px;
+    background: var(--line);
+    flex: 0 0 auto;
+  }
+  .edit-metrics :global(.ai-btn) {
+    gap: var(--sp-1);
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    background: var(--fill);
+    color: var(--ink-2);
+  }
+  .edit-metrics :global(.ai-btn:hover:not(:disabled)) {
+    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .field-quick-bar {
+    margin-top: var(--sp-1);
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+  .field-quick-bar :global(.flat-btn) {
     border: 1px solid color-mix(in srgb, var(--warn) 36%, transparent);
     background: var(--warn-soft);
     color: var(--warn);
     white-space: nowrap;
   }
-  .edit-metrics :global(.flat-btn:hover:not(:disabled)) {
+  .field-quick-bar :global(.flat-btn:hover:not(:disabled)) {
     background: color-mix(in srgb, var(--warn) 22%, transparent);
     color: var(--warn);
+  }
+  .field-quick-bar :global(.style-capture-btn) {
+    gap: var(--sp-1);
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    white-space: nowrap;
+  }
+  .field-quick-bar :global(.style-capture-btn:hover:not(:disabled)) {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+    color: var(--accent-text);
   }
 
   .cue-text {

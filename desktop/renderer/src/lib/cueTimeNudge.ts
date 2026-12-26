@@ -180,3 +180,22 @@ export function compactTrackBadge(gap: number, stale: number): string {
   if (s > 0) return `${s} 已改`;
   return '';
 }
+
+/** 窄栏时间码紧凑区间（0.1s 精度，基于取整后的值判定是否带小时位）。 */
+export function formatCompactCueRange(startSec: number, endSec: number): string {
+  const toDeci = (sec: number) => (Number.isFinite(sec) ? Math.max(0, Math.round(sec * 10)) : 0);
+  const startD = toDeci(startSec);
+  const endD = toDeci(endSec);
+  const useHours = Math.max(startD, endD) >= 36000;
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const fmt = (deci: number) => {
+    const wholeSec = Math.floor(deci / 10);
+    const d = deci % 10;
+    const s = wholeSec % 60;
+    const totalMin = Math.floor(wholeSec / 60);
+    const m = totalMin % 60;
+    const h = Math.floor(totalMin / 60);
+    return useHours ? `${h}:${pad2(m)}:${pad2(s)}.${d}` : `${pad2(m)}:${pad2(s)}.${d}`;
+  };
+  return `${fmt(startD)} → ${fmt(endD)}`;
+}

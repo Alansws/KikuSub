@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   compactTrackBadge,
   cueInlineMetrics,
+  formatCompactCueRange,
   trackLangLabel,
 } from '../renderer/src/lib/cueTimeNudge.ts';
 
@@ -44,6 +45,16 @@ test('cueInlineMetrics 实时计算字数、CPS、告警级别与句内换行', 
   const empty = cueInlineMetrics('   ', 2.0);
   assert.equal(empty.chars, 0);
   assert.equal(empty.hasNewline, false);
+});
+
+test('formatCompactCueRange 覆盖 <1h、≥1h 进位、跨小时进位、异常值兜底与 9h 长度上限', () => {
+  assert.equal(formatCompactCueRange(0.5, 3.5), '00:00.5 → 00:03.5');
+  assert.equal(formatCompactCueRange(4229.98, 4232.03), '1:10:30.0 → 1:10:32.0');
+  assert.equal(formatCompactCueRange(3599.96, 3599.98), '1:00:00.0 → 1:00:00.0');
+  assert.equal(formatCompactCueRange(-2, Number.NaN), '00:00.0 → 00:00.0');
+  const nineH = formatCompactCueRange(32400, 32405.24);
+  assert.ok(nineH.length <= 21);
+  assert.doesNotMatch(nineH, /\.\.\.|…/);
 });
 
 test('compactTrackBadge 全同步时返回空串，有待处理时返回紧凑文案', () => {
