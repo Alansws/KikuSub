@@ -459,18 +459,18 @@
     border: 0;
     background: transparent;
     font: inherit;
-    font-size: 11px;
+    font-size: var(--fs-label);
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    color: var(--ink-3);
-    padding: 2px 5px;
+    color: var(--ink-2);
+    padding: 2px 6px;
     border-radius: var(--rad-xs);
     height: 18px;
   }
   .qa:hover {
     background: var(--fill);
-    color: var(--ink-2);
+    color: var(--ink);
   }
   .qa.on {
     background: var(--accent-soft);

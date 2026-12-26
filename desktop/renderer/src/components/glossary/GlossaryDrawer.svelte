@@ -159,7 +159,8 @@
         {#if glossary.saving}· 保存中…{/if}
       </span>
       <MacButton variant="primary" size="sm" onclick={openFullGlossary}>
-        <span>在译制规范中打开 →</span>
+        <span>在译制规范中打开</span>
+        <Icon name="arrow-right" size={11} />
       </MacButton>
     </div>
   </aside>
@@ -217,11 +218,6 @@
   .gl-head-main :global(.gl-scope) {
     flex: 0 1 auto;
     min-width: 0;
-  }
-  .gl-head-main :global(.gl-scope-select) {
-    height: 24px;
-    font-size: var(--fs-label);
-    color: var(--ink-2);
   }
   .gl-body {
     flex: 1 1 auto;

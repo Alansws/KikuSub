@@ -995,14 +995,14 @@
     justify-content: center;
     text-align: center;
     line-height: 1;
-    height: 22px;
+    height: 24px;
     padding: 0 var(--sp-2);
     border: 1px solid var(--btn-line);
     border-radius: var(--rad-control);
     background: var(--raise);
     color: var(--ink-2);
     font: inherit;
-    font-size: 11px;
+    font-size: var(--fs-sm);
     cursor: default;
   }
   .mini:hover:not(:disabled) {

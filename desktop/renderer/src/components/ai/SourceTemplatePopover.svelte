@@ -143,14 +143,17 @@
 
       {#if manageTemplates}
         <div class="stp-foot">
-          <button
-            type="button"
-            class="stp-link"
+          <MacButton
+            variant="link"
+            size="sm"
             onclick={() => {
               close();
               onManage?.();
             }}
-          >管理提示词模板 →</button>
+          >
+            <span>管理提示词模板</span>
+            <Icon name="arrow-right" size={11} />
+          </MacButton>
         </div>
       {/if}
     </div>
@@ -213,18 +216,5 @@
     display: flex;
     align-items: center;
     justify-content: flex-end;
-  }
-
-  .stp-link {
-    border: 0;
-    background: none;
-    padding: 0;
-    color: var(--ink-3);
-    font-size: var(--fs-label);
-    cursor: pointer;
-  }
-  .stp-link:hover {
-    color: var(--ink);
-    text-decoration: underline;
   }
 </style>

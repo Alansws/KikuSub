@@ -83,7 +83,8 @@
           onclick={() => void addPointAtPlayhead()}
           title="在播放头插一个时刻点（M）：不中断当前草稿，拖进度条中途也能随手打点"
         >
-          + 时刻点 <kbd>M</kbd>
+          <Icon name="plus" size={11} />
+          <span>时刻点</span> <kbd>M</kbd>
         </MacButton>
         <MacButton
           variant="ghost"
@@ -209,13 +210,12 @@
   .draft-btns {
     display: inline-flex;
     align-items: center;
-    gap: 3px;
+    gap: var(--sp-1);
     flex: 0 0 auto;
   }
   .draft-hud-anchor :global(.hud-btn) {
     color: var(--hud-ink);
     border-radius: var(--rad-pill);
-    padding: 0 6px;
   }
   .draft-hud-anchor :global(.hud-btn:hover:not(:disabled)) {
     background: rgba(255, 255, 255, 0.14);
@@ -223,12 +223,8 @@
   }
   .draft-hud-anchor :global(.hud-primary) {
     border-radius: var(--rad-pill);
-    padding: 0 9px;
   }
   .draft-hud-anchor :global(.hud-close) {
-    width: 22px;
-    height: 22px;
-    padding: 0;
     color: var(--hud-ink-2);
   }
   kbd {

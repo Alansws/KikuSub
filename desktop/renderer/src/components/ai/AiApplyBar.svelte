@@ -55,7 +55,7 @@
   {@render extra?.()}
   <MacButton
     variant="primary"
-    size="md"
+    size="sm"
     onclick={onApply}
     disabled={invalid || busy || applyDisabled || (requireAccepted && accepted === 0)}
     title={applyTitle ||

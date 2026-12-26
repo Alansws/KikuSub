@@ -330,7 +330,7 @@ export function overriddenInheritedTermPrefs(): StyleTermPref[] {
 
 export function inheritedBannedZh(): string[] {
   if (styleMemory.viewing === 'default' || !viewingProfile()?.inherit_default) return [];
-  return styleMemory.profiles.find((row) => row.id === 'default')?.banned_zh ?? [];
+  return (styleMemory.profiles.find((row) => row.id === 'default')?.banned_zh ?? []).filter((w) => !(viewingProfile()?.banned_zh ?? []).includes(w));
 }
 
 function applyPayload(data: {

@@ -136,14 +136,16 @@
           onblur={() => void commitNewProfile()}
         />
       {:else}
-        <button
-          type="button"
+        <MacButton
+          variant="ghost"
+          size="sm"
           class="target-add"
           title="新建一个空分组，本次与后续单句收录直接进它"
           onclick={() => (newProfileOpen = true)}
         >
-          + 新建分组
-        </button>
+          <Icon name="plus" size={11} />
+          <span>新建分组</span>
+        </MacButton>
       {/if}
     </div>
     <label class="f">
@@ -253,24 +255,6 @@
   }
   .target-label {
     letter-spacing: 0.02em;
-  }
-  .target-select :global(.capture-profile) {
-    height: 26px;
-    font-size: var(--fs-sm);
-    color: var(--ink-2);
-  }
-  .target-add {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    font: inherit;
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-    padding: 2px var(--sp-1);
-    cursor: default;
-  }
-  .target-add:hover {
-    color: var(--ink);
   }
   .target-new {
     width: 160px;

@@ -245,10 +245,7 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px;
-  }
-  .feature-buttons :global(.uninstall-btn) {
-    color: var(--ink-3);
+    gap: var(--sp-1);
   }
   .feature-buttons :global(.uninstall-btn:hover:not(:disabled)) {
     color: var(--danger);

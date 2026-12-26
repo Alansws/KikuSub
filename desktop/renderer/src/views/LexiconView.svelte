@@ -5,7 +5,7 @@
    * - 列表模式（方案 B）：左按影片分组目录 + 右常驻宽敞详情面板，支持 ↑/↓ 极速切词。
    */
   import { onMount } from 'svelte';
-  import { MacButton } from '../components/ui';
+  import { EmptyState, MacButton } from '../components/ui';
   import LexiconHeader from '../components/lexicon/LexiconHeader.svelte';
   import LexiconToolbar from '../components/lexicon/LexiconToolbar.svelte';
   import LexiconCardGrid from '../components/lexicon/LexiconCardGrid.svelte';
@@ -218,23 +218,32 @@
             {#if !lexicon.ready}
               <div class="lex-empty">正在读取词库…</div>
             {:else if !rows.length}
-              <div class="lex-empty">
-                {#if lexicon.query}
-                  没有匹配「{lexicon.query}」的词条。
-                {:else if lexicon.filter === 'incomplete'}
-                  所有词条都写好释义了。
-                {:else if lexicon.filter === 'due'}
-                  今天没有到期该复习的词条。
-                {:else if lexicon.filter === 'repeated'}
-                  还没有遇见 ≥2 次的词。
-                {:else if lexicon.filter === 'recent'}
-                  这周还没收录新词。回到核对台听到不认识的词，右键就能收进来。
-                {:else if lexicon.tag}
-                  没有带标签「{lexicon.tag}」的词条。
-                {:else}
-                  词库还是空的。点右上角「+ 新建」或在核对台里右键「收入个人词库」。
-                {/if}
-              </div>
+              {#if !lexicon.query && lexicon.filter === 'all' && !lexicon.tag && !lexicon.source}
+                <EmptyState
+                  size="page"
+                  icon="book"
+                  title="个人词库还是空的"
+                  text="点击右上角「新建」手动录入，或在核对台右键任意字幕「收入个人词库」。"
+                />
+              {:else}
+                <div class="lex-empty">
+                  {#if lexicon.query}
+                    没有匹配「{lexicon.query}」的词条。
+                  {:else if lexicon.filter === 'incomplete'}
+                    所有词条都写好释义了。
+                  {:else if lexicon.filter === 'due'}
+                    今天没有到期该复习的词条。
+                  {:else if lexicon.filter === 'repeated'}
+                    还没有遇见 ≥2 次的词。
+                  {:else if lexicon.filter === 'recent'}
+                    这周还没收录新词。回到核对台听到不认识的词，右键就能收进来。
+                  {:else if lexicon.tag}
+                    没有带标签「{lexicon.tag}」的词条。
+                  {:else}
+                    当前筛选条件下没有词条。
+                  {/if}
+                </div>
+              {/if}
             {:else if viewMode === 'grid'}
               <LexiconCardGrid
                 cards={rows}

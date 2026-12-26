@@ -358,7 +358,7 @@
     flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: var(--sp-1);
   }
 
   /* 精简 A 差异条（不重复卡头/朗读/复制） */
@@ -431,15 +431,9 @@
   }
   .so-card-head :global(.so-ico-btn) {
     flex: 0 0 auto;
-    width: 22px;
-    height: 22px;
   }
   .so-card-head :global(.so-use-b) {
     flex: 0 0 auto;
-    height: 20px;
-    padding: 0 6px;
-    font-size: var(--fs-label);
-    color: var(--accent-text);
   }
 
   .so-text {

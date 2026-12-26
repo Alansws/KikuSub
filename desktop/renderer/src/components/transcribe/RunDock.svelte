@@ -93,10 +93,10 @@
         </MacButton>
       {:else}
         {#if state === 'done' && savedPath}
-          <MacButton variant="secondary" size="sm" onclick={onreveal}>在访达中显示</MacButton>
+          <MacButton variant="secondary" size="md" onclick={onreveal}>在访达中显示</MacButton>
         {/if}
         {#if state === 'done' && doneCta}
-          <MacButton variant="secondary" size="sm" onclick={doneCta.onclick}>{doneCta.label}</MacButton>
+          <MacButton variant="secondary" size="md" onclick={doneCta.onclick}>{doneCta.label}</MacButton>
         {/if}
         <MacButton
           variant="primary"

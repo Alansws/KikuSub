@@ -400,12 +400,12 @@
   .iconbtn {
     display: grid;
     place-items: center;
-    width: 20px;
-    height: 20px;
-    border-radius: 4px;
+    width: 24px;
+    height: 24px;
+    border-radius: var(--rad-control);
     border: 0;
     background: transparent;
-    color: var(--ink-3);
+    color: var(--ink-2);
     cursor: pointer;
     opacity: 0.78;
   }

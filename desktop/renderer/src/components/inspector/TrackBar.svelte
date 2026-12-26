@@ -272,17 +272,10 @@
     background: color-mix(in srgb, var(--warn) 22%, transparent);
   }
   .track-bar :global(.tb-import) {
-    font-size: 11.5px;
-    color: var(--ink-2);
-    padding: 0 6px;
     white-space: nowrap;
   }
   .track-bar :global(.tb-trigger) {
     flex-shrink: 0;
-    gap: var(--sp-1);
-    padding: 0 var(--sp-2);
-    color: var(--ink-2);
-    font-size: var(--fs-sm);
   }
   .track-bar :global(.tb-trigger[aria-expanded='true']) {
     background: var(--fill);

@@ -316,9 +316,6 @@
   .audio-dock :global(.listen-orig),
   .audio-dock :global(.tts-listen) {
     flex: 0 0 auto;
-    height: 26px;
-    padding: 0 var(--sp-2);
-    gap: var(--sp-1);
     white-space: nowrap;
   }
   .audio-dock :global(.tts-listen.playing) {
@@ -341,12 +338,7 @@
     flex: 1 1 auto;
     width: 100%;
     min-width: 0;
-    height: 26px;
-    padding: 0 var(--sp-2);
-    gap: 5px;
     justify-content: space-between;
-    color: var(--ink-2);
-    font-size: var(--fs-label);
   }
   .picker-ico {
     flex: 0 0 auto;

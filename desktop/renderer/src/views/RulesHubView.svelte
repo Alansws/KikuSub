@@ -24,13 +24,11 @@
     {
       value: 'glossary',
       label: '本片专名',
-      badge: glossary.entries.length || '',
       title: '当前工程的人名、地名与作品设定（硬约束）',
     },
     {
       value: 'style',
       label: '译文风格',
-      badge: activeExamples().length || '',
       title: '跨片通用的翻译样本、译法偏好与禁词（软偏好）',
     },
     {

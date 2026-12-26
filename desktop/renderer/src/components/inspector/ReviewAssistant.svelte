@@ -81,7 +81,7 @@
     if (hasB && hasArbResult) return { tone: 'ok', label: 'B + AI' };
     if (hasArbResult) return { tone: 'ok', label: '已有判定' };
     if (hasB && !diff.equal) return { tone: 'warn', label: `${diff.hunks} 处不同` };
-    if (hasB && diff.equal) return { tone: 'ok', label: '✓ 一致' };
+    if (hasB && diff.equal) return { tone: 'ok', label: '一致', checked: true };
     if (bFailed) return { tone: 'warn', label: '复核失败' };
     return { tone: 'idle', label: '' };
   });
@@ -158,6 +158,7 @@
           class:warn={status.tone === 'warn'}
         >
           {#if status.tone === 'busy'}<span class="ra-pulse" aria-hidden="true"></span>{/if}
+          {#if 'checked' in status && status.checked}<Icon name="check" size={10} />{/if}
           {status.label}
         </span>
       {/if}
@@ -354,27 +355,11 @@
     flex: 0 0 auto;
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: var(--sp-1);
   }
   .ra-engine-pick {
     flex: 0 0 auto;
-    margin-right: 2px;
-  }
-  .ra-engine-pick :global(.so-select) {
     max-width: 108px;
-  }
-  .ra-acts :global(.ra-setup-link) {
-    color: var(--accent-text);
-    font-size: var(--fs-label);
-    padding: 0 6px;
-    gap: 2px;
-  }
-  .ra-acts :global(.ra-quick-b),
-  .ra-acts :global(.ra-quick-ai) {
-    height: 24px;
-    padding: 0 6px;
-    font-size: var(--fs-label);
-    color: var(--ink-2);
   }
   .ra-chev {
     display: inline-flex;

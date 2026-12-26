@@ -233,13 +233,13 @@
   }
   .st-empty-summary {
     padding: var(--sp-2) var(--sp-3);
-    font-size: var(--fs-label);
-    color: var(--ink-3);
+    font-size: var(--fs-sm);
+    color: var(--ink-2);
     cursor: pointer;
     user-select: none;
   }
   .st-empty-summary:hover {
-    color: var(--ink-2);
+    color: var(--ink);
   }
   .st-actions {
     display: flex;

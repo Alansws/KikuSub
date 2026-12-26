@@ -491,9 +491,6 @@
   }
   .rescue-hud-anchor :global(.rescue-play) {
     flex: 0 0 auto;
-    width: 22px;
-    height: 22px;
-    padding: 0;
     color: var(--hud-ink-2);
     border-radius: var(--rad-pill);
   }
@@ -508,9 +505,6 @@
   /* 导出键与试听键同尺寸、同位置规则（一行两个图标，靠 gap 分开）。 */
   .rescue-hud-anchor :global(.rescue-export) {
     flex: 0 0 auto;
-    width: 22px;
-    height: 22px;
-    padding: 0;
     color: var(--hud-ink-2);
     border-radius: var(--rad-pill);
     opacity: 0.72;
@@ -560,13 +554,9 @@
   .rescue-hud-anchor :global(.hud-primary) {
     flex: 0 0 auto;
     border-radius: var(--rad-pill);
-    padding: 0 var(--sp-2);
   }
   .rescue-hud-anchor :global(.hud-close) {
     flex: 0 0 auto;
-    width: 22px;
-    height: 22px;
-    padding: 0;
     color: var(--hud-ink-2);
   }
   .rescue-hud-anchor :global(.hud-close:hover) {

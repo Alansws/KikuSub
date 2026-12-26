@@ -28,6 +28,7 @@
     options = [],
     disabled = false,
     size = 'md',
+    icon = undefined,
     class: extraClass = '',
     selectClass = '',
     ariaLabel = undefined,
@@ -41,8 +42,10 @@
     /** 选项列表；也可用默认插槽自己塞 `<option>`。 */
     options?: { value: string; label: string; disabled?: boolean }[];
     disabled?: boolean;
-    /** `md` = 24px 高（默认）；`sm` = 20px 高。 */
-    size?: 'md' | 'sm';
+    /** 与 MacButton / IconButton 对齐：`sm` = 24px；`md` = 28px（默认）；`lg` = 32px。 */
+    size?: 'sm' | 'md' | 'lg';
+    /** 可选前置图标（工具条自解释语义，如 `sort` / `sparkle`，取代外部裸文字标签）。 */
+    icon?: string;
     /** 外壳的额外类名。 */
     class?: string;
     /**
@@ -66,7 +69,12 @@
   } & Record<string, unknown> = $props();
 </script>
 
-<span class="ui-select ui-select-{size} {extraClass}">
+<span class="ui-select ui-select-{size} {extraClass}" class:ui-select-has-icon={Boolean(icon)}>
+  {#if icon}
+    <span class="ui-select-icon" aria-hidden="true">
+      <Icon name={icon} size={size === 'sm' ? 12 : 13} />
+    </span>
+  {/if}
   <select
     class="ui-select-native {selectClass}"
     {disabled}
@@ -98,6 +106,16 @@
     border-radius: var(--rad-control);
   }
 
+  .ui-select-icon {
+    position: absolute;
+    left: 7px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: inline-flex;
+    color: var(--ink-3);
+    pointer-events: none;
+  }
+
   .ui-select-native {
     appearance: none;
     -webkit-appearance: none;
@@ -111,7 +129,7 @@
     box-shadow: var(--shadow-btn);
     color: var(--ink);
     font-family: var(--font-sans);
-    font-size: var(--fs-ui);
+    font-size: var(--fs-control);
     line-height: 1;
     text-overflow: ellipsis;
     cursor: default;
@@ -119,12 +137,20 @@
       background var(--dur-fast) var(--ease),
       border-color var(--dur-fast) var(--ease);
   }
-  .ui-select-md .ui-select-native {
-    height: 24px;
+  .ui-select-has-icon .ui-select-native {
+    padding-left: var(--sp-6);
   }
   .ui-select-sm .ui-select-native {
-    height: 20px;
+    height: 24px;
     font-size: var(--fs-sm);
+  }
+  .ui-select-md .ui-select-native {
+    height: 28px;
+    font-size: var(--fs-control);
+  }
+  .ui-select-lg .ui-select-native {
+    height: 32px;
+    font-size: var(--fs-control);
   }
   .ui-select-native:hover:not(:disabled) {
     background: var(--raise-hover);

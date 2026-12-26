@@ -445,19 +445,18 @@
           ariaLabel="当前句更多操作"
         >
           {#snippet trigger({ open: isOpen, toggle })}
-            <button
-              type="button"
+            <IconButton
               class="cue-more-trigger"
-              class:active={isOpen}
-              bind:this={moreBtnEl}
-              aria-label="更多操作"
-              aria-haspopup="menu"
-              aria-expanded={isOpen}
-              title="复制、导出片段、截取音色或删除"
+              size="sm"
+              active={isOpen}
+              label="更多操作"
+              hint="复制、导出片段、截取音色或删除"
+              ariaHaspopup="menu"
+              ariaExpanded={isOpen}
               onclick={toggle}
             >
               <Icon name="more" size={13} />
-            </button>
+            </IconButton>
           {/snippet}
           {#snippet children()}
             <div
@@ -759,31 +758,12 @@
     flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: var(--sp-1);
     margin-left: auto;
   }
   .cue-head-acts :global(.flag-toggle.ui-icon-active) {
     color: var(--warn);
     background: var(--warn-soft);
-  }
-  .cue-more-trigger {
-    flex: 0 0 auto;
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--rad-control);
-    background: transparent;
-    color: var(--ink-2);
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-    transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-  }
-  .cue-more-trigger:hover,
-  .cue-more-trigger.active {
-    background: var(--fill-hover);
-    color: var(--ink);
   }
   .cm-menu {
     display: flex;
@@ -890,10 +870,6 @@
   }
   .cue-flag-banner :global(.cfb-accept) {
     flex: 0 0 auto;
-    height: 20px;
-    padding: 0 6px;
-    font-size: var(--fs-label);
-    color: inherit;
     white-space: nowrap;
   }
 
@@ -934,15 +910,9 @@
     font-weight: 600;
   }
   .edit-metrics :global(.flat-btn) {
-    height: 18px;
-    padding: 0 5px;
-    border-radius: 4px;
     border: 1px solid color-mix(in srgb, var(--warn) 36%, transparent);
     background: var(--warn-soft);
     color: var(--warn);
-    font-size: var(--fs-label);
-    font-weight: 500;
-    line-height: 16px;
     white-space: nowrap;
   }
   .edit-metrics :global(.flat-btn:hover:not(:disabled)) {
@@ -999,17 +969,8 @@
     font-size: var(--fs-label);
     color: var(--warn);
   }
-  .cue-card :global(.ai-btn) {
-    height: 20px;
-    padding: 0 5px;
-    font-size: var(--fs-label);
-  }
   .edit-metrics :global(.style-star) {
     flex: 0 0 auto;
-    width: 20px;
-    height: 20px;
-    border-radius: 4px;
-    color: var(--ink-3);
   }
   .edit-metrics :global(.style-star:hover:not(:disabled)) {
     color: var(--accent-text);
@@ -1035,13 +996,6 @@
     display: flex;
     align-items: center;
     gap: var(--sp-1);
-  }
-  .dirty-bar :global(.dirty-revert) {
-    color: var(--ink-3);
-    font-size: var(--fs-label);
-  }
-  .dirty-bar :global(.commit) {
-    font-size: var(--fs-label);
   }
 
   .cue-empty {
@@ -1125,16 +1079,10 @@
   }
   .clip-strip :global(.clip-paste) {
     flex: 0 0 auto;
-    height: 24px;
-    padding: 0 var(--sp-2);
     color: var(--accent-text);
-    font-size: var(--fs-label);
-    font-weight: 600;
     white-space: nowrap;
   }
   .clip-strip :global(.clip-clear) {
-    flex: 0 0 22px;
-    width: 22px;
-    height: 22px;
+    flex: 0 0 auto;
   }
 </style>

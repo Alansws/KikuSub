@@ -19,6 +19,7 @@
   <SelectControl
     class="tpl-wrap"
     selectClass="aiw-select tpl-select"
+    size="sm"
     {title}
     ariaLabel={title}
     {value}
@@ -31,14 +32,8 @@
 {/if}
 
 <style>
-  /* 皮肤由 SelectControl 提供（--raise 底 / --btn-line 边 / --shadow-btn）。
-     这里只限宽：AI 工作台顶栏是一条紧凑控件带。 */
   .tpl-wrap {
     min-width: 0;
     max-width: 240px;
-  }
-  .tpl-wrap :global(.aiw-select.tpl-select) {
-    max-width: 240px;
-    height: 26px;
   }
 </style>

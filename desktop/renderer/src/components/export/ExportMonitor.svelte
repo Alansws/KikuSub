@@ -756,11 +756,11 @@
     background: var(--accent-soft);
     color: var(--accent-text);
   }
-  /* 图标化低频动作（跳入点 / 跳出点 / 仅播选区）：22px 方按钮，窄窗也不折行 */
+  /* 图标化低频动作（跳入点 / 跳出点 / 仅播选区）：≥24px 方按钮与同排齐高 */
   .tr-btn.icon {
-    min-width: 22px;
-    width: 22px;
-    height: 22px;
+    min-width: 26px;
+    width: 26px;
+    height: 26px;
     padding: 0;
     gap: 0;
   }

@@ -1043,15 +1043,15 @@
     appearance: none;
     display: inline-flex;
     align-items: center;
-    gap: 3px;
-    height: 22px;
-    padding: 0 7px;
+    gap: var(--sp-1);
+    height: 24px;
+    padding: 0 var(--sp-2);
     border: 1px solid var(--btn-line);
     border-radius: var(--rad-control);
     background: var(--raise);
     color: var(--ink-2);
     font: inherit;
-    font-size: 11px;
+    font-size: var(--fs-sm);
     cursor: pointer;
     transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
   }
@@ -1072,15 +1072,15 @@
   }
   .z-btn {
     appearance: none;
-    height: 22px;
-    min-width: 22px;
-    padding: 0 5px;
+    height: 24px;
+    min-width: 24px;
+    padding: 0 6px;
     border: 1px solid var(--btn-line);
     border-radius: var(--rad-control);
     background: var(--raise);
     color: var(--ink-2);
     font: inherit;
-    font-size: 11px;
+    font-size: var(--fs-sm);
     display: inline-flex;
     align-items: center;
     justify-content: center;

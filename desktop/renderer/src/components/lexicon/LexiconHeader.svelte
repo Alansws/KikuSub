@@ -74,16 +74,18 @@
   <div class="titles">
     <div class="title-row">
       <h1>个人词库</h1>
-      <span class="sub-meta">{stats.total} 条 · 学日语用 · 不参与软件内转写与翻译</span>
+      <span class="sub-meta">{stats.total} 条</span>
       {#if stats.missing_meaning > 0}
-        <button
-          type="button"
+        <MacButton
+          size="sm"
+          variant="ghost"
+          active={lexicon.filter === 'incomplete'}
           class="missing-tip"
           title="只看还没写中文释义的词条"
           onclick={() => setLexiconFilter(lexicon.filter === 'incomplete' ? 'all' : 'incomplete')}
         >
           待补释义 {stats.missing_meaning}
-        </button>
+        </MacButton>
       {/if}
     </div>
   </div>

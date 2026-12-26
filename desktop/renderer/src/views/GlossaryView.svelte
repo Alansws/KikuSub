@@ -66,8 +66,8 @@
   });
 
   const tabOptions = $derived([
-    { value: 'project', label: `当前工程 (${glossary.entries.length})` },
-    { value: 'global', label: `我的总库 (${glossary.globalEntries.length})` },
+    { value: 'project', label: '当前工程', badge: glossary.entries.length },
+    { value: 'global', label: '我的总库', badge: glossary.globalEntries.length },
   ]);
 
   const activeList = $derived(
@@ -235,8 +235,6 @@
           <option value="series">本系列目录</option>
           <option value="media">仅本片</option>
         </SelectControl>
-      {:else}
-        <span class="glv-subhint">默认不自动注入任何提示词，按需引入工程</span>
       {/if}
     </div>
 

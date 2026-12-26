@@ -325,6 +325,15 @@
 
         {#if !editingId && activeItem}
           <div class="ph-actions">
+            {#if activeItem.builtin}
+              <MacButton variant="secondary" size="sm" onclick={() => void handleReset()}>
+                <span>恢复默认</span>
+              </MacButton>
+            {:else}
+              <MacButton variant="destructive" size="sm" onclick={() => void handleDelete()}>
+                <span>删除</span>
+              </MacButton>
+            {/if}
             <MacButton variant="secondary" size="sm" onclick={() => void startEdit()}>
               <Icon name="pencil" size={12} />
               <span>编辑模板</span>
@@ -333,15 +342,6 @@
               <Icon name="copy" size={12} />
               <span>{canCopy ? '带字幕复制' : '复制全文'}</span>
             </MacButton>
-            {#if activeItem.builtin}
-              <MacButton variant="ghost" size="sm" onclick={() => void handleReset()}>
-                <span>恢复默认</span>
-              </MacButton>
-            {:else}
-              <MacButton variant="destructive" size="sm" onclick={() => void handleDelete()}>
-                <span>删除</span>
-              </MacButton>
-            {/if}
           </div>
         {/if}
       </div>
@@ -402,7 +402,7 @@
           <h3 class="ph-plaza-title">提示词广场</h3>
           <span class="ph-muted">点击任意卡片即可切换「{activeCategory.label}」的当前生效模板</span>
         </div>
-        <MacButton variant="primary" size="sm" onclick={() => void handleStartNew()}>
+        <MacButton variant="secondary" size="sm" onclick={() => void handleStartNew()}>
           <Icon name="plus" size={12} />
           <span>创建新提示词</span>
         </MacButton>

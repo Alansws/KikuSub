@@ -119,20 +119,28 @@
           onblur={() => void commitNewProfile()}
         />
       {:else}
-        <button type="button" class="target-add" title="新建一个空分组，收割直接收进它" onclick={() => (newProfileOpen = true)}>
-          + 新建分组
-        </button>
+        <MacButton
+          variant="ghost"
+          size="sm"
+          class="target-add"
+          title="新建一个空分组，收割直接收进它"
+          onclick={() => (newProfileOpen = true)}
+        >
+          <Icon name="plus" size={11} />
+          <span>新建分组</span>
+        </MacButton>
       {/if}
       <span class="target-spacer"></span>
       {#if total && !pasteOpen}
-        <button
-          type="button"
+        <MacButton
+          variant="ghost"
+          size="sm"
           class="select-all"
           data-sty-harvest-all
           onclick={() => selectAllHarvest(!allSelected)}
         >
           {allSelected ? '取消全选' : `全选（${total} 条）`}
-        </button>
+        </MacButton>
       {/if}
     </div>
 
@@ -309,26 +317,6 @@
   }
   .target-label {
     letter-spacing: 0.02em;
-  }
-  .target-select :global(.harvest-profile) {
-    height: 26px;
-    font-size: var(--fs-sm);
-    color: var(--ink-2);
-  }
-  .target-add,
-  .select-all {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    font: inherit;
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-    padding: 2px var(--sp-1);
-    cursor: default;
-  }
-  .target-add:hover,
-  .select-all:hover {
-    color: var(--ink);
   }
   .target-spacer {
     flex: 1 1 auto;

@@ -32,7 +32,7 @@
 </script>
 
 <MacButton
-  variant="ghost"
+  variant="toolbar"
   size="sm"
   active={glossary.open}
   ariaExpanded={glossary.open}

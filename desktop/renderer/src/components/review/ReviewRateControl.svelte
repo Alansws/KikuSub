@@ -162,7 +162,7 @@
   .rate-stepper {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: var(--sp-1);
   }
   .rate-slider-wrap {
     display: flex;
