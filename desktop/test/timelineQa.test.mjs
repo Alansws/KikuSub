@@ -157,17 +157,22 @@ test('阅读速度：0 时长按 1ms 保护，不抛 Infinity', () => {
   assert.ok(Number.isFinite(Number(cps.detail.split(' ')[0])));
 });
 
-test('闪轴：默认采用 DLsite 规范（三语种统一 1.0s warn / 0.5s error）', () => {
-  // 0.3s < 0.5s → error；0.8s < 1.0s → warn；空文本不报
-  assert.equal(timelineQaIssues([cue(0, 0.3, '好')])[0].severity, 'error');
+test('闪轴：默认采用 DLsite 规范（三语种统一 1.0s warn / 0.25s error）', () => {
+  // 0.24s < 0.25s → error；0.3s / 0.4s / 0.8s < 1.0s → warn；空文本不报
+  assert.equal(timelineQaIssues([cue(0, 0.2, '好')])[0].severity, 'error');
+  assert.equal(timelineQaIssues([cue(0, 0.24, '好')])[0].severity, 'error');
+  assert.equal(timelineQaIssues([cue(0, 0.3, '好')])[0].severity, 'warn');
   assert.equal(timelineQaIssues([cue(0, 0.8, '好')])[0].severity, 'warn');
-  assert.deepEqual(timelineQaIssues([cue(0, 0.3, '')]), []);
-  // 日文同样按 1.0s / 0.5s：1.0s 通过，0.8s warn，0.4s error
+  assert.deepEqual(timelineQaIssues([cue(0, 0.2, '')]), []);
+  // 日文同样按 1.0s / 0.25s：1.0s 通过，0.32s / 0.4s / 0.8s warn，0.24s error
   assert.deepEqual(kinds(timelineQaIssues([cue(0, 1.0, 'そう')])), []);
   const jaWarn = timelineQaIssues([cue(0, 0.8, 'そう')]);
   assert.deepEqual(kinds(jaWarn), ['flash']);
   assert.equal(jaWarn[0].severity, 'warn');
-  const jaErr = timelineQaIssues([cue(0, 0.4, 'は')]);
+  const jaWarnShort = timelineQaIssues([cue(0, 0.4, 'は')]);
+  assert.deepEqual(kinds(jaWarnShort), ['flash']);
+  assert.equal(jaWarnShort[0].severity, 'warn');
+  const jaErr = timelineQaIssues([cue(0, 0.24, 'は')]);
   assert.deepEqual(kinds(jaErr), ['flash']);
   assert.equal(jaErr[0].severity, 'error');
 });
@@ -353,10 +358,10 @@ const DL = { preset: 'dlsite' };
 const dlKinds = (cues, extra = {}) =>
   kinds(timelineQaIssues(cues, { preset: 'dlsite', ...extra }));
 
-test('dlsite 阈值：三语种统一 1s–12s（0.5s 硬下限），CPS 沿用温和阈值', () => {
+test('dlsite 阈值：三语种统一 1s–12s（0.25s 硬下限），CPS 沿用温和阈值', () => {
   for (const lang of ['zh', 'ja', 'en']) {
     assert.equal(DLSITE_LANG_PROFILES[lang].minDur, 1.0);
-    assert.equal(DLSITE_LANG_PROFILES[lang].minDurHard, 0.5);
+    assert.equal(DLSITE_LANG_PROFILES[lang].minDurHard, 0.25);
     assert.equal(DLSITE_LANG_PROFILES[lang].maxDur, 12);
   }
   assert.equal(DLSITE_LANG_PROFILES.zh.cps, 12);
@@ -376,7 +381,7 @@ test('dlsite 阈值：三语种统一 1s–12s（0.5s 硬下限），CPS 沿用�
   assert.ok(KIND_META.omit.label.includes('省略'));
 });
 
-test('dlsite 闪轴：默认与旧 standard 入参均按 1.0s/0.5s 报 flash', () => {
+test('dlsite 闪轴：默认与旧 standard 入参均按 1.0s/0.25s 报 flash', () => {
   const defWarn = timelineQaIssues([cue(0, 0.8, 'そう')]);
   const stdWarn = timelineQaIssues([cue(0, 0.8, 'そう')], { preset: 'standard' });
   const warn = timelineQaIssues([cue(0, 0.8, 'そう')], DL);
@@ -386,9 +391,21 @@ test('dlsite 闪轴：默认与旧 standard 入参均按 1.0s/0.5s 报 flash', (
   assert.equal(warn[0].severity, 'warn');
   assert.match(warn[0].detail, /DLsite 规范建议 ≥ 1000ms/);
 
-  const hard = timelineQaIssues([cue(0, 0.4, 'そう')], DL);
+  const shortWarn = timelineQaIssues([cue(0, 0.32, 'そう')], DL);
+  assert.deepEqual(kinds(shortWarn), ['flash']);
+  assert.equal(shortWarn[0].severity, 'warn');
+
+  const shortWarn400 = timelineQaIssues([cue(0, 0.4, 'そう')], DL);
+  assert.deepEqual(kinds(shortWarn400), ['flash']);
+  assert.equal(shortWarn400[0].severity, 'warn');
+
+  const hard = timelineQaIssues([cue(0, 0.24, 'そう')], DL);
   assert.deepEqual(kinds(hard), ['flash']);
   assert.equal(hard[0].severity, 'error');
+
+  const hard200 = timelineQaIssues([cue(0, 0.2, 'そう')], DL);
+  assert.deepEqual(kinds(hard200), ['flash']);
+  assert.equal(hard200[0].severity, 'error');
 
   // 正好 1.0s 达到下限 → 不报
   assert.deepEqual(dlKinds([cue(0, 1.0, 'そう')]), []);

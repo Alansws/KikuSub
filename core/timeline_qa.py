@@ -52,9 +52,9 @@ LANG_PROFILES: dict[str, LangProfile] = {
 }
 
 DLSITE_LANG_PROFILES: dict[str, LangProfile] = {
-    "zh": LangProfile(cps=12.0, cps_hard=16.0, min_dur=1.0, min_dur_hard=0.5, max_dur=12.0, label="中文"),
-    "ja": LangProfile(cps=10.0, cps_hard=13.0, min_dur=1.0, min_dur_hard=0.5, max_dur=12.0, label="日文"),
-    "en": LangProfile(cps=22.0, cps_hard=28.0, min_dur=1.0, min_dur_hard=0.5, max_dur=12.0, label="英文"),
+    "zh": LangProfile(cps=12.0, cps_hard=16.0, min_dur=1.0, min_dur_hard=0.25, max_dur=12.0, label="中文"),
+    "ja": LangProfile(cps=10.0, cps_hard=13.0, min_dur=1.0, min_dur_hard=0.25, max_dur=12.0, label="日文"),
+    "en": LangProfile(cps=22.0, cps_hard=28.0, min_dur=1.0, min_dur_hard=0.25, max_dur=12.0, label="英文"),
 }
 
 CPL_LIMITS: dict[str, int] = {
