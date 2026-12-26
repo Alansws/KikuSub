@@ -131,3 +131,59 @@ def test_auto_digest_blocked_in_sensitive_mode() -> None:
             "polish",
             {"1": "b"},
         )
+
+
+def test_propose_translate_forwards_style_profile_to_lint(tmp_path: Path) -> None:
+    client = _FakeClient(["おはよう", "またね"])
+    patch_file = tmp_path / "zh.json"
+    patch_file.write_text(json.dumps({"1": "早安", "2": "回头见"}, ensure_ascii=False), encoding="utf-8")
+
+    parser = build_parser()
+    parsed = parser.parse_args(
+        [
+            "propose",
+            "translate",
+            "--lang",
+            "zh-Hans",
+            "--file",
+            str(patch_file),
+            "--from",
+            "1",
+            "--to",
+            "2",
+            "--auto-digest",
+            "--style-profile",
+            "default",
+        ]
+    )
+    assert parsed.style_profile == "default"
+    cmd_propose(client, parsed)  # type: ignore[arg-type]
+
+    lint_calls = [body for path, body in client.posted if path == "/api/style-memory/lint"]
+    assert len(lint_calls) == 1
+    assert lint_calls[0]["profile"] == "default"
+
+
+def test_propose_translate_style_profile_off_alias(tmp_path: Path) -> None:
+    client = _FakeClient(["おはよう"])
+    patch_file = tmp_path / "zh.json"
+    patch_file.write_text(json.dumps({"1": "早安"}, ensure_ascii=False), encoding="utf-8")
+
+    parser = build_parser()
+    parsed = parser.parse_args(
+        [
+            "propose",
+            "translate",
+            "--lang",
+            "zh-Hans",
+            "--file",
+            str(patch_file),
+            "--auto-digest",
+            "--style-profile",
+            "关闭",
+        ]
+    )
+    cmd_propose(client, parsed)  # type: ignore[arg-type]
+
+    lint_calls = [body for path, body in client.posted if path == "/api/style-memory/lint"]
+    assert lint_calls[0]["profile"] == "off"

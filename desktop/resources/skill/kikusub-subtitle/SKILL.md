@@ -6,6 +6,8 @@ description: >
   核心覆盖全片亲耳听音精校（通道 A，支持边听边译）与人工黄旗疑难句专场复核（通道 B），
   并按需支持 Sensitive 零泄露模式、50 条分片急救与个人词库/风格库资产管理。
   用户要求转录、全片精校、疑难句复核、润色/翻译、敏感片处理或 KikuSub 全托管时使用。
+created: 2026-12-26 17:40
+updated: 2026-12-26 17:40
 ---
 
 # KikuSub Agent SOP（Attach-First）
@@ -54,12 +56,12 @@ kikusub style status --json && kikusub glossary list --json
 # 密集音声用 --window 25 --count 3；长片/含留白与 BGM 素材用 --window 50 --count 2（超 20 min 用 --to-time 分棒）
 kikusub export-windows --out <ws> --from-time 00:00 --to-time 15:00 --window 50 --overlap 0.5 --count 2 --channels mono --json
 ```
-1. **逐批连听**：先核对 `style status`（若 `active_profile` 为其他特定作品且未绑定当前工程，先切换至匹配预设或 `default`）；单批切 2–3 窗（≤ 120s，仅随附当窗 A/B 轨与主译文），并行试听 `files[]` 后即删临时音频；遇配乐/偏耳/旁白压背景对话按 §1 听音阶梯局部升级（`--vocals` / `--channels lr|side`），用 `next_from_tc` 推进至本棒终点。
+1. **逐批连听**：先核对 `style status`（若 `active_profile` 为其他特定作品且未绑定当前工程，翻译与提交时在 `prompts render` 与 `propose translate` 显式传 `--style-profile default`，勿改全局 `active_profile` 以免影响并行会话）；单批切 2–3 窗（≤ 120s，仅随附当窗 A/B 轨与主译文），并行试听 `files[]` 后即删临时音频；遇配乐/偏耳/旁白压背景对话按 §1 听音阶梯局部升级（`--vocals` / `--channels lr|side`），用 `next_from_tc` 推进至本棒终点。
 2. **同步整理断句**：拆开粘连双人对话；同说话人遵守三原则：① 禁悬在助词/连体词尾硬断（如 `は/が/を/に/には/って`）；② 间隙 ≤ 0.4s 且合完 ≤ 28 字 / ≤ 5s 的完整意群优先 `merge`；③ 错把下句开头吸进上句尾时挪词并微调边界时间。无剧情对白的纯歌曲/OP/ED 乱码可直接整段删除，片尾彩蛋对白保留精校。
 3. **双红线高频写回（支持边听边校边译，保证 `stale == 0`）**：每听完 **约 4–6 分钟音频（2–3 批）或累计满 40–50 条台词，先到者即触发**，立刻落盘写回（禁久听不提交）：
    - 有 **≥ 2 处** `merge`/`delete`/`insert` 结构调整时先 `kikusub cues-patch --file /tmp/patch.json --json`，再**重新执行 `kikusub cues --json` 刷新条号**；
    - 提交本段 `propose polish --from <N> --to <M> --auto-digest --apply`（轻量补丁只需写改动项的 `i` 与 `after`，CLI 自动算 `digest`；先落盘确认好的专名进 `glossary`）；
-   - **若本次任务含翻译，直接边听边译**：先对本段条号跑 `kikusub clean-fillers --from <N> --to <M> --dry-run --json`（有命中则 `--apply`，删完起点不动），再**先执行并读取** `prompts render --kind translate` 输出后再写译文（严禁 `> /dev/null` 空跑或写完后补跑），提交 `propose translate --lang zh-Hans --from <N> --to <M> --auto-digest --apply` 并当批清零 `style_warnings`，避免后续再清气声导致译文批量 `stale`。
+   - **若本次任务含翻译，直接边听边译**：先对本段条号跑 `kikusub clean-fillers --from <N> --to <M> --dry-run --json`（有命中则 `--apply`，删完起点不动），再**先执行并读取** `prompts render --kind translate` 完整输出后再写译文（严禁 `> /dev/null` 空跑、写完后补跑或用 `head` 截断 JSON 输出），提交 `propose translate --lang zh-Hans --from <N> --to <M> --auto-digest --apply` 并当批清零 `style_warnings`，避免后续再清气声导致译文批量 `stale`。
 4. **长片单棒接力**：单会话连续精听上限 **12–15 分钟（或约 150 条台词，先到为准）**；超 20 分钟用 `--to-time` 分棒。本棒全部写回并同步 `glossary` 后主动停步，汇报已校区间与待决项并给出下一棒起点，全片收尾再走 §3.3 质检。
 
 ### 2.3 通道 B · 人工疑难句专场复核（已有黄旗直奔此处）
@@ -84,7 +86,7 @@ kikusub export-windows --out <ws> --from-time 00:00 --to-time 15:00 --window 50 
   ```
 
 ### 3.2 独立润色、句首气声清理与翻译（未边听边译或单跑润色/翻译时）
-1. **核对风格**：先 `kikusub project --json`、`kikusub prompts list --json`、`kikusub style status --json`，**核对 `active_profile` 与当前作品匹配**；若当前激活的是其他特定作品且未绑定本工程，先切回匹配预设或 `default`（`kikusub style profile use default --json`），禁带着无关作品风格库硬翻。
+1. **核对风格**：先 `kikusub project --json`、`kikusub prompts list --json`、`kikusub style status --json`，**核对 `active_profile` 与当前作品匹配**；若当前激活的是其他特定作品且未绑定本工程，优先在 `prompts render` 与 `propose translate` 上显式传 `--style-profile default`（不改动全局 `active_profile`，天然并行安全；仅在单工程且用户明确要求长期切换时用 `kikusub style profile use`），禁带着无关作品风格库硬翻。
 2. **原文润色（Agent 本体，≤ 150 条/批）**：有改动填简短 `note`；**严禁原文不修而在译文里脑补圆场**，模糊音节须结合前后句语义核验，未收敛词句入 `handoff`。可传 `--from <N> --to <M> --auto-digest` 走轻量补丁（JSON 仅填 `i` 与 `after`）。
    ```bash
    kikusub prompts render --kind polish --mode dual --from 1 --to 150 --json
@@ -94,7 +96,7 @@ kikusub export-windows --out <ws> --from-time 00:00 --to-time 15:00 --window 50 
    ```bash
    kikusub clean-fillers --dry-run --json && kikusub clean-fillers --apply --json
    ```
-4. **翻译（Agent 本体 40–60 条/批，上限 120）**：每批须**先执行并读取** `prompts render` 输出后再生成译文（严禁 `> /dev/null` 空跑或写完后补跑），并核对 `style_count > 0`；`propose translate` 若返回 `style_warning_count > 0` 须当批清零再进 `clean-punct`；译中发现原文错字先 `edit` 回修再落译文。可传 `--from <N> --to <M> --auto-digest` 自动补全 `before` 与 `digest`（完整提案仍遵循 `references/digest.md` 与 `references/proposal.schema.json`，1-based `i`，禁含 `start`/`end`）。
+4. **翻译（Agent 本体 40–60 条/批，上限 120）**：每批须**先执行并读取** `prompts render` 完整输出后再生成译文（严禁 `> /dev/null` 空跑、写完后补跑或用 `head` 截断 JSON 输出），并核对 `style_count > 0`；`propose translate` 若返回 `style_warning_count > 0` 须当批清零再进 `clean-punct`；译中发现原文错字先 `edit` 回修再落译文。可传 `--from <N> --to <M> --auto-digest` 自动补全 `before` 与 `digest`（完整提案仍遵循 `references/digest.md` 与 `references/proposal.schema.json`，1-based `i`，禁含 `start`/`end`）。
    ```bash
    kikusub prompts render --kind translate --lang zh-Hans --from 1 --to 60 --json
    kikusub propose translate --lang zh-Hans --file /tmp/zh_001_060.json --from 1 --to 60 --auto-digest --apply --json

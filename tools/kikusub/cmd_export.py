@@ -227,6 +227,79 @@ def cmd_job(client: Client, args) -> dict:
     action = str(getattr(args, "job_action", "") or "").strip()
     job_id = str(getattr(args, "job_id", "") or "").strip()
 
+    if action == "list":
+        active_res = client.get("/api/jobs", timeout=15)
+        ws = client.get("/api/workspace/status", timeout=15)
+        active = active_res.get("active") if isinstance(active_res, dict) else None
+        raw_slots = active_res.get("slots") if isinstance(active_res, dict) else None
+        safe_slots = (
+            {
+                slot: ({k: v for k, v in rec.items() if k != "result"} if isinstance(rec, dict) else None)
+                for slot, rec in raw_slots.items()
+            }
+            if isinstance(raw_slots, dict)
+            else {}
+        )
+        bg_jobs = [
+            {k: v for k, v in rec.items() if k != "result"}
+            for rec in (ws.get("background_jobs") or [])
+            if isinstance(rec, dict)
+        ]
+        active_local = ws.get("active_local_batch")
+        jobs_list: list[dict] = []
+        seen_ids: set[str] = set()
+        for slot_name, rec in safe_slots.items():
+            if isinstance(rec, dict):
+                jid = str(rec.get("id") or "")
+                entry = {**rec, "slot": slot_name}
+                if jid:
+                    seen_ids.add(jid)
+                jobs_list.append(entry)
+        if isinstance(active, dict):
+            safe_active = {k: v for k, v in active.items() if k != "result"}
+            jid = str(safe_active.get("id") or "")
+            if not jid or jid not in seen_ids:
+                if jid:
+                    seen_ids.add(jid)
+                jobs_list.append(safe_active)
+        else:
+            safe_active = None
+        for rec in bg_jobs:
+            jid = str(rec.get("id") or "")
+            if jid and jid in seen_ids:
+                continue
+            if jid:
+                seen_ids.add(jid)
+            jobs_list.append(rec)
+        payload = {
+            "jobs": jobs_list,
+            "count": len(jobs_list),
+            "active_job": safe_active,
+            "slots": safe_slots,
+            "background_jobs": bg_jobs,
+            "active_local_batch": active_local,
+        }
+        if args.json:
+            _json_out(payload)
+            return payload
+        if not jobs_list and not active_local:
+            print("当前没有正在运行的后台任务")
+            return payload
+        for rec in jobs_list:
+            slot_part = f"[{rec['slot']}] " if rec.get("slot") else ""
+            proj = rec.get("media_name") or rec.get("project_id") or ""
+            proj_part = f"「{proj}」  ·  " if proj else ""
+            print(
+                f"{slot_part}{proj_part}任务 {rec.get('id', '—')}  ·  {rec.get('kind', '—')}  ·  "
+                f"{rec.get('status', '—')}  ·  {_format_job_progress_line(rec)}"
+            )
+        if isinstance(active_local, dict):
+            print(
+                f"[local_batch] 任务 {active_local.get('id', '—')}  ·  {active_local.get('kind', '—')}  ·  "
+                f"{active_local.get('status', 'running')}  ·  {_format_job_progress_line(active_local)}"
+            )
+        return payload
+
     if action == "status":
         if job_id:
             snap = client.get(f"/api/jobs/{job_id}", timeout=15)

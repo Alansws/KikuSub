@@ -110,6 +110,9 @@ def build_parser(
     job_p = sub.add_parser("job", parents=[child], help="查看、等待或取消后台长任务（严禁多路 sleep 轮询）")
     job_sub = job_p.add_subparsers(dest="job_action", required=True)
 
+    job_list = job_sub.add_parser("list", parents=[child], help="列出当前全部活跃与后台任务（含多工程并行槽位与本地批处理）")
+    job_list.set_defaults(func=cmds["cmd_job"])
+
     job_st = job_sub.add_parser("status", parents=[child], help="查看当前活跃任务或指定 job_id 的实时状态与 ETA")
     job_st.add_argument("job_id", nargs="?", default="", help="可选：任务 ID（省略则查当前活跃任务）")
     job_st.set_defaults(func=cmds["cmd_job"])
@@ -336,6 +339,12 @@ def build_parser(
     translate.add_argument("--to", dest="end", type=int, default=None, help="与 --auto-digest 配合指定结束条号（1-based，含）")
     translate.add_argument("--allow-missing-glossary", action="store_true", help="显式跳过术语表空 target 硬门禁")
     translate.add_argument("--allow-unreviewed", action="store_true", help="显式跳过区间乱码 error / 未处理 missed 硬门禁")
+    translate.add_argument(
+        "--style-profile",
+        dest="style_profile",
+        default="auto",
+        help="可选：风格库质检分组 ID（默认 auto 跟随工程绑定或当前活跃分组；传 default 用通用分组，传 off 关闭）",
+    )
     translate.set_defaults(func=cmds["cmd_propose"])
 
     structure = propose_sub.add_parser("structure", parents=[child], help='结构建议 {"ops":[...]}')

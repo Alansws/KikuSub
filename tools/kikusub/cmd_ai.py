@@ -394,14 +394,18 @@ def cmd_propose(client: Client, args) -> dict:
                 for it in raw_items
                 if isinstance(it, dict)
             ]
+            raw_style_profile = str(getattr(args, "style_profile", "auto") or "auto").strip()
+            lint_profile = "off" if raw_style_profile in {"off", "关闭"} else raw_style_profile
             try:
                 lint_res = client.post(
                     "/api/style-memory/lint",
-                    {"items": lint_items, "profile": "auto"},
+                    {"items": lint_items, "profile": lint_profile},
                 )
                 if isinstance(lint_res, dict):
                     summary["style_warnings"] = lint_res.get("warnings") or []
                     summary["style_warning_count"] = int(lint_res.get("warning_count") or 0)
+                    if lint_res.get("profile") is not None:
+                        summary["style_profile"] = lint_res.get("profile")
             except CliError:
                 pass
             # 译后反脑补软提醒（纯 stdlib 内联，零 core/ 导入）
