@@ -703,6 +703,22 @@ def get_peaks(
     }
 
 
+@router.get("/api/media/{media_id}/keyframes", dependencies=[Depends(require_token)])
+def get_keyframes(media_id: str, request: Request, proxy: int = 0) -> dict:
+    """视频关键帧 PTS 列表，供核对台触控板双指横滑 IINA 风格关键帧预览使用。"""
+    try:
+        duration, values, source = _store(request).keyframes(media_id, use_proxy=bool(proxy))
+    except MediaError as exc:
+        raise ApiError("MEDIA_UNREADABLE", message=str(exc), status=400) from exc
+    return {
+        "id": media_id,
+        "duration": duration,
+        "keyframes": values,
+        "source": source,
+        "proxy": bool(proxy),
+    }
+
+
 _LOD_BINS = {
     "overview": 4_000,
     "mid": 16_000,

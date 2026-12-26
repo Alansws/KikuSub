@@ -77,7 +77,7 @@ def main() -> int:
     assert abs(back[0].start) < 1e-6 and abs(back[2].end - 4.0) < 1e-6, "时间轴往返失真"
     assert "WEBVTT" in cues_to_vtt(cues)
     assert parse_time_str("00:00:01,250") == 1.25
-    assert format_duration(3725) == "62 分 5.00 秒 (3725.00 秒)", format_duration(3725)
+    assert format_duration(3725) == "1 小时 2 分 5.00 秒", format_duration(3725)
     cleaned = remove_ellipsis_only_cues(cues)
     assert len(cleaned) == 2, f"省略号过滤失效：{len(cleaned)}"
     print("  SRT / VTT / 时间解析 / 省略号过滤 全部一致")
