@@ -71,7 +71,7 @@ export function flagBannerMeta(
   status: 'open' | 'reviewed' | 'needs_human',
   note: string,
   agentNote: string,
-): { show: boolean; tone: 'ok' | 'warn' | 'bad'; label: string; text: string } {
+): { show: boolean; tone: 'ok' | 'warn' | 'bad'; label: string; text: string; actionLabel: string } {
   const cleanNote = String(note || '').trim();
   const cleanAgent = String(agentNote || '').trim();
   const summary = cleanAgent || cleanNote;
@@ -81,6 +81,7 @@ export function flagBannerMeta(
       tone: 'ok',
       label: 'Agent 已复核',
       text: summary || '已给出复核结论，点右侧可验收取消',
+      actionLabel: '验收取消',
     };
   }
   if (status === 'needs_human') {
@@ -89,6 +90,7 @@ export function flagBannerMeta(
       tone: 'bad',
       label: '需人工拍板',
       text: summary || 'Agent 标记需要你亲耳听辨',
+      actionLabel: '取消标记',
     };
   }
   if (summary) {
@@ -97,7 +99,8 @@ export function flagBannerMeta(
       tone: 'warn',
       label: '待回听',
       text: summary,
+      actionLabel: '取消标记',
     };
   }
-  return { show: false, tone: 'warn', label: '待回听', text: '' };
+  return { show: false, tone: 'warn', label: '待回听', text: '', actionLabel: '取消标记' };
 }
