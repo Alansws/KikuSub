@@ -84,7 +84,7 @@
           }}
         >
           <Icon name="gear" size={12} />
-          <span>配置模型与密钥…</span>
+          <span>配置模型与密钥</span>
         </MacButton>
       </div>
     {/snippet}

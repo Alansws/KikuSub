@@ -57,7 +57,7 @@
           }}
         >
           <Icon name="folder" size={12} />
-          <span>导入建议文件…</span>
+          <span>导入建议文件</span>
         </MacButton>
       {/if}
       {#if hasProposal && onSaveAs}
@@ -71,7 +71,7 @@
           }}
         >
           <Icon name="save" size={12} />
-          <span>另存建议副本…</span>
+          <span>另存建议副本</span>
         </MacButton>
       {/if}
       {#if onOpenStructure}
@@ -85,7 +85,7 @@
           }}
         >
           <Icon name="split" size={12} />
-          <span>结构建议（Agent ops）…</span>
+          <span>结构建议（Agent ops）</span>
         </MacButton>
       {/if}
       <div class="amm-sep" role="separator"></div>
@@ -100,7 +100,7 @@
           }}
         >
           <Icon name="sparkle" size={12} />
-          <span>启用本机 / 云端自动生成…</span>
+          <span>启用自动生成</span>
         </MacButton>
       {/if}
       <MacButton
@@ -113,7 +113,7 @@
         }}
       >
         <Icon name="chip" size={12} />
-        <span>连接外部 Agent（CLI）…</span>
+        <span>连接外部 Agent（CLI）</span>
       </MacButton>
       {#if hasProposal && onDiscard}
         <div class="amm-sep" role="separator"></div>
