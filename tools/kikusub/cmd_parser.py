@@ -365,6 +365,7 @@ def build_parser(
 
     translate_gap = sub.add_parser("translate-gap", parents=[child], help="补译回填（只写显式条号，不动已核对译文）")
     translate_gap.add_argument("--lang", required=True, help="目标语种（如 zh-Hans）")
+    translate_gap.add_argument("--chapter", default="", help="并行分章模式：章节名或 ID（须配合 --lease，条号按章内 1..N 映射）")
     translate_gap.add_argument("--file", required=True, help='补译 JSON 文件（{"items":[{"i":N,"before":"...","after":"..."}]}）')
     translate_gap.add_argument("--apply", action="store_true", help="自动打检查点并写入译文轨（默认仅预检）")
     translate_gap.set_defaults(func=cmds["cmd_translate_gap"])

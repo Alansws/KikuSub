@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import random
 import shutil
 import tempfile
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -474,6 +476,24 @@ def cmd_qa(client: Client, args) -> dict:
     return out_payload
 
 
+def _submit_retry_probe(
+    client: Client,
+    probe_body: dict,
+    actor_label: str,
+    *,
+    max_wait_s: float = 90.0,
+) -> dict:
+    """提交只读局部重识至 /api/retry/probe；遇单槽 JOB_BUSY 做有界退避重试。"""
+    deadline = time.monotonic() + max(0.0, float(max_wait_s))
+    while True:
+        try:
+            return client.post("/api/retry/probe", probe_body, actor_label=actor_label)
+        except CliError as exc:
+            if getattr(exc, "error_code", "") != "JOB_BUSY" or time.monotonic() >= deadline:
+                raise
+            time.sleep(2.0 + random.uniform(0.0, 0.5))
+
+
 def cmd_retry(client: Client, args) -> dict:
     s0 = float(args.start)
     s1 = float(args.end)
@@ -482,13 +502,21 @@ def cmd_retry(client: Client, args) -> dict:
     if s1 <= s0:
         raise CliError(f"时间窗不合法：--to ({s1}) 必须大于 --from ({s0})")
 
+    apply_write = bool(args.apply)
+    lease_token = str(getattr(client, "lease", "") or "").strip()
+    if apply_write and lease_token:
+        raise CliError(
+            "并行分章模式下禁止 `retry --apply`（走全局 /api/jobs 写会话）；"
+            "请去掉 --apply 执行只读重识，再改用 `kikusub cues-patch --chapter <章名> --lease <lease_id>` 写入章内修改。",
+            error_code="PARALLEL_MODE_LOCKED",
+        )
+
     session = client.get("/api/session")
     media_id = (session.get("media") or {}).get("id") or session.get("media_id") or ""
     if not media_id:
         raise CliError("当前会话没有绑定媒体")
 
     engine = (args.engine or "").strip() or _current_engine_key(session)
-    apply_write = bool(args.apply)
     reject_noisy = bool(getattr(args, "reject_noisy", False))
     reject_weak = bool(getattr(args, "reject_weak", False))
     drop_noisy = bool(getattr(args, "drop_noisy", False))
@@ -500,30 +528,51 @@ def cmd_retry(client: Client, args) -> dict:
     if args.threshold is not None:
         params[f"{engine}.vad_threshold"] = float(args.threshold)
 
-    body: dict = {
+    actor_label = f"区间重识 {_tc(s0)}–{_tc(s1)}"
+    probe_body: dict = {
         "media_id": media_id,
-        "kind": "transcribe",
         "engine": engine,
         "start": s0,
         "end": s1,
-        "keep_absolute_timeline": True,
-        "apply": apply_mode,
         "short_clip_fallback": bool(args.whole_clip),
-        "write_audit": False,
-        "persist_files": bool(getattr(args, "save_file", False)) if apply_mode != "dry_run" else False,
         "separate_vocals": bool(args.separate),
         "separate_mode": args.separate or "vad_only",
-        "reject_noisy": reject_noisy if apply_write else False,
-        "reject_weak": reject_weak if apply_write else False,
         "drop_noisy_cues": drop_noisy,
         "params": params,
     }
-    if apply_mode == "replace_range":
-        body["checkpoint_label"] = (
-            str(args.label or "").strip()[:120]
-            or f"CLI 局部重识 {_tc(s0)}–{_tc(s1)} ({engine})"
-        )
-    job = client.post("/api/jobs", body, actor_label=f"区间重识 {_tc(s0)}–{_tc(s1)}")
+    if not apply_write and lease_token:
+        job = _submit_retry_probe(client, probe_body, actor_label)
+    else:
+        body: dict = {
+            "media_id": media_id,
+            "kind": "transcribe",
+            "engine": engine,
+            "start": s0,
+            "end": s1,
+            "keep_absolute_timeline": True,
+            "apply": apply_mode,
+            "short_clip_fallback": bool(args.whole_clip),
+            "write_audit": False,
+            "persist_files": bool(getattr(args, "save_file", False)) if apply_mode != "dry_run" else False,
+            "separate_vocals": bool(args.separate),
+            "separate_mode": args.separate or "vad_only",
+            "reject_noisy": reject_noisy if apply_write else False,
+            "reject_weak": reject_weak if apply_write else False,
+            "drop_noisy_cues": drop_noisy,
+            "params": params,
+        }
+        if apply_mode == "replace_range":
+            body["checkpoint_label"] = (
+                str(args.label or "").strip()[:120]
+                or f"CLI 局部重识 {_tc(s0)}–{_tc(s1)} ({engine})"
+            )
+        try:
+            job = client.post("/api/jobs", body, actor_label=actor_label)
+        except CliError as exc:
+            if not apply_write and getattr(exc, "error_code", "") == "PARALLEL_MODE_LOCKED":
+                job = _submit_retry_probe(client, probe_body, actor_label)
+            else:
+                raise
     job_id = str(job.get("id") or "")
     if not job_id:
         raise CliError("服务端没有返回任务 id")
