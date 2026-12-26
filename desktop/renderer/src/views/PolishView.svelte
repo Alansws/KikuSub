@@ -38,6 +38,8 @@
     loadAiProposal,
     loadAiSetup,
     parseAiPastedSrt,
+    replanAiChunks,
+    restoreAiChunkSnapshot,
     selectAiChunk,
     setAiChannel,
     setAiChunkOn,
@@ -387,7 +389,15 @@
     // 2026-12-14 T7：原来这里有一条 `id: 'invalid'` 的红底报错（带「重新生成 / 丢弃」），
     // 和底部应用区的失效提示重复，还在顶栏压出一条红带。现在失效只在底部以中性灰字
     // 说明，整表置灰禁点——用户直接重新生成即可，不必先关掉一条报错。
-    if (shownError) {
+    if (ai.chunkStale && ai.chunkStaleReason) {
+      items.push({
+        id: 'chunk-stale',
+        level: 0,
+        tone: 'warn',
+        text: ai.chunkStaleReason,
+        actions: staleActions,
+      });
+    } else if (shownError) {
       items.push({
         id: 'err',
         level: 0,
@@ -415,6 +425,13 @@
     return items;
   });
 </script>
+
+{#snippet staleActions()}
+  <MacButton variant="link" size="sm" onclick={() => replanAiChunks(true)}>重新分批</MacButton>
+  {#if ai.chunkHasSnapshot}
+    <MacButton variant="link" size="sm" onclick={() => restoreAiChunkSnapshot()}>恢复上一版</MacButton>
+  {/if}
+{/snippet}
 
 {#snippet warningActions()}
   <MacButton variant="link" size="sm" onclick={() => (ai.changedOnly = true)}>只看改动</MacButton>

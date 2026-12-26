@@ -18,19 +18,31 @@ import { getActiveProjectId } from './projectApi';
 import {
   DEFAULT_CHUNK_SIZE,
   EMPTY_CHUNK_PLAN,
-  chunkPlanInSync,
   buildChunkPlan,
   chunkStatus,
   clampChunkSize,
   countChars,
   countCuesInWindow,
   nextTodoChunk,
-  replanRemaining,
   shouldRecommendChunking,
   type Chunk,
   type ChunkPlan,
   type TimedCue,
 } from './aiChunkPlan';
+import { isLoopbackBaseUrl, resolveChannelView, type ChannelView } from './aiChannel';
+import {
+  appliedChunkCount,
+  createLifecycle,
+  emptyLifecycle,
+  lifecycleContextKey,
+  lifecycleFreezeKey,
+  markOneToOneApplied,
+  rebuildLifecyclePlan,
+  reconcileLifecycle,
+  replanLifecycleSize,
+  restoreLifecycleSnapshot,
+  type FrozenChunkLifecycle,
+} from './aiPlanLifecycle';
 import { clipSpan, formatRange, isFullClip } from './clipRange';
 import { batchKey, rangeCount, type CueSpan } from './cueBatch';
 import { dual } from './dualReview.svelte';
@@ -207,6 +219,11 @@ export const ai = $state({
   chunkCopied: {} as Record<string, boolean>,
   /** 切计划时的表条数：条数变了就重建（润色 / 翻译是 1:1，正常不会变）。 */
   chunkCueCount: 0,
+  /** 统一分批生命周期（P2-6）：已开工且条数/范围变化时挂 stale 横幅而非静默重切。 */
+  chunkStale: false,
+  chunkStaleReason: '',
+  chunkAppliedCount: 0,
+  chunkHasSnapshot: false,
   /** 翻译页：严格要求粘贴条数与复制出去的一致；默认关闭（按时间轴对齐）。 */
   strictCount: false,
   /** 粘贴解析时默认自动折叠口语单条内多余硬换行（>7s 多行视觉提示卡不受影响）。 */
@@ -238,6 +255,16 @@ export function aiApiReady(): boolean {
   return aiSetup.enabled && aiSetup.keyReady;
 }
 
+/** 统一通道有效态（修 `!apiReady` 死锁并区分本机模型 / 云端 API）。 */
+export function aiChannelView(supportsApi = true): ChannelView {
+  return resolveChannelView({
+    apiReady: aiSetup.loaded && aiApiReady(),
+    isLoopback: isLoopbackBaseUrl(aiSetup.baseUrl),
+    preferred: ai.channel,
+    supportsApi,
+  });
+}
+
 export async function loadAiSetup(force = false): Promise<void> {
   if (aiSetup.loaded && !force) return;
   try {
@@ -260,8 +287,12 @@ export async function loadAiSetup(force = false): Promise<void> {
   } finally {
     aiSetup.loaded = true;
   }
-  // 第一次进页时默认落在能用的通道上；用户自己切过就不再动它。
-  if (!ai.channelTouched) ai.channel = aiApiReady() ? 'api' : 'manual';
+  // 无条件防死锁：若 API 不可用，即使曾经切过 api 也强制回到 manual。
+  if (!aiApiReady()) {
+    ai.channel = 'manual';
+  } else if (!ai.channelTouched) {
+    ai.channel = 'api';
+  }
 }
 
 /** 顶栏的分段开关：显式选择后不再被 `loadAiSetup` 改写。 */
@@ -440,10 +471,60 @@ function recommendAiChunking(scope: CueSpan): boolean {
   });
 }
 
+/** 按车道上下文隔离的分批生命周期（`polish` / `translate:zh-Hans` / `translate:en`）。 */
+let lifecycleSeq = 1;
+const nextLifecycleId = () => lifecycleSeq++;
+const lifecycles = new Map<string, FrozenChunkLifecycle>();
+
+function currentLifecycleCtxKey(kind: 'polish' | 'translate' = ai.kind, lang: string = ai.lang): string {
+  return lifecycleContextKey(kind, kind === 'translate' ? lang : '');
+}
+
+function getLifecycle(kind: 'polish' | 'translate' = ai.kind, lang: string = ai.lang): FrozenChunkLifecycle {
+  const ctxKey = currentLifecycleCtxKey(kind, lang);
+  let lc = lifecycles.get(ctxKey);
+  if (!lc) {
+    lc = emptyLifecycle(kind, ctxKey);
+    lifecycles.set(ctxKey, lc);
+  }
+  return lc;
+}
+
+function appliedBooleans(lc: FrozenChunkLifecycle): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  for (const key of Object.keys(lc.applied)) out[key] = true;
+  return out;
+}
+
+function mirrorLifecycleToAi(lc: FrozenChunkLifecycle) {
+  ai.chunkPlan = lc.plan;
+  ai.chunkOn = lc.plan.enabled;
+  ai.chunkCueCount = lc.baseTotal;
+  ai.chunkApplied = appliedBooleans(lc);
+  ai.chunkDraft = { ...lc.draft };
+  ai.chunkCopied = { ...lc.copied };
+  ai.chunkStale = lc.stale;
+  ai.chunkStaleReason = lc.staleReason;
+  ai.chunkAppliedCount = appliedChunkCount(lc);
+  ai.chunkHasSnapshot = lc.history.some((snap) => snap.total === app.cues.length);
+  ai.chunkIndex = Math.min(Math.max(1, ai.chunkIndex), Math.max(1, lc.plan.chunks.length));
+}
+
+function saveLifecycle(lc: FrozenChunkLifecycle, ctxKey = currentLifecycleCtxKey()) {
+  lifecycles.set(ctxKey, lc);
+  mirrorLifecycleToAi(lc);
+}
+
+function syncDraftCopiedIntoLifecycle() {
+  const ctxKey = currentLifecycleCtxKey();
+  const lc = getLifecycle();
+  lifecycles.set(ctxKey, { ...lc, draft: { ...ai.chunkDraft }, copied: { ...ai.chunkCopied } });
+}
+
 /**
  * 重建分批计划（换片 / 换范围 / 改条数 / 显式开关时调）。
  *
- * `reason === 'size'` 且已有成果时走 `replanRemaining()`：已应用的批按前缀
+ * `reason === 'size'` 且已有成果时走 `replanLifecycleSize()`：已应用的批按前缀
  * 原样保留，只重切剩余尾部 —— 这是「改每批条数」唯一允许的行为。
  */
 export function rebuildAiChunkPlan(reason: 'init' | 'size' | 'scope' = 'init') {
@@ -451,34 +532,108 @@ export function rebuildAiChunkPlan(reason: 'init' | 'size' | 'scope' = 'init') {
   const listA = aiCuesA();
   const listB = aiCuesB();
   const on = ai.chunkTouched ? ai.chunkOn : recommendAiChunking(span);
-  const current = ai.chunkPlan;
-  const hasApplied = Object.keys(ai.chunkApplied).length > 0;
-  const next = reason === 'size' && hasApplied && current.enabled
-    ? replanRemaining(current, (id) => Boolean(ai.chunkApplied[id]), listA, listB, ai.chunkSize)
-    : buildChunkPlan(
-        listA,
-        listB,
-        { from: span.from, to: span.to },
-        ai.chunkSize,
-        on && span.count > 0,
-      );
-  ai.chunkPlan = next;
-  ai.chunkOn = next.enabled;
-  ai.chunkCueCount = app.cues.length;
-  ai.chunkIndex = Math.min(Math.max(1, ai.chunkIndex), Math.max(1, next.chunks.length));
+  const ctxKey = currentLifecycleCtxKey();
+  const key = lifecycleFreezeKey({
+    mediaId: app.media?.id ?? '',
+    contextKey: ctxKey,
+    hasCues: app.cues.length > 0,
+  });
+  const current = getLifecycle();
+  if (reason === 'size' && Object.keys(current.applied).length > 0 && current.plan.enabled) {
+    saveLifecycle(
+      replanLifecycleSize({
+        lifecycle: { ...current, draft: { ...ai.chunkDraft }, copied: { ...ai.chunkCopied } },
+        cuesA: listA,
+        cuesB: listB,
+        chunkSize: ai.chunkSize,
+        nextPlanId: nextLifecycleId,
+      }),
+      ctxKey,
+    );
+    return;
+  }
+  const plan = buildChunkPlan(
+    listA,
+    listB,
+    { from: span.from, to: span.to },
+    ai.chunkSize,
+    on && span.count > 0,
+  );
+  const nextLc = createLifecycle({
+    planId: nextLifecycleId(),
+    key,
+    lane: ai.kind,
+    scope: { from: span.from, to: span.to },
+    plan,
+    total: app.cues.length,
+    revision: app.cuesRevision,
+  });
+  saveLifecycle(nextLc, ctxKey);
+}
+
+/** 用户显式在 stale 横幅点「重新分批」。 */
+export function replanAiChunks(keepSafeApplied = true) {
+  const span = aiScopeSpan();
+  const ctxKey = currentLifecycleCtxKey();
+  const current = getLifecycle();
+  const nextLc = rebuildLifecyclePlan({
+    lifecycle: current,
+    scope: { from: span.from, to: span.to },
+    total: app.cues.length,
+    revision: app.cuesRevision,
+    cuesA: aiCuesA(),
+    cuesB: aiCuesB(),
+    chunkSize: ai.chunkSize,
+    chunkEnabled: ai.chunkOn && span.count > 0,
+    nextPlanId: nextLifecycleId,
+    keepSafeApplied,
+  });
+  saveLifecycle(nextLc, ctxKey);
+  toast('已按当前字幕重新分批');
+}
+
+/** 用户显式在 stale 横幅点「恢复上一版」（例如 ⌘Z 回到原条数后）。 */
+export function restoreAiChunkSnapshot(): boolean {
+  const ctxKey = currentLifecycleCtxKey();
+  const current = getLifecycle();
+  const restored = restoreLifecycleSnapshot(current, app.cues.length, app.cuesRevision);
+  if (!restored) return false;
+  saveLifecycle(restored, ctxKey);
+  toast('已恢复上一版分批进度');
+  return true;
 }
 
 /**
  * 打开 / 关闭分批。
  *
- * **选即生效**：打开就直接切好批并落在第 1 批，不需要用户再去某个输入框敲回车
- * （旧版最匪夷所思的一步，清单 §2.2 根因 2）。
+ * **选即生效**：打开就直接切好批并落在第 1 批，不需要用户再去某个输入框敲回车。
  */
 export function setAiChunkOn(on: boolean) {
   ai.chunkTouched = true;
   ai.chunkOn = on;
   const span = aiScopeSpan();
-  ai.chunkPlan = buildChunkPlan(aiCuesA(), aiCuesB(), { from: span.from, to: span.to }, ai.chunkSize, on);
+  const ctxKey = currentLifecycleCtxKey();
+  const key = lifecycleFreezeKey({
+    mediaId: app.media?.id ?? '',
+    contextKey: ctxKey,
+    hasCues: app.cues.length > 0,
+  });
+  const plan = buildChunkPlan(aiCuesA(), aiCuesB(), { from: span.from, to: span.to }, ai.chunkSize, on);
+  const current = getLifecycle();
+  saveLifecycle(
+    {
+      ...current,
+      planId: nextLifecycleId(),
+      key,
+      scopeKey: `${span.from}-${span.to}`,
+      plan,
+      baseTotal: app.cues.length,
+      expectedRevision: app.cuesRevision,
+      stale: false,
+      staleReason: '',
+    },
+    ctxKey,
+  );
   ai.chunkIndex = 1;
   ai.pasteText = '';
   ai.pasteOpen = false;
@@ -547,55 +702,56 @@ export function syncAiChunkScope(): boolean {
   const key = `${exporter.clip.start.toFixed(2)}|${exporter.clip.end.toFixed(2)}|${exporter.clip.label}`;
   if (key === lastChunkScope) return false;
   lastChunkScope = key;
-  ai.chunkApplied = {};
-  ai.chunkDraft = {};
-  ai.chunkCopied = {};
   ai.chunkIndex = 1;
   ai.pasteText = '';
   ai.pasteOpen = false;
-  rebuildAiChunkPlan('scope');
+  ensureAiChunkPlan();
   return true;
 }
 
 /**
- * 进页 / 换片 / 条数变化后核对计划：范围或条数变了就重建，否则原地不动。
- *
- * 只写不读刚写的那几项之外的 state（`chunkCueCount` 是普通字段），
- * 所以可以在 `$effect` 里反复调用。
- *
- * **空范围必须提前返回（2026-12-12 内存生命周期 P2 根因）**：没有字幕时
- * `aiScopeSpan()` 给的是 `{from: 1, to: 0}`，而 `buildChunkPlan()` 对空范围返回
- * `EMPTY_CHUNK_PLAN`（`scopeFrom: 0`）——两个值**永远不等**，于是 `changed` 恒为真、
- * 每次都重建并写回 `ai.chunkPlan`。调用方（`PolishView` 的 `$effect`）读的正是
- * 这个字段，于是「读 → 写 → 再跑」无限自激：现场表现为切到「AI 润色 / 导出 /
- * 词库 / 风格」时渲染进程 170% CPU、日志刷满 `effect_update_depth_exceeded`。
+ * 进页 / 换片 / 条数变化后核对计划（统一走 `reconcileLifecycle`，根治 P2-6）：
+ * - 未开工 → 安静重建；
+ * - ⌘Z 撤回自家批次 → 自动退勾；
+ * - 1:1 车道仅改字（条数不变）→ 不标失效，只同步 revision；
+ * - 结构变动（条数变了）或范围变了 → 标记 `stale` 并压快照，绝不静默清空！
  */
 export function ensureAiChunkPlan() {
   const span = aiScopeSpan();
+  const ctxKey = currentLifecycleCtxKey();
+  const key = lifecycleFreezeKey({
+    mediaId: app.media?.id ?? '',
+    contextKey: ctxKey,
+    hasCues: app.cues.length > 0,
+  });
+  const current = getLifecycle();
   if (!span.count) {
-    // 空范围只做一次幂等清空。**必须按值判空，不能比对象身份**：`ai` 是 `$state`
-    // 代理，写进去的常量会被再包一层代理，`ai.chunkPlan !== EMPTY_CHUNK_PLAN`
-    // 永远成立 → 每轮都写 → 还是无限自激（这条曾经踩过一次）。
-    const plan = ai.chunkPlan;
     const empty =
-      plan.scopeFrom === 0 && plan.scopeTo === 0 && plan.chunks.length === 0 && !ai.chunkOn;
+      ai.chunkPlan.scopeFrom === 0 && ai.chunkPlan.scopeTo === 0 && ai.chunkPlan.chunks.length === 0 && !ai.chunkOn;
     if (!empty) {
-      ai.chunkPlan = EMPTY_CHUNK_PLAN;
-      ai.chunkOn = false;
-      ai.chunkCueCount = 0;
+      saveLifecycle(emptyLifecycle(ai.kind, ctxKey), ctxKey);
     }
     return;
   }
-  // 判定收口在纯函数里（含「空范围永远一致」这条终止条件），单测直接看守。
-  const inSync = chunkPlanInSync({
-    span,
-    plan: ai.chunkPlan,
-    planCueCount: ai.chunkCueCount,
-    cueCount: app.cues.length,
-    chunkOn: ai.chunkOn,
+  const on = ai.chunkTouched ? ai.chunkOn : recommendAiChunking(span);
+  const { lifecycle, event } = reconcileLifecycle({
+    lifecycle: current,
+    key,
+    scope: { from: span.from, to: span.to },
+    total: app.cues.length,
+    revision: app.cuesRevision,
+    redoLabel: String(app.redoLabel ?? ''),
+    cuesA: aiCuesA(),
+    cuesB: aiCuesB(),
+    chunkSize: ai.chunkSize,
+    chunkEnabled: on && span.count > 0,
+    nextPlanId: nextLifecycleId,
   });
-  if (inSync) return;
-  rebuildAiChunkPlan('init');
+  if (event === 'none') return;
+  saveLifecycle(lifecycle, ctxKey);
+  if (event === 'rewound') {
+    toast('已撤回上一批应用，批轨标记已同步退回');
+  }
 }
 
 /** 当前内容段：当前批（未分批时是整个处理范围）：`from`/`to` 为全片序号。 */
@@ -637,6 +793,11 @@ export function resetAi() {
   ai.chunkDraft = {};
   ai.chunkCopied = {};
   ai.chunkCueCount = 0;
+  ai.chunkStale = false;
+  ai.chunkStaleReason = '';
+  ai.chunkAppliedCount = 0;
+  ai.chunkHasSnapshot = false;
+  lifecycles.clear();
 }
 
 let aiLoadPromise: Promise<void> | null = null;
@@ -695,6 +856,8 @@ function resetAiContextOnly() {
 function switchAiContext(kind: 'polish' | 'translate', lang: string, mode: AiMode) {
   const leavingKey = aiContextKey();
   if (ai.proposal) aiDraftCache.set(leavingKey, takeDraftSnapshot());
+  // 离开前把当前上下文的草稿/复制标记落回其独立生命周期
+  syncDraftCopiedIntoLifecycle();
   ai.kind = kind;
   ai.lang = lang;
   ai.mode = mode;
@@ -702,7 +865,10 @@ function switchAiContext(kind: 'polish' | 'translate', lang: string, mode: AiMod
   ai.loadedFor = '';
   ai.accept = {};
   ai.edits = {};
-  rebuildAiChunkPlan('scope');
+  // 恢复目标上下文自己的独立生命周期（彻底修复润色↔翻译批勾串台！）
+  const targetLc = getLifecycle(kind, lang);
+  mirrorLifecycleToAi(targetLc);
+  ensureAiChunkPlan();
   void (async () => {
     if (aiLoadPromise) await aiLoadPromise;
     await loadAiProposal(true);
@@ -876,13 +1042,15 @@ async function applyPolishWith(accept: number[] | null, label: string) {
     if (res.changed) {
       scheduleDraftSave();
       if (chunk) {
-        // Q4：逐批闭环。写入成功后清掉本批已消费的提案，**绝不留旧提案**
-        // 触发「核对台字幕已改动，这份旧建议不能直接写入」的假红条。
-        const nextApplied = { ...ai.chunkApplied, [chunk.id]: true };
-        const nextDraft = { ...ai.chunkDraft };
-        delete nextDraft[chunk.id];
-        ai.chunkApplied = nextApplied;
-        ai.chunkDraft = nextDraft;
+        // Q4：逐批闭环。写入成功后记账进当前上下文生命周期并清掉旧提案。
+        const ctxKey = currentLifecycleCtxKey();
+        const nextLc = markOneToOneApplied(
+          getLifecycle(),
+          chunk.id,
+          { from: chunk.from, to: chunk.to },
+          app.cuesRevision,
+        );
+        saveLifecycle(nextLc, ctxKey);
         ai.proposal = null;
         ai.path = '';
         ai.accept = {};
@@ -891,7 +1059,7 @@ async function applyPolishWith(accept: number[] | null, label: string) {
         ai.warnings = [];
         ai.errors = [];
         ai.loadedFor = aiContextKey();
-        const advanced = nextTodoChunk(ai.chunkPlan, (id) => Boolean(nextApplied[id]));
+        const advanced = nextTodoChunk(nextLc.plan, (id) => Boolean(nextLc.applied[id]));
         if (advanced) ai.chunkIndex = advanced;
         toast(
           `${label}：第 ${chunk.index}/${totalChunks} 批 ${res.changed} 处修改（⌘Z 可整批撤回）${
@@ -984,7 +1152,10 @@ export async function copyAiPrompt() {
       await navigator.clipboard.writeText(res.prompt);
     }
     const chunk = aiCurrentChunk();
-    if (chunk) ai.chunkCopied = { ...ai.chunkCopied, [chunk.id]: true };
+    if (chunk) {
+      ai.chunkCopied = { ...ai.chunkCopied, [chunk.id]: true };
+      syncDraftCopiedIntoLifecycle();
+    }
     toast(
       aiBatchActive()
         ? `已复制第 ${ai.chunkIndex}/${ai.chunkPlan.chunks.length} 批提示词（${res.count} 条，${(res.chars / 1000).toFixed(1)}k 字符）：去外部模型处理后点「粘贴结果」`
@@ -1135,7 +1306,10 @@ export async function parseAiPastedSrt() {
         `解析成功，但没能写入提案文件：${(err as Error).message}（切页前请先点「另存」）`,
       ];
     }
-    if (chunk) ai.chunkDraft = { ...ai.chunkDraft, [chunk.id]: true };
+    if (chunk) {
+      ai.chunkDraft = { ...ai.chunkDraft, [chunk.id]: true };
+      syncDraftCopiedIntoLifecycle();
+    }
     ai.pasteOpen = false;
     ai.pasteText = '';
     ai.pasteError = '';
@@ -1215,12 +1389,15 @@ export async function applyAiTranslation() {
     scheduleDraftSave();
     const keptNote = res.kept_empty ? ` · ${res.kept_empty} 个空槽位保留原译文` : '';
     if (chunk) {
-      // Q4：翻译页与润色页同一条闭环 —— 打勾、清旧提案、自动进下一批。
-      const nextApplied = { ...ai.chunkApplied, [chunk.id]: true };
-      const nextDraft = { ...ai.chunkDraft };
-      delete nextDraft[chunk.id];
-      ai.chunkApplied = nextApplied;
-      ai.chunkDraft = nextDraft;
+      // Q4：翻译页与润色页同一条闭环 —— 记账进当前上下文生命周期、清旧提案、进下一批。
+      const ctxKey = currentLifecycleCtxKey();
+      const nextLc = markOneToOneApplied(
+        getLifecycle(),
+        chunk.id,
+        { from: chunk.from, to: chunk.to },
+        app.cuesRevision,
+      );
+      saveLifecycle(nextLc, ctxKey);
       ai.proposal = null;
       ai.path = '';
       ai.accept = {};
@@ -1229,7 +1406,7 @@ export async function applyAiTranslation() {
       ai.warnings = [];
       ai.errors = [];
       ai.loadedFor = aiContextKey();
-      const advanced = nextTodoChunk(ai.chunkPlan, (id) => Boolean(nextApplied[id]));
+      const advanced = nextTodoChunk(nextLc.plan, (id) => Boolean(nextLc.applied[id]));
       if (advanced) ai.chunkIndex = advanced;
       toast(
         `已应用第 ${chunk.index}/${totalChunks} 批 ${accept.length} 条译文${keptNote}（⌘Z 可整批撤回）${

@@ -115,7 +115,7 @@ export function createLifecycle(args: {
   };
 }
 
-export function emptyLifecycle(lane: LifecycleLane, contextKey = lane): FrozenChunkLifecycle {
+export function emptyLifecycle(lane: LifecycleLane, contextKey: string = lane): FrozenChunkLifecycle {
   return createLifecycle({
     planId: 0,
     key: lifecycleFreezeKey({ mediaId: '', contextKey, hasCues: false }),

@@ -46,6 +46,8 @@
     loadAiProposal,
     loadAiSetup,
     parseAiPastedSrt,
+    replanAiChunks,
+    restoreAiChunkSnapshot,
     selectAiChunk,
     setAiChannel,
     setAiChunkOn,
@@ -359,7 +361,15 @@
     // 2026-12-14 T7：这里原来有一条 `id: 'invalid'` 的红底报错（带「更新建议 / 丢弃」
     // 两个动作），和底部应用区的失效提示重复喊同一件事，还在顶栏制造一条红带。
     // 现在失效只在底部以中性灰字说明，且逐行勾选/编辑置灰——用户直接重来。
-    if (isGapMode && gapFill.error) {
+    if (!isGapMode && ai.chunkStale && ai.chunkStaleReason) {
+      items.push({
+        id: 'chunk-stale',
+        level: 0,
+        tone: 'warn',
+        text: ai.chunkStaleReason,
+        actions: staleActions,
+      });
+    } else if (isGapMode && gapFill.error) {
       items.push({ id: 'gap-err', level: 0, tone: 'err', text: gapFill.error });
     } else if (!isGapMode && ai.proposal && shownError) {
       items.push({ id: 'err', level: 0, tone: 'err', text: shownError });
@@ -433,6 +443,13 @@
 
 {#snippet missingActions()}
   <button type="button" class="aiw-link" onclick={jumpToFirstMissing}>定位第 1 处</button>
+{/snippet}
+
+{#snippet staleActions()}
+  <MacButton variant="link" size="sm" onclick={() => replanAiChunks(true)}>重新分批</MacButton>
+  {#if ai.chunkHasSnapshot}
+    <MacButton variant="link" size="sm" onclick={() => restoreAiChunkSnapshot()}>恢复上一版</MacButton>
+  {/if}
 {/snippet}
 
 {#snippet warningActions()}
