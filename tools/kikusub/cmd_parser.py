@@ -110,6 +110,9 @@ def build_parser(
     job_p = sub.add_parser("job", parents=[child], help="查看、等待或取消后台长任务（严禁多路 sleep 轮询）")
     job_sub = job_p.add_subparsers(dest="job_action", required=True)
 
+    job_list = job_sub.add_parser("list", parents=[child], help="列出当前全部活跃与后台任务（含多工程并行槽位与本地批处理）")
+    job_list.set_defaults(func=cmds["cmd_job"])
+
     job_st = job_sub.add_parser("status", parents=[child], help="查看当前活跃任务或指定 job_id 的实时状态与 ETA")
     job_st.add_argument("job_id", nargs="?", default="", help="可选：任务 ID（省略则查当前活跃任务）")
     job_st.set_defaults(func=cmds["cmd_job"])
