@@ -254,3 +254,105 @@ def test_parallel_translations_gap_chapter_lease_and_mapping(tmp_path):
         },
     )
     assert r_drift.status_code == 409
+
+
+def test_chapter_prompt_injects_style_memory_for_translate_and_sparse(tmp_path, monkeypatch):
+    """并行翻译与 sparse 补译均接入风格校准库；off / 省略空串 / polish 不注入。"""
+    from core import translation_style as style_store
+
+    style_path = tmp_path / "translation_style.json"
+    monkeypatch.setattr(style_store, "default_path", lambda: style_path)
+    style_store.save_store(
+        {
+            "version": 1,
+            "active_profile": "default",
+            "profiles": [
+                {
+                    "id": "default",
+                    "name": "通用默认",
+                    "description": "",
+                    "max_inject": 6,
+                    "max_pinned": 2,
+                }
+            ],
+            "examples": [
+                {
+                    "id": "ex-1",
+                    "profile": "default",
+                    "jp": "P1-1",
+                    "good_zh": "P1风格示例译文",
+                    "pinned": True,
+                }
+            ],
+            "term_prefs": [
+                {
+                    "id": "tp-1",
+                    "profile": "default",
+                    "jp": "P1-1 / P1-ALT",
+                    "prefer": "首选词",
+                    "avoid": ["禁用词"],
+                }
+            ],
+        },
+        path=style_path,
+    )
+
+    client, headers, _session = _build_client(tmp_path)
+
+    # 1. 常规翻译显式 style_profile=default
+    r_reg = client.get(
+        "/api/ai/prompt",
+        params={"chapter": "P1", "kind": "translate", "lang": "zh-Hans", "style_profile": "default"},
+        headers=headers,
+    )
+    assert r_reg.status_code == 200, r_reg.text
+    b_reg = r_reg.json()
+    assert b_reg["style_profile"] == "default"
+    assert b_reg["style_count"] >= 1
+    assert style_store.STYLE_BLOCK_TITLE in b_reg["prompt"]
+    assert "P1风格示例译文" in b_reg["prompt"]
+    assert "首选词" in b_reg["prompt"]
+
+    # 2. sparse 补译显式 style_profile=default
+    r_sp = client.get(
+        "/api/ai/prompt",
+        params={
+            "chapter": "P1",
+            "kind": "translate",
+            "lang": "zh-Hans",
+            "indices": "1,2",
+            "style_profile": "default",
+        },
+        headers=headers,
+    )
+    assert r_sp.status_code == 200, r_sp.text
+    b_sp = r_sp.json()
+    assert b_sp["sparse"] is True
+    assert b_sp["style_profile"] == "default"
+    assert b_sp["style_count"] >= 1
+    assert style_store.STYLE_BLOCK_TITLE in b_sp["prompt"]
+
+    # 3. style_profile=off 与省略空串均关闭注入
+    for sp in ("off", ""):
+        r_off = client.get(
+            "/api/ai/prompt",
+            params={"chapter": "P1", "kind": "translate", "lang": "zh-Hans", "style_profile": sp},
+            headers=headers,
+        )
+        assert r_off.status_code == 200, r_off.text
+        b_off = r_off.json()
+        assert b_off["style_count"] == 0
+        assert style_store.STYLE_BLOCK_TITLE not in b_off["prompt"]
+
+    # 4. polish 不注入风格库且不返回 style_count/style_profile
+    r_pol = client.get(
+        "/api/ai/prompt",
+        params={"chapter": "P1", "kind": "polish", "style_profile": "default"},
+        headers=headers,
+    )
+    assert r_pol.status_code == 200, r_pol.text
+    b_pol = r_pol.json()
+    assert "style_count" not in b_pol
+    assert "style_profile" not in b_pol
+    assert style_store.STYLE_BLOCK_TITLE not in b_pol["prompt"]
+

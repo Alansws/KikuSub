@@ -863,7 +863,7 @@ def _resolve_cli_scope_cues(
         hits = [
             pos
             for pos, cue in enumerate(cues, start=1)
-            if float(cue.get("end") or 0.0) > s0 and float(cue.get("start") or 0.0) < s1
+            if s0 <= float(cue.get("start") or 0.0) < s1
         ]
         if not hits:
             raise CliError(f"章节「{mark.get('title') or chapter}」内暂无字幕")

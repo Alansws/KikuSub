@@ -251,7 +251,12 @@ def evaluate_session_timeline(
         glossary_entities=glossary_entities,
     )
     if scope is not None:
-        issues = filter_qa_items(issues, scope["start"], scope["end"])
+        issues = filter_qa_items(
+            issues,
+            scope["start"],
+            scope["end"],
+            owner_start_only=(scope.get("kind") == "chapter"),
+        )
     return issues, fps
 
 
@@ -264,13 +269,12 @@ def translation_summary_for_lang(
     target_lang = str(lang or "zh-Hans").strip() or "zh-Hans"
     cues = list(session.review_cues)
     total_cues = len(cues)
-    if (
-        isinstance(scope, dict)
-        and scope.get("cue_from") is not None
-        and scope.get("cue_to") is not None
-    ):
-        lo = max(0, int(scope["cue_from"]) - 1)
-        hi = min(total_cues - 1, int(scope["cue_to"]) - 1)
+    if isinstance(scope, dict):
+        if scope.get("cue_from") is None or scope.get("cue_to") is None:
+            lo, hi = 1, 0
+        else:
+            lo = max(0, int(scope["cue_from"]) - 1)
+            hi = min(total_cues - 1, int(scope["cue_to"]) - 1)
     else:
         lo = 0
         hi = total_cues - 1
@@ -353,7 +357,10 @@ def compute_triage_for_session(
             parsed = {
                 **parsed,
                 "items": filter_qa_items(
-                    list(parsed.get("items") or []), scope["start"], scope["end"]
+                    list(parsed.get("items") or []),
+                    scope["start"],
+                    scope["end"],
+                    owner_start_only=(scope.get("kind") == "chapter"),
                 ),
             }
         qa_dict = parsed

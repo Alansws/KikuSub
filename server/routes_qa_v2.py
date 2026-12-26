@@ -100,7 +100,12 @@ def post_qa_triage_adopt(
         parsed = _parse(payload_text)
         items = list(parsed.get("items") or [])
         if scope is not None:
-            items = qa_helpers.filter_qa_items(items, scope["start"], scope["end"])
+            items = qa_helpers.filter_qa_items(
+                items,
+                scope["start"],
+                scope["end"],
+                owner_start_only=(scope.get("kind") == "chapter"),
+            )
         statuses = parsed.get("statuses") if isinstance(parsed.get("statuses"), dict) else {}
 
         def _is_pending(item: dict) -> bool:
@@ -135,6 +140,9 @@ def post_qa_triage_adopt(
                 start_s=(scope["start"] if scope is not None else None),
                 end_s=(scope["end"] if scope is not None else None),
                 project_dir=session.project_dir or None,
+                owner_start_only=(
+                    scope is not None and scope.get("kind") == "chapter"
+                ),
             )
             latest_qa_text = res.qa_payload or payload_text
             session.set_qa_payload(latest_qa_text)

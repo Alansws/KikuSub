@@ -321,6 +321,24 @@ def _score_example(
     return score
 
 
+_JP_TRIGGER_SPLIT_RE = re.compile(r"[/／|｜]+")
+
+
+def _split_jp_triggers(raw_jp: Any) -> list[str]:
+    """按 `/` / `／` / `|` / `｜` 拆分多写法触发词，逐段 fold 后保序去重。"""
+    text = str(raw_jp or "")
+    if not text:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in _JP_TRIGGER_SPLIT_RE.split(text):
+        norm = fold(part)
+        if norm and norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+    return out
+
+
 def select_for_batch(
     batch_jp: Iterable[str],
     *,
@@ -374,8 +392,8 @@ def select_for_batch(
     # 词级偏好：命中即进（最省 token，且 100% 精准防踩坑；本组优先覆写通用默认）。
     term_prefs = []
     for row in resolve_scoped_term_prefs(store, pid):
-        needle = fold(row["jp"])
-        if needle and needle in joined:
+        triggers = _split_jp_triggers(row.get("jp"))
+        if triggers and any(t in joined for t in triggers):
             term_prefs.append(row)
             if len(term_prefs) >= 8:
                 break
@@ -545,8 +563,8 @@ def lint_translation_items(
         folded_before = fold(before)
         if folded_before:
             for pref in scoped_prefs:
-                needle = fold(pref.get("jp"))
-                if not needle or needle not in folded_before:
+                triggers = _split_jp_triggers(pref.get("jp"))
+                if not triggers or not any(t in folded_before for t in triggers):
                     continue
                 for avoid in pref.get("avoid") or []:
                     av = str(avoid or "").strip()

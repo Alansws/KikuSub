@@ -1241,3 +1241,63 @@ def test_upsert_term_pref_rejects_duplicate_jp_on_rename(tmp_path: Path):
     assert updated_legacy["prefer"] == "先生(新)"
 
 
+@pytest.mark.parametrize("sep", [" / ", "／", "|", "｜"])
+def test_term_prefs_split_multi_triggers_for_select_and_lint(tmp_path: Path, sep: str):
+    """term_prefs.jp 含 /、／、|、｜ 多写法时，select_for_batch 与 lint 均可命中任一写法且不误报。"""
+    from core import translation_style_prompt as sp
+
+    store_path = tmp_path / "translation_style.json"
+    style.save_store(
+        {
+            "version": 1,
+            "active_profile": "default",
+            "profiles": [
+                {"id": "default", "name": "默认", "description": "", "max_inject": 6, "max_pinned": 2}
+            ],
+            "examples": [],
+            "term_prefs": [
+                {
+                    "id": "tp-multi",
+                    "profile": "default",
+                    "jp": f"オラ{sep}俺様",
+                    "prefer": "本大爷",
+                    "avoid": ["我"],
+                },
+                {
+                    "id": "tp-plain",
+                    "profile": "default",
+                    "jp": "先輩",
+                    "prefer": "学长",
+                    "avoid": ["前辈"],
+                },
+            ],
+        },
+        path=store_path,
+    )
+
+    # 命中第二写法
+    selected = sp.select_for_batch(["俺様が来たぞ"], profile="default", path=store_path)
+    assert [r["id"] for r in selected["term_prefs"]] == ["tp-multi"]
+    lint_hit = sp.lint_translation_items(
+        [{"i": 1, "before": "俺様が来たぞ", "after": "我来了"}],
+        profile="default",
+        path=store_path,
+    )
+    assert any(w["kind"] == "term_avoid" and w["matched"] == "我" for w in lint_hit["warnings"])
+
+    # 未命中任何写法 -> 不召回也不误报
+    selected_miss = sp.select_for_batch(["今日は晴れだ"], profile="default", path=store_path)
+    assert selected_miss["term_prefs"] == []
+    lint_miss = sp.lint_translation_items(
+        [{"i": 1, "before": "今日は晴れだ", "after": "我今天很开心"}],
+        profile="default",
+        path=store_path,
+    )
+    assert not any(w["kind"] == "term_avoid" for w in lint_miss["warnings"])
+
+    # 普通无斜杠词条行为保持不变
+    selected_plain = sp.select_for_batch(["先輩こんにちは"], profile="default", path=store_path)
+    assert [r["id"] for r in selected_plain["term_prefs"]] == ["tp-plain"]
+
+
+

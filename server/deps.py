@@ -222,17 +222,30 @@ def _ensure_chapters_synced(request: Request | None, session: Session, duration:
     )
 
 
-def _cues_in_time_window(session: Session, start: float, end: float | None) -> tuple[int | None, int | None, int]:
+def _cues_in_time_window(
+    session: Session,
+    start: float,
+    end: float | None,
+    *,
+    owner_start_only: bool = False,
+) -> tuple[int | None, int | None, int]:
     cues = session.review_cues
     if not cues:
         return None, None, 0
     s0 = float(start)
     s1 = float(end) if end is not None else float("inf")
-    hits = [
-        pos
-        for pos, cue in enumerate(cues, start=1)
-        if float(cue.end) > s0 and float(cue.start) < s1
-    ]
+    if owner_start_only:
+        hits = [
+            pos
+            for pos, cue in enumerate(cues, start=1)
+            if s0 <= float(cue.start) < s1
+        ]
+    else:
+        hits = [
+            pos
+            for pos, cue in enumerate(cues, start=1)
+            if float(cue.end) > s0 and float(cue.start) < s1
+        ]
     if not hits:
         return None, None, 0
     return hits[0], hits[-1], len(hits)
@@ -263,7 +276,9 @@ def resolve_scope(
             ch = chapter_store.find_chapter(session.chapters, chapter_q, duration)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        cue_from, cue_to, cue_count = _cues_in_time_window(session, ch["start"], ch["end"])
+        cue_from, cue_to, cue_count = _cues_in_time_window(
+            session, ch["start"], ch["end"], owner_start_only=True
+        )
         return {
             "kind": "chapter",
             "source": "explicit",
@@ -347,7 +362,10 @@ def resolve_scope(
         if isinstance(active, dict):
             s0_r = round(float(active.get("start") or 0.0), 3)
             s1_r = round(float(active.get("end") or 0.0), 3)
-            cue_from, cue_to, cue_count = _cues_in_time_window(session, s0_r, s1_r)
+            kind = str(active.get("kind") or "")
+            cue_from, cue_to, cue_count = _cues_in_time_window(
+                session, s0_r, s1_r, owner_start_only=(kind == "chapter")
+            )
             start_tc = str(active.get("start_tc") or format_clock(s0_r))
             end_tc = str(active.get("end_tc") or format_clock(s1_r))
             return {

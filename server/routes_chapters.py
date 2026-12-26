@@ -190,7 +190,7 @@ def _coverage_for_window(
     total = len(cues)
     hit_indices: list[int] = []
     for pos, cue in enumerate(cues, start=1):
-        if float(cue.end) > s0 and float(cue.start) < s1:
+        if s0 <= float(cue.start) < s1:
             hit_indices.append(pos)
 
     cue_from = hit_indices[0] if hit_indices else None
@@ -248,8 +248,7 @@ def _coverage_for_window(
         if st != "pending":
             continue
         it_s = float(item.get("start") or 0.0)
-        it_e = float(item.get("end") or 0.0)
-        if it_e > s0 and it_s < s1:
+        if s0 <= it_s < s1:
             qa_pending += 1
 
     return {
@@ -706,6 +705,7 @@ def auto_split_chapter_route(
         "dry_run": bool(payload.dry_run),
         "parts": meta["parts"],
         "degraded": meta["degraded"],
+        "max_duration_s": meta["max_duration_s"],
         "chapters": meta["chapters"],
         "prompts": prompts,
     }

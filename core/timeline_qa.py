@@ -861,6 +861,7 @@ def plan_align_fixes(
     fps: float | None = 24.0,
     scope_start: float | None = None,
     scope_end: float | None = None,
+    owner_start_only: bool = False,
 ) -> dict[str, Any]:
     """顺序扫描相邻块，一次性消除可自动收拢的重叠与极短间隙（0ms 无缝衔接）。
 
@@ -877,11 +878,18 @@ def plan_align_fixes(
     if scope_start is not None and scope_end is not None:
         lo = float(scope_start)
         hi = float(scope_end)
-        scoped_indices = {
-            idx
-            for idx, cue in enumerate(cues)
-            if _cue_fields(cue)[1] > lo and _cue_fields(cue)[0] < hi
-        }
+        if owner_start_only:
+            scoped_indices = {
+                idx
+                for idx, cue in enumerate(cues)
+                if lo <= _cue_fields(cue)[0] < hi
+            }
+        else:
+            scoped_indices = {
+                idx
+                for idx, cue in enumerate(cues)
+                if _cue_fields(cue)[1] > lo and _cue_fields(cue)[0] < hi
+            }
 
     def _block_in_scope(indices: Sequence[int]) -> bool:
         if scoped_indices is None:

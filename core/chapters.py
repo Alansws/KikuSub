@@ -959,5 +959,6 @@ def auto_split_chapters(
     return combined, {
         "parts": len(summaries),
         "degraded": degraded,
+        "max_duration_s": round(max((ch["duration_s"] for ch in summaries), default=0.0), 3),
         "chapters": summaries,
     }

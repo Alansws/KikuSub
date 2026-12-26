@@ -287,6 +287,15 @@ def build_chapter_prompt_slice(
                 raise HTTPException(status_code=500, detail="提示词库为空")
             if glossary_block:
                 prompt = prompt.rstrip() + "\n\n" + glossary_block
+            from . import routes_style_memory as style_memory_routes
+            from .collection_context import resolve_effective_style_profile
+            style_texts = [str(chapter_cues[i - 1].text or "") for i in sparse]
+            eff_style = resolve_effective_style_profile(
+                request, session, style_profile, empty_means_off=True
+            )
+            prompt, style_count, resolved_style = style_memory_routes.append_style_to_prompt_ex(
+                prompt, style_texts, eff_style
+            )
             return {
                 "prompt": prompt,
                 "count": len(sparse),
@@ -294,6 +303,8 @@ def build_chapter_prompt_slice(
                 "lang": lang,
                 "chars": len(prompt),
                 "glossary_count": len(glossary_entries),
+                "style_count": style_count,
+                "style_profile": resolved_style,
                 "max_cpl": DEFAULT_MAX_CPL,
                 "mode": "single",
                 "from": sparse[0],
@@ -375,6 +386,15 @@ def build_chapter_prompt_slice(
             raise HTTPException(status_code=500, detail="提示词库为空")
         if glossary_block:
             prompt = prompt.rstrip() + "\n\n" + glossary_block
+        from . import routes_style_memory as style_memory_routes
+        from .collection_context import resolve_effective_style_profile
+        style_texts = [str(c.text or "") for c in chapter_cues[start - 1 : end]]
+        eff_style = resolve_effective_style_profile(
+            request, session, style_profile, empty_means_off=True
+        )
+        prompt, style_count, resolved_style = style_memory_routes.append_style_to_prompt_ex(
+            prompt, style_texts, eff_style
+        )
         return {
             "prompt": prompt,
             "count": end - start + 1,
@@ -382,6 +402,8 @@ def build_chapter_prompt_slice(
             "lang": lang,
             "chars": len(prompt),
             "glossary_count": len(glossary_entries),
+            "style_count": style_count,
+            "style_profile": resolved_style,
             "max_cpl": DEFAULT_MAX_CPL,
             "mode": mode,
             "from": start,

@@ -1289,17 +1289,18 @@ def export_audio_windows(
             it_s = float(qa_it.get("start", 0.0) or 0.0)
             it_e = float(qa_it.get("end", it_s) or it_s)
             if win_qa_lo <= it_s < win_qa_hi:
-                win_qa.append(
-                    {
-                        "id": str(qa_it.get("id") or ""),
-                        "kind": str(qa_it.get("kind") or ""),
-                        "start": round(it_s, 3),
-                        "end": round(it_e, 3),
-                        "dur": round(max(0.0, it_e - it_s), 2),
-                        "range_tc": f"{_fmt_mmss(it_s)}–{_fmt_mmss(it_e)}",
-                        "text": str(qa_it.get("text") or ""),
-                    }
-                )
+                qa_entry: dict[str, Any] = {
+                    "id": str(qa_it.get("id") or ""),
+                    "kind": str(qa_it.get("kind") or ""),
+                    "start": round(it_s, 3),
+                    "end": round(it_e, 3),
+                    "dur": round(max(0.0, it_e - it_s), 2),
+                    "range_tc": f"{_fmt_mmss(it_s)}–{_fmt_mmss(it_e)}",
+                    "text": str(qa_it.get("text") or ""),
+                }
+                if round(it_e, 3) > round(end_bound, 3):
+                    qa_entry["crosses_window_end"] = True
+                win_qa.append(qa_entry)
 
         cue_range = [win_cues[0]["i"], win_cues[-1]["i"]] if win_cues else []
         actual_mode = infer_output_channel_mode(files)

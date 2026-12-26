@@ -192,3 +192,82 @@ def test_three_chapters_with_four_internal_points_keep_counts_and_no_point_cover
     assert "cue_count" in by_id["c1"]["coverage"]
     # 空白段只按区间章节计算：1800→3600 是唯一 ≥30s 的未覆盖段
     assert [(g["start"], g["end"]) for g in data["uncovered_gaps"]] == [(1800.0, 3600.0)]
+
+
+def test_cross_chapter_cue_and_qa_owner_start_only(chapters_env):
+    """跨章字幕与跨章 QA 严格按起点归属前章，且空章 translation_summary 不回落全片。"""
+    from core import qa as qa_core
+    from core.audit import write_audit_payload
+    from core.subtitles import SubtitleCue
+
+    client, _app, session, headers, _tmp, media = chapters_env
+
+    assert client.post(
+        "/api/chapters",
+        headers=headers,
+        json={
+            "marks": [
+                {"id": "c1", "start": 0.0, "end": 100.0, "title": "P1"},
+                {"id": "c2", "start": 100.0, "end": 200.0, "title": "P2"},
+            ]
+        },
+    ).status_code == 200
+
+    # 场景 A：仅一条跨界字幕 [99.5, 101.0)
+    session.review_cues = [SubtitleCue(start=99.5, end=101.0, text="跨界台詞")]
+    r_ch = client.get("/api/chapters", headers=headers)
+    assert r_ch.status_code == 200
+    by_title = {c["title"]: c for c in r_ch.json()["chapters"]}
+    assert by_title["P1"]["coverage"]["cue_count"] == 1
+    assert by_title["P1"]["coverage"]["missing_count"] == 1
+    assert by_title["P2"]["coverage"]["cue_count"] == 0
+    assert by_title["P2"]["coverage"]["missing_count"] == 0
+    assert by_title["P2"]["coverage"]["stale_count"] == 0
+    assert sum(c["coverage"]["cue_count"] for c in r_ch.json()["chapters"]) == 1
+
+    r_qa_p1 = client.get("/api/qa?chapter=P1", headers=headers)
+    assert r_qa_p1.status_code == 200
+    assert r_qa_p1.json()["scope"]["cue_count"] == 1
+
+    r_qa_p2 = client.get("/api/qa?chapter=P2", headers=headers)
+    assert r_qa_p2.status_code == 200
+    assert r_qa_p2.json()["scope"]["cue_count"] == 0
+    assert r_qa_p2.json()["items"] == []
+
+    r_final_p2 = client.get("/api/qa/final?chapter=P2", headers=headers)
+    assert r_final_p2.status_code == 200
+    final_p2 = r_final_p2.json()
+    assert final_p2["checks"]["translation_and_style"]["translation_missing"] == 0
+    assert final_p2["checks"]["timeline"]["error_count"] == 0
+    assert final_p2["checks"]["pending_qa"]["total"] == 0
+
+    # 场景 B：仅跨章 QA [99.5, 101.0)（移除字幕以免触发 >=30% 覆盖去重）
+    session.review_cues = []
+    session.review_source = {"kind": "transcribe", "name": "asr"}
+    raw_qa = qa_core.make_audit_payload(
+        media.name,
+        [{"id": "qa-p1-edge", "kind": "coverage", "start": 99.5, "end": 101.0, "text": ""}],
+        {},
+        1,
+        0,
+        1,
+        None,
+        phase="done",
+    )
+    write_audit_payload(media, raw_qa, project_dir=session.project_dir or None)
+    session.set_qa_payload(raw_qa, bump=False)
+
+    r_ch_b = client.get("/api/chapters", headers=headers)
+    assert r_ch_b.status_code == 200
+    by_title_b = {c["title"]: c for c in r_ch_b.json()["chapters"]}
+    assert by_title_b["P1"]["coverage"]["qa_pending"] == 1
+    assert by_title_b["P2"]["coverage"]["qa_pending"] == 0
+
+    r_qa_p2_b = client.get("/api/qa?chapter=P2", headers=headers)
+    assert r_qa_p2_b.status_code == 200
+    assert r_qa_p2_b.json()["items"] == []
+
+    r_final_p2_b = client.get("/api/qa/final?chapter=P2", headers=headers)
+    assert r_final_p2_b.status_code == 200
+    assert r_final_p2_b.json()["checks"]["pending_qa"]["total"] == 0
+

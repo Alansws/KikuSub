@@ -53,8 +53,7 @@ def _build_env(tmp_path: Path):
     assert r_bind.status_code == 200, r_bind.text
     # 重新取回绑定后的真实会话（可能是 project 会话，与 ephemeral 不同）
     session_key = headers["X-Kikusub-Session"]
-    if session_key in app.state.sessions._ephemeral:
-        session = app.state.sessions._ephemeral[session_key]
+    session = app.state.sessions.get_or_create_ephemeral(session_key)
     session.media_id = media_id
     session.media_path = str(media_file)
     r_ch = client.post(
@@ -562,4 +561,42 @@ def test_cli_cmd_qa_parallel_adopt_blocked_and_mark_forwards_lease():
     assert fc.calls[0][0] == "/api/qa/batch"
     assert fc.calls[0][1]["lease"] == "L-p1"
     assert fc.calls[0][1]["chapter"] == "P1"
+
+
+def test_cross_chapter_qa_strict_start_ownership_across_endpoints(tmp_path):
+    """跨章 QA 严格按起点归前章：chapters status / GET /api/qa / qa final / 无租约 batch 零串章。"""
+    client, headers, session, app, _, _ = _build_env(tmp_path)
+    app.state.media.get(session.media_id).duration = 200.0
+
+    # chapters 卡片统计（经 filter_actionable_qa_items 去重）：
+    # qa-p1-edge [99.5, 101.0) 仅计入 P1（qa-p1-a, qa-p1-edge），不计入 P2；
+    # qa-p2-near 与 qa-p1-edge 几乎重叠会被 filter_actionable_qa_items 合并去重，P2 仅余 qa-p2-b。
+    r_ch = client.get("/api/chapters", headers=headers)
+    assert r_ch.status_code == 200, r_ch.text
+    by_title = {c["title"]: c for c in r_ch.json()["chapters"]}
+    assert by_title["P1"]["coverage"]["qa_pending"] == 2
+    assert by_title["P2"]["coverage"]["qa_pending"] == 1
+
+    # GET /api/qa?chapter=P2 不含 qa-p1-edge，scope.cue_count 与章节卡片一致
+    r_qa_p2 = client.get("/api/qa?chapter=P2", headers=headers)
+    assert r_qa_p2.status_code == 200, r_qa_p2.text
+    p2_qa_ids = [it["id"] for it in r_qa_p2.json()["items"]]
+    assert "qa-p1-edge" not in p2_qa_ids
+    assert set(p2_qa_ids) == {"qa-p2-near", "qa-p2-b"}
+    assert r_qa_p2.json()["scope"]["cue_count"] == by_title["P2"]["coverage"]["cue_count"] == 1
+
+    # GET /api/qa/final?chapter=P2 先按起点切片 P2，故仅计入 P2 自有的 2 项，绝不计入 qa-p1-edge
+    r_final_p2 = client.get("/api/qa/final?chapter=P2", headers=headers)
+    assert r_final_p2.status_code == 200, r_final_p2.text
+    assert r_final_p2.json()["checks"]["pending_qa"]["total"] == 2
+
+    # 无租约 POST /api/qa/batch(action="sync", chapter="P2") 的 counts 不含 qa-p1-edge
+    r_sync_p2 = client.post(
+        "/api/qa/batch",
+        headers=headers,
+        json={"action": "sync", "chapter": "P2"},
+    )
+    assert r_sync_p2.status_code == 200, r_sync_p2.text
+    assert r_sync_p2.json()["counts"]["pending"] == 2
+
 

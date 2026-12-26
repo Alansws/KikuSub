@@ -1426,3 +1426,68 @@ def test_export_windows_attaches_same_source_pending_qa(tmp_path, monkeypatch):
     assert r3.json()["pending_qa_count"] == 0
 
 
+def test_export_windows_marks_crosses_window_end_only_past_bound(tmp_path, monkeypatch):
+    """pending_qa 终点超出本次请求 end_bound 时标记 crosses_window_end=True；等于时不标。"""
+    from core import qa as qa_core
+    from core.audit import write_audit_payload
+    from server import uncertain_ops
+
+    app, tc, media, _cues = _setup_app(tmp_path)
+    sid = tc.get("/api/session", headers=AUTH).json()["id"]
+    sess = app.state.sessions.get(sid)
+    sess.review_source = {"kind": "transcribe", "name": "asr"}
+    app.state.media.get(sess.media_id).duration = 200.0
+
+    def _fake_extract(src, clip, dest_dir, stem, **_kw):
+        p = Path(dest_dir) / f"{stem}.mp3"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"mp3")
+        return [p]
+
+    monkeypatch.setattr(uncertain_ops, "extract_wav_variants", _fake_extract)
+
+    # 单独验证 qa-cross (99.5..101.0) 与 qa-exact (99.0..100.0)，避免互相重叠触发去重
+    raw_cross = qa_core.make_audit_payload(
+        Path(sess.media_path).name,
+        [{"id": "qa-cross", "kind": "coverage", "start": 99.5, "end": 101.0, "text": "cross"}],
+        {}, 1, 0, 1, None, phase="done",
+    )
+    write_audit_payload(Path(sess.media_path), raw_cross, project_dir=sess.project_dir or None)
+    sess.set_qa_payload(raw_cross, bump=False)
+
+    r1 = tc.post(
+        "/api/cues/export-windows",
+        headers=AUTH,
+        json={"from_time": 75.0, "to_time": 100.0, "window": 25.0, "overlap": 0.5, "count": 1},
+    )
+    assert r1.status_code == 200, r1.text
+    pqa1 = {it["id"]: it for it in r1.json()["windows"][0]["pending_qa"]}
+    assert pqa1["qa-cross"].get("crosses_window_end") is True
+
+    r2 = tc.post(
+        "/api/cues/export-windows",
+        headers=AUTH,
+        json={"from_time": 100.0, "to_time": 125.0, "window": 25.0, "overlap": 0.5, "count": 1},
+    )
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["windows"][0]["pending_qa"] == []
+
+    raw_exact = qa_core.make_audit_payload(
+        Path(sess.media_path).name,
+        [{"id": "qa-exact", "kind": "coverage", "start": 99.0, "end": 100.0, "text": "exact"}],
+        {}, 1, 0, 1, None, phase="done",
+    )
+    write_audit_payload(Path(sess.media_path), raw_exact, project_dir=sess.project_dir or None)
+    sess.set_qa_payload(raw_exact, bump=False)
+
+    r3 = tc.post(
+        "/api/cues/export-windows",
+        headers=AUTH,
+        json={"from_time": 75.0, "to_time": 100.0, "window": 25.0, "overlap": 0.5, "count": 1},
+    )
+    assert r3.status_code == 200, r3.text
+    pqa3 = {it["id"]: it for it in r3.json()["windows"][0]["pending_qa"]}
+    assert "crosses_window_end" not in pqa3["qa-exact"]
+
+
+

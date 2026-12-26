@@ -193,7 +193,12 @@ def get_qa(
     if scope is not None:
         all_items = list(parsed.get("items") or [])
         all_counts = dict(parsed.get("counts") or _audit_counts(all_items))
-        scoped_items = _filter_qa_items(all_items, scope["start"], scope["end"])
+        scoped_items = _filter_qa_items(
+            all_items,
+            scope["start"],
+            scope["end"],
+            owner_start_only=(scope.get("kind") == "chapter"),
+        )
         parsed["items"] = scoped_items
         parsed["counts"] = _audit_counts(scoped_items)
         parsed["total_all"] = len(all_items)
@@ -363,6 +368,9 @@ def post_qa_batch(
         session.set_qa_payload(payload_text)
         session.ensure_baseline()
 
+        is_chapter_owner = bool(
+            lease_id or (scope is not None and scope.get("kind") == "chapter")
+        )
         res, stats = qa.batch_adopt_or_mark(
             action=payload.action,
             review_cues=session.review_cues,
@@ -376,7 +384,7 @@ def post_qa_batch(
             start_s=(scope["start"] if scope is not None else None),
             end_s=(scope["end"] if scope is not None else None),
             project_dir=session.project_dir or None,
-            owner_start_only=bool(lease_id),
+            owner_start_only=is_chapter_owner,
         )
         session.set_qa_payload(res.qa_payload or payload_text)
 
@@ -411,7 +419,7 @@ def post_qa_batch(
                 list(qa_parsed.get("items") or []),
                 scope["start"],
                 scope["end"],
-                owner_start_only=bool(lease_id),
+                owner_start_only=is_chapter_owner,
             )
             counts_out = _audit_counts(scoped_items)
         else:
@@ -575,6 +583,7 @@ def post_qa_timeline_align(
         fps=fps,
         scope_start=(scope["start"] if scope is not None else None),
         scope_end=(scope["end"] if scope is not None else None),
+        owner_start_only=(scope is not None and str(scope.get("kind") or "") == "chapter"),
     )
     changes = plan["changes"]
     if changes:

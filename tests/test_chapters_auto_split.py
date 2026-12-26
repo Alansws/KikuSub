@@ -39,6 +39,8 @@ def test_auto_split_balanced_counts_and_never_cuts_inside_cue():
     marks, meta = auto_split_chapters(cues, duration=7200.0, parts=6, prefix="P")
     assert meta["parts"] == 6
     assert meta["degraded"] is False
+    assert meta["max_duration_s"] == round(max(ch["duration_s"] for ch in meta["chapters"]), 3)
+    assert meta["max_duration_s"] > 0
     counts = [ch["cue_count"] for ch in meta["chapters"]]
     assert sum(counts) == 600
     assert max(counts) - min(counts) <= 600 * 0.15
@@ -91,6 +93,7 @@ def test_auto_split_route_and_blocked_in_parallel_and_lru_protection(tmp_path):
     assert r.status_code == 200
     body = r.json()
     assert body["parts"] == 4
+    assert body["max_duration_s"] == round(max(ch["duration_s"] for ch in body["chapters"]), 3)
     assert len(body["prompts"]) == 4
     assert "--lease <lease_id>" in body["prompts"][0]
 

@@ -279,3 +279,28 @@ def test_propose_chapter_requires_lease_and_maps_garble_globally(tmp_path):
     assert any("/api/qa/garble?from_index=11&to_index=11" == p for _, p, _ in cp.calls)
     # 反脑补软提醒命中章内 i=1（对应全局 11）
     assert res["source_mismatch_warnings"][0]["i"] == 1
+
+
+def test_resolve_cli_scope_cues_chapter_uses_owner_start_only():
+    """无租约 CLI cues --chapter 按起点归属，不把起点在前章的跨界字幕选入后章。"""
+    from tools.kikusub.cli_common import _resolve_cli_scope_cues
+
+    class _ChClient:
+        def get(self, path: str, **kwargs):
+            if path == "/api/chapters":
+                return {
+                    "marks": [
+                        {"id": "ch-p1", "title": "P1", "start": 0.0, "end": 100.0},
+                        {"id": "ch-p2", "title": "P2", "start": 100.0, "end": 200.0},
+                    ]
+                }
+            return {}
+
+    cues = [
+        {"start": 99.5, "end": 101.0, "text": "P1 edge"},
+        {"start": 105.0, "end": 108.0, "text": "P2 body"},
+    ]
+    lo, hi, meta = _resolve_cli_scope_cues(_ChClient(), cues, chapter="P2")
+    assert (lo, hi) == (2, 2)
+    assert meta is not None and meta["cue_count"] == 1
+
