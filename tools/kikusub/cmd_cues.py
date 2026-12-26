@@ -537,6 +537,14 @@ def _load_translation_map(client: Client, lang_arg: str) -> tuple[str, list[str]
 def cmd_cues(client: Client, args) -> dict:
     sensitive = client.is_sensitive()
     with_tr_arg = str(getattr(args, "with_translation", "") or "").strip()
+    lang_arg = str(getattr(args, "lang", "") or "").strip()
+    if lang_arg:
+        if with_tr_arg in ("", "auto"):
+            with_tr_arg = lang_arg
+        elif with_tr_arg != lang_arg:
+            raise CliError(
+                f"--with-translation {with_tr_arg} 与 --lang {lang_arg} 冲突，二者只能保留一个语种"
+            )
     chapter_arg = str(getattr(args, "chapter", "") or "").strip()
     parallel_local = bool(chapter_arg and getattr(client, "lease", ""))
     if parallel_local:
@@ -1291,6 +1299,69 @@ def cmd_chapters(client: Client, args) -> dict:
         print(f"已释放 {res.get('released', 0)} 个租约")
         return res
 
+    if action == "status":
+        data = client.get("/api/chapters")
+        marks = list(data.get("marks") or [])
+        active_leases = list(data.get("active_leases") or [])
+        lease_by_ch = {
+            str(lease.get("chapter_id") or ""): lease
+            for lease in active_leases
+            if isinstance(lease, dict) and lease.get("chapter_id")
+        }
+
+        def _row(mark: dict) -> dict:
+            cov = mark.get("coverage") if isinstance(mark.get("coverage"), dict) else {}
+            start_v = float(mark.get("start") or 0.0)
+            end_raw = mark.get("end")
+            end_v = float(end_raw) if end_raw is not None else None
+            duration_s = 0.0 if end_v is None else round(max(0.0, end_v - start_v), 3)
+            cid = str(mark.get("id") or "")
+            return {
+                "chapter_id": cid,
+                "title": str(mark.get("title") or ""),
+                "start": start_v,
+                "end": end_v,
+                "range_tc": str(mark.get("range_tc") or ""),
+                "duration_s": duration_s,
+                "cue_count": int(cov.get("cue_count") or 0),
+                "translated_count": int(cov.get("translated_count") or 0),
+                "missing_count": int(cov.get("missing_count") or 0),
+                "stale_count": int(cov.get("stale_count") or 0),
+                "qa_pending": int(cov.get("qa_pending") or 0),
+                "handoff_pending": int(cov.get("handoff_pending") or 0),
+                "active_lease": lease_by_ch.get(cid),
+            }
+
+        chapter_q = str(getattr(args, "chapter", "") or "").strip()
+        if chapter_q:
+            _, mark = _resolve_chapter_mark(marks, chapter_q)
+            res = _row(mark)
+            if args.json:
+                _json_out(res)
+                return res
+            lease_label = (res["active_lease"] or {}).get("lease_id") if isinstance(res["active_lease"], dict) else "-"
+            print(
+                f"{res['title']}  {res['range_tc']}  "
+                f"条数={res['cue_count']}  缺失={res['missing_count']}  过期={res['stale_count']}  "
+                f"QA待核={res['qa_pending']}  交接={res['handoff_pending']}  租约={lease_label}"
+            )
+            return res
+
+        items = [_row(m) for m in marks if m.get("end") is not None]
+        res = {"count": len(items), "chapters": items, "active_leases": active_leases}
+        if args.json:
+            _json_out(res)
+            return res
+        print(f"区间章节状态：{len(items)} 章")
+        for it in items:
+            lease_label = (it["active_lease"] or {}).get("lease_id") if isinstance(it["active_lease"], dict) else "-"
+            print(
+                f"  - {it['title']}  {it['range_tc']}  "
+                f"条={it['cue_count']} 缺={it['missing_count']} 旧={it['stale_count']} "
+                f"QA={it['qa_pending']} 交接={it['handoff_pending']} 租约={lease_label}"
+            )
+        return res
+
     if action == "leases":
         res = client.get("/api/chapters/leases")
         if args.json:
@@ -1315,7 +1386,11 @@ def cmd_chapters(client: Client, args) -> dict:
         if args.json:
             _json_out(res)
             return res
-        print(f"自动分章完成（{res.get('parts')} 章{' · 预演' if res.get('dry_run') else ''}）：")
+        print(
+            f"自动分章完成（{res.get('parts')} 章"
+            f" · 最长章 {float(res.get('max_duration_s') or 0.0):.1f}s"
+            f"{' · 预演' if res.get('dry_run') else ''}）："
+        )
         for ch in res.get("chapters") or []:
             print(f"  - {ch['title']}  {ch['range_tc']}  ({ch['cue_count']} 条)")
         print("派单词：")

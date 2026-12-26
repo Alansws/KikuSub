@@ -623,3 +623,39 @@ def test_trailing_untranslated_collapse_python():
     ut_kana = [it for it in timeline_qa.evaluate_timeline_qa(cues, translations=tr_kana, target_lang="zh-Hans") if it["kind"] == "untranslated"]
     assert any(it["cue_index"] == 20 for it in ut_kana)
 
+
+def test_timeline_align_chapter_does_not_mutate_previous_chapter_edge_cue(tmp_path):
+    """单会话 qa timeline --align --chapter Part2 不得借重叠修改 Part1 跨界字幕的 end。"""
+    app = create_app(
+        ServerConfig(token=TOKEN, output_dir=tmp_path, settings_path=tmp_path / "settings.json")
+    )
+    tc = TestClient(app)
+    media = tmp_path / "ep_align.mp4"
+    media.write_bytes(b"\x00" * 16)
+    mid = tc.post("/api/media", headers=AUTH, json={"path": str(media)}).json()["id"]
+    app.state.media.get(mid).duration = 200.0
+    assert tc.post("/api/session/bind", headers=AUTH, json={"media_id": mid}).status_code == 200
+    session = app.state.sessions.get_or_create_ephemeral(SID)
+    session.media_id = mid
+    session.media_path = str(media)
+    session.review_cues = [
+        _cue(99.5, 101.0, "Part1 跨界"),
+        _cue(100.9, 102.0, "Part2 首句"),
+    ]
+    assert tc.post(
+        "/api/chapters",
+        headers=AUTH,
+        json={
+            "marks": [
+                {"id": "c1", "start": 0.0, "end": 100.0, "title": "Part1"},
+                {"id": "c2", "start": 100.0, "end": 200.0, "title": "Part2"},
+            ]
+        },
+    ).status_code == 200
+
+    r = tc.post("/api/qa/timeline/align", headers=AUTH, json={"chapter": "Part2"})
+    assert r.status_code == 200, r.text
+    assert session.review_cues[0].start == pytest.approx(99.5)
+    assert session.review_cues[0].end == pytest.approx(101.0)
+
+

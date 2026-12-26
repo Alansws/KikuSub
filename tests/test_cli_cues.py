@@ -1881,4 +1881,56 @@ def test_cues_patch_cli_dry_run_apply_errors_and_sensitive(server, tmp_path, cap
     capsys.readouterr()
 
 
+def test_cues_with_translation_and_lang_alias_and_conflict(server, tmp_path, capsys):
+    """cues 兼容 --lang 指定译文语种；与显式不同语种 --with-translation 冲突时报错。"""
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/cues"): lambda h, b: (200, _cues()),
+        ("GET", "/api/evidence/cues"): lambda h, b: (200, {"vocals_cached": False, "items": []}),
+        ("GET", "/api/translations"): lambda h, b: (
+            200,
+            {
+                "count": 2,
+                "cue_count": 2,
+                "items": [
+                    {"lang": "zh-Hans", "texts": ["早安", "你好"], "base": ["", ""], "stale_count": 0},
+                    {"lang": "en", "texts": ["Morning", "Hello"], "base": ["", ""], "stale_count": 0},
+                ],
+            },
+        ),
+    }
+    rt = _runtime(tmp_path, server)
+
+    # 1. --with-translation --lang zh-Hans
+    assert (
+        kikusub.main(
+            ["cues", "--with-translation", "--lang", "zh-Hans", "--no-metrics", "--json", "--runtime", str(rt)]
+        )
+        == 0
+    )
+    out1 = json.loads(capsys.readouterr().out)
+    assert out1["translation_lang"] == "zh-Hans"
+    assert out1["items"][0]["translation"] == "早安"
+
+    # 2. 单独 --lang zh-Hans
+    assert (
+        kikusub.main(
+            ["cues", "--lang", "zh-Hans", "--no-metrics", "--json", "--runtime", str(rt)]
+        )
+        == 0
+    )
+    out2 = json.loads(capsys.readouterr().out)
+    assert out2["translation_lang"] == "zh-Hans"
+    assert out2["items"][1]["translation"] == "你好"
+
+    # 3. 语种冲突 -> 非零退出
+    rc = kikusub.main(
+        ["cues", "--with-translation", "zh-Hans", "--lang", "en", "--no-metrics", "--json", "--runtime", str(rt)]
+    )
+    assert rc != 0
+    err_out = capsys.readouterr()
+    assert "冲突" in (err_out.err + err_out.out)
+
+
+
 

@@ -180,6 +180,11 @@ def build_parser(
         metavar="LANG",
         help="附带平行译文轨（可省略语种自动选用当前译文轨，或显式指定如 zh-Hans）",
     )
+    cues.add_argument(
+        "--lang",
+        default="",
+        help="兼容别名：配合 --with-translation 指定译文语种，等价于 --with-translation <LANG>",
+    )
     cues.add_argument("--no-metrics", action="store_true", help="不查 raw/vocals dBFS")
     cues.set_defaults(func=cmds["cmd_cues"])
 
@@ -831,6 +836,10 @@ def build_parser(
     ch_list.add_argument("--out", default="", help="可选：同时导出章节 JSON 到本地文件")
     ch_list.set_defaults(func=cmds["cmd_chapters"])
 
+    ch_status = chapters_sub.add_parser("status", parents=[child], help="单章/全章轻量完工自检摘要")
+    ch_status.add_argument("--chapter", default="", help="可选：按章节名或 ID 筛选单章")
+    ch_status.set_defaults(func=cmds["cmd_chapters"])
+
     ch_set = chapters_sub.add_parser("set", parents=[child], help="从 JSON 文件整表保存章节标记（一步可撤回）")
     ch_set.add_argument("--file", required=True, help='章节 JSON 文件（{"marks":[...]} 或 [...]）')
     ch_set.add_argument("--label", default="", help="历史操作说明")
@@ -895,8 +904,8 @@ def build_parser(
     ch_leases.set_defaults(func=cmds["cmd_chapters"])
 
     ch_as = chapters_sub.add_parser("auto-split", parents=[child], help="按条数均衡 + 最大静音空档自动切分章节")
-    ch_as.add_argument("--from", dest="start", type=float, default=0.0, help="起始秒数（默认 0）")
-    ch_as.add_argument("--to", dest="end", type=float, default=None, help="结束秒数（默认片尾）")
+    ch_as.add_argument("--from", dest="start", type=parse_timecode, default=0.0, help="起始时间（秒或 MM:SS / HH:MM:SS，默认 0）")
+    ch_as.add_argument("--to", dest="end", type=parse_timecode, default=None, help="结束时间（秒或 MM:SS / HH:MM:SS，默认片尾）")
     ch_as.add_argument("--parts", type=int, default=None, help="切分章数（>=2）")
     ch_as.add_argument("--chunk-min", dest="chunk_min", type=float, default=15.0, help="未传 --parts 时每章目标分钟数")
     ch_as.add_argument("--prefix", default="P", help="章节前缀（默认 P）")

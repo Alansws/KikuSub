@@ -198,3 +198,67 @@ def test_cli_chapters_out_of_order_renumber_rename_split_remove(live_cli_env, ca
     code, out, _ = _run_cli(rt, ["chapters", "renumber", "--all", "--json"], capsys)
     assert code == 0
     assert [m["title"] for m in json.loads(out)["marks"]] == ["章节一", "章节二", "章节三", "章节四"]
+
+
+def test_cli_chapters_status_and_auto_split_timecode(live_cli_env, capsys):
+    """覆盖 chapters status 单章/全章汇总（含租约与时刻点边界）及 auto-split --from MM:SS。"""
+    from core.subtitles import SubtitleCue
+
+    rt, session = live_cli_env
+    session.review_cues = [
+        SubtitleCue(start=850.0 + i * 20.0, end=850.0 + i * 20.0 + 2.0, text=f"c-{i}")
+        for i in range(10)
+    ]
+
+    # auto-split --from 14:05 (845.0s) --dry-run
+    code, out, _ = _run_cli(
+        rt, ["chapters", "auto-split", "--from", "14:05", "--parts", "2", "--dry-run", "--json"], capsys
+    )
+    assert code == 0
+    as_data = json.loads(out)
+    assert as_data["parts"] == 2
+    assert as_data["dry_run"] is True
+    assert as_data["chapters"][0]["start"] == pytest.approx(845.0, abs=0.01)
+    assert as_data["max_duration_s"] > 0
+
+    # 设置区间章节 + 时刻点
+    code, _, _ = _run_cli(
+        rt, ["chapters", "add", "--from", "14:05", "--to", "16:00", "--title", "P1", "--json"], capsys
+    )
+    assert code == 0
+    code, _, _ = _run_cli(
+        rt, ["chapters", "add", "--from", "16:00", "--to", "20:00", "--title", "P2", "--json"], capsys
+    )
+    assert code == 0
+    code, _, _ = _run_cli(
+        rt, ["chapters", "add", "--from", "15:00", "--title", "书签点", "--json"], capsys
+    )
+    assert code == 0
+
+    # 全章汇总仅包含区间章节
+    code, out, _ = _run_cli(rt, ["chapters", "status", "--json"], capsys)
+    assert code == 0
+    st_all = json.loads(out)
+    assert st_all["count"] == 2
+    assert [c["title"] for c in st_all["chapters"]] == ["P1", "P2"]
+    assert all(c["active_lease"] is None for c in st_all["chapters"])
+
+    # 时刻点单查边界：duration_s == 0.0
+    code, out, _ = _run_cli(rt, ["chapters", "status", "--chapter", "书签点", "--json"], capsys)
+    assert code == 0
+    st_pt = json.loads(out)
+    assert st_pt["duration_s"] == 0.0
+    assert st_pt["cue_count"] == 0
+
+    # 认领 P1 后 active_lease 命中
+    code, out, _ = _run_cli(rt, ["chapters", "claim", "P1", "--json"], capsys)
+    assert code == 0
+    lease_id = json.loads(out)["lease_id"]
+    code, out, _ = _run_cli(rt, ["chapters", "status", "--chapter", "P1", "--json"], capsys)
+    assert code == 0
+    st_p1 = json.loads(out)
+    assert st_p1["active_lease"]["lease_id"] == lease_id
+
+    code, _, _ = _run_cli(rt, ["chapters", "release", "--all", "--json"], capsys)
+    assert code == 0
+

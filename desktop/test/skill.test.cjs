@@ -46,6 +46,12 @@ test('随包技能目录是完整的', () => {
   assert.ok(parallelDoc.includes('windows[].pending_qa'), 'parallel-chapters.md 缺少随窗 pending_qa 规范');
   assert.ok(parallelDoc.includes('kikusub qa mark --ids'), 'parallel-chapters.md 缺少并行 qa mark 规范');
   assert.ok(parallelDoc.includes('kikusub handoff add --chapter "<章名>" --lease <lease_id>'), 'parallel-chapters.md 缺少并行 handoff add --lease 规范');
+  assert.ok(parallelDoc.includes('必须当场执行'), 'parallel-chapters.md 缺少 handoff add 必须当场落盘约束');
+  assert.ok(parallelDoc.includes('kikusub chapters status --chapter "<章名>" --json'), 'parallel-chapters.md 缺少 chapters status 完工自检');
+  assert.ok(parallelDoc.includes('cues-patch --file'), 'parallel-chapters.md 缺少 cues-patch 最小 JSON 速查');
+  assert.ok(parallelDoc.includes('非 `edits`'), 'parallel-chapters.md 缺少 items 非 edits 说明');
+  assert.ok(parallelDoc.includes('chapter.start <= qa.start < chapter.end'), 'parallel-chapters.md 缺少跨章 QA 按起点归属公式');
+  assert.ok(parallelDoc.includes('crosses_window_end'), 'parallel-chapters.md 缺少 crosses_window_end 说明');
   assert.ok(!skillDoc.includes('kikusub batch'), 'SKILL.md 不应包含被禁用的 kikusub batch');
   assert.ok(!skillDoc.includes('kikusub anki'), 'SKILL.md 不应包含被禁用的 kikusub anki');
   assert.ok(!skillDoc.includes('kikusub ui'), 'SKILL.md 不应包含被禁用的 kikusub ui');
