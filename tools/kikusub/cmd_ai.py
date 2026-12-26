@@ -373,6 +373,8 @@ def cmd_propose(client: Client, args) -> dict:
         body = {"kind": args.kind, "proposal": data}
         if args.kind == "translate":
             body["lang"] = args.lang
+        if apply_now:
+            body["silent_activity"] = True
         payload = client.post("/api/ai/proposal", body)
         summary = {
             "kind": args.kind,

@@ -454,3 +454,90 @@ def test_list_trace_sessions_filters_by_media_stem_exactly(tmp_path: Path) -> No
         "2026-12-10_my_ep02",
         "2026-12-10_ep02",
     ]
+
+
+def test_infer_activity_category_aligns_with_latest_cli_workflow() -> None:
+    from server.session_activity import infer_activity_category
+
+    cases = [
+        ("导出音频片段：第 3 句", "/api/audio-clip", "edit", "review"),
+        ("批量结构操作", "/api/cues/batch-ops", "edit", "review"),
+        ("采纳疑难句修订", "/api/cues/uncertain/apply", "edit", "review"),
+        ("修改第 1 条文本", "/api/cues/0", "edit", "review"),
+        ("清理标点", "/api/cues/clean-punct", "edit", "qa"),
+        ("时间轴对齐质检", "/api/qa/timeline/align", "qa", "qa"),
+        ("导出字幕 SRT（12 条）", "/api/cues/export", "export", "export"),
+        ("导出人工中转包（translate · 2 批）", "/api/ai/relay/export", "local_llm", ""),
+        ("导入人工中转润色（12 处）", "/api/ai/relay/import", "local_llm", "review"),
+        ("导入人工中转翻译 zh-Hans（50 条）", "/api/ai/relay/import", "local_llm", "translate"),
+        ("初始化字幕", "/api/cues", "edit", ""),
+        ("打开工程：ep01.mp4", "", "edit", ""),
+    ]
+    for label, path, expected_cat, expected_stage in cases:
+        cat, stg = infer_activity_category(label, path=path)
+        assert (cat, stg) == (expected_cat, expected_stage), (label, path, cat, stg)
+
+
+def test_timeline_non_mutating_entry_never_marks_can_rollback() -> None:
+    session = Session(id="s-non-mut")
+    cur_seq = int(session.history[session.history_cursor].seq) if session.history else 0
+    session.note_activity(
+        source="cli",
+        label="打开工程：ep01.mp4",
+        category="edit",
+        history_seq=None,
+        pre_history_seq=cur_seq,
+        milestone_id="",
+    )
+    snap = session.timeline_snapshot(limit=10)
+    assert len(snap) == 1
+    assert snap[0]["undone"] is False
+    assert snap[0]["can_rollback"] is False
+
+
+def test_save_proposal_silent_activity_omits_timeline_entry(tmp_path: Path) -> None:
+    from core import ai_proposal
+
+    client = make_client(tmp_path)
+    seed_session(client, tmp_path, "ep25.mp4")
+    before_st = client.get("/api/workspace/status", headers=auth()).json()
+    before_labels = [row["label"] for row in before_st["agent_timeline"]]
+
+    resp = client.post(
+        "/api/ai/proposal",
+        headers=auth(actor="cli"),
+        json={
+            "kind": "polish",
+            "silent_activity": True,
+            "proposal": {
+                "source": {"digest": ai_proposal.source_digest(["おはよう", "元気？"])},
+                "items": [
+                    {"i": 1, "before": "おはよう", "after": "おはようございます"},
+                    {"i": 2, "before": "元気？", "after": "元気？"},
+                ],
+            },
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    after_st = client.get("/api/workspace/status", headers=auth()).json()
+    after_labels = [row["label"] for row in after_st["agent_timeline"]]
+    assert after_labels == before_labels
+    assert not any("提交 AI polish 提案" in lbl for lbl in after_labels)
+
+
+def test_export_cues_records_export_stage_activity(tmp_path: Path) -> None:
+    client = make_client(tmp_path)
+    seed_session(client, tmp_path, "ep26.mp4")
+
+    resp = client.post(
+        "/api/cues/export",
+        headers=auth(actor="cli"),
+        json={"format": "SRT", "track": "source"},
+    )
+    assert resp.status_code == 200, resp.text
+    st = client.get("/api/workspace/status", headers=auth()).json()
+    last = st["agent_timeline"][-1]
+    assert last["category"] == "export"
+    assert last["stage"] == "export"
+    assert "导出字幕 SRT" in last["label"]
+    assert "おはよう" not in last["label"]
