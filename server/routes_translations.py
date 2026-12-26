@@ -73,6 +73,8 @@ class GapItem(BaseModel):
 class GapApplyRequest(BaseModel):
     lang: str = Field(min_length=1)
     items: list[GapItem] = Field(default_factory=list)
+    chapter: str = ""
+    lease: str = ""
 
 
 def _require_aligned(session: Session, lang: str, track: TranslationTrack) -> None:
@@ -443,6 +445,75 @@ def apply_gap(
     lang = (payload.lang or "").strip()
     if not lang:
         raise HTTPException(status_code=422, detail="必须指定语种")
+    from .chapter_leases import allow_chapter_lease_write
+    from .chapter_parallel import (
+        cues_owned_by_chapter,
+        enforce_chapter_write_guard,
+        map_local_index,
+    )
+
+    win, lease_id = enforce_chapter_write_guard(
+        session, request, chapter=payload.chapter, lease=payload.lease
+    )
+    if win is not None:
+        with allow_chapter_lease_write(session, lease_id):
+            with session.lock:
+                cues = session.review_cues
+                track = session.translations.get(lang)
+                if track is None:
+                    raise HTTPException(status_code=404, detail=f"没有 {lang} 译文轨")
+                _require_aligned(session, lang, track)
+                global_indices = cues_owned_by_chapter(cues, win["start"], win["end"])
+                if not global_indices:
+                    raise ApiError(
+                        "SESSION_NO_CUES",
+                        message=f"章节「{win['label']}」内暂无字幕",
+                    )
+                mapped_items: list[GapItem] = []
+                for item in payload.items:
+                    try:
+                        global_i = map_local_index(global_indices, item.i)
+                    except ValueError as exc:
+                        raise HTTPException(status_code=422, detail=str(exc)) from exc
+                    mapped_items.append(
+                        GapItem(i=global_i, before=item.before, after=item.after)
+                    )
+                try:
+                    updates = ai_gap.validate_gap_items(mapped_items, cues)
+                except ai_gap.GapError as exc:
+                    raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+                gap_label = f"[{win['label']}] 补译 {lang} 译文（{len(updates)} 条）"
+                result, changed, kept_empty = _commit_merged(
+                    session,
+                    lang,
+                    cues,
+                    updates,
+                    skip_empty=True,
+                    sync_unchanged_base=True,
+                    label=gap_label,
+                )
+        note_actor_activity(request, session, gap_label, focus_index=min(updates.keys()))
+        result.update(
+            {
+                "gap": True,
+                "applied": len(updates),
+                "kept": len(global_indices) - len(updates),
+                "changed": len(changed),
+                "kept_empty": kept_empty,
+                "chapter": win["label"],
+                "chapter_id": win["chapter_id"],
+            }
+        )
+        log.info(
+            "章内补译回填 | chapter=%s | lang=%s | 写入=%d | 保留=%d",
+            win["label"],
+            lang,
+            len(updates),
+            len(global_indices) - len(updates),
+        )
+        return result
+
     cues = session.review_cues
     if not cues:
         raise ApiError("SESSION_NO_CUES", message="当前没有字幕，无法补译")

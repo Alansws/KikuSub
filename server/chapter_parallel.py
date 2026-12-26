@@ -638,6 +638,8 @@ def project_has_active_jobs(request: Request | None, project_id: str) -> bool:
     jobs = getattr(request.app.state, "jobs", None)
     if jobs is not None and hasattr(jobs, "active_jobs"):
         for job in jobs.active_jobs():
+            if getattr(job, "read_only", False):
+                continue
             if not pid or str(getattr(job, "project_id", "") or "") == pid:
                 return True
     try:
@@ -718,6 +720,8 @@ ALLOW_WITHOUT_LEASE: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/audio-clip/plan"),
         ("POST", "/api/audio-clip"),
         ("POST", "/api/rescue/export"),
+        ("POST", "/api/rescue/probe"),
+        ("POST", "/api/retry/probe"),
         ("POST", "/api/cues/export"),
         ("POST", "/api/export/plan"),
         ("POST", "/api/export/estimate"),
@@ -766,6 +770,7 @@ LEASE_REQUIRED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/ai/proposal"),
         ("POST", "/api/ai/apply"),
         ("POST", "/api/translations"),
+        ("POST", "/api/translations/gap"),
         ("POST", "/api/handoff"),
         ("POST", "/api/handoff/batch"),
         ("POST", "/api/qa/batch"),
@@ -940,7 +945,6 @@ BLOCK_IN_PARALLEL: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/style-memory/term-prefs/batch"),
         ("POST", "/api/style-memory/undo"),
         ("POST", "/api/system/release-memory"),
-        ("POST", "/api/translations/gap"),
         ("POST", "/api/translations/import"),
         ("POST", "/api/translations/undo"),
         ("POST", "/api/translations/{lang}/replace"),

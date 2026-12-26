@@ -162,3 +162,95 @@ def test_concurrent_create_milestone_no_lost_updates(tmp_path):
     assert not errors
     items = workspace_history.list_milestones(out_dir, str(media), "k123")
     assert len(items) == 30
+
+
+def test_parallel_translations_gap_chapter_lease_and_mapping(tmp_path):
+    client, headers, session = _build_client(tmp_path)
+    # 预先给全片灌一条 zh-Hans 译文轨（长度与 102 条字幕对齐）
+    from server.sessions import TranslationTrack
+
+    session.translations["zh-Hans"] = TranslationTrack(
+        lang="zh-Hans",
+        texts=[f"旧译-{i}" for i in range(1, len(session.review_cues) + 1)],
+        base=[c.text for c in session.review_cues],
+    )
+
+    r_p1 = client.post("/api/chapters/claim", headers=headers, json={"chapter": "P1"})
+    assert r_p1.status_code == 200, r_p1.text
+    lease_p1 = r_p1.json()["lease_id"]
+    r_p2 = client.post("/api/chapters/claim", headers=headers, json={"chapter": "P2"})
+    assert r_p2.status_code == 200, r_p2.text
+    lease_p2 = r_p2.json()["lease_id"]
+
+    # 1. 无租约 -> 409 PARALLEL_MODE_LOCKED
+    r_nol = client.post(
+        "/api/translations/gap",
+        headers=headers,
+        json={"lang": "zh-Hans", "items": [{"i": 1, "before": "P2-1", "after": "新译"}]},
+    )
+    assert r_nol.status_code == 409
+    assert r_nol.json().get("code") == "PARALLEL_MODE_LOCKED"
+
+    # 2. 持 P1 租约写 P2 -> 409 CHAPTER_LEASE_CONFLICT
+    r_wrong = client.post(
+        "/api/translations/gap",
+        headers={**headers, "X-KikuSub-Lease": lease_p1},
+        json={
+            "lang": "zh-Hans",
+            "chapter": "P2",
+            "lease": lease_p1,
+            "items": [{"i": 1, "before": "P2-1", "after": "越界"}],
+        },
+    )
+    assert r_wrong.status_code == 409
+    assert r_wrong.json().get("code") == "CHAPTER_LEASE_CONFLICT"
+
+    # 3. 持 P2 租约用章内条号 i=2 补译 -> 201，只改 P2 第 2 条（全局下标 3）
+    r_ok = client.post(
+        "/api/translations/gap",
+        headers={**headers, "X-KikuSub-Lease": lease_p2},
+        json={
+            "lang": "zh-Hans",
+            "chapter": "P2",
+            "lease": lease_p2,
+            "items": [{"i": 2, "before": "P2-2", "after": "P2第2条新译"}],
+        },
+    )
+    assert r_ok.status_code == 201, r_ok.text
+    body = r_ok.json()
+    assert body["gap"] is True
+    assert body["applied"] == 1
+    assert body["changed"] == 1
+    assert body["chapter"] == "P2"
+    texts = session.translations["zh-Hans"].texts
+    assert texts[0] == "旧译-1"
+    assert texts[1] == "旧译-2"
+    assert texts[2] == "旧译-3"
+    assert texts[3] == "P2第2条新译"
+    assert texts[4] == "旧译-5"
+
+    # 4. 越界章内条号 i=999 -> 422
+    r_oob = client.post(
+        "/api/translations/gap",
+        headers={**headers, "X-KikuSub-Lease": lease_p2},
+        json={
+            "lang": "zh-Hans",
+            "chapter": "P2",
+            "lease": lease_p2,
+            "items": [{"i": 999, "before": "x", "after": "y"}],
+        },
+    )
+    assert r_oob.status_code == 422
+
+    # 5. before 与实时原文不符 -> 409
+    r_drift = client.post(
+        "/api/translations/gap",
+        headers={**headers, "X-KikuSub-Lease": lease_p2},
+        json={
+            "lang": "zh-Hans",
+            "chapter": "P2",
+            "lease": lease_p2,
+            "items": [{"i": 2, "before": "错误原文", "after": "z"}],
+        },
+    )
+    assert r_drift.status_code == 409

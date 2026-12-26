@@ -37,13 +37,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ValidationError
 
 from core import rescue as rescue_mod
 from core.audio_clip import (
@@ -56,9 +57,12 @@ from core.audio_clip import (
 from core.rescue import store
 from core.sensitive import MODE_SENSITIVE
 
+from . import routes_jobs
 from .deps import get_session, request_actor
+from .errors import ApiError
+from .jobs import JobConflict
 from .payloads import _media_response
-from .security import token_ok
+from .security import require_token, token_ok
 from .sessions import Session
 
 log = logging.getLogger(__name__)
@@ -277,3 +281,121 @@ def _wav_span(path: Path) -> tuple[float, float]:
         return 0.0, round(frames / rate, 3)
     except (OSError, EOFError, ValueError):
         return 0.0, 0.0
+
+
+class RescueProbeRequest(BaseModel):
+    """并行分章期只读音频急救探测（不修改会话、不落盘审阅文件）。"""
+
+    media_id: str
+    engine: str = ""
+    start: float
+    end: float
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class RetryProbeRequest(BaseModel):
+    """并行分章期只读局部重识探测（支持 Demucs 人声分离 / 低阈值 / ≤12s 整段直识）。"""
+
+    media_id: str
+    engine: str = ""
+    start: float
+    end: float
+    short_clip_fallback: bool = False
+    separate_vocals: bool = False
+    separate_mode: Literal["vad_only", "to_asr"] = "vad_only"
+    drop_noisy_cues: bool = False
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+def _validate_probe_range(start: float, end: float) -> None:
+    if start < 0:
+        raise HTTPException(status_code=422, detail="起始时间不能为负")
+    if end <= start:
+        raise HTTPException(status_code=422, detail="结束时间必须大于起始时间")
+
+
+async def _launch_readonly_probe(
+    request: Request,
+    session: Session,
+    job_req: Any,
+    *,
+    drop_noisy_cues: bool = False,
+) -> dict:
+    req = routes_jobs._build_request(request, job_req, session=session)
+    try:
+        job = request.app.state.jobs.start_transcribe(
+            req,
+            session=session,
+            apply="dry_run",
+            session_id=session.id,
+            loop=asyncio.get_running_loop(),
+            actor=request_actor(request),
+            drop_noisy_cues=drop_noisy_cues,
+            silent_finish=True,
+        )
+        setattr(job, "read_only", True)
+    except JobConflict as exc:
+        raise ApiError("JOB_BUSY", message=str(exc)) from exc
+    return job.snapshot()
+
+
+@router.post("/api/rescue/probe", status_code=202, dependencies=[Depends(require_token)])
+async def probe_rescue(
+    payload: RescueProbeRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """只读音频急救探测：并行分章模式下可免租约并发排队（遇单槽忙碌返回 JOB_BUSY）。"""
+    _validate_probe_range(payload.start, payload.end)
+    try:
+        job_req = routes_jobs.TranscribeJobRequest(
+            media_id=payload.media_id,
+            kind="transcribe",
+            engine=(payload.engine or "").strip() or "whisper",
+            start=payload.start,
+            end=payload.end,
+            keep_absolute_timeline=True,
+            apply="dry_run",
+            audio_rescue=True,
+            write_audit=False,
+            persist_files=False,
+            params=payload.params,
+        )
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return await _launch_readonly_probe(request, session, job_req)
+
+
+@router.post("/api/retry/probe", status_code=202, dependencies=[Depends(require_token)])
+async def probe_retry(
+    payload: RetryProbeRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """只读局部重识探测：支持人声分离 / 低阈值 VAD / ≤12s 整段直识，绝不写会话。"""
+    _validate_probe_range(payload.start, payload.end)
+    try:
+        job_req = routes_jobs.TranscribeJobRequest(
+            media_id=payload.media_id,
+            kind="transcribe",
+            engine=(payload.engine or "").strip() or "whisper",
+            start=payload.start,
+            end=payload.end,
+            keep_absolute_timeline=True,
+            apply="dry_run",
+            audio_rescue=False,
+            short_clip_fallback=bool(payload.short_clip_fallback),
+            separate_vocals=bool(payload.separate_vocals),
+            separate_mode=payload.separate_mode,
+            write_audit=False,
+            persist_files=False,
+            params=payload.params,
+        )
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return await _launch_readonly_probe(
+        request,
+        session,
+        job_req,
+        drop_noisy_cues=bool(payload.drop_noisy_cues),
+    )

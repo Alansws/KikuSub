@@ -333,6 +333,8 @@ def _window_pending_gaps(
     win_start: float,
     win_end: float,
     sensitive: bool,
+    clamp_start: float | None = None,
+    clamp_end: float | None = None,
 ) -> list[dict]:
     try:
         qa_resp = client.get("/api/qa?all_scopes=1&mode=v2")
@@ -354,17 +356,32 @@ def _window_pending_gaps(
         it_end = float(raw.get("end") if raw.get("end") is not None else it_start)
         if not (it_end > win_start and it_start < win_end):
             continue
+        clamped_start = max(it_start, clamp_start) if clamp_start is not None else it_start
+        clamped_end = min(it_end, clamp_end) if clamp_end is not None else it_end
+        if clamped_end <= clamped_start + 1e-3:
+            continue
+        was_clamped = (clamped_start > it_start + 1e-3) or (clamped_end < it_end - 1e-3)
         raw_dur = raw.get("dur")
-        dur = float(raw_dur) if raw_dur is not None else max(0.0, it_end - it_start)
+        dur = (
+            max(0.0, clamped_end - clamped_start)
+            if was_clamped
+            else (float(raw_dur) if raw_dur is not None else max(0.0, it_end - it_start))
+        )
         entry: dict = {
             "id": str(raw.get("id") or ""),
             "kind": kind,
-            "start": round(it_start, 3),
-            "end": round(it_end, 3),
-            "start_tc": _tc(it_start),
-            "end_tc": _tc(it_end),
+            "start": round(clamped_start, 3),
+            "end": round(clamped_end, 3),
+            "start_tc": _tc(clamped_start),
+            "end_tc": _tc(clamped_end),
             "duration": round(max(0.0, dur), 2),
         }
+        if was_clamped:
+            entry["clamped"] = True
+            entry["raw_start"] = round(it_start, 3)
+            entry["raw_end"] = round(it_end, 3)
+        if clamp_start is not None and it_start < clamp_start - 1e-3:
+            entry["qa_markable"] = False
         if str(raw.get("reason") or "").strip():
             entry["reason"] = str(raw["reason"]).strip()
         if isinstance(raw.get("sub_spans"), list) and raw["sub_spans"]:
@@ -374,7 +391,11 @@ def _window_pending_gaps(
                     continue
                 ss = float(sub.get("start") or 0.0)
                 se = float(sub.get("end") if sub.get("end") is not None else ss)
-                if se <= ss:
+                if clamp_start is not None:
+                    ss = max(ss, clamp_start)
+                if clamp_end is not None:
+                    se = min(se, clamp_end)
+                if se <= ss + 1e-3:
                     continue
                 sub_item: dict = {
                     "start": round(ss, 3),
@@ -653,8 +674,23 @@ def cmd_cues(client: Client, args) -> dict:
                 win_end = float("inf")
             else:
                 win_end = float(window[-1].get("end") or 0.0)
+            clamp_start = (
+                float(scope_meta["start"])
+                if scope_meta and scope_meta.get("start") is not None
+                else None
+            )
+            clamp_end = (
+                float(scope_meta["end"])
+                if scope_meta and scope_meta.get("end") is not None
+                else None
+            )
             gaps = _window_pending_gaps(
-                client, win_start=win_start, win_end=win_end, sensitive=sensitive
+                client,
+                win_start=win_start,
+                win_end=win_end,
+                sensitive=sensitive,
+                clamp_start=clamp_start,
+                clamp_end=clamp_end,
             )
             divergence_clusters = _detect_divergence_clusters(
                 window, alt, sensitive=sensitive

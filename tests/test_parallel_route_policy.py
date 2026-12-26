@@ -106,6 +106,18 @@ def test_parallel_guard_blocks_global_writes_before_handler(tmp_path):
     assert r_lint.json().get("code") != "PARALLEL_MODE_LOCKED"
     r_disc = client.post("/api/glossary/discover", headers=headers, json={})
     assert r_disc.json().get("code") != "PARALLEL_MODE_LOCKED"
+    r_rescue_probe = client.post(
+        "/api/rescue/probe",
+        headers=headers,
+        json={"media_id": "m1", "start": 0.0, "end": 5.0},
+    )
+    assert r_rescue_probe.json().get("code") != "PARALLEL_MODE_LOCKED"
+    r_retry_probe = client.post(
+        "/api/retry/probe",
+        headers=headers,
+        json={"media_id": "m1", "start": 0.0, "end": 5.0},
+    )
+    assert r_retry_probe.json().get("code") != "PARALLEL_MODE_LOCKED"
 
     # 释放后恢复
     assert client.post("/api/chapters/release", headers=headers, json={"lease_id": lease_id}).status_code == 200

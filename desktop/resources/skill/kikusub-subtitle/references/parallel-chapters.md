@@ -69,6 +69,14 @@
    - 本章校译完成即执行 `kikusub chapters release --lease <lease_id> --json` 停步，并简明汇报：完成时间窗与条数、新增专名、以及需转交收尾登记的兜底片段（若有）。
    - 若某个会话异常卡死需要紧急解锁，可用 `kikusub chapters release --all --json`。
 
+### 通道 C（无音频纯文本 Harness 兜底）
+
+- **触发时机**：Antigravity / Gemini 额度耗尽、触发内容策略停步，或用户主动指定 DeepSeek Harness 等纯文本代理接管全部或剩余章节。
+- **Dispatcher 派发差异要点**：
+  - 派单词须显式声明「你是通道 C 纯文本 Worker，无多模态听音能力，先读 `references/text-triage-fallback.md` 的「并行分章模式」小节」；
+  - **跳过 `export-windows`**，改用 `cues --chapter --lease --with-b --no-metrics`（每页 50 条，跨章 `coverage` 缺口已自动夹取）+ `probe` + 只读 `rescue` / 只读 `retry`（按需 `--separate to_asr` / `--whole-clip` / `--threshold`，禁 `--adopt`/`--apply`）+ `cues-patch` + `translate-gap --chapter --lease`（修补 `style_warnings`）+ `handoff add --skip-ear` 闭环；
+  - 认领租约、临时文件 `/tmp/<章名>_*.json` 隔离、词表对齐与释放租约流程与通道 A 完全一致。
+
 ## 三、全部租约释放后的收尾清单（单会话执行）
 
 1. `kikusub chapters leases --json` 确认活跃租约为 `0`；

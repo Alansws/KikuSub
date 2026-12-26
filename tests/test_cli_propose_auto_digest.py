@@ -123,6 +123,80 @@ def test_translate_auto_digest_rejects_missing_index() -> None:
         )
 
 
+def test_translate_auto_digest_missing_index_chapter_hint_and_translate_gap_pairing(
+    tmp_path: Path,
+) -> None:
+    from tools.kikusub.cmd_ai import cmd_translate_gap
+
+    class _ChapterFakeClient(_FakeClient):
+        def __init__(self, cues: list[str], *, lease: str = "") -> None:
+            super().__init__(cues)
+            self.lease = lease
+
+        def get(self, path: str) -> dict:
+            if path.startswith("/api/cues?chapter="):
+                return {"cues": self.cues}
+            return super().get(path)
+
+        def post(self, path: str, body: dict, timeout: int = 30) -> dict:
+            self.posted.append((path, body))
+            if path == "/api/translations/gap":
+                return {
+                    "applied": len(body.get("items") or []),
+                    "changed": len(body.get("items") or []),
+                    "kept": 2,
+                    "kept_empty": 0,
+                    "pending": 0,
+                    "count": 3,
+                }
+            return super().post(path, body, timeout=timeout)
+
+    client_ch = _ChapterFakeClient(["a", "b", "c"])
+    with pytest.raises(CliError, match=r"translate-gap --chapter P3 --lease"):
+        _hydrate_auto_digest_proposal(
+            client_ch,  # type: ignore[arg-type]
+            "translate",
+            {"1": "甲", "3": "丙"},
+            start=1,
+            end=3,
+            lang="zh-Hans",
+            chapter="P3",
+        )
+
+    gap_file = tmp_path / "gap.json"
+    gap_file.write_text(
+        json.dumps({"items": [{"i": 2, "before": "b", "after": "乙"}]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    parser = build_parser()
+
+    # 单传 --chapter 缺 --lease（dry-run 也必须报错）
+    args_ch_only = parser.parse_args(
+        ["translate-gap", "--lang", "zh-Hans", "--chapter", "P3", "--file", str(gap_file)]
+    )
+    with pytest.raises(CliError, match="--lease"):
+        cmd_translate_gap(_ChapterFakeClient(["a", "b", "c"], lease=""), args_ch_only)  # type: ignore[arg-type]
+
+    # 单传 --lease 缺 --chapter（dry-run 也必须报错）
+    args_lease_only = parser.parse_args(
+        ["translate-gap", "--lang", "zh-Hans", "--file", str(gap_file)]
+    )
+    with pytest.raises(CliError, match="--chapter"):
+        cmd_translate_gap(_ChapterFakeClient(["a", "b", "c"], lease="L-xyz"), args_lease_only)  # type: ignore[arg-type]
+
+    # 同时传入 --chapter 与 --lease：透传至 /api/translations/gap
+    args_both = parser.parse_args(
+        ["translate-gap", "--lang", "zh-Hans", "--chapter", "P3", "--file", str(gap_file), "--apply"]
+    )
+    c_both = _ChapterFakeClient(["a", "b", "c"], lease="L-xyz")
+    cmd_translate_gap(c_both, args_both)  # type: ignore[arg-type]
+    gap_calls = [b for p, b in c_both.posted if p == "/api/translations/gap"]
+    assert len(gap_calls) == 1
+    assert gap_calls[0]["chapter"] == "P3"
+    assert gap_calls[0]["lease"] == "L-xyz"
+    assert gap_calls[0]["items"] == [{"i": 2, "before": "b", "after": "乙"}]
+
+
 def test_auto_digest_blocked_in_sensitive_mode() -> None:
     client = _FakeClient(["a"], sensitive=True)
     with pytest.raises(CliError, match="Sensitive"):

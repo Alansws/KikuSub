@@ -489,3 +489,150 @@ def test_rescue_export_format_defaults_to_mp3_and_supports_wav_override(tmp_path
     c_wav = _StubClient(sensitive=False, job_state=_done_job())
     _run(c_wav, _ns(from_job="job-123", export_track="L", out="rel/clip.wav", format="wav"))
     assert c_wav.posts[0][1]["format"] == "wav"
+
+
+def test_rescue_probe_retries_job_busy_and_blocks_adopt_under_lease(monkeypatch):
+    from tools.kikusub import cli_common, cmd_diag
+
+    monkeypatch.setattr(cmd_rescue.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(cmd_diag.time, "sleep", lambda _s: None)
+
+    class _BusyOnceRescueError(RuntimeError):
+        def __init__(self, msg: str, *, error_code: str = ""):
+            super().__init__(msg)
+            self.error_code = error_code
+
+    class _LeaseRescueClient:
+        def __init__(self, *, lease: str = "L-p1", busy_first: int = 0):
+            self.lease = lease
+            self.busy_left = busy_first
+            self.posts: list[tuple[str, dict]] = []
+
+        def is_sensitive(self) -> bool:
+            return False
+
+        def get(self, path: str):
+            if path == "/api/session":
+                return {"media_id": "m1", "engine": "whisper"}
+            raise AssertionError(f"unexpected GET {path}")
+
+        def post(self, path: str, body: dict, **_kw):
+            self.posts.append((path, dict(body)))
+            if path == "/api/rescue/probe" and self.busy_left > 0:
+                self.busy_left -= 1
+                raise _BusyOnceRescueError("busy", error_code="JOB_BUSY")
+            if path == "/api/rescue/probe":
+                return {"id": "job-probe-1"}
+            raise AssertionError(f"unexpected POST {path}")
+
+    # 1. 持 lease 传 --adopt：在发起任何 HTTP 请求前直接失败
+    c_adopt = _LeaseRescueClient(lease="L-p1")
+    with pytest.raises(_BusyOnceRescueError, match="cues-patch"):
+        cmd_rescue.run_rescue(
+            c_adopt,
+            _ns(start=1.0, end=3.0, adopt="L"),
+            cli_error=_BusyOnceRescueError,
+            current_engine_key=lambda _s: "whisper",
+            poll_job=lambda *_a, **_kw: _done_job(start=1.0, end=3.0),
+            redact_text_meta=lambda s: len(str(s or "")),
+            tc=lambda sec: f"{sec:.2f}s",
+            range_with_tc=lambda s0, s1: {"start": s0, "end": s1},
+            json_out=lambda _obj: None,
+        )
+    assert c_adopt.posts == []
+
+    # 2. 只读探测走 /api/rescue/probe，首次 JOB_BUSY 退避重试成功
+    c_ok = _LeaseRescueClient(lease="L-p1", busy_first=1)
+    out = cmd_rescue.run_rescue(
+        c_ok,
+        _ns(start=1.0, end=3.0),
+        cli_error=_BusyOnceRescueError,
+        current_engine_key=lambda _s: "whisper",
+        poll_job=lambda *_a, **_kw: _done_job(start=1.0, end=3.0),
+        redact_text_meta=lambda s: len(str(s or "")),
+        tc=lambda sec: f"{sec:.2f}s",
+        range_with_tc=lambda s0, s1: {
+            "start": s0,
+            "end": s1,
+            "start_tc": f"{s0:.2f}s",
+            "end_tc": f"{s1:.2f}s",
+            "range_tc": f"{s0:.2f}s–{s1:.2f}s",
+        },
+        json_out=lambda _obj: None,
+    )
+    assert [p[0] for p in c_ok.posts] == ["/api/rescue/probe", "/api/rescue/probe"]
+    assert out["job_id"] == "job-probe-1"
+
+    # 3. cmd_retry：持 lease 传 --apply 在发请求前即报错并提示 cues-patch
+    class _RetryClient:
+        def __init__(self, *, lease: str = "", busy_probe: int = 0, lock_jobs: bool = False):
+            self.lease = lease
+            self.busy_probe = busy_probe
+            self.lock_jobs = lock_jobs
+            self.posts: list[tuple[str, dict]] = []
+
+        def is_sensitive(self) -> bool:
+            return False
+
+        def get(self, path: str):
+            if path == "/api/session":
+                return {"media_id": "m1", "engine": "whisper"}
+            raise AssertionError(f"unexpected GET {path}")
+
+        def post(self, path: str, body: dict, **_kw):
+            self.posts.append((path, dict(body)))
+            if path == "/api/jobs" and self.lock_jobs:
+                raise cli_common.CliError("locked", error_code="PARALLEL_MODE_LOCKED")
+            if path == "/api/retry/probe" and self.busy_probe > 0:
+                self.busy_probe -= 1
+                raise cli_common.CliError("busy", error_code="JOB_BUSY")
+            return {"id": "job-retry-1"}
+
+    monkeypatch.setattr(
+        cmd_diag,
+        "_poll_job",
+        lambda *_a, **_kw: {"status": "done", "result": {"cues": [], "char_count": 0}},
+    )
+    monkeypatch.setattr(cmd_diag, "_json_out", lambda _o: None)
+
+    def _retry_ns(**kw):
+        base = {
+            "start": 1.0,
+            "end": 5.0,
+            "engine": "whisper",
+            "apply": False,
+            "separate": "to_asr",
+            "whole_clip": True,
+            "vad": "",
+            "threshold": 0.35,
+            "reject_noisy": False,
+            "reject_weak": False,
+            "drop_noisy": True,
+            "save_file": False,
+            "label": "",
+            "timeout": 60.0,
+            "json": True,
+        }
+        base.update(kw)
+        return argparse.Namespace(**base)
+
+    c_r_apply = _RetryClient(lease="L-p1")
+    with pytest.raises(cli_common.CliError, match="cues-patch"):
+        cmd_diag.cmd_retry(c_r_apply, _retry_ns(apply=True))
+    assert c_r_apply.posts == []
+
+    # 4. cmd_retry：持 lease 只读重识直走 /api/retry/probe 并透传参数 + JOB_BUSY 重试
+    c_r_lease = _RetryClient(lease="L-p1", busy_probe=1)
+    cmd_diag.cmd_retry(c_r_lease, _retry_ns())
+    assert [p[0] for p in c_r_lease.posts] == ["/api/retry/probe", "/api/retry/probe"]
+    sent = c_r_lease.posts[-1][1]
+    assert sent["separate_vocals"] is True
+    assert sent["separate_mode"] == "to_asr"
+    assert sent["short_clip_fallback"] is True
+    assert sent["drop_noisy_cues"] is True
+    assert sent["params"] == {"whisper.vad_threshold": 0.35}
+
+    # 5. cmd_retry：无 lease 遇 PARALLEL_MODE_LOCKED 自动回退 /api/retry/probe
+    c_r_fb = _RetryClient(lease="", lock_jobs=True)
+    cmd_diag.cmd_retry(c_r_fb, _retry_ns())
+    assert [p[0] for p in c_r_fb.posts] == ["/api/jobs", "/api/retry/probe"]

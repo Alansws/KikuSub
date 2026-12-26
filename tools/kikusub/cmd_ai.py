@@ -201,9 +201,14 @@ def _hydrate_auto_digest_proposal(
     if kind == "translate":
         missing_idx = [i for i in range(lo, hi + 1) if i not in patch_map]
         if missing_idx:
+            gap_hint = (
+                f"kikusub translate-gap --chapter {ch_q} --lease <lease_id>"
+                if ch_q
+                else "kikusub translate-gap"
+            )
             raise CliError(
                 f"translate --auto-digest 区间 {lo}–{hi} 缺少 {len(missing_idx)} 条译文（如 {missing_idx[:5]}），"
-                "请补齐或改用 kikusub translate-gap"
+                f"请补齐或改用 {gap_hint}"
             )
 
     built_items: list[dict] = []
@@ -599,6 +604,15 @@ def cmd_translate_gap(client: Client, args) -> dict:
     if not lang:
         raise CliError("必须指定目标语种 --lang")
 
+    chapter_arg = str(getattr(args, "chapter", "") or "").strip()
+    lease_arg = str(getattr(client, "lease", "") or "").strip()
+    if chapter_arg and not lease_arg:
+        raise CliError("translate-gap --chapter 为并行分章章内 1..N 专用，请先 chapters claim 并传 --lease")
+    if lease_arg and not chapter_arg:
+        raise CliError(
+            "translate-gap 传入 --lease（或 KIKUSUB_LEASE）时必须同时显式指定 --chapter，以确认条号为章内 1..N"
+        )
+
     apply_now = bool(args.apply)
     if not apply_now:
         payload: dict = {
@@ -608,6 +622,8 @@ def cmd_translate_gap(client: Client, args) -> dict:
             "indices": [item["i"] for item in normalized],
             "next": "试运行校验通过；添加 `--apply` 即可自动打检查点并回填补译。",
         }
+        if chapter_arg:
+            payload["chapter"] = chapter_arg
         if args.json:
             _json_out(payload)
             return payload
@@ -615,8 +631,13 @@ def cmd_translate_gap(client: Client, args) -> dict:
         print(payload["next"])
         return payload
 
-    auto_checkpoint(client, f"补译 {lang} 译文前")
-    res = client.post("/api/translations/gap", {"lang": lang, "items": normalized})
+    ch_prefix = f"[{chapter_arg}] " if chapter_arg else ""
+    auto_checkpoint(client, f"{ch_prefix}补译 {lang} 译文前")
+    body: dict = {"lang": lang, "items": normalized}
+    if chapter_arg and lease_arg:
+        body["chapter"] = chapter_arg
+        body["lease"] = lease_arg
+    res = client.post("/api/translations/gap", body)
     payload = {
         "lang": lang,
         "applied": True,

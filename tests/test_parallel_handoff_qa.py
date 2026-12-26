@@ -284,6 +284,84 @@ def test_cli_cmd_handoff_parallel_chapter_requires_and_forwards_lease(tmp_path):
     assert fc2.calls[0][1]["lease"] == "L-p1"
 
 
+def test_window_pending_gaps_clamps_to_chapter_bounds_without_cutting_pages(tmp_path):
+    from tools.kikusub import cmd_cues
+
+    class _FakeQaClient:
+        def get(self, path: str) -> dict:
+            assert path.startswith("/api/qa?")
+            return {
+                "detached": False,
+                "statuses": {},
+                "items": [
+                    {
+                        "id": "gap-cross-left",
+                        "kind": "coverage",
+                        "start": 90.0,
+                        "end": 112.0,
+                        "dur": 22.0,
+                        "text": "",
+                        "sub_spans": [
+                            {"start": 92.0, "end": 98.0},
+                            {"start": 99.0, "end": 106.0},
+                        ],
+                    },
+                    {
+                        "id": "gap-mid-page",
+                        "kind": "coverage",
+                        "start": 135.0,
+                        "end": 155.0,
+                        "dur": 20.0,
+                        "text": "",
+                    },
+                ],
+            }
+
+    # 1. 跨章缺口按章节边界 [100.0, 200.0] 夹取并标记 clamped / raw_* / qa_markable=False
+    gaps = cmd_cues._window_pending_gaps(
+        _FakeQaClient(),
+        win_start=100.0,
+        win_end=140.0,
+        sensitive=False,
+        clamp_start=100.0,
+        clamp_end=200.0,
+    )
+    by_id = {g["id"]: g for g in gaps}
+    g_cross = by_id["gap-cross-left"]
+    assert g_cross["start"] == 100.0
+    assert g_cross["end"] == 112.0
+    assert g_cross["clamped"] is True
+    assert g_cross["raw_start"] == 90.0
+    assert g_cross["raw_end"] == 112.0
+    assert g_cross["qa_markable"] is False
+    assert len(g_cross["sub_spans"]) == 1
+    assert g_cross["sub_spans"][0]["start"] == 100.0
+    assert g_cross["sub_spans"][0]["end"] == 106.0
+
+    # 2. 分页内跨页边界（win_end=140 < clamp_end=200）的章内缺口不被 win_end 误切
+    g_mid = by_id["gap-mid-page"]
+    assert g_mid["start"] == 135.0
+    assert g_mid["end"] == 155.0
+    assert "clamped" not in g_mid
+    assert "qa_markable" not in g_mid
+
+    # 3. 夹取后的跨章缺口起止可直接被 POST /api/handoff 接收为 201
+    client, headers, _, _, _, _ = _build_env(tmp_path)
+    lease_p2 = _claim(client, headers, "P2")
+    r_ho = client.post(
+        "/api/handoff",
+        headers={**headers, "X-KikuSub-Lease": lease_p2},
+        json={
+            "start": g_cross["start"],
+            "end": g_cross["end"],
+            "chapter": "P2",
+            "lease": lease_p2,
+            "reason": "clamped gap",
+        },
+    )
+    assert r_ho.status_code == 201, r_ho.text
+
+
 def test_parallel_qa_batch_gating_and_owner_start_only(tmp_path):
     client, headers, session, _, media_file, _ = _build_env(tmp_path)
     lease_p1 = _claim(client, headers, "P1")

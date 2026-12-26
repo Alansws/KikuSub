@@ -437,3 +437,131 @@ def test_rescue_files_preserved_on_media_change(client, media, tmp_path: Path):
     res = client.post("/api/session/bind", headers=AUTH, json={"media_id": res.json()["id"]})
     assert res.status_code == 200
     assert list(store.rescue_dir().glob("*.wav"))
+
+
+# ---------------------------------------------------------------------------
+# 并行分章期只读探测路由（/api/rescue/probe & /api/retry/probe）
+# ---------------------------------------------------------------------------
+
+
+def _seed_two_chapters(client: TestClient) -> None:
+    r = client.post(
+        "/api/chapters",
+        headers=AUTH,
+        json={
+            "marks": [
+                {"id": "ch-p1", "start": 0.0, "end": 1.5, "title": "P1"},
+                {"id": "ch-p2", "start": 1.5, "end": 3.0, "title": "P2"},
+            ]
+        },
+    )
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.needs_ffmpeg
+@pytest.mark.skipif(not _ffmpeg_available(), reason="需要 ffmpeg")
+def test_parallel_readonly_probes_do_not_touch_session_or_block_claim(client, media):
+    media_id = _bind(client, media)
+    _seed_cues(client)
+    _seed_two_chapters(client)
+
+    r_claim = client.post("/api/chapters/claim", headers=AUTH, json={"chapter": "P1"})
+    assert r_claim.status_code == 200, r_claim.text
+    lease_p1 = r_claim.json()["lease_id"]
+
+    before_cues = client.get("/api/cues", headers={**AUTH, "X-KikuSub-Lease": lease_p1}).json()["cues"]
+    session = client.app.state.sessions.get("default")
+    before_media_id = session.media_id
+    before_history = len(session.history)
+
+    # 1. /api/rescue/probe 在并行期返回 202 且不改会话
+    r_rp = client.post(
+        "/api/rescue/probe",
+        headers={**AUTH, "X-KikuSub-Lease": lease_p1},
+        json={"media_id": media_id, "engine": "whisper", "start": 1.0, "end": 2.0},
+    )
+    assert r_rp.status_code == 202, r_rp.text
+    snap_rp = _wait(client, r_rp.json()["id"])
+    assert snap_rp["status"] == "done", snap_rp
+    assert len(snap_rp["result"]["rescue"]["candidates"]) >= 2
+
+    # 2. /api/retry/probe（含 separate_vocals + short_clip_fallback）在并行期返回 202 且不改会话
+    r_tp = client.post(
+        "/api/retry/probe",
+        headers={**AUTH, "X-KikuSub-Lease": lease_p1},
+        json={
+            "media_id": media_id,
+            "engine": "whisper",
+            "start": 1.0,
+            "end": 2.0,
+            "separate_vocals": True,
+            "separate_mode": "to_asr",
+            "short_clip_fallback": True,
+        },
+    )
+    assert r_tp.status_code == 202, r_tp.text
+    snap_tp = _wait(client, r_tp.json()["id"])
+    assert snap_tp["status"] == "done", snap_tp
+
+    assert session.media_id == before_media_id
+    assert len(session.history) == before_history
+    after_cues = client.get("/api/cues", headers={**AUTH, "X-KikuSub-Lease": lease_p1}).json()["cues"]
+    assert after_cues == before_cues
+
+    # 3. 模拟一个活跃的 read_only 探测任务，不应阻塞 P2 认领租约
+    class _FakeActiveJob:
+        project_id = session.project_id
+        read_only = True
+
+    orig_active = client.app.state.jobs.active_jobs
+    client.app.state.jobs.active_jobs = lambda: [_FakeActiveJob()]
+    try:
+        r_claim_p2 = client.post("/api/chapters/claim", headers=AUTH, json={"chapter": "P2"})
+        assert r_claim_p2.status_code == 200, r_claim_p2.text
+    finally:
+        client.app.state.jobs.active_jobs = orig_active
+
+
+def test_parallel_readonly_probes_reject_invalid_inputs_with_422(client, media):
+    media_id = _bind(client, media)
+    # end <= start
+    assert (
+        client.post(
+            "/api/rescue/probe",
+            headers=AUTH,
+            json={"media_id": media_id, "engine": "whisper", "start": 2.0, "end": 1.0},
+        ).status_code
+        == 422
+    )
+    # 未知 engine
+    assert (
+        client.post(
+            "/api/rescue/probe",
+            headers=AUTH,
+            json={"media_id": media_id, "engine": "no_such_engine", "start": 0.0, "end": 1.0},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/retry/probe",
+            headers=AUTH,
+            json={"media_id": media_id, "engine": "no_such_engine", "start": 0.0, "end": 1.0},
+        ).status_code
+        == 422
+    )
+    # 非法 separate_mode
+    assert (
+        client.post(
+            "/api/retry/probe",
+            headers=AUTH,
+            json={
+                "media_id": media_id,
+                "engine": "whisper",
+                "start": 0.0,
+                "end": 1.0,
+                "separate_mode": "invalid_mode",
+            },
+        ).status_code
+        == 422
+    )

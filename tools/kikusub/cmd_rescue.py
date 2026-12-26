@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import difflib
 import math
+import random
 import re
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -349,6 +351,25 @@ def _clean_adopt_cues(cand: dict) -> list[dict]:
     return out
 
 
+def _submit_rescue_probe(
+    client: Any,
+    body: dict[str, Any],
+    actor_label: str,
+    *,
+    cli_error: type[Exception],
+    max_wait_s: float = 60.0,
+) -> dict[str, Any]:
+    """提交只读急救探测至 /api/rescue/probe；遇单槽 JOB_BUSY 做有界退避重试。"""
+    deadline = time.monotonic() + max(0.0, float(max_wait_s))
+    while True:
+        try:
+            return client.post("/api/rescue/probe", body, actor_label=actor_label)
+        except cli_error as exc:
+            if getattr(exc, "error_code", "") != "JOB_BUSY" or time.monotonic() >= deadline:
+                raise
+            time.sleep(2.0 + random.uniform(0.0, 0.5))
+
+
 def run_rescue(
     client: Any,
     args: Any,
@@ -402,6 +423,12 @@ def run_rescue(
     if out_arg and not (token_req or export_track):
         raise cli_error("--out 必须配合 --token 或 --export-track 使用")
 
+    if adopt_req and getattr(client, "lease", ""):
+        raise cli_error(
+            "并行分章模式下禁止 `rescue --adopt`（走全局 /api/cues/apply-range）；"
+            "请不带 --adopt 读取候选文本，改用 `kikusub cues-patch --chapter <章名> --lease <lease_id>` 写入章内修改。"
+        )
+
     export_format = str(getattr(args, "format", "mp3") or "mp3").strip().lower()
     if token_req:
         export_payload = _export_rescue_token(
@@ -453,18 +480,17 @@ def run_rescue(
         engine = engine_arg or current_engine_key(session)
         body = {
             "media_id": media_id,
-            "kind": "transcribe",
             "engine": engine,
             "start": s0,
             "end": s1,
-            "keep_absolute_timeline": True,
-            "apply": "dry_run",
-            "audio_rescue": True,
-            "write_audit": False,
-            "persist_files": False,
             "params": {},
         }
-        job = client.post("/api/jobs", body, actor_label=f"声道急救 {tc(s0)}–{tc(s1)}")
+        job = _submit_rescue_probe(
+            client,
+            body,
+            f"声道急救 {tc(s0)}–{tc(s1)}",
+            cli_error=cli_error,
+        )
         job_id = str(job.get("id") or "")
         if not job_id:
             raise cli_error("服务端没有返回任务 id")
