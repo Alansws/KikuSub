@@ -56,6 +56,9 @@ _TAIL_ONLY = re.compile(r"^[ \u3000]*(?:[」』）】》〉、，。．｡､,.�
 
 _ALNUM = re.compile(r"[0-9A-Za-z]")
 _ALNUM_DOT = re.compile(r"(?<=[0-9A-Za-z])[,.]|[,.](?=[0-9A-Za-z])")
+_JA_KANA = re.compile(r"[\u3041-\u3096\u30A1-\u30FA]")
+_JA_CHAR = re.compile(r"[\u3041-\u3096\u30A1-\u30FA\u4E00-\u9FFF]")
+_JA_STUTTER_PREV = frozenset(" \u3000「『（(【[")
 
 _JA_MARK_BEFORE_ELL = re.compile(
     rf"(?:{FULL_MARK_CLASS})+[ \u3000]*(?={_S_ELL}\d+{_S_ELL_END})"
@@ -556,6 +559,17 @@ def clean_line(
         before = whole[m.start() - 1] if m.start() > 0 else ""
         after = whole[m.end()] if m.end() < len(whole) else ""
         if (before and _ALNUM.match(before)) or (after and _ALNUM.match(after)):
+            return _S_SPACE
+        # 句首或引号/空白后的单假名停顿（如「た、助けて!」「や、やめて」「「い、勇者？」」），
+        # 改用半角空格分隔，避免硬删单个顿号后粘连成错字。
+        if (
+            marks in ("、", "､", "，")
+            and before
+            and after
+            and _JA_KANA.match(before)
+            and _JA_CHAR.match(after)
+            and (m.start() == 1 or whole[m.start() - 2] in _JA_STUTTER_PREV)
+        ):
             return _S_SPACE
         return ""
 

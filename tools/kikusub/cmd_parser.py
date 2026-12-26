@@ -314,12 +314,26 @@ def build_parser(
     polish = propose_sub.add_parser("polish", parents=[child], help="润色提案 JSON")
     polish.add_argument("--file", required=True)
     polish.add_argument("--apply", action="store_true", help="校验通过后自动打检查点并直接应用")
+    polish.add_argument(
+        "--auto-digest",
+        action="store_true",
+        help="轻量补丁模式：自动拉取实时原文并计算 source.digest，JSON 只需提供改动项的 i 与 after",
+    )
+    polish.add_argument("--from", dest="start", type=int, default=None, help="与 --auto-digest 配合指定起始条号（1-based）")
+    polish.add_argument("--to", dest="end", type=int, default=None, help="与 --auto-digest 配合指定结束条号（1-based，含）")
     polish.set_defaults(func=cmds["cmd_propose"])
 
     translate = propose_sub.add_parser("translate", parents=[child], help="翻译提案 JSON")
     translate.add_argument("--file", required=True)
     translate.add_argument("--lang", required=True, help="目标语种（如 zh-Hans）")
     translate.add_argument("--apply", action="store_true", help="校验通过后自动打检查点并直接应用到译文轨")
+    translate.add_argument(
+        "--auto-digest",
+        action="store_true",
+        help="轻量补丁模式：自动拉取实时原文并计算 source.digest，JSON 只需提供 items[].i 与 after",
+    )
+    translate.add_argument("--from", dest="start", type=int, default=None, help="与 --auto-digest 配合指定起始条号（1-based）")
+    translate.add_argument("--to", dest="end", type=int, default=None, help="与 --auto-digest 配合指定结束条号（1-based，含）")
     translate.add_argument("--allow-missing-glossary", action="store_true", help="显式跳过术语表空 target 硬门禁")
     translate.add_argument("--allow-unreviewed", action="store_true", help="显式跳过区间乱码 error / 未处理 missed 硬门禁")
     translate.set_defaults(func=cmds["cmd_propose"])

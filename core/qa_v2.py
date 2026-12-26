@@ -617,7 +617,7 @@ def build_final_report(
                 "high_priority_gaps": high_gaps_cnt,
                 "ensemble_pending": ensemble_clean_cnt + ens_pending_cnt,
                 "message": f"仍有 {pending_actionable} 项高置信待核 QA 未销项（空档 {high_gaps_cnt} / 补漏 {ensemble_clean_cnt + ens_pending_cnt}）",
-                "fix": "逐项 rescue --adopt / edit / insert / handoff add，确认无台词用 kikusub qa mark --ids <id> --status skipped --resolution not-speech --json",
+                "fix": "逐项听音核查（有配乐/弱音加 --vocals）后 rescue --adopt / edit / insert / handoff add；确认无台词再执行 kikusub qa mark --ids <id> --status skipped --resolution not-speech --json",
             }
         )
 

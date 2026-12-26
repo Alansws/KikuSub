@@ -179,6 +179,9 @@ const HAS_CONTENT = /[\p{L}\p{N}]/u;
 
 /** 紧邻英文 / 数字时不能硬删，否则两个词会粘成一个（`Thank youまたね`）。 */
 const ALNUM = /[0-9A-Za-z]/;
+const JA_KANA = /[\u3041-\u3096\u30A1-\u30FA]/;
+const JA_CHAR = /[\u3041-\u3096\u30A1-\u30FA\u4E00-\u9FFF]/;
+const JA_STUTTER_PREV = new Set([' ', '\u3000', '「', '『', '（', '(', '【', '[']);
 
 /** 句中标记两侧可以顺手吃掉的空白：`吐いて、 もう一回` 不许留下孤零零的空格。 */
 const SPACES = '[ \\u3000]*';
@@ -645,7 +648,20 @@ export function cleanLine(line: string, opts: CleanOptions = {}): CleanedLine {
     if (midStyle !== 'delete') return S_SPACE;
     const before = whole[offset - 1] ?? '';
     const after = whole[offset + lead + marks.length + tail] ?? '';
-    return ALNUM.test(before) || ALNUM.test(after) ? S_SPACE : '';
+    if (ALNUM.test(before) || ALNUM.test(after)) return S_SPACE;
+    // 句首或引号/空白后的单假名停顿（如「た、助けて!」「や、やめて」「「い、勇者？」」），
+    // 改用半角空格分隔，避免硬删单个顿号后粘连成错字。
+    if (
+      (marks === '、' || marks === '､' || marks === '，') &&
+      before &&
+      after &&
+      JA_KANA.test(before) &&
+      JA_CHAR.test(after) &&
+      (offset === 1 || JA_STUTTER_PREV.has(whole[offset - 2] ?? ''))
+    ) {
+      return S_SPACE;
+    }
+    return '';
   };
 
   s = s.replace(MID_FULL, (m: string, lead: string, tail: string, offset: number, whole: string) =>
