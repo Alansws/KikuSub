@@ -91,6 +91,7 @@ def test_parallel_guard_blocks_global_writes_before_handler(tmp_path):
         ("POST", "/api/cues/batch-ops", {"ops": [{"op": "delete", "indices": [1]}]}),
         ("POST", "/api/handoff", {"start": 10.0, "end": 12.0, "reason": "test"}),
         ("POST", "/api/handoff/batch", {"items": []}),
+        ("POST", "/api/qa/batch", {"action": "mark", "ids": ["x"]}),
     ]
     for method, path, body in checks:
         resp = client.request(method, path, headers=headers, json=body)

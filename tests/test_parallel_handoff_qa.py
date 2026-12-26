@@ -48,6 +48,14 @@ def _build_env(tmp_path: Path):
     client = TestClient(app)
     headers = {"Authorization": "Bearer secret", "X-Kikusub-Session": "par-hq"}
     session = app.state.sessions.get_or_create_ephemeral("par-hq")
+    media_id = client.post("/api/media", headers=headers, json={"path": str(media_file)}).json()["id"]
+    r_bind = client.post("/api/session/bind", headers=headers, json={"media_id": media_id})
+    assert r_bind.status_code == 200, r_bind.text
+    # 重新取回绑定后的真实会话（可能是 project 会话，与 ephemeral 不同）
+    session_key = headers["X-Kikusub-Session"]
+    if session_key in app.state.sessions._ephemeral:
+        session = app.state.sessions._ephemeral[session_key]
+    session.media_id = media_id
     session.media_path = str(media_file)
     r_ch = client.post(
         "/api/chapters",
@@ -72,7 +80,7 @@ def _build_env(tmp_path: Path):
         {"id": "qa-p2-b", "kind": "missed", "start": 120.0, "end": 122.0, "text": ""},
     ]
     raw_qa = _make_qa_payload(media_file.name, qa_items)
-    write_audit_payload(media_file, raw_qa, project_dir=None)
+    write_audit_payload(media_file, raw_qa, project_dir=session.project_dir or None)
     session.set_qa_payload(raw_qa, bump=False)
     return client, headers, session, app, media_file, out_dir
 
@@ -124,7 +132,7 @@ def test_parallel_handoff_and_cues_patch_do_not_reconcile_neighbor_chapter_qa(tm
     assert r_ho.status_code == 201, r_ho.text
     assert r_ho.json()["qa_synced"] == 1
 
-    qa_data = json.loads(load_audit_payload(media_file) or "{}")
+    qa_data = client.get("/api/qa", headers=headers).json()
     statuses = qa_data.get("statuses") or {}
     assert statuses["qa-p1-edge"]["status"] == "skipped"
     assert statuses["qa-p1-edge"]["resolution"] == "handoff"
@@ -141,7 +149,7 @@ def test_parallel_handoff_and_cues_patch_do_not_reconcile_neighbor_chapter_qa(tm
         },
     )
     assert r_ins.status_code == 200, r_ins.text
-    qa_data2 = json.loads(load_audit_payload(media_file) or "{}")
+    qa_data2 = client.get("/api/qa", headers=headers).json()
     statuses2 = qa_data2.get("statuses") or {}
     assert "qa-p2-near" not in statuses2 or statuses2["qa-p2-near"].get("status") == "pending"
 
@@ -176,7 +184,7 @@ def test_parallel_handoff_boundary_and_atomic_batch_reject(tmp_path):
 
 
 def test_parallel_handoff_concurrent_writes_no_lost_updates(tmp_path):
-    client, headers, _, _, media_file, out_dir = _build_env(tmp_path)
+    client, headers, session, _, media_file, out_dir = _build_env(tmp_path)
     lease_p1 = _claim(client, headers, "P1")
     lease_p2 = _claim(client, headers, "P2")
     errors: list[Exception] = []
@@ -206,7 +214,7 @@ def test_parallel_handoff_concurrent_writes_no_lost_updates(tmp_path):
     t1.join()
     t2.join()
     assert not errors, errors
-    items = handoff_store.load_handoffs(out_dir, str(media_file))
+    items = client.get("/api/handoff", headers=headers).json()["items"]
     assert len(items) == 20
 
 
@@ -274,3 +282,206 @@ def test_cli_cmd_handoff_parallel_chapter_requires_and_forwards_lease(tmp_path):
     assert fc2.calls[0][0] == "/api/handoff/batch"
     assert fc2.calls[0][1]["chapter"] == "P1"
     assert fc2.calls[0][1]["lease"] == "L-p1"
+
+
+def test_parallel_qa_batch_gating_and_owner_start_only(tmp_path):
+    client, headers, session, _, media_file, _ = _build_env(tmp_path)
+    lease_p1 = _claim(client, headers, "P1")
+    lease_p2 = _claim(client, headers, "P2")
+    h_p1 = {**headers, "X-KikuSub-Lease": lease_p1}
+    h_p2 = {**headers, "X-KikuSub-Lease": lease_p2}
+
+    # P1 租约下 adopt -> 409 PARALLEL_MODE_LOCKED
+    r_adopt = client.post(
+        "/api/qa/batch",
+        headers=h_p1,
+        json={"action": "adopt", "chapter": "P1", "lease": lease_p1},
+    )
+    assert r_adopt.status_code == 409
+    assert r_adopt.json()["code"] == "PARALLEL_MODE_LOCKED"
+
+    # P1 租约下 mark/skip 省略 ids -> 422
+    r_no_ids = client.post(
+        "/api/qa/batch",
+        headers=h_p1,
+        json={"action": "mark", "status": "skipped", "resolution": "not-speech", "chapter": "P1"},
+    )
+    assert r_no_ids.status_code == 422
+
+    # P1 租约下传入 P2 的 ID -> 422
+    r_foreign = client.post(
+        "/api/qa/batch",
+        headers=h_p1,
+        json={"action": "mark", "ids": ["qa-p2-b"], "status": "skipped", "chapter": "P1"},
+    )
+    assert r_foreign.status_code == 422
+
+    # P1 租约下传 all_scopes=True 或越界 start/end -> 422
+    r_all = client.post(
+        "/api/qa/batch",
+        headers=h_p1,
+        json={"action": "sync", "all_scopes": True, "chapter": "P1"},
+    )
+    assert r_all.status_code == 422
+    r_oob = client.post(
+        "/api/qa/batch",
+        headers=h_p1,
+        json={"action": "sync", "start": 0.0, "end": 120.0, "chapter": "P1"},
+    )
+    assert r_oob.status_code == 422
+
+    # P1 正常 mark 本章条目，撤销 label 自动带 [P1]
+    r_mark = client.post(
+        "/api/qa/batch",
+        headers=h_p1,
+        json={
+            "action": "mark",
+            "ids": ["qa-p1-a"],
+            "status": "skipped",
+            "resolution": "not-speech",
+            "chapter": "P1",
+            "lease": lease_p1,
+        },
+    )
+    assert r_mark.status_code == 200, r_mark.text
+    body = r_mark.json()
+    assert body["updated"] == 1
+    assert body["undo_label"].startswith("[P1] ")
+    # P1 归属 2 条（qa-p1-a, qa-p1-edge），标完剩 1 条 pending
+    assert body["counts"]["pending"] == 1
+    assert "counts_all" in body
+
+    # P2 调 qa sync，且返回章内 counts 不应把 P1 跨界条目 qa-p1-edge(99.5-101.0) 算入 P2
+    r_p2_sync = client.post(
+        "/api/qa/batch",
+        headers=h_p2,
+        json={"action": "sync", "chapter": "P2", "lease": lease_p2},
+    )
+    assert r_p2_sync.status_code == 200, r_p2_sync.text
+    # P2 归属 2 条（qa-p2-near, qa-p2-b），不含 qa-p1-edge
+    assert r_p2_sync.json()["counts"]["total"] == 2
+
+    # qa-p1-edge 仍然 pending（未被 P2 误改）
+    qa_data = json.loads(load_audit_payload(media_file) or "{}")
+    statuses = qa_data.get("statuses") or {}
+    assert "qa-p1-edge" not in statuses or statuses["qa-p1-edge"].get("status") == "pending"
+
+
+def test_parallel_mixed_qa_handoff_patch_and_get_qa_polling(tmp_path):
+    client, headers, session, _, media_file, out_dir = _build_env(tmp_path)
+    lease_p1 = _claim(client, headers, "P1")
+    lease_p2 = _claim(client, headers, "P2")
+    errors: list[Exception] = []
+
+    def do_p1_qa():
+        try:
+            r = client.post(
+                "/api/qa/batch",
+                headers={**headers, "X-KikuSub-Lease": lease_p1},
+                json={"action": "mark", "ids": ["qa-p1-a"], "status": "skipped", "resolution": "not-speech", "chapter": "P1"},
+            )
+            assert r.status_code == 200, r.text
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    def do_p2_qa():
+        try:
+            r = client.post(
+                "/api/qa/batch",
+                headers={**headers, "X-KikuSub-Lease": lease_p2},
+                json={"action": "mark", "ids": ["qa-p2-b"], "status": "skipped", "resolution": "not-speech", "chapter": "P2"},
+            )
+            assert r.status_code == 200, r.text
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    def do_handoff():
+        try:
+            r = client.post(
+                "/api/handoff",
+                headers={**headers, "X-KikuSub-Lease": lease_p1},
+                json={"start": 30.0, "end": 32.0, "reason": "r", "chapter": "P1"},
+            )
+            assert r.status_code == 201, r.text
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    def do_poll():
+        for _ in range(5):
+            try:
+                r = client.get("/api/qa", headers=headers)
+                assert r.status_code == 200, r.text
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+    threads = [
+        threading.Thread(target=do_p1_qa),
+        threading.Thread(target=do_p2_qa),
+        threading.Thread(target=do_handoff),
+        threading.Thread(target=do_poll),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors, errors
+
+    qa_data = client.get("/api/qa", headers=headers).json()
+    statuses = qa_data.get("statuses") or {}
+    assert statuses["qa-p1-a"]["status"] == "skipped"
+    assert statuses["qa-p2-b"]["status"] == "skipped"
+    assert len(client.get("/api/handoff", headers=headers).json()["items"]) == 1
+
+
+def test_cli_cmd_qa_parallel_adopt_blocked_and_mark_forwards_lease():
+    from tools.kikusub import cmd_diag
+
+    class FakeClient:
+        def __init__(self, lease: str = ""):
+            self.lease = lease
+            self.calls: list[tuple[str, dict]] = []
+
+        def is_sensitive(self) -> bool:
+            return False
+
+        def post(self, path: str, body: dict) -> dict:
+            self.calls.append((path, body))
+            return {"message": "ok", "cue_count": 3, "counts": {"pending": 0}}
+
+    args_adopt = Namespace(
+        qa_action="adopt",
+        chapter="P1",
+        start=None,
+        end=None,
+        all_scopes=False,
+        ids="",
+        status="done",
+        resolution="",
+        include_weak=False,
+        skip_noisy=False,
+        label="",
+        json=True,
+    )
+    with pytest.raises(CliError):
+        cmd_diag.cmd_qa(FakeClient(lease="L-p1"), args_adopt)
+
+    args_mark = Namespace(
+        qa_action="mark",
+        chapter="P1",
+        start=None,
+        end=None,
+        all_scopes=False,
+        ids="qa-1,qa-2",
+        status="skipped",
+        resolution="not-speech",
+        include_weak=False,
+        skip_noisy=False,
+        label="",
+        json=True,
+    )
+    fc = FakeClient(lease="L-p1")
+    cmd_diag.cmd_qa(fc, args_mark)
+    assert fc.calls[0][0] == "/api/qa/batch"
+    assert fc.calls[0][1]["lease"] == "L-p1"
+    assert fc.calls[0][1]["chapter"] == "P1"
+

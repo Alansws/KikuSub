@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import dataclasses
 from pathlib import Path
 from typing import Literal
@@ -28,6 +29,8 @@ from core import timeline_qa
 from core.audit import _audit_counts, empty_audit_payload, load_audit_payload
 
 from . import qa_helpers
+from .chapter_leases import allow_chapter_lease_write
+from .chapter_parallel import enforce_chapter_write_guard
 from .errors import ApiError
 from .deps import get_session, note_actor_activity, resolve_scope
 from .payloads import (
@@ -61,6 +64,7 @@ class QaBatchRequest(BaseModel):
     start: float | None = None
     end: float | None = None
     all_scopes: bool = False
+    lease: str = ""
 
 
 def _detached_reason(session: Session) -> str:
@@ -78,8 +82,16 @@ def _is_detached(session: Session, media_path: str | None = None) -> bool:
     return qa_helpers.is_detached(session, media_path)
 
 
-def _filter_qa_items(items: list[dict], start_s: float, end_s: float) -> list[dict]:
-    return qa_helpers.filter_qa_items(items, start_s, end_s)
+def _filter_qa_items(
+    items: list[dict],
+    start_s: float,
+    end_s: float,
+    *,
+    owner_start_only: bool = False,
+) -> list[dict]:
+    return qa_helpers.filter_qa_items(
+        items, start_s, end_s, owner_start_only=owner_start_only
+    )
 
 
 def _detached_payload(session: Session, media_path: str) -> dict:
@@ -147,17 +159,19 @@ def get_qa(
     path = _media_path(request, session)
     if _is_detached(session, path):
         return _detached_payload(session, path)
-    payload_text = load_audit_payload(path, project_dir=session.project_dir or None)
-    # 缓存到会话：之后任何一步字幕 / 译文 / 导出操作的工作区快照都要带上
-    # 当时的质检状态，⌘Z 才能把「删除此句」和它的待核状态一起退回。
-    session.set_qa_payload(payload_text)
+    with session.lock:
+        payload_text = load_audit_payload(path, project_dir=session.project_dir or None) or session.qa_payload
+        # 缓存到会话：之后任何一步字幕 / 译文 / 导出操作的工作区快照都要带上
+        # 当时的质检状态，⌘Z 才能把「删除此句」和它的待核状态一起退回。
+        session.set_qa_payload(payload_text)
+        review_cues = list(session.review_cues)
     parsed = _parse(payload_text)
     if mode == "v2":
         before = list(parsed.get("items") or [])
         filtered = qa_v2.filter_actionable_qa_items(
             before,
             parsed.get("statuses") or {},
-            session.review_cues,
+            review_cues,
             rescued_ranges=qa_helpers.rescued_ranges(request, session),
             handoff_ranges=qa_helpers.handoff_ranges(request, session),
             include_done=True,
@@ -200,55 +214,56 @@ def post_qa_action(
             status_code=409,
             detail=_detached_reason(session) or "当前字幕不是转写结果，质检队列不可用",
         )
-    payload_text = load_audit_payload(path, project_dir=session.project_dir or None)
-    # 基线必须包含动作之前的队列；否则第一次质检动作会把「空队列」当成
-    # 起始状态，撤销时把 .qa.json 写空。
-    session.set_qa_payload(payload_text)
+    with session.lock:
+        payload_text = load_audit_payload(path, project_dir=session.project_dir or None) or session.qa_payload
+        # 基线必须包含动作之前的队列；否则第一次质检动作会把「空队列」当成
+        # 起始状态，撤销时把 .qa.json 写空。
+        session.set_qa_payload(payload_text)
 
-    # 质检动作会先改状态再 record；先固定「起始状态」，第一次质检动作才能撤销。
-    if payload.action != "focus":
-        session.ensure_baseline()
-    cmd = payload.model_dump(exclude_none=True)
-    res = qa.apply_action(
-        cmd,
-        session.review_cues,
-        path,
-        payload_text,
-        project_dir=session.project_dir or None,
-    )
-    session.set_qa_payload(res.qa_payload or payload_text)
+        # 质检动作会先改状态再 record；先固定「起始状态」，第一次质检动作才能撤销。
+        if payload.action != "focus":
+            session.ensure_baseline()
+        cmd = payload.model_dump(exclude_none=True)
+        res = qa.apply_action(
+            cmd,
+            session.review_cues,
+            path,
+            payload_text,
+            project_dir=session.project_dir or None,
+        )
+        session.set_qa_payload(res.qa_payload or payload_text)
 
-    # 质检动作只有 mark / skip / delete_cue / restore 会改变工作区；focus 只定位。
-    if res.ok and payload.action != "focus":
-        label = _qa_label(payload)
-        if res.cues_changed:
-            # 先只换字幕，不压历史；下面统一记一步，把字幕与质检状态放在同一条快照。
-            session.replace_review(res.cues, label=label, record=False)
-        session.record(label)
-        session.bump("qa")
-        focus_time = None
-        if isinstance(res.focus, dict) and res.focus.get("start") is not None:
-            try:
-                focus_time = float(res.focus["start"])
-            except (TypeError, ValueError):
-                focus_time = None
-        note_actor_activity(request, session, label, focus_time=focus_time)
+        # 质检动作只有 mark / skip / delete_cue / restore 会改变工作区；focus 只定位。
+        if res.ok and payload.action != "focus":
+            label = _qa_label(payload)
+            if res.cues_changed:
+                # 先只换字幕，不压历史；下面统一记一步，把字幕与质检状态放在同一条快照。
+                session.replace_review(res.cues, label=label, record=False)
+            session.record(label)
+            session.bump("qa")
+            focus_time = None
+            if isinstance(res.focus, dict) and res.focus.get("start") is not None:
+                try:
+                    focus_time = float(res.focus["start"])
+                except (TypeError, ValueError):
+                    focus_time = None
+            note_actor_activity(request, session, label, focus_time=focus_time)
 
-    return {
-        "ok": res.ok,
-        "message": res.message,
-        "warning": res.warning,
-        "cues_changed": res.cues_changed,
-        "force_table_sync": res.force_table_sync,
-        "focus": res.focus,
-        "cues": [{"start": c.start, "end": c.end, "text": c.text} for c in session.review_cues],
-        "can_undo": session.can_undo,
-        "can_redo": session.can_redo,
-        "undo_label": session.undo_label(),
-        "redo_label": session.redo_label(),
-        "review_source": dict(session.review_source),
-        "qa": _parse(res.qa_payload or payload_text),
-    }
+        return {
+            "ok": res.ok,
+            "message": res.message,
+            "warning": res.warning,
+            "cues_changed": res.cues_changed,
+            "force_table_sync": res.force_table_sync,
+            "focus": res.focus,
+            "cues": [{"start": c.start, "end": c.end, "text": c.text} for c in session.review_cues],
+            "can_undo": session.can_undo,
+            "can_redo": session.can_redo,
+            "undo_label": session.undo_label(),
+            "redo_label": session.redo_label(),
+            "review_source": dict(session.review_source),
+            "qa": _parse(res.qa_payload or payload_text),
+        }
 
 
 @router.post("/api/qa/batch")
@@ -258,91 +273,172 @@ def post_qa_batch(
     session: Session = Depends(get_session),
 ) -> dict:
     """批量质检动作（单步历史、敏感模式零正文友好）：支持 adopt / sync / mark / skip 及章节作用域隔离。"""
+    chapter_window, lease_id = enforce_chapter_write_guard(
+        session, request, chapter=payload.chapter, lease=payload.lease
+    )
+    if lease_id:
+        if payload.action == "adopt":
+            raise ApiError(
+                "PARALLEL_MODE_LOCKED",
+                message="并行分章模式禁止调用 qa adopt（会改变全片条数）；请用 cues-patch --chapter <章名> --lease <lease> 插入补漏字幕",
+            )
+        if payload.action in {"mark", "skip"} and not payload.ids:
+            raise HTTPException(
+                status_code=422,
+                detail="并行分章模式执行 mark/skip 必须显式指定非空 --ids，防止误标整章待核 QA",
+            )
+        if payload.all_scopes:
+            raise HTTPException(
+                status_code=422,
+                detail="并行分章模式禁止传入 all_scopes=true 跨章操作全片 QA",
+            )
+        assert chapter_window is not None
+        win_s = float(chapter_window["start"])
+        win_e = float(chapter_window["end"])
+        if payload.start is not None and float(payload.start) < win_s - 1e-3:
+            raise HTTPException(
+                status_code=422,
+                detail=f"start={payload.start} 超出租约章节「{chapter_window['label']}」范围 [{win_s:.3f}, {win_e:.3f})s",
+            )
+        if payload.end is not None and float(payload.end) > win_e + 1e-3:
+            raise HTTPException(
+                status_code=422,
+                detail=f"end={payload.end} 超出租约章节「{chapter_window['label']}」范围 [{win_s:.3f}, {win_e:.3f})s",
+            )
+        scope_s = max(float(payload.start), win_s) if payload.start is not None else win_s
+        scope_e = min(float(payload.end), win_e) if payload.end is not None else win_e
+        if scope_e <= scope_s:
+            raise HTTPException(status_code=422, detail=f"无效的时间区间：{scope_s:.3f} → {scope_e:.3f}")
+        scope: dict | None = {
+            **chapter_window,
+            "start": scope_s,
+            "end": scope_e,
+        }
+    else:
+        scope = resolve_scope(
+            session,
+            request=request,
+            chapter=payload.chapter or None,
+            from_time=payload.start,
+            to_time=payload.end,
+            all_scopes=payload.all_scopes,
+        )
+
     path = _media_path(request, session)
     if _is_detached(session, path):
         raise HTTPException(
             status_code=409,
             detail=_detached_reason(session) or "当前字幕不是转写结果，质检队列不可用",
         )
-    scope = resolve_scope(
-        session,
-        request=request,
-        chapter=payload.chapter or None,
-        from_time=payload.start,
-        to_time=payload.end,
-        all_scopes=payload.all_scopes,
-    )
-    payload_text = load_audit_payload(path, project_dir=session.project_dir or None)
-    session.set_qa_payload(payload_text)
-    session.ensure_baseline()
 
-    res, stats = qa.batch_adopt_or_mark(
-        action=payload.action,
-        review_cues=session.review_cues,
-        media_file=path,
-        qa_payload=payload_text,
-        ids=payload.ids,
-        status=payload.status,
-        resolution=payload.resolution,
-        clean_only=bool(payload.clean_only),
-        skip_noisy=bool(payload.skip_noisy),
-        start_s=(scope["start"] if scope is not None else None),
-        end_s=(scope["end"] if scope is not None else None),
-        project_dir=session.project_dir or None,
-    )
-    session.set_qa_payload(res.qa_payload or payload_text)
+    write_ctx = allow_chapter_lease_write(session, lease_id) if lease_id else nullcontext()
+    with write_ctx, session.lock:
+        payload_text = load_audit_payload(path, project_dir=session.project_dir or None) or session.qa_payload
+        if lease_id and payload.ids:
+            parsed_before = _parse(payload_text)
+            by_id = {
+                str(it.get("id") or ""): it
+                for it in (parsed_before.get("items") or [])
+                if isinstance(it, dict) and it.get("id")
+            }
+            win_s = float(chapter_window["start"])  # type: ignore[index]
+            win_e = float(chapter_window["end"])  # type: ignore[index]
+            foreign_ids: list[str] = []
+            for raw_id in payload.ids:
+                item = by_id.get(str(raw_id))
+                if item is None:
+                    continue
+                it_s = float(item.get("start", 0.0) or 0.0)
+                if not (win_s <= it_s < win_e):
+                    foreign_ids.append(str(raw_id))
+            if foreign_ids:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"以下 QA 条目不属于当前租约章节「{chapter_window['label']}」"  # type: ignore[index]
+                        f"[{win_s:.3f}, {win_e:.3f})s：{', '.join(foreign_ids)}"
+                    ),
+                )
 
-    if res.ok and stats.get("updated", 0) > 0:
-        default_label = {
-            "adopt": f"质检批量采纳补漏（+{stats.get('adopted', 0)} 条）",
-            "sync": f"质检状态同步（{stats.get('updated', 0)} 项）",
-            "skip": f"质检批量跳过（{stats.get('updated', 0)} 项）",
-            "mark": f"质检批量标记（{stats.get('updated', 0)} 项）",
-        }.get(payload.action, "质检批量更新")
-        label = (payload.label or default_label).strip()[:120]
-        if res.cues_changed:
-            session.replace_review(
-                res.cues,
-                label=label,
-                record=False,
-                keep_translations=True,
-            )
-        session.record(label)
-        session.bump("qa")
-        note_actor_activity(request, session, label)
+        session.set_qa_payload(payload_text)
+        session.ensure_baseline()
 
-    qa_parsed = _parse(res.qa_payload or payload_text)
-    all_counts = qa_parsed.get("counts") or {}
-    if scope is not None:
-        scoped_items = _filter_qa_items(
-            list(qa_parsed.get("items") or []), scope["start"], scope["end"]
+        res, stats = qa.batch_adopt_or_mark(
+            action=payload.action,
+            review_cues=session.review_cues,
+            media_file=path,
+            qa_payload=payload_text,
+            ids=payload.ids,
+            status=payload.status,
+            resolution=payload.resolution,
+            clean_only=bool(payload.clean_only),
+            skip_noisy=bool(payload.skip_noisy),
+            start_s=(scope["start"] if scope is not None else None),
+            end_s=(scope["end"] if scope is not None else None),
+            project_dir=session.project_dir or None,
+            owner_start_only=bool(lease_id),
         )
-        counts_out = _audit_counts(scoped_items)
-    else:
-        counts_out = all_counts
-    is_sensitive = getattr(session, "mode", "standard") == "sensitive"
-    out = {
-        "ok": res.ok,
-        "action": payload.action,
-        "message": res.message,
-        "cues_changed": res.cues_changed,
-        "cue_count": len(session.review_cues),
-        "updated": stats.get("updated", 0),
-        "adopted": stats.get("adopted", 0),
-        "skipped_noisy": stats.get("skipped_noisy", 0),
-        "skipped_overlap": stats.get("skipped_overlap", 0),
-        "ids": stats.get("ids", []),
-        "counts": counts_out,
-        "scope": scope,
-        "redacted": is_sensitive,
-        "can_undo": session.can_undo,
-        "can_redo": session.can_redo,
-        "undo_label": session.undo_label(),
-        "redo_label": session.redo_label(),
-    }
-    if scope is not None:
-        out["counts_all"] = all_counts
-    return out
+        session.set_qa_payload(res.qa_payload or payload_text)
+
+        if res.ok and stats.get("updated", 0) > 0:
+            default_label = {
+                "adopt": f"质检批量采纳补漏（+{stats.get('adopted', 0)} 条）",
+                "sync": f"质检状态同步（{stats.get('updated', 0)} 项）",
+                "skip": f"质检批量跳过（{stats.get('updated', 0)} 项）",
+                "mark": f"质检批量标记（{stats.get('updated', 0)} 项）",
+            }.get(payload.action, "质检批量更新")
+            raw_label = (payload.label or default_label).strip()
+            if lease_id and chapter_window is not None:
+                prefix = f"[{chapter_window['label']}] "
+                label = (raw_label if raw_label.startswith(prefix) else prefix + raw_label)[:120]
+            else:
+                label = raw_label[:120]
+            if res.cues_changed:
+                session.replace_review(
+                    res.cues,
+                    label=label,
+                    record=False,
+                    keep_translations=True,
+                )
+            session.record(label)
+            session.bump("qa")
+            note_actor_activity(request, session, label)
+
+        qa_parsed = _parse(res.qa_payload or payload_text)
+        all_counts = qa_parsed.get("counts") or {}
+        if scope is not None:
+            scoped_items = _filter_qa_items(
+                list(qa_parsed.get("items") or []),
+                scope["start"],
+                scope["end"],
+                owner_start_only=bool(lease_id),
+            )
+            counts_out = _audit_counts(scoped_items)
+        else:
+            counts_out = all_counts
+        is_sensitive = getattr(session, "mode", "standard") == "sensitive"
+        out = {
+            "ok": res.ok,
+            "action": payload.action,
+            "message": res.message,
+            "cues_changed": res.cues_changed,
+            "cue_count": len(session.review_cues),
+            "updated": stats.get("updated", 0),
+            "adopted": stats.get("adopted", 0),
+            "skipped_noisy": stats.get("skipped_noisy", 0),
+            "skipped_overlap": stats.get("skipped_overlap", 0),
+            "ids": stats.get("ids", []),
+            "counts": counts_out,
+            "scope": scope,
+            "redacted": is_sensitive,
+            "can_undo": session.can_undo,
+            "can_redo": session.can_redo,
+            "undo_label": session.undo_label(),
+            "redo_label": session.redo_label(),
+        }
+        if scope is not None:
+            out["counts_all"] = all_counts
+        return out
 
 
 class TimelineAlignRequest(BaseModel):
@@ -351,6 +447,7 @@ class TimelineAlignRequest(BaseModel):
     start: float | None = None
     end: float | None = None
     all_scopes: bool = False
+    lease: str = ""
     label: str = ""
 
 

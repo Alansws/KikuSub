@@ -433,6 +433,7 @@ def batch_adopt_or_mark(
     start_s: float | None = None,
     end_s: float | None = None,
     project_dir: str | Path | None = None,
+    owner_start_only: bool = False,
 ) -> tuple[QaActionResult, dict]:
     """批量操作质检队列（单步历史、零正文泄漏友好）：
 
@@ -442,6 +443,7 @@ def batch_adopt_or_mark(
     - ``action="sync"``：把已被现有字幕时间覆盖的 ``pending`` 漏检项批量标为 ``done (filled)``。
     - ``action="mark"`` / ``"skip"``：按 ``ids`` 批量修改状态。
     - 传入 ``start_s`` / ``end_s`` 时，仅操作时间上落在该作用域区间内的条目，绝不越界触碰其他章节。
+    - 传入 ``owner_start_only=True`` 时，严格按半开起止归属（``start_s <= item.start < end_s``）。
     """
     from .retry_quality import assess_retry_cues, is_auto_adoptable_ensemble
 
@@ -459,6 +461,12 @@ def batch_adopt_or_mark(
         if start_s is None and end_s is None:
             return True
         it_s = float(item.get("start", 0.0) or 0.0)
+        if owner_start_only:
+            if start_s is not None and it_s < float(start_s):
+                return False
+            if end_s is not None and it_s >= float(end_s):
+                return False
+            return True
         it_e = float(item.get("end", it_s) or it_s)
         if start_s is not None and it_e <= float(start_s):
             return False

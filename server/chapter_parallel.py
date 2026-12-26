@@ -768,6 +768,7 @@ LEASE_REQUIRED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/translations"),
         ("POST", "/api/handoff"),
         ("POST", "/api/handoff/batch"),
+        ("POST", "/api/qa/batch"),
     }
 )
 
@@ -917,7 +918,6 @@ BLOCK_IN_PARALLEL: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/prompts/{template_id}/reset"),
         ("POST", "/api/prompts/{template_id}/select"),
         ("POST", "/api/qa/action"),
-        ("POST", "/api/qa/batch"),
         ("POST", "/api/qa/garble/dismiss"),
         ("POST", "/api/qa/timeline/align"),
         ("POST", "/api/qa/triage/adopt"),
