@@ -76,11 +76,11 @@ def _is_under(child: Path, parent: Path) -> bool:
 
 def resolve_root_for_source(source_path: Path, *, root: Path | None = None) -> Path:
     """为写前自动快照解析目标根目录（防 ``glossary_global`` 读写分裂 + 保证测试隔离）。"""
+    if root is not None:
+        return Path(root).expanduser().resolve()
     env = (os.environ.get(ENV_SNAPSHOTS_DIR) or "").strip()
     if env:
         return Path(env).expanduser().resolve()
-    if root is not None:
-        return Path(root).expanduser().resolve()
     resolved = Path(source_path).expanduser().resolve()
     data_dir = paths.SETTINGS_PATH.parent.resolve()
     output_dir = paths.OUTPUT_DIR.resolve()

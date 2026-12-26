@@ -153,6 +153,10 @@ def test_high_precision_ordering_within_same_second(tmp_path: Path):
 
 def test_prompts_and_glossary_write_create_bak_and_isolated_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv(snaps.ENV_SNAPSHOTS_DIR, raising=False)
+    # tier.sh 会把 TMPDIR 设在 repo/build/tmp 下；隔离 data_dir/output_dir 避免 tmp_path 被判定为生产目录
+    fake_data = tmp_path / "app_data"
+    monkeypatch.setattr(snaps.paths, "SETTINGS_PATH", fake_data / "settings.json")
+    monkeypatch.setattr(snaps.paths, "OUTPUT_DIR", fake_data / "outputs")
 
     # prompts.json
     p_path = tmp_path / "prompts.json"
