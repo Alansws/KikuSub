@@ -44,12 +44,12 @@ describe('核对台全屏播放器结构与接线守卫', () => {
     assert.match(stageSrc, /exitStageFullscreen/);
   });
 
-  it('App.svelte 在 Escape 链顶部优先拦截 stageFullscreen.active', () => {
-    const appSrc = read('renderer/src/App.svelte');
+  it('appShortcuts.svelte.ts 在 Escape 链顶部优先拦截 stageFullscreen.active', () => {
+    const appSrc = read('renderer/src/lib/appShortcuts.svelte.ts');
     const fsEscapeIdx = appSrc.indexOf("stageFullscreen.active && e.key === 'Escape'");
     const cmdEscapeIdx = appSrc.indexOf("commandPalette.open && e.key === 'Escape'");
-    assert.ok(fsEscapeIdx !== -1, 'App.svelte 缺少 stageFullscreen.active Escape 拦截');
-    assert.ok(cmdEscapeIdx !== -1, 'App.svelte 缺少 commandPalette.open Escape 拦截');
+    assert.ok(fsEscapeIdx !== -1, 'appShortcuts.svelte.ts 缺少 stageFullscreen.active Escape 拦截');
+    assert.ok(cmdEscapeIdx !== -1, 'appShortcuts.svelte.ts 缺少 commandPalette.open Escape 拦截');
     assert.ok(fsEscapeIdx < cmdEscapeIdx, 'stageFullscreen.active 必须排在 commandPalette.open 之前');
   });
 
@@ -176,16 +176,16 @@ describe('核对台全屏播放器结构与接线守卫', () => {
     );
   });
 
-  it('App.svelte 全屏键盘白名单守卫排在 ⌘,（openSettings）与 commandPalette 之前', () => {
-    const appSrc = read('renderer/src/App.svelte');
+  it('appShortcuts.svelte.ts 全屏键盘白名单守卫排在 ⌘,（openSettings）与 commandPalette 之前', () => {
+    const appSrc = read('renderer/src/lib/appShortcuts.svelte.ts');
     assert.match(appSrc, /\bFULLSCREEN_ALLOWED_ACTIONS\b/);
     const onKeyIdx = appSrc.indexOf('function onKey(');
-    assert.ok(onKeyIdx !== -1, 'App.svelte 未找到 function onKey');
+    assert.ok(onKeyIdx !== -1, 'appShortcuts.svelte.ts 未找到 function onKey');
     const fsGuardIdx = appSrc.indexOf('if (stageFullscreen.active)', onKeyIdx);
     const settingsIdx = appSrc.indexOf('openSettings()', onKeyIdx);
     const cmdEscapeIdx = appSrc.indexOf("commandPalette.open && e.key === 'Escape'", onKeyIdx);
-    assert.ok(fsGuardIdx !== -1, 'App.svelte 缺少 stageFullscreen.active 键盘白名单守卫');
-    assert.ok(settingsIdx !== -1, 'App.svelte onKey 内未找到 openSettings()');
+    assert.ok(fsGuardIdx !== -1, 'appShortcuts.svelte.ts 缺少 stageFullscreen.active 键盘白名单守卫');
+    assert.ok(settingsIdx !== -1, 'appShortcuts.svelte.ts onKey 内未找到 openSettings()');
     assert.ok(fsGuardIdx < settingsIdx, '全屏键盘白名单守卫必须排在 ⌘, openSettings() 之前');
     assert.ok(fsGuardIdx < cmdEscapeIdx, '全屏键盘白名单守卫必须排在 commandPalette 之前');
   });

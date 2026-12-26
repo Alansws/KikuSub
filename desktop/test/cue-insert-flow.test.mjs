@@ -74,10 +74,10 @@ test('调用方一律从 lib 模块 import，不从 store 拿', () => {
         's',
       ).test(code);
       if (fromStore) offenders.push(`${rel}: ${name} 仍从 store 取`);
-      // import 说明符不带 .ts 后缀：'../lib/trackRemoval.svelte'
-      const spec = target.replace(/\.ts$/, '');
+      // import 说明符不带 .ts 后缀：'../lib/trackRemoval.svelte' 或同目录 './trackRemoval.svelte'
+      const spec = target.replace(/\.ts$/, '').replace(/^lib\//, '(?:lib/|\\./)');
       const fromLib = new RegExp(
-        `import\\s*\\{[^}]*\\b${name}\\b[^}]*\\}\\s*from\\s*['"][^'"]*${spec.replace('.', '\\.')}['"]`,
+        `import\\s*\\{[^}]*\\b${name}\\b[^}]*\\}\\s*from\\s*['"][^'"]*${spec}['"]`,
         's',
       ).test(code);
       if (!fromLib) offenders.push(`${rel}: ${name} 没有从 ${target} import`);

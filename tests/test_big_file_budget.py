@@ -220,7 +220,8 @@ BUDGET = {
     #              `setExport*` / `startExport` 动作搬进 `lib/exportStore.svelte.ts`，
     #              本机 TTS 状态与动作搬进 `lib/ttsStore.svelte.ts`（store 通过 bridge
     #              注入依赖并原样再导出，组件 import 路径不变）。实测 2980 → 2822 → 2141。
-    "desktop/renderer/src/lib/store.svelte.ts": 2141,
+    "desktop/renderer/src/lib/store.svelte.ts": 170,
+    "desktop/renderer/src/App.svelte": 1087,
     "desktop/renderer/src/views/ReviewView.svelte": 1769,
 }
 
