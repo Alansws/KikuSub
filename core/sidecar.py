@@ -17,6 +17,9 @@
 
 `tests/test_sidecar_parity.py` 把 7 条路径的逐字符输出钉死；`sidecar_path()` 的每个
 参数都对应上面某一条语义，新增第 8 类边车时**先加一条 parity 样本**再写代码。
+
+日落门禁（2026-12-26 议题五拍板）：至少保留至工程中心化（`projects/<id>/`）
+稳定运行 **2 个正式发版周期**后，再根据旧文件迁移日志决定是否下线。
 """
 
 from __future__ import annotations

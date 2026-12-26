@@ -339,18 +339,27 @@ function modelsDir() {
 }
 
 /** 目录里至少有任一引擎的**必需文件**，才算“老用户已经装过”，不再弹首次向导。 */
+function isPermissionError(err) {
+  return Boolean(err && (err.code === 'EACCES' || err.code === 'EPERM'));
+}
+
 function modelsPresent(dir) {
   const whisper = path.join(dir, 'anime-whisper', 'model.safetensors');
   try {
     if (fs.existsSync(whisper)) return true;
-  } catch {
-    /* 权限问题按未安装处理 */
+  } catch (err) {
+    if (isPermissionError(err)) {
+      mainLog('warn', `modelsPresent: 无权限访问 ${whisper} (${err.code})`);
+    }
   }
   const qwenDir = path.join(dir, 'qwen3-asr-ja-anime');
   try {
     if (!fs.existsSync(path.join(qwenDir, 'config.json'))) return false;
     return fs.readdirSync(qwenDir).some((name) => name.endsWith('.safetensors'));
-  } catch {
+  } catch (err) {
+    if (isPermissionError(err)) {
+      mainLog('warn', `modelsPresent: 无权限访问 ${qwenDir} (${err.code})`);
+    }
     return false;
   }
 }
@@ -431,8 +440,10 @@ function findTool(name) {
     const candidate = path.join(dir, name);
     try {
       if (fs.existsSync(candidate)) return candidate;
-    } catch {
-      /* 忽略无权限的目录 */
+    } catch (err) {
+      if (isPermissionError(err)) {
+        mainLog('warn', `findTool(${name}): 无权限访问 ${candidate} (${err.code})`);
+      }
     }
   }
   return null;

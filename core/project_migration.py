@@ -7,6 +7,9 @@
    （或 `{stem}.qa.json` 通过内部 `media_identity` 归属校验）时，才将其 `shutil.move`
    到 `{output_dir}/_legacy_migrated_backup/<project_id>/<rel_path>`；
    校验失败或异常时原文件原地不动，绝不删除。
+
+日落门禁（2026-12-26 议题五拍板）：至少保留至工程中心化（`projects/<id>/`）
+稳定运行 **2 个正式发版周期**后，再根据旧文件迁移日志决定是否下线。
 """
 
 from __future__ import annotations
