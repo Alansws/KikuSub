@@ -10,8 +10,9 @@
 
 import { api, type Cue, type DualRow, type DualScope, type DualStats } from './api';
 import { confirmSheet } from './confirmSheet.svelte';
+import { findInsertIndex } from './dualScope';
 import { registerProjectResetHook } from './projectLifecycle.svelte';
-import { app, applyCueSnapshot, scheduleDraftSave, toast, updateCue } from './store.svelte';
+import { app, applyCueSnapshot, loadTranslations, scheduleDraftSave, toast, updateCue } from './store.svelte';
 
 export const dual = $state({
   exists: false,
@@ -354,6 +355,40 @@ export async function adoptAltText(index: number, text: string): Promise<boolean
   try {
     await updateCue(index, { text }, `采用第二版：第 ${index + 1} 条`);
     return true;
+  } finally {
+    dual.adopting = -1;
+  }
+}
+
+/**
+ * `only_b`（A 漏句）一键补入核对台：按 B 自己的时间码升序插入。
+ * 走既有 `api.insertCue`（服务端同步扩展平行译文轨、1 步统一历史、⌘Z 可撤回）。
+ */
+export async function insertAltCue(row: DualRow): Promise<boolean> {
+  if (dual.adopting >= 0) return false;
+  const text = String(row.b_text || '').trim();
+  if (!text) {
+    toast('B 这一行是空的，没有可插入的文本', 'warn');
+    return false;
+  }
+  const index = findInsertIndex(app.cues, row.start);
+  dual.adopting = index;
+  try {
+    const res = await api.insertCue(index, {
+      start: row.start,
+      end: row.end,
+      text,
+      label: '双引擎补入漏句',
+    });
+    applyCueSnapshot(res);
+    await loadTranslations();
+    scheduleDraftSave();
+    await loadAltDiff();
+    toast(`已从第二版补入第 ${index + 1} 条（⌘Z 可撤回）`);
+    return true;
+  } catch (err) {
+    toast(`补入失败：${(err as Error).message}`, 'error');
+    return false;
   } finally {
     dual.adopting = -1;
   }

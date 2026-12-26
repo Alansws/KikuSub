@@ -5,10 +5,13 @@
    */
   import Icon from '../components/Icon.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
+  import StatusStrip, { type StatusItem } from '../components/ai/StatusStrip.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { CheckBox, EmptyState, InfoTooltip, MacButton, PopoverControl, SegmentedControl, VirtualList } from '../components/ui';
+  import { CheckBox, EmptyState, IconButton, InfoTooltip, MacButton, PopoverControl, SegmentedControl, VirtualList } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { app, focusRange, jumpToCue, setView, toast, updateCue } from '../lib/store.svelte';
+  import { setAiMode } from '../lib/aiWorkspace.svelte';
+  import { rememberAiTab } from '../lib/aiTab.svelte';
   import { hasBlockingModalOpen } from '../lib/modalGuard.svelte';
   import { isCueFlagged } from '../lib/reviewFlags';
   import { toggleFlagAt } from '../lib/reviewFlags.svelte';
@@ -24,6 +27,7 @@
     deleteAltReview,
     dual,
     importAltReview,
+    insertAltCue,
     loadAltDiff,
     refreshAltReview,
     replacePrimaryWithAlt,
@@ -151,22 +155,40 @@
       : '整列用第二版覆盖核对台；只压一步历史，⌘Z 可整批退回',
   );
 
-  const sourceLabel = $derived.by(() => {
-    const name = String(dual.source?.name ?? '').trim();
-    const at = dual.createdAt ? new Date(dual.createdAt * 1000).toLocaleString() : '';
-    const when = at ? `${altIsImported() ? '导入于' : '生成于'} ${at}` : '';
-    return [name, when, altParamsLabel()].filter(Boolean).join(' · ');
-  });
+  const infoTipText = 'j/k 换行 · Space 试听 · E 原地编辑 · B 存疑书签';
 
-  const infoTipText = $derived(
-    [
-      sourceLabel,
-      'A 列只读，单行采用 B 只改文本不动时间轴。',
-      '快捷键：j/k 换行 · Space 试听 · e 编辑 · b 书签',
-    ]
-      .filter(Boolean)
-      .join('\n'),
-  );
+  function sendToDualPolish(): void {
+    altMenuOpen = false;
+    setAiMode('dual');
+    rememberAiTab('polish');
+    setView('polish');
+    if (scoped && scope) {
+      toast(`已切换到 AI 双源润色（当前聚焦：${scopeName(scope)}）`);
+    }
+  }
+
+  const statusItems = $derived.by((): StatusItem[] => {
+    const out: StatusItem[] = [];
+    if (dual.exists && dual.error) {
+      out.push({
+        id: 'dual-err',
+        level: 0,
+        tone: 'err',
+        text: dual.error,
+        actions: retryAction,
+      });
+    }
+    if (dual.exists && scoped && banner) {
+      out.push({
+        id: 'dual-scope',
+        level: 2,
+        tone: 'info',
+        text: banner,
+        actions: dualPolishAction,
+      });
+    }
+    return out;
+  });
 
   function goTranscribe(): void {
     if (app.cues.length) chooseTarget('alt');
@@ -422,6 +444,14 @@
 
 <svelte:window onkeydown={onWindowKey} />
 
+{#snippet retryAction()}
+  <button type="button" class="aiw-link" onclick={() => void loadAltDiff()}>重试</button>
+{/snippet}
+
+{#snippet dualPolishAction()}
+  <MacButton variant="link" size="sm" onclick={sendToDualPolish}>用 AI 双源润色本段 →</MacButton>
+{/snippet}
+
 <WorkbenchDiffLayout framed={dual.exists} class="dual">
   {#snippet left()}
     {#if dual.exists}
@@ -608,6 +638,11 @@
 
         {#snippet children()}
           <div class="dual-menu" role="menu">
+            <button type="button" class="dual-menu-item" role="menuitem" onclick={sendToDualPolish}>
+              <Icon name="sparkle" size={12} />
+              <span>送去 AI 双源润色 →</span>
+            </button>
+            <div class="dual-menu-sep" role="separator"></div>
             <button type="button" class="dual-menu-item" role="menuitem" onclick={importB}>
               <Icon name="folder" size={12} />
               <span>导入字幕替换 B 版</span>
@@ -626,19 +661,8 @@
   {/snippet}
 
   {#snippet banners()}
-    {#if dual.exists && scoped && banner}
-      <div class="scope-banner focused">
-        <Icon name="range" size={11} />
-        <span>{banner}</span>
-      </div>
-    {/if}
-    {#if dual.exists && dual.error}
-      <div class="aiw-banner err">
-        <Icon name="warn" size={11} />
-        <span>{dual.error}</span>
-        <span class="aiw-spacer"></span>
-        <button type="button" class="aiw-link" onclick={() => void loadAltDiff()}>重试</button>
-      </div>
+    {#if statusItems.length}
+      <StatusStrip items={statusItems} variant="inline" />
     {/if}
   {/snippet}
 
@@ -658,7 +682,7 @@
   {:else}
     <div class="cols">
       <span class="c-time">时间码</span>
-      <span class="c-side">A · 核对台当前版本（只读）{#if scoped}<i class="col-scope">仅本段</i>{/if}</span>
+      <span class="c-side">A · 核对台（双击可改）{#if scoped}<i class="col-scope">仅本段</i>{/if}</span>
       <span class="c-mark" title="一致 / 修改 / 仅 A / 仅 B">
         对照
       </span>
@@ -715,7 +739,7 @@
               </span>
             </button>
 
-            <div class="c-side a" ondblclick={() => startRowEdit(row)}>
+            <div class="c-side a" class:editable={row.a_indices.length > 0} ondblclick={() => startRowEdit(row)}>
               {#if editingKey === key}
                 <textarea
                   class="edit-box"
@@ -787,6 +811,15 @@
                 <Icon name={playing ? 'pause' : 'play'} size={10} />
                 <span class="act-t">{playing ? '停止' : '试听'}</span>
               </MacButton>
+              {#if row.a_indices.length > 0}
+                <IconButton
+                  size="sm"
+                  label="原地微调 A 稿（E）"
+                  onclick={() => startRowEdit(row)}
+                >
+                  <Icon name="pencil" size={11} />
+                </IconButton>
+              {/if}
               {#if row.kind === 'diff'}
                 <MacButton
                   variant="ghost"
@@ -799,6 +832,19 @@
                 >
                   <Icon name="check" size={10} />
                   <span class="act-t">{dual.adopting === row.a_indices[0] ? '采用中…' : '采用 B'}</span>
+                </MacButton>
+              {:else if row.kind === 'only_b'}
+                <MacButton
+                  variant="ghost"
+                  size="sm"
+                  class="act-btn adopt"
+                  onclick={() => void insertAltCue(row)}
+                  disabled={dual.adopting >= 0}
+                  title="按 B 版时间码插入到核对台（⌘Z 可撤回）"
+                  ariaLabel="插入第二版漏句到核对台"
+                >
+                  <Icon name="plus" size={10} />
+                  <span class="act-t">插入</span>
                 </MacButton>
               {/if}
             </div>
@@ -984,18 +1030,6 @@
     line-height: 18px;
   }
 
-  .scope-banner {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: var(--sp-1) var(--sp-4);
-    font-size: 11.5px;
-    line-height: 18px;
-    color: var(--accent-text);
-    background: var(--accent-soft);
-    border-bottom: 0.5px solid var(--line-2);
-  }
-
   .dual-menu {
     display: flex;
     flex-direction: column;
@@ -1040,7 +1074,7 @@
   .cols,
   .row {
     display: grid;
-    grid-template-columns: 88px minmax(0, 1fr) 48px minmax(0, 1fr) 116px;
+    grid-template-columns: 88px minmax(0, 1fr) 48px minmax(0, 1fr) 144px;
     column-gap: var(--sp-4);
     align-items: start;
     padding: var(--sp-2) var(--sp-4);
@@ -1152,6 +1186,18 @@
   }
   .c-side.a {
     color: var(--ink);
+  }
+  .c-side.a.editable {
+    cursor: text;
+    border-radius: var(--rad-control);
+    padding: 2px 6px;
+    margin: -2px -6px;
+    border: 1px solid transparent;
+    transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+  }
+  .c-side.a.editable:hover {
+    border-color: var(--line);
+    background: var(--row-hover);
   }
   .c-side.b {
     color: var(--ink-2);
