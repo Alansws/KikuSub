@@ -6,6 +6,9 @@
   import Icon from '../components/Icon.svelte';
   import GapFillCard from '../components/GapFillCard.svelte';
   import AiApplyBar from '../components/ai/AiApplyBar.svelte';
+  import AiChannelPill from '../components/ai/AiChannelPill.svelte';
+  import AiGeneratingStage from '../components/ai/AiGeneratingStage.svelte';
+  import AiMoreMenu from '../components/ai/AiMoreMenu.svelte';
   import ChunkRail from '../components/ai/ChunkRail.svelte';
   import ScopeChunkPopover from '../components/ai/ScopeChunkPopover.svelte';
   import SourceTemplatePopover from '../components/ai/SourceTemplatePopover.svelte';
@@ -14,9 +17,8 @@
   import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { CheckBox, EmptyState, IconButton, InfoTooltip, MacButton, SegmentedControl, SelectControl, VirtualList } from '../components/ui';
+  import { CheckBox, EmptyState, IconButton, InfoTooltip, MacButton, SelectControl, VirtualList } from '../components/ui';
   import '../components/ai/ai-workbench.css';
-  import { openSettings } from '../lib/settings/nav.svelte';
   import {
     loadStyleMemory,
     previewStyleBatch,
@@ -31,6 +33,7 @@
     aiApiReady,
     aiBatchActive,
     aiBatchSpan,
+    aiChannelView,
     aiChunkList,
     aiChunkPreview,
     aiCurrentChunk,
@@ -46,6 +49,9 @@
     loadAiProposal,
     loadAiSetup,
     parseAiPastedSrt,
+    replanAiChunks,
+    restoreAiChunkSnapshot,
+    saveAiProposalAs,
     selectAiChunk,
     setAiChannel,
     setAiChunkOn,
@@ -197,6 +203,7 @@
   });
 
   const apiReady = $derived(aiSetup.loaded && aiApiReady());
+  const channelView = $derived(aiChannelView(true));
   const invalid = $derived(!isGapMode && Boolean(ai.proposal) && !ai.digestMatch);
   /**
    * 顶栏要显示的那一条错误。
@@ -270,24 +277,6 @@
     }
   });
 
-  const channelOptions = $derived([
-    {
-      value: 'api',
-      label: '自动 API',
-      icon: 'sparkle',
-      disabled: !apiReady,
-      title: apiReady
-        ? '把原文字幕翻译成所选语种（只生成建议，不改原文）'
-        : '设置 → Agent 与 AI 里启用并填写 API Key；也可以直接用「外部手动」',
-    },
-    {
-      value: 'manual',
-      label: '外部手动',
-      icon: 'paste',
-      title: '复制提示词到网页版 / 任意聊天模型，再把回复粘回来',
-    },
-  ]);
-
   const langLabel = $derived(
     ai.lang === 'en' ? 'English' : ai.lang === 'zh-Hant' ? '繁體' : '简体',
   );
@@ -359,7 +348,15 @@
     // 2026-12-14 T7：这里原来有一条 `id: 'invalid'` 的红底报错（带「更新建议 / 丢弃」
     // 两个动作），和底部应用区的失效提示重复喊同一件事，还在顶栏制造一条红带。
     // 现在失效只在底部以中性灰字说明，且逐行勾选/编辑置灰——用户直接重来。
-    if (isGapMode && gapFill.error) {
+    if (!isGapMode && ai.chunkStale && ai.chunkStaleReason) {
+      items.push({
+        id: 'chunk-stale',
+        level: 0,
+        tone: 'warn',
+        text: ai.chunkStaleReason,
+        actions: staleActions,
+      });
+    } else if (isGapMode && gapFill.error) {
       items.push({ id: 'gap-err', level: 0, tone: 'err', text: gapFill.error });
     } else if (!isGapMode && ai.proposal && shownError) {
       items.push({ id: 'err', level: 0, tone: 'err', text: shownError });
@@ -435,6 +432,13 @@
   <button type="button" class="aiw-link" onclick={jumpToFirstMissing}>定位第 1 处</button>
 {/snippet}
 
+{#snippet staleActions()}
+  <MacButton variant="link" size="sm" onclick={() => replanAiChunks(true)}>重新分批</MacButton>
+  {#if ai.chunkHasSnapshot}
+    <MacButton variant="link" size="sm" onclick={() => restoreAiChunkSnapshot()}>恢复上一版</MacButton>
+  {/if}
+{/snippet}
+
 {#snippet warningActions()}
   <MacButton variant="link" size="sm" onclick={() => (ai.changedOnly = true)}>只看改动</MacButton>
   <MacButton
@@ -453,21 +457,6 @@
   progress={ai.generating ? ai.progress : null}
   class="ai"
 >
-  {#snippet left()}
-    <div class="aiw-lane-wrap">
-      {#if apiReady}
-        <SegmentedControl
-          size="sm"
-          class="aiw-lane-seg"
-          options={channelOptions}
-          value={ai.channel}
-          ariaLabel="执行通道"
-          onchange={(next) => setAiChannel(next as 'api' | 'manual')}
-        />
-      {/if}
-    </div>
-  {/snippet}
-
   {#snippet center()}
     <SourceTemplatePopover
       bind:open={sourceOpen}
@@ -599,17 +588,13 @@
 
   {#snippet right()}
     <div class="aiw-actions">
-      {#if ai.channel === 'api'}
-        {#if !apiReady && aiSetup.loaded}
-          <MacButton
-            variant="secondary"
-            size="sm"
-            onclick={() => openSettings('ai')}
-            title="在设置中启用并配置 AI Key"
-          >
-            去设置
-          </MacButton>
-        {/if}
+      <AiChannelPill
+        view={channelView}
+        model={aiSetup.model}
+        disabled={ai.generating || ai.applying}
+        onSelect={setAiChannel}
+      />
+      {#if channelView.isApi}
         {#if ai.generating}
           <MacButton
             variant="destructive"
@@ -620,23 +605,20 @@
           >
             {ai.cancelling ? '正在中断…' : '停止'}
           </MacButton>
-        {/if}
-        {#if !isEmpty || ai.generating}
+        {:else if !isEmpty}
           <MacButton
-            variant="primary"
+            variant="secondary"
             size="sm"
             onclick={startAiTranslate}
-            disabled={ai.generating || !app.cues.length || !apiReady}
-            title={apiReady
-              ? '把原文字幕翻译成所选语种（只生成建议，不改原文）'
-              : '先在设置 → Agent 与 AI 里启用并配置 API Key'}
+            disabled={!app.cues.length}
+            title="重新生成译文建议（不改原文）"
           >
-            {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
+            重新生成
           </MacButton>
         {/if}
-      {:else}
+      {:else if !isEmpty || pendingPaste}
         <MacButton
-          variant={pendingPaste || isEmpty ? 'secondary' : 'primary'}
+          variant="secondary"
           size="sm"
           onclick={() => void copyAiPrompt()}
           disabled={!app.cues.length}
@@ -649,7 +631,7 @@
           复制提示词
         </MacButton>
         <MacButton
-          variant={pendingPaste ? 'primary' : 'secondary'}
+          variant={pendingPaste && !isEmpty ? 'primary' : 'secondary'}
           size="sm"
           onclick={openPasteSheet}
           disabled={!app.cues.length}
@@ -658,14 +640,19 @@
           {pendingPaste ? `粘贴第 ${ai.chunkIndex} 批结果` : '粘贴结果'}
         </MacButton>
       {/if}
+      <AiMoreMenu
+        note={ai.proposal && !isGapMode ? proposalNote : ''}
+        {apiReady}
+        hasProposal={!isGapMode && Boolean(ai.proposal)}
+        onImport={() => void importAiProposal()}
+        onSaveAs={() => void saveAiProposalAs()}
+        onDiscard={() => void discardAiProposal()}
+      />
       <InfoTooltip
         text={[
           '译文写入独立平行轨，不改动原文与时间轴。',
-          ai.proposal && !isGapMode ? proposalNote : '',
           '应用后支持 ⌘Z 一次整批退回。',
-        ]
-          .filter(Boolean)
-          .join('\n')}
+        ].join('\n')}
         placement="bottom"
         label="双语翻译说明"
       />
@@ -712,30 +699,36 @@
       title="没有待补译文"
       text="当前范围里的译文都已补齐。"
     />
+  {:else if !hasProposal && !isGapMode && ai.generating}
+    <AiGeneratingStage
+      title={`正在生成${langLabel}译文…`}
+      stage={ai.stage}
+      progress={ai.progressPct || ai.progress}
+      etaS={ai.etaS}
+      cancelling={ai.cancelling}
+      onCancel={cancelAiPolish}
+    />
   {:else if !hasProposal}
     <EmptyState
-      icon={ai.channel === 'api' ? 'sparkle' : 'paste'}
+      icon={channelView.isApi ? 'sparkle' : 'paste'}
       title="还没有译文建议"
-      text={ai.channel === 'api'
-        ? `将原文翻译为「${ai.lang === 'en' ? 'English' : ai.lang === 'zh-Hant' ? '繁體中文' : '简体中文'}」，写入平行译文轨，原文与时间轴不改。`
-        : '复制提示词给外部模型翻译，再把 SRT 粘回来按时间轴对齐。'}
-      hint={ai.channel === 'api'
-        ? (apiReady ? '生成后可逐条核对并写入平行译文轨。' : '先在设置里配好 API Key。')
-        : '可在「粘贴结果」弹窗内直接拖入或导入建议文件。'}
+      text={`将原文翻译为「${ai.lang === 'en' ? 'English' : ai.lang === 'zh-Hant' ? '繁體中文' : '简体中文'}」，写入平行译文轨，原文与时间轴不改。`}
+      hint={channelView.isApi
+        ? `当前模型：${aiSetup.model || '未填模型'} · ${scopeSummary}`
+        : `当前范围：${scopeSummary} · 外部手动模式`}
     >
       {#snippet actions()}
-        {#if ai.channel === 'api'}
-          <MacButton
-            variant="primary"
-            size="md"
-            onclick={startAiTranslate}
-            disabled={ai.generating || !apiReady}
-          >
-            {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
+        {#if channelView.isApi}
+          <MacButton variant="primary" size="md" onclick={startAiTranslate}>
+            {channelView.primaryActionLabel}
           </MacButton>
-          {#if !apiReady && aiSetup.loaded}
-            <MacButton variant="secondary" size="md" onclick={() => openSettings('ai')}>去设置</MacButton>
-          {/if}
+        {:else if pendingPaste}
+          <MacButton variant="primary" size="md" onclick={openPasteSheet}>
+            粘贴第 {ai.chunkIndex} 批结果
+          </MacButton>
+          <MacButton variant="secondary" size="md" onclick={() => void copyAiPrompt()}>
+            重新复制
+          </MacButton>
         {:else}
           <MacButton variant="primary" size="md" onclick={() => void copyAiPrompt()}>
             复制提示词

@@ -58,23 +58,21 @@ describe('工作台顶栏溢出菜单清理与 InfoTooltip 重构守卫', () => 
     assert.doesNotMatch(src, /在右上角 ⋯ 菜单里/);
     assert.match(src, /data-discard-proposal/);
     assert.match(src, /显示理由/);
-
-    const left = snippetRange(src, '{#snippet left()}', ['{#snippet center()}']);
+    // 议题四：工具栏不再保留 left 凹槽区，通道收敛为 right 的 AiChannelPill + AiMoreMenu
+    assert.doesNotMatch(src, /\{#snippet left\(\)\}/);
     const right = snippetRange(src, '{#snippet right()}', ['{#snippet rail()}']);
-    assert.doesNotMatch(left, /InfoTooltip/);
     assert.match(right, /InfoTooltip/);
   });
 
-  it('ReshapeView.svelte 移除 ProposalMenu 与 ops 模式，并将顶栏 InfoTooltip 移到 right 最右侧', () => {
+  it('ReshapeView.svelte 移除 ProposalMenu 与僵尸 ops 重置，改为按需 StructureOpsSheet，并将 InfoTooltip 移到 right 最右侧', () => {
     const src = read('renderer/src/views/ReshapeView.svelte');
     assert.doesNotMatch(src, /ProposalMenu/);
-    assert.doesNotMatch(src, /structure\.svelte/);
     assert.doesNotMatch(src, /局部结构修补/);
     assert.doesNotMatch(src, /在右上角 ⋯ 菜单里/);
-
-    const left = snippetRange(src, '{#snippet left()}', ['{#snippet center()}']);
+    assert.doesNotMatch(src, /reshape\.mode === 'ops'/);
+    assert.match(src, /StructureOpsSheet/);
+    assert.doesNotMatch(src, /\{#snippet left\(\)\}/);
     const right = snippetRange(src, '{#snippet right()}', ['{#snippet rail()}']);
-    assert.doesNotMatch(left, /InfoTooltip/);
     assert.match(right, /InfoTooltip/);
   });
 
@@ -84,13 +82,10 @@ describe('工作台顶栏溢出菜单清理与 InfoTooltip 重构守卫', () => 
     assert.doesNotMatch(src, /另存建议/);
     assert.doesNotMatch(src, /重新加载建议/);
     assert.doesNotMatch(src, /在右上角 ⋯ 菜单里/);
-    assert.doesNotMatch(src, /更多操作/);
     assert.match(src, /data-style-preview/);
     assert.match(src, /data-discard-proposal/);
-
-    const left = snippetRange(src, '{#snippet left()}', ['{#snippet center()}']);
+    assert.doesNotMatch(src, /\{#snippet left\(\)\}/);
     const right = snippetRange(src, '{#snippet right()}', ['{#snippet rail()}']);
-    assert.doesNotMatch(left, /InfoTooltip/);
     assert.match(right, /InfoTooltip/);
   });
 });
