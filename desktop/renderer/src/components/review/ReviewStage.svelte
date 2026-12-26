@@ -63,6 +63,9 @@
     hasVideo = true,
     mediaName = '',
     onpickcover,
+    onwheelscrub,
+    scrubHud = null,
+    scrubActive = false,
   }: {
     src?: string;
     /** 封面图的 `?proxy=1` 地址（空串 = 没有封面图）。 */
@@ -88,7 +91,17 @@
     /** 拖高的上限（窗口可用高度的一半），由父组件按视口算。 */
     maxStageHeight?: number;
     ondragbar?: (height: number) => void;
+    onwheelscrub?: (e: WheelEvent) => void;
+    scrubHud?: { timeText: string; deltaText: string; keyframe: boolean } | null;
+    scrubActive?: boolean;
   } = $props();
+
+  $effect(() => {
+    stageFullscreen.scrubbing = scrubActive;
+    return () => {
+      stageFullscreen.scrubbing = false;
+    };
+  });
 
   let frameEl = $state<HTMLDivElement | null>(null);
   let videoEl = $state<HTMLVideoElement | null>(null);
@@ -235,6 +248,12 @@
     closed = true;
   }
 
+  function onFrameWheel(e: WheelEvent) {
+    if (!src || closed || !onwheelscrub) return;
+    if ((e.target as HTMLElement | null)?.closest('button, .fs-hud, .cap-pop, .proxy-gate')) return;
+    onwheelscrub(e);
+  }
+
   function onFramePointerDown(e: PointerEvent) {
     if (!stageFullscreen.active || !src || e.button !== 0) {
       pointerDownOnBlank = false;
@@ -297,6 +316,7 @@
       class:is-fullscreen={stageFullscreen.active}
       class:cursor-hidden={stageFullscreen.active && !stageFullscreen.hudVisible}
       bind:this={frameEl}
+      onwheel={onFrameWheel}
       onpointerdown={onFramePointerDown}
       onclick={onFrameClick}
       ondblclick={onFrameDblClick}
@@ -466,6 +486,14 @@
       >
         <Icon name={stageFullscreen.active ? 'compress' : 'expand'} size={12} />
       </button>
+    {/if}
+    {#if scrubHud}
+      <div class="scrub-hud" aria-live="off">
+        <span class="sh-time">{scrubHud.timeText}</span>
+        {#if scrubHud.deltaText}
+          <span class="sh-delta">{scrubHud.deltaText}</span>
+        {/if}
+      </div>
     {/if}
     <ReviewFullscreenHud />
     </div>
@@ -956,5 +984,31 @@
     .player {
       width: min(640px, 100%, calc((100vh - 170px) * 16 / 9));
     }
+  }
+  .scrub-hud {
+    position: absolute;
+    top: var(--sp-3);
+    left: 50%;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-3);
+    border-radius: var(--rad-pill);
+    background: var(--hud-bg);
+    color: var(--hud-ink);
+    border: 1px solid var(--hud-border);
+    backdrop-filter: var(--hud-blur);
+    -webkit-backdrop-filter: var(--hud-blur);
+    box-shadow: var(--hud-shadow);
+    font-family: var(--font-mono);
+    font-size: var(--fs-sm);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.2;
+    pointer-events: none;
+    z-index: 5;
+  }
+  .sh-delta {
+    color: var(--hud-ink-2);
   }
 </style>

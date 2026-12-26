@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-const { RULER_LABEL_GAP, rulerLabelX, paintRuler } = await import(
+const { RULER_LABEL_GAP, rulerLabel, rulerLabelX, paintRuler } = await import(
   '../renderer/src/lib/waveformDraw.ts'
 );
 
@@ -70,4 +70,11 @@ test('窄画布放不下时只画刻度、跳过标签，绝不叠字', () => {
     const prev = labels[i - 1];
     assert.ok(labels[i].x >= prev.x + prev.width + RULER_LABEL_GAP - 0.01);
   }
+});
+
+test('rulerLabel 在 >= 3600s 时规范进位为 H:MM:SS（含十分之一秒）', () => {
+  assert.equal(rulerLabel(4260, 5), '1:11:00');
+  assert.equal(rulerLabel(4260.5, 0.5), '1:11:00.5');
+  assert.equal(rulerLabel(10800, 300), '3:00:00');
+  assert.equal(rulerLabel(125, 5), '2:05');
 });

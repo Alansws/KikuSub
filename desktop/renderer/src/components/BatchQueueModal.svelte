@@ -19,6 +19,7 @@
     SelectControl,
   } from './ui';
   import { portal } from '../lib/portal';
+  import { formatDuration } from '../lib/time';
   import { app, openMedia, toast } from '../lib/store.svelte';
   import {
     clampModalRect,
@@ -216,9 +217,7 @@
   function formatItemMeta(duration: number, size: number): string {
     const parts: string[] = [];
     if (duration > 0) {
-      const m = Math.floor(duration / 60);
-      const s = Math.floor(duration % 60);
-      parts.push(`${m}:${String(s).padStart(2, '0')}`);
+      parts.push(formatDuration(duration));
     }
     if (size > 0) {
       const mb = size / (1024 * 1024);

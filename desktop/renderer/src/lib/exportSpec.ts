@@ -47,14 +47,21 @@ export interface ExportPlanSpec {
   estimated: string;
 }
 
-/** 秒 → `7s` / `1m 20s`。 */
+/** 秒 → `7s` / `1m 20s` / `1h 15m 20s`。 */
 export function secondsLabel(sec: number | undefined | null): string {
   if (!sec || sec <= 0) return '';
   const total = Math.round(sec);
   if (total < 60) return `${total}s`;
-  const m = Math.floor(total / 60);
+  if (total < 3600) {
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return s ? `${m}m ${s}s` : `${m}m`;
+  }
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
-  return s ? `${m}m ${s}s` : `${m}m`;
+  if (s > 0) return `${h}h ${m}m ${s}s`;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
 }
 
 /**

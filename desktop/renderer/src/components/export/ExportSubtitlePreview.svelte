@@ -280,7 +280,8 @@
     font-variant-numeric: tabular-nums;
   }
   .sp-time {
-    flex: 0 0 128px;
+    flex: 0 0 auto;
+    min-width: 128px;
     font-size: 11px;
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;

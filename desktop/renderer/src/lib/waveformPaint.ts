@@ -92,7 +92,10 @@ export function renderWaveformFrame(
     separatorStrong: colors.sepStrong,
     text: colors.text3,
     xOf,
-    avoid: [xOf(frame.playTime) - 36, xOf(frame.playTime) + 36],
+    avoid: (() => {
+      const avoidHalf = frame.playTime >= 3600 ? 46 : 36;
+      return [xOf(frame.playTime) - avoidHalf, xOf(frame.playTime) + avoidHalf];
+    })(),
   });
 
   if (!frame.peaks.length) {

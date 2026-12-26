@@ -16,12 +16,16 @@ import type { Cue, ReviewBookmark } from './api';
 
 const pad = (n: number, w = 2) => String(n).padStart(w, '0');
 
-/** 与 `lib/time.ts` 的 `tcShort` 同口径（MM:SS.mmm），这里内联以保持零依赖。 */
+/** 与 `lib/time.ts` 的 `tcShort` 同口径（<1h MM:SS.mmm，>=1h H:MM:SS.mmm），这里内联以保持零依赖。 */
 export function shortTime(sec: number): string {
-  const value = Math.max(0, Number(sec) || 0);
-  const minutes = Math.floor(value / 60);
-  const rest = value % 60;
-  return `${pad(minutes)}:${pad(Math.floor(rest))}.${pad(Math.round((rest % 1) * 1000), 3)}`;
+  const totalMs = Math.max(0, Math.round((Number(sec) || 0) * 1000));
+  const h = Math.floor(totalMs / 3_600_000);
+  const m = Math.floor((totalMs % 3_600_000) / 60_000);
+  const s = Math.floor((totalMs % 60_000) / 1000);
+  const ms = totalMs % 1000;
+  return h > 0
+    ? `${h}:${pad(m)}:${pad(s)}.${pad(ms, 3)}`
+    : `${pad(m)}:${pad(s)}.${pad(ms, 3)}`;
 }
 
 /** 下标仍然可信的容差：编辑 / 局部重转会轻微挪动起止，超过它就不再认下标。 */

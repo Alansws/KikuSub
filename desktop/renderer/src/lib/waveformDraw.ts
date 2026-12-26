@@ -55,19 +55,22 @@ export function rulerLabelX(tickX: number, labelWidth: number, width: number): n
   return Math.max(0, clamped);
 }
 
-/** 刻度标签：小于 1 秒时显示十分之一秒，避免出现两位小数。 */
+/** 刻度标签：小于 1 秒时显示十分之一秒；≥1 小时自动进位为 H:MM:SS（/ H:MM:SS.d）。 */
 export function rulerLabel(t: number, step: number): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
   if (step < 1) {
     const tenths = Math.round(Math.max(0, t) * 10);
-    const m = Math.floor(tenths / 600);
+    const h = Math.floor(tenths / 36000);
+    const m = Math.floor((tenths % 36000) / 600);
     const s = Math.floor(tenths / 10) % 60;
-    return `${m}:${String(s).padStart(2, '0')}.${tenths % 10}`;
+    return h > 0 ? `${h}:${pad(m)}:${pad(s)}.${tenths % 10}` : `${m}:${pad(s)}.${tenths % 10}`;
   }
-  const total = Math.round(t);
-  const m = Math.floor(total / 60);
+  const total = Math.max(0, Math.round(t));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
-  if (step < 60) return `${m}:${String(s).padStart(2, '0')}`;
-  return `${m}:00`;
+  if (step < 60) return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+  return h > 0 ? `${h}:${pad(m)}:00` : `${m}:00`;
 }
 
 import type { Cue } from './api';

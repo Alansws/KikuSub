@@ -124,7 +124,7 @@ test('scopeSummary 给弹层与 tooltip：段数 · 时长 · 条数', () => {
   );
   assert.equal(
     scopeSummary({ start: 0, end: 0, label: '' }, { cueCount: 982, duration: 3600 }),
-    '整部影片 · 60:00 · 982 条',
+    '整部影片 · 1:00:00 · 982 条',
   );
 });
 

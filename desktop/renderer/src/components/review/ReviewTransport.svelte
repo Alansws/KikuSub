@@ -268,7 +268,8 @@
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     font-family: var(--font-mono);
-    min-width: 38px;
+    white-space: nowrap;
+    min-width: 48px;
     text-align: right;
   }
   .tp-track {

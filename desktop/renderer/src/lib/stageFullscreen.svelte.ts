@@ -12,6 +12,8 @@ export const stageFullscreen = $state({
   active: false,
   fallback: false,
   hudVisible: true,
+  /** 触控板关键帧擦洗期间暂挂全屏自动显隐同步，防止控制条与光标闪烁抢镜。 */
+  scrubbing: false,
   /** 退出全屏时的纯黑溶解幕：'hold'（遮住缩窗/bounds 还原/vibrancy 重建）→ 'fade'（90ms 轻快淡出）→ 'idle' */
   exitVeil: 'idle' as 'idle' | 'hold' | 'fade',
 });
@@ -134,6 +136,7 @@ export function pingFullscreenHud(playing: boolean): void {
  * - 播放态：若当前可见且未悬停锁定，启动 2.5s 自动隐藏倒计时（已隐藏则保持隐藏）。
  */
 export function syncFullscreenPlayingState(playing: boolean): void {
+  if (stageFullscreen.scrubbing) return;
   lastPlayingState = playing;
   if (!stageFullscreen.active) return;
   if (!playing) {
@@ -209,6 +212,7 @@ export async function enterStageFullscreen(el: HTMLElement | null): Promise<void
     stageFullscreen.hudVisible = true;
     stageFullscreen.active = true;
     stageFullscreen.fallback = false;
+    stageFullscreen.scrubbing = false;
     await nextFrame();
     await nextFrame();
 
@@ -274,6 +278,7 @@ export async function exitStageFullscreen(): Promise<void> {
       stageFullscreen.active = false;
       stageFullscreen.fallback = false;
       stageFullscreen.hudVisible = true;
+      stageFullscreen.scrubbing = false;
       syncFullscreenDomFlag(false);
       // 2. 等常规工作台首帧落盘后立刻补绘波形并以 90ms 轻快淡出，既消除亮色白闪，又不留黑屏停顿感。
       await nextFrame();
@@ -299,6 +304,7 @@ export async function exitStageFullscreen(): Promise<void> {
     stageFullscreen.active = false;
     stageFullscreen.fallback = false;
     stageFullscreen.hudVisible = true;
+    stageFullscreen.scrubbing = false;
     stageFullscreen.exitVeil = 'idle';
     syncFullscreenDomFlag(false);
     flushDeferredWaveformPaint();
