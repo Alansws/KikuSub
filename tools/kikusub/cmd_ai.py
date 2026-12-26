@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import tempfile
@@ -82,6 +83,141 @@ def _check_prompt_freshness(
     return ""
 
 
+def _compute_source_digest(texts: list[str]) -> str:
+    """与 references/digest.md 逐字节一致的 sha256 源指纹。"""
+    lines = [f"{idx}\t{str(text or '').strip()}" for idx, text in enumerate(texts, start=1)]
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+
+
+def _hydrate_auto_digest_proposal(
+    client: Client,
+    kind: str,
+    data: dict,
+    *,
+    start: int | None = None,
+    end: int | None = None,
+    lang: str = "",
+) -> dict:
+    """将轻量补丁 JSON 补全为标准提案结构（自动拉取实时原文并计算 source.digest）。
+
+    支持两种轻量形态：
+    1. `{"items": [{"i": 4, "after": "...", "note": "..."}, ...]}`
+    2. `{"4": "...", "9": "..."}`（顶层键全为 1-based 整数字符串）
+    若调用方显式携带了非空 `before`，会逐条校验与实时原文一致，不匹配即拒绝防漂移。
+    """
+    if client.is_sensitive():
+        raise CliError("Sensitive 模式下不支持 --auto-digest，请按敏感模式流程提交标准提案。")
+
+    patch_map: dict[int, dict] = {}
+    if isinstance(data.get("items"), list):
+        for raw in data["items"]:
+            if not isinstance(raw, dict):
+                raise CliError("轻量提案 items[] 中每项必须是对象")
+            raw_i = raw.get("i")
+            if isinstance(raw_i, bool) or not isinstance(raw_i, int) or raw_i < 1:
+                raise CliError(f"轻量提案条号 i 必须为 >= 1 的整数：{raw_i!r}")
+            if raw_i in patch_map:
+                raise CliError(f"轻量提案包含重复条号 i={raw_i}")
+            if "after" not in raw:
+                raise CliError(f"轻量提案条号 i={raw_i} 缺少 after 字段")
+            patch_map[raw_i] = {
+                "after": str(raw.get("after") if raw.get("after") is not None else ""),
+                "before": str(raw["before"]) if raw.get("before") is not None else None,
+                "note": str(raw.get("note") or ""),
+            }
+    elif data and all(isinstance(k, str) and k.isdigit() and int(k) >= 1 for k in data.keys()):
+        for k, v in data.items():
+            idx_i = int(k)
+            if isinstance(v, dict):
+                if "after" not in v:
+                    raise CliError(f"轻量提案条号 i={idx_i} 缺少 after 字段")
+                patch_map[idx_i] = {
+                    "after": str(v.get("after") if v.get("after") is not None else ""),
+                    "before": str(v["before"]) if v.get("before") is not None else None,
+                    "note": str(v.get("note") or ""),
+                }
+            else:
+                patch_map[idx_i] = {
+                    "after": str(v if v is not None else ""),
+                    "before": None,
+                    "note": "",
+                }
+    else:
+        raise CliError(
+            '--auto-digest 需要 {"items": [{"i": N, "after": "..."}]} 或 {"N": "..."} 格式的轻量 JSON'
+        )
+
+    src_range = (data.get("source") or {}).get("range") if isinstance(data.get("source"), dict) else None
+    lo = start
+    hi = end
+    if lo is None and isinstance(src_range, dict) and isinstance(src_range.get("from"), int):
+        lo = int(src_range["from"])
+    if hi is None and isinstance(src_range, dict) and isinstance(src_range.get("to"), int):
+        hi = int(src_range["to"])
+    if patch_map:
+        if lo is None:
+            lo = min(patch_map)
+        if hi is None:
+            hi = max(patch_map)
+    if lo is None or hi is None or lo < 1 or hi < lo:
+        raise CliError("无法确定 --auto-digest 区间，请提供有效 items 或显式传 --from / --to")
+
+    out_of_range = sorted(i for i in patch_map if i < lo or i > hi)
+    if out_of_range:
+        raise CliError(f"轻量提案包含超出区间 {lo}–{hi} 的条号：{out_of_range[:5]}")
+
+    cues_res = client.get("/api/cues")
+    live_cues = list(cues_res.get("cues") or cues_res.get("items") or []) if isinstance(cues_res, dict) else []
+    total = len(live_cues)
+    if total == 0:
+        raise CliError("当前工程暂无字幕，无法使用 --auto-digest")
+    if hi > total:
+        raise CliError(f"--auto-digest 区间终点 {hi} 超出当前总条数 {total}，请先刷新条号")
+
+    slice_cues = live_cues[lo - 1 : hi]
+    before_texts = [str(c.get("text") or "") for c in slice_cues]
+
+    if kind == "translate":
+        missing_idx = [i for i in range(lo, hi + 1) if i not in patch_map]
+        if missing_idx:
+            raise CliError(
+                f"translate --auto-digest 区间 {lo}–{hi} 缺少 {len(missing_idx)} 条译文（如 {missing_idx[:5]}），"
+                "请补齐或改用 kikusub translate-gap"
+            )
+
+    built_items: list[dict] = []
+    for offset, live_text in enumerate(before_texts):
+        cue_i = lo + offset
+        entry = patch_map.get(cue_i)
+        if entry is not None:
+            if entry["before"] is not None and entry["before"].strip() != live_text.strip():
+                raise CliError(
+                    f"第 {cue_i} 条原文已漂移（期望 {entry['before']!r}，当前为 {live_text!r}），请先刷新字幕后再提交",
+                    error_code="SOURCE_DRIFT",
+                )
+            item: dict = {"i": cue_i, "before": live_text, "after": entry["after"]}
+            if entry["note"]:
+                item["note"] = entry["note"]
+        else:
+            item = {"i": cue_i, "before": live_text, "after": live_text}
+        built_items.append(item)
+
+    hydrated: dict = {
+        "version": 1,
+        "kind": kind,
+        "src_lang": str(data.get("src_lang") or "ja"),
+        "source": {
+            "count": len(before_texts),
+            "digest": _compute_source_digest(before_texts),
+            "range": {"from": lo, "to": hi},
+        },
+        "items": built_items,
+    }
+    if kind == "translate":
+        hydrated["dst_lang"] = lang or str(data.get("dst_lang") or "")
+    return hydrated
+
+
 def cmd_propose(client: Client, args) -> dict:
     path = Path(args.file).expanduser()
     if not path.exists():
@@ -152,6 +288,15 @@ def cmd_propose(client: Client, args) -> dict:
             raise CliError(f"不是合法的提案 JSON：{path}（{exc}）") from exc
         if not isinstance(data, dict):
             raise CliError("提案 JSON 顶层必须是对象（见 docs/contracts/ai-proposal.md）")
+        if getattr(args, "auto_digest", False):
+            data = _hydrate_auto_digest_proposal(
+                client,
+                args.kind,
+                data,
+                start=getattr(args, "start", None),
+                end=getattr(args, "end", None),
+                lang=str(getattr(args, "lang", "") or ""),
+            )
         if args.kind == "translate":
             raw_items = data.get("items") if isinstance(data.get("items"), list) else []
             item_indices = [
