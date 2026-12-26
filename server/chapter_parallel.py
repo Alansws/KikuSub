@@ -21,7 +21,7 @@ from core.dual_scope import format_clock
 from core.subtitles import SubtitleCue
 
 from .chapter_leases import extract_lease_token
-from .deps import _ensure_chapters_synced, media_duration, note_actor_activity, settings_path
+from .deps import _ensure_chapters_synced, media_duration, note_actor_activity, peek_request_project, settings_path
 from .errors import ApiError
 from .payloads import _draft_stem, _media_stem, _output_dir, _snapshot, mark_garble_edited
 
@@ -690,7 +690,305 @@ def enforce_chapter_write_guard(
     return None, ""
 
 
+LEASE_MANAGEMENT_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/chapters/claim"),
+        ("POST", "/api/chapters/release"),
+        ("GET", "/api/chapters/leases"),
+    }
+)
+
+# 1. 并行期免租约放行的只读 POST / 通道 A 切窗 / 并发安全写 / 租约管理 / 里程碑创建
+ALLOW_WITHOUT_LEASE: frozenset[tuple[str, str]] = frozenset(
+    {
+        # 租约管理
+        ("POST", "/api/chapters/claim"),
+        ("POST", "/api/chapters/release"),
+        # 并发安全词表 upsert（Phase 4 路由）与只读词表分析
+        ("POST", "/api/glossary/upsert"),
+        ("POST", "/api/glossary/discover"),
+        ("POST", "/api/glossary/scan"),
+        ("POST", "/api/glossary/global/match"),
+        ("POST", "/api/glossary/extract-prompt"),
+        ("POST", "/api/glossary/extract-parse"),
+        # 通道 A 听音切片与只读导出
+        ("POST", "/api/cues/export-windows"),
+        ("POST", "/api/cues/uncertain/export-clips"),
+        ("POST", "/api/audio-clip/plan"),
+        ("POST", "/api/audio-clip"),
+        ("POST", "/api/rescue/export"),
+        ("POST", "/api/cues/export"),
+        ("POST", "/api/export/plan"),
+        ("POST", "/api/export/estimate"),
+        ("POST", "/api/export/style-preview"),
+        # 风格 / 词库只读计算 POST
+        ("POST", "/api/style-memory/lint"),
+        ("POST", "/api/style-memory/preview-match"),
+        ("POST", "/api/style-memory/distill-prompt"),
+        ("POST", "/api/lexicon/search"),
+        ("POST", "/api/lexicon/match"),
+        ("POST", "/api/lexicon/review/queue"),
+        ("POST", "/api/lexicon/near-forms"),
+        ("POST", "/api/lexicon/romaji"),
+        ("POST", "/api/lexicon/family-suggestions"),
+        ("POST", "/api/lexicon/export"),
+        ("POST", "/api/lexicon/capture-clip"),
+        # 里程碑创建（不含删除与恢复）
+        ("POST", "/api/cues/milestones"),
+        # 非破坏性切工程、刷盘、播放头、日志与只读探测 / UI 桥接
+        ("POST", "/api/projects/open"),
+        ("POST", "/api/session/bind"),
+        ("POST", "/api/session/flush"),
+        ("POST", "/api/projects/flush"),
+        ("POST", "/api/session/track-pref"),
+        ("POST", "/api/log"),
+        ("POST", "/api/media/recent-status"),
+        ("POST", "/api/ui/command"),
+        ("POST", "/api/ui/reply"),
+        ("POST", "/api/diagnostics/bundle"),
+        ("POST", "/api/ai/models"),
+        ("POST", "/api/ai/test"),
+        ("POST", "/api/ai/from-srt"),
+        ("POST", "/api/ai/gap-from-srt"),
+        ("POST", "/api/ai/reshape/from-text"),
+        ("POST", "/api/script/parse"),
+        ("POST", "/api/system/warmup"),
+        ("POST", "/api/batch/probe"),
+    }
+)
+
+# 2. 并行期凭有效租约放行的 5 个章内端点（handler 首行再调 enforce_chapter_write_guard）
+LEASE_REQUIRED: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/cues/batch-ops"),
+        ("POST", "/api/cues/clean-fillers"),
+        ("POST", "/api/ai/proposal"),
+        ("POST", "/api/ai/apply"),
+        ("POST", "/api/translations"),
+    }
+)
+
+# 3. 并行期硬拦截的全局写路由（未知路由亦默认按此拒绝）
+BLOCK_IN_PARALLEL: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("DELETE", "/api/ai/proposal"),
+        ("DELETE", "/api/ai/reshape/proposal"),
+        ("DELETE", "/api/ai/structure"),
+        ("DELETE", "/api/alt-review"),
+        ("DELETE", "/api/assets/snapshots/{domain}/{snapshot_id}"),
+        ("DELETE", "/api/batch/{item_id}"),
+        ("DELETE", "/api/bookmark"),
+        ("DELETE", "/api/collections/{collection_id}"),
+        ("DELETE", "/api/collections/{collection_id}/members/{project_id}"),
+        ("DELETE", "/api/cues/milestones/{milestone_id}"),
+        ("DELETE", "/api/cues/{index}"),
+        ("DELETE", "/api/diagnostics/bundle/{name}"),
+        ("DELETE", "/api/export/presets/{preset_id}"),
+        ("DELETE", "/api/handoff"),
+        ("DELETE", "/api/handoff/{item_id}"),
+        ("DELETE", "/api/jobs/{job_id}"),
+        ("DELETE", "/api/lexicon/cards/{card_id}"),
+        ("DELETE", "/api/media/{media_id}"),
+        ("DELETE", "/api/media/{media_id}/proxy"),
+        ("DELETE", "/api/presets/{name}"),
+        ("DELETE", "/api/prompts/{template_id}"),
+        ("DELETE", "/api/style-memory/examples/{example_id}"),
+        ("DELETE", "/api/style-memory/profiles/{profile_id}"),
+        ("DELETE", "/api/style-memory/term-prefs/{pref_id}"),
+        ("DELETE", "/api/translations/{lang}"),
+        ("DELETE", "/api/tts/model"),
+        ("DELETE", "/api/tts/voices/{voice_id}"),
+        ("DELETE", "/api/workspace/scope"),
+        ("PATCH", "/api/ai/config"),
+        ("PATCH", "/api/batch/{item_id}"),
+        ("PATCH", "/api/collections/{collection_id}"),
+        ("PATCH", "/api/cues/uncertain/{cue_id}"),
+        ("PATCH", "/api/cues/{index}"),
+        ("PATCH", "/api/handoff/{item_id}"),
+        ("PATCH", "/api/prompts/{template_id}"),
+        ("PATCH", "/api/settings"),
+        ("PATCH", "/api/style-memory/examples/{example_id}"),
+        ("PATCH", "/api/translations/{lang}/{index}"),
+        ("PATCH", "/api/tts/voices/{voice_id}"),
+        ("POST", "/api/ai/arbitrate"),
+        ("POST", "/api/ai/jobs"),
+        ("POST", "/api/ai/local-batch"),
+        ("POST", "/api/ai/local-batch/cancel"),
+        ("POST", "/api/ai/local-model/load"),
+        ("POST", "/api/ai/local-model/unload"),
+        ("POST", "/api/ai/local-vision"),
+        ("POST", "/api/ai/local-vision/ocr"),
+        ("POST", "/api/ai/proposal/import"),
+        ("POST", "/api/ai/relay/export"),
+        ("POST", "/api/ai/relay/import"),
+        ("POST", "/api/ai/reshape/apply"),
+        ("POST", "/api/ai/reshape/proposal"),
+        ("POST", "/api/ai/structure/apply"),
+        ("POST", "/api/ai/structure/from-json"),
+        ("POST", "/api/ai/translate-cue"),
+        ("POST", "/api/alt-review/import"),
+        ("POST", "/api/alt-review/replace-primary"),
+        ("POST", "/api/anki/push"),
+        ("POST", "/api/assets/snapshots"),
+        ("POST", "/api/assets/snapshots/{domain}/{snapshot_id}/restore"),
+        ("POST", "/api/batch/apply-config"),
+        ("POST", "/api/batch/clear-failed"),
+        ("POST", "/api/batch/clear-finished"),
+        ("POST", "/api/batch/enqueue"),
+        ("POST", "/api/batch/pause"),
+        ("POST", "/api/batch/reorder"),
+        ("POST", "/api/batch/resume"),
+        ("POST", "/api/batch/retry-failed"),
+        ("POST", "/api/batch/{item_id}/retry"),
+        ("POST", "/api/bookmark"),
+        ("POST", "/api/chapters"),
+        ("POST", "/api/chapters/add"),
+        ("POST", "/api/chapters/auto-split"),
+        ("POST", "/api/chapters/renumber"),
+        ("POST", "/api/chapters/split"),
+        ("POST", "/api/collections"),
+        ("POST", "/api/collections/{collection_id}/members"),
+        ("POST", "/api/cues"),
+        ("POST", "/api/cues/apply-range"),
+        ("POST", "/api/cues/clean-punct"),
+        ("POST", "/api/cues/clear"),
+        ("POST", "/api/cues/delete"),
+        ("POST", "/api/cues/draft"),
+        ("POST", "/api/cues/draft/restore"),
+        ("POST", "/api/cues/history/jump"),
+        ("POST", "/api/cues/import"),
+        ("POST", "/api/cues/merge"),
+        ("POST", "/api/cues/milestones/{milestone_id}/restore"),
+        ("POST", "/api/cues/redo"),
+        ("POST", "/api/cues/replace-all"),
+        ("POST", "/api/cues/resplit"),
+        ("POST", "/api/cues/uncertain"),
+        ("POST", "/api/cues/uncertain/accept-reviewed"),
+        ("POST", "/api/cues/uncertain/apply"),
+        ("POST", "/api/cues/uncertain/batch"),
+        ("POST", "/api/cues/undo"),
+        ("POST", "/api/cues/{index}/insert"),
+        ("POST", "/api/cues/{index}/split"),
+        ("POST", "/api/diagnostics/log/clean"),
+        ("POST", "/api/diagnostics/log/clear"),
+        ("POST", "/api/engines/{engine_key}/download"),
+        ("POST", "/api/export"),
+        ("POST", "/api/export/presets"),
+        ("POST", "/api/fillers"),
+        ("POST", "/api/glossary"),
+        ("POST", "/api/glossary/apply"),
+        ("POST", "/api/glossary/extract"),
+        ("POST", "/api/glossary/global"),
+        ("POST", "/api/glossary/global/promote"),
+        ("POST", "/api/handoff"),
+        ("POST", "/api/handoff/batch"),
+        ("POST", "/api/history/checkpoint"),
+        ("POST", "/api/jobs"),
+        ("POST", "/api/jobs/{job_id}/pause"),
+        ("POST", "/api/jobs/{job_id}/resume"),
+        ("POST", "/api/lexicon/audio-sweep"),
+        ("POST", "/api/lexicon/autofill"),
+        ("POST", "/api/lexicon/backfill-romaji"),
+        ("POST", "/api/lexicon/batch-delete"),
+        ("POST", "/api/lexicon/batch-tag"),
+        ("POST", "/api/lexicon/cards"),
+        ("POST", "/api/lexicon/family-ignore"),
+        ("POST", "/api/lexicon/family-ignore-all"),
+        ("POST", "/api/lexicon/family-link"),
+        ("POST", "/api/lexicon/import"),
+        ("POST", "/api/lexicon/merge"),
+        ("POST", "/api/lexicon/migrate-bracket-tags"),
+        ("POST", "/api/lexicon/redo"),
+        ("POST", "/api/lexicon/review/grade"),
+        ("POST", "/api/lexicon/review/import-progress"),
+        ("POST", "/api/lexicon/review/restore"),
+        ("POST", "/api/lexicon/tags/delete"),
+        ("POST", "/api/lexicon/tags/rename"),
+        ("POST", "/api/lexicon/undo"),
+        ("POST", "/api/media"),
+        ("POST", "/api/media/consolidate"),
+        ("POST", "/api/media/cover"),
+        ("POST", "/api/media/relink"),
+        ("POST", "/api/media/{media_id}/proxy"),
+        ("POST", "/api/presets"),
+        ("POST", "/api/projects/purge"),
+        ("POST", "/api/prompts"),
+        ("POST", "/api/prompts/{template_id}/reset"),
+        ("POST", "/api/prompts/{template_id}/select"),
+        ("POST", "/api/qa/action"),
+        ("POST", "/api/qa/batch"),
+        ("POST", "/api/qa/garble/dismiss"),
+        ("POST", "/api/qa/timeline/align"),
+        ("POST", "/api/qa/triage/adopt"),
+        ("POST", "/api/script/align"),
+        ("POST", "/api/session/mode"),
+        ("POST", "/api/storage/prune"),
+        ("POST", "/api/style-memory/batch-delete"),
+        ("POST", "/api/style-memory/batch-move"),
+        ("POST", "/api/style-memory/batch-pin"),
+        ("POST", "/api/style-memory/dedupe"),
+        ("POST", "/api/style-memory/distill-local"),
+        ("POST", "/api/style-memory/examples"),
+        ("POST", "/api/style-memory/examples/{example_id}/pin"),
+        ("POST", "/api/style-memory/film-metrics"),
+        ("POST", "/api/style-memory/import"),
+        ("POST", "/api/style-memory/mine"),
+        ("POST", "/api/style-memory/profiles"),
+        ("POST", "/api/style-memory/redo"),
+        ("POST", "/api/style-memory/term-prefs"),
+        ("POST", "/api/style-memory/term-prefs/batch"),
+        ("POST", "/api/style-memory/undo"),
+        ("POST", "/api/system/release-memory"),
+        ("POST", "/api/translations/gap"),
+        ("POST", "/api/translations/import"),
+        ("POST", "/api/translations/undo"),
+        ("POST", "/api/translations/{lang}/replace"),
+        ("POST", "/api/tts"),
+        ("POST", "/api/tts/model/download"),
+        ("POST", "/api/tts/synthesize"),
+        ("POST", "/api/tts/voices/extract-from-media"),
+        ("POST", "/api/tts/voices/upload"),
+        ("POST", "/api/vad/assets/{asset_key}/download"),
+        ("PUT", "/api/cues/uncertain"),
+        ("PUT", "/api/presets/{name}"),
+        ("PUT", "/api/style-memory/active-profile"),
+        ("PUT", "/api/tts/voices/{voice_id}/ref-text"),
+        ("PUT", "/api/workspace/scope"),
+    }
+)
+
+
+def parallel_route_guard(request: Request) -> None:
+    """FastAPI 全局前置守卫：在任意 handler 执行前校验租约 TTL 与并行锁。"""
+    session = peek_request_project(request)
+    if session is None:
+        return
+    route = request.scope.get("route")
+    method = request.method.upper()
+    route_key = (method, getattr(route, "path", request.url.path))
+
+    if route_key not in LEASE_MANAGEMENT_ROUTES:
+        hdr_lease = extract_lease_token(request)
+        if hdr_lease:
+            session.chapter_leases.touch_and_validate(hdr_lease)
+
+    if method in ("GET", "HEAD", "OPTIONS"):
+        return
+    if not session.chapter_leases.has_active_leases():
+        return
+    if route_key in ALLOW_WITHOUT_LEASE or route_key in LEASE_REQUIRED:
+        return
+    raise ApiError(
+        "PARALLEL_MODE_LOCKED",
+        message=f"并行分章模式进行中，已拒绝全局写操作：{method} {route_key[1]}",
+    )
+
+
 __all__ = [
+    "ALLOW_WITHOUT_LEASE",
+    "BLOCK_IN_PARALLEL",
+    "LEASE_MANAGEMENT_ROUTES",
+    "LEASE_REQUIRED",
     "apply_chapter_polish_locked",
     "apply_chapter_translation_locked",
     "build_chapter_cues_response",
@@ -699,6 +997,7 @@ __all__ = [
     "cues_owned_by_chapter",
     "enforce_chapter_write_guard",
     "map_local_index",
+    "parallel_route_guard",
     "project_has_active_jobs",
     "resolve_chapter_window",
     "save_chapter_proposal",

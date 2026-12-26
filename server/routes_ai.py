@@ -1040,9 +1040,10 @@ def save_proposal(
 ) -> dict:
     """保存/覆盖提案（前端「另存」与外部 agent 的兜底通道）。写盘前必须校验。"""
     kind, lang = _normalize(payload.kind, payload.lang)
-    if (payload.chapter or "").strip():
-        from .chapter_parallel import save_chapter_proposal
-        return save_chapter_proposal(session, request, chapter=payload.chapter, kind=kind, lang=lang, proposal=payload.proposal, silent_activity=payload.silent_activity)
+    from .chapter_parallel import enforce_chapter_write_guard, save_chapter_proposal
+    win, _lease = enforce_chapter_write_guard(session, request, chapter=payload.chapter, lease=payload.lease)
+    if win is not None:
+        return save_chapter_proposal(session, request, chapter=win["chapter_id"], kind=kind, lang=lang, proposal=payload.proposal, silent_activity=payload.silent_activity)
     texts = _current_texts(session)
     if not texts: raise HTTPException(status_code=409, detail="当前没有可对照的字幕，无法保存提案")
     data = dict(payload.proposal or {})
@@ -1105,9 +1106,6 @@ def import_proposal(
     这比要求 agent 猜 output_dir 更可靠。
     """
     kind, lang = _normalize(payload.kind, payload.lang)
-    if (payload.chapter or "").strip():
-        from .chapter_parallel import save_chapter_proposal
-        return save_chapter_proposal(session, request, chapter=payload.chapter, kind=kind, lang=lang, proposal=payload.proposal, silent_activity=payload.silent_activity)
     texts = _current_texts(session)
     if not texts:
         raise HTTPException(status_code=409, detail="当前没有可对照的字幕，无法导入提案")
@@ -1155,11 +1153,13 @@ def apply_proposal(
 ) -> dict:
     """把提案（或其中被采纳的部分）写进核对台。**时间码不变，历史只压一次。**"""
     kind, lang = _normalize(payload.kind, payload.lang)
-    if kind != "polish":
-        raise HTTPException(status_code=422, detail="翻译提案请走 /api/translations 应用")
-    if (payload.chapter or "").strip():
-        from .chapter_parallel import apply_chapter_polish_locked
-        return apply_chapter_polish_locked(session, request, chapter=payload.chapter, kind=kind, lang=lang, accept=payload.accept, edits=payload.edits, proposal=payload.proposal)
+    if kind != "polish": raise HTTPException(status_code=422, detail="翻译提案请走 /api/translations 应用")
+    from .chapter_leases import allow_chapter_lease_write
+    from .chapter_parallel import apply_chapter_polish_locked, enforce_chapter_write_guard
+    win, lid = enforce_chapter_write_guard(session, request, chapter=payload.chapter, lease=payload.lease)
+    if win is not None:
+        with allow_chapter_lease_write(session, lid):
+            return apply_chapter_polish_locked(session, request, chapter=win["chapter_id"], kind=kind, lang=lang, accept=payload.accept, edits=payload.edits, proposal=payload.proposal)
 
     cues = session.review_cues
     if not cues:

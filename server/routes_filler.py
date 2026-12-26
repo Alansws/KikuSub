@@ -159,7 +159,15 @@ def clean_fillers(
     if tier not in {"safe", "all"}:
         raise HTTPException(status_code=422, detail=f"无效的 tier 参数：{payload.tier}")
 
-    use_chapter_local = bool((payload.lease or "").strip() or payload.chapter_local)
+    from contextlib import nullcontext
+
+    from .chapter_leases import allow_chapter_lease_write
+    from .chapter_parallel import cues_owned_by_chapter, enforce_chapter_write_guard
+
+    win, lease_id = enforce_chapter_write_guard(
+        session, request, chapter=payload.chapter, lease=payload.lease
+    )
+    use_chapter_local = bool(lease_id or payload.chapter_local)
     chapter_q = str(payload.chapter or "").strip()
     is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
 
@@ -167,11 +175,13 @@ def clean_fillers(
     extra_terms = list(fillers.get("extra") or [])
     muted_terms = list(fillers.get("muted") or [])
 
-    if use_chapter_local and chapter_q:
-        from .chapter_parallel import cues_owned_by_chapter, resolve_chapter_window
-
-        win = resolve_chapter_window(session, request, chapter_q)
-        with session.lock:
+    if use_chapter_local and win is not None:
+        write_ctx = (
+            allow_chapter_lease_write(session, lease_id)
+            if (lease_id and not payload.dry_run)
+            else nullcontext()
+        )
+        with write_ctx, session.lock:
             full_total = len(session.review_cues)
             if full_total == 0:
                 raise HTTPException(status_code=409, detail="当前没有可清理的字幕")

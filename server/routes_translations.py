@@ -286,19 +286,24 @@ def apply_translation(
     lang = (payload.lang or "").strip()
     if not lang:
         raise HTTPException(status_code=422, detail="必须指定语种")
-    if (payload.chapter or "").strip():
-        from .chapter_parallel import apply_chapter_translation_locked
+    from .chapter_leases import allow_chapter_lease_write
+    from .chapter_parallel import apply_chapter_translation_locked, enforce_chapter_write_guard
 
-        return apply_chapter_translation_locked(
-            session,
-            request,
-            chapter=payload.chapter,
-            lang=lang,
-            proposal=payload.proposal,
-            texts=payload.texts,
-            accept=payload.accept,
-            commit_fn=_commit_merged,
-        )
+    win, lease_id = enforce_chapter_write_guard(
+        session, request, chapter=payload.chapter, lease=payload.lease
+    )
+    if win is not None:
+        with allow_chapter_lease_write(session, lease_id):
+            return apply_chapter_translation_locked(
+                session,
+                request,
+                chapter=win["chapter_id"],
+                lang=lang,
+                proposal=payload.proposal,
+                texts=payload.texts,
+                accept=payload.accept,
+                commit_fn=_commit_merged,
+            )
     with session.lock:
         cues = session.review_cues
         if not cues:

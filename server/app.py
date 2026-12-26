@@ -27,6 +27,8 @@ from core.tts import TTSManager
 
 from . import API_VERSION, diag_hooks
 from .batch_queue import BatchQueueManager
+from .chapter_leases import extract_lease_token
+from .chapter_parallel import parallel_route_guard
 from .config import ServerConfig
 from .deps import actor_label
 from .errors import ERRORS, ApiError, error_body
@@ -297,6 +299,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         redoc_url=None,
         openapi_url=None,
         lifespan=_lifespan,
+        dependencies=[Depends(parallel_route_guard)],
     )
     app.state.config = config
     app.state.token = config.token
@@ -540,14 +543,14 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                             else None
                         ),
                         pre_history_seq=pre_history_seq,
-                        milestone_id=bound_session.consume_pending_auto_milestone(rev_before),
+                        milestone_id=bound_session.consume_pending_auto_milestone(rev_before, key=extract_lease_token(request)),
                     )
         elif (
             actor_hdr
             and response.status_code >= 400
             and getattr(request.state, "session", pre_session) is not None
         ):
-            getattr(request.state, "session", pre_session).clear_pending_auto_milestone()
+            getattr(request.state, "session", pre_session).clear_pending_auto_milestone(key=extract_lease_token(request))
         if 200 <= response.status_code < 300:
             asset_domain = _asset_domain_for_mutation(request.method, path)
             if asset_domain is not None:
