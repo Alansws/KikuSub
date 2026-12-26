@@ -36,7 +36,7 @@ updated: 2026-12-26 17:40
   2. 歌曲伴奏 / 强 BGM / 轰鸣盖人声 → 加 `--vocals`（纯人声分离，单次 ≤ 120s）；
   3. 偏耳 / 双声道左右各说各的 → 切 `--channels lr`；
   4. 中央旁白/主声压住立体声背景对话 → 叠加 `--vocals --channels side`（先去配乐再压中央声道，单声道原片自动退回 `_M`）；仍存疑再补 `kikusub rescue` / `handoff`。
-- **防误跳通用边界**：遇嘈杂空档、质检 `missed` 或疑似画内广播/报站时，先加 `--vocals` 复听确认再决定是否标 `not-speech`；区分无意义气声/喘息（如句首 `あっ/んっ`，交由 `clean-fillers` 清理）与有真实剧情/情绪作用的独立短回应或清晰画内广播，能听清的应保留。
+- **防误跳与气声边界**：遇嘈杂空档、质检 `missed` 或被环境音掩盖的弱人声时，先加 `--vocals` 复听确认再决定是否标 `not-speech`；能听清的背景/环境人声及有真实剧情或情绪作用的独立短回应/叹词应保留。`clean-fillers` **只剥句首、绝不删整条**；仅含无意义换气/拖尾气声的独立条目（如单条纯喘息 `ふぁぁ…` / `あー`），由 Agent 亲耳确认无剧情情绪后随 `cues-patch` 直接删除，切勿指望 `clean-fillers` 代删。
 
 ## 2. Standard 核心通道（主链路）
 
@@ -57,7 +57,7 @@ kikusub style status --json && kikusub glossary list --json
 kikusub export-windows --out <ws> --from-time 00:00 --to-time 15:00 --window 50 --overlap 0.5 --count 2 --channels mono --json
 ```
 1. **逐批连听**：先核对 `style status`（若 `active_profile` 为其他特定作品且未绑定当前工程，翻译与提交时在 `prompts render` 与 `propose translate` 显式传 `--style-profile default`，勿改全局 `active_profile` 以免影响并行会话）；单批切 2–3 窗（≤ 120s，仅随附当窗 A/B 轨与主译文），并行试听 `files[]` 后即删临时音频；遇配乐/偏耳/旁白压背景对话按 §1 听音阶梯局部升级（`--vocals` / `--channels lr|side`），用 `next_from_tc` 推进至本棒终点。
-2. **同步整理断句**：拆开粘连双人对话；同说话人遵守三原则：① 禁悬在助词/连体词尾硬断（如 `は/が/を/に/には/って`）；② 间隙 ≤ 0.4s 且合完 ≤ 28 字 / ≤ 5s 的完整意群优先 `merge`；③ 错把下句开头吸进上句尾时挪词并微调边界时间。无剧情对白的纯歌曲/OP/ED 乱码可直接整段删除，片尾彩蛋对白保留精校。
+2. **同步整理断句**：拆开粘连双人对话；同说话人遵守三原则：① 禁悬在助词/连体词尾硬断（如 `は/が/を/に/には/って`）；② 间隙 ≤ 0.4s 且合完 ≤ 28 字 / ≤ 5s 的完整意群优先 `merge`；③ 错把下句开头吸进上句尾时挪词并微调边界时间。无剧情对白的纯歌曲/OP/ED 乱码，以及亲耳确认无情绪/剧情作用的独立纯气声条，直接随 `cues-patch` 删除（`clean-fillers` 仅剥句首，绝不删整条）；片尾彩蛋对白保留精校。
 3. **双红线高频写回（支持边听边校边译，保证 `stale == 0`）**：每听完 **约 4–6 分钟音频（2–3 批）或累计满 40–50 条台词，先到者即触发**，立刻落盘写回（禁久听不提交）：
    - 有 **≥ 2 处** `merge`/`delete`/`insert` 结构调整时先 `kikusub cues-patch --file /tmp/patch.json --json`，再**重新执行 `kikusub cues --json` 刷新条号**；
    - 提交本段 `propose polish --from <N> --to <M> --auto-digest --apply`（轻量补丁只需写改动项的 `i` 与 `after`，CLI 自动算 `digest`；先落盘确认好的专名进 `glossary`）；
