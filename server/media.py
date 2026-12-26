@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from core import audio_cache, export_container, proxy, thumbnails, video_export
+from core import audio_cache, export_container, keyframes as keyframes_mod, proxy, thumbnails, video_export
 from core.paths import OUTPUT_DIR, ffprobe_bin
 from core.procutil import CommandCancelled, CommandTimeout, run_command
 
@@ -266,6 +266,8 @@ class MediaStore:
         self._items: dict[str, MediaInfo] = {}
         self._peaks: dict[tuple[str, int], _PeaksEntry] = {}
         self._max_peaks_entries = max_peaks_entries
+        self._keyframes: dict[tuple[str, str], tuple[float, list[float], str]] = {}
+        self._max_keyframes_entries = 16
 
     def _project_dir_for(self, media_path: Path) -> Path | None:
         if self._project_registry is None:
@@ -538,6 +540,8 @@ class MediaStore:
             self._items.pop(media_id, None)
             for key in [k for k in self._peaks if k[0] == media_id]:
                 self._peaks.pop(key, None)
+            for key in [k for k in self._keyframes if k[0] == media_id]:
+                self._keyframes.pop(key, None)
 
     # -- 波形 ---------------------------------------------------------------
 
@@ -593,3 +597,43 @@ class MediaStore:
                 # 不值得引入 LRU 计数开销。
                 self._peaks.pop(next(iter(self._peaks)), None)
             self._peaks[key] = _PeaksEntry(duration=duration, bins=key[1], values=list(values))
+
+    # -- 关键帧索引 ----------------------------------------------------------
+
+    def keyframes(self, media_id: str, *, use_proxy: bool = False) -> tuple[float, list[float], str]:
+        """返回 `(duration, keyframes, source)`。提取期间不持锁。"""
+        info = self.get(media_id)
+        if use_proxy:
+            cand = self.proxy_path(info)
+            if cand is not None and cand.suffix.lower() not in VISUAL_IMAGE_SUFFIXES and cand.exists():
+                target = cand
+            elif info.has_video:
+                target = info.path
+            else:
+                return info.duration, [], "none"
+        else:
+            if not info.has_video:
+                return info.duration, [], "none"
+            target = info.path
+
+        try:
+            st = target.stat()
+            file_sig = f"{target}:{st.st_size}:{st.st_mtime_ns}"
+        except OSError:
+            return info.duration, [], "error"
+
+        cache_key = (media_id, file_sig)
+        with self._lock:
+            hit = self._keyframes.get(cache_key)
+        if hit is not None:
+            return hit[0], list(hit[1]), hit[2]
+
+        values, source = keyframes_mod.load_or_extract_keyframes(
+            target, self._output_dir / "keyframes"
+        )
+        if values or source != "error":
+            with self._lock:
+                if len(self._keyframes) >= self._max_keyframes_entries:
+                    self._keyframes.pop(next(iter(self._keyframes)), None)
+                self._keyframes[cache_key] = (info.duration, list(values), source)
+        return info.duration, values, source

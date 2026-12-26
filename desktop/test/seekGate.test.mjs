@@ -280,3 +280,15 @@ test('busy 覆盖「在途」与「待落」两种状态', () => {
   assert.equal(gate.busy, false);
   gate.dispose();
 });
+
+test('单次请求可传入 minIntervalMs 覆盖默认节流间隔（不破坏缺省 110ms 行为）', async () => {
+  const el = fakeVideo();
+  const gate = createSeekGate({ getVideo: () => el, minIntervalMs: 110 });
+  gate.request(1);
+  el.seeked();
+  gate.request(2, { minIntervalMs: 20 });
+  assert.deepEqual(el.writes, [1], '20ms 内仍应单飞节流');
+  await sleep(35);
+  assert.deepEqual(el.writes, [1, 2], '传入 20ms 后不应再等默认 110ms');
+  gate.dispose();
+});

@@ -37,7 +37,7 @@
   import { scrollRowIntoView } from '../lib/reviewScroll';
   import { resolveBookmarkIndex } from '../lib/reviewBookmark';
   import { proxyJobBusy } from '../lib/jobState';
-  import { tcShort } from '../lib/time';
+  import { tc, tcShort } from '../lib/time';
   import { isTypingTarget } from '../lib/typing';
   import { flushCueDraftForCanvas } from '../lib/cueDraftCommit';
   import { clearDeleteAnchor, markCueDeleted, registerCueDelete, takeDeleteAnchor } from '../lib/reviewDelete';
@@ -53,6 +53,8 @@
   import { collectSnapTargets, snapCueTimes, snapThreshold } from '../lib/cueSnap';
   import { createScrubber, createScrubPan } from '../lib/scrub';
   import { createSeekGate } from '../lib/seekGate';
+  import { createStageKeyframesLoader } from '../lib/stageKeyframes.svelte';
+  import { KEYFRAME_SCRUB_MIN_INTERVAL_MS, createStageTrackpadScrubber, formatScrubDelta } from '../lib/stageTrackpadScrub';
   import { bindStallProbe, createVideoStallProbe } from '../lib/videoStallProbe';
   import { openMonitorPanel } from '../lib/monitorPanel.svelte';
   import {
@@ -62,7 +64,7 @@
     needsPlaybackFrames,
   } from '../lib/reviewPlaybackLoop';
   import { snapPrefs } from '../lib/snapPrefs.svelte';
-  import { stepCondensedPlayback } from '../lib/condensedState.svelte';
+  import { resetCondensedTracking, stepCondensedPlayback } from '../lib/condensedState.svelte';
   import {
     attachVideo,
     detachVideo,
@@ -319,6 +321,7 @@
     rollDrag = null;
     cueTip = null;
     prevFlagFiltered = false; lastRevealed = -1; resetFlagFilter();
+    stageScrub.cancel();
   });
 
   // ---------------- 波形包络 ----------------
@@ -439,6 +442,34 @@
   // 连点 40 次章节时旧代码会同时砸 40 个 seek，Chromium 不断中止再开新的，
   // 画面就停在旧帧上「卡死」——这是问题二的 A 类根因。
   const seekGate = createSeekGate({ getVideo: () => video });
+  const stageKeyframes = createStageKeyframesLoader();
+  let stageScrubHud = $state<{ timeText: string; deltaText: string; keyframe: boolean } | null>(null);
+  let stageScrubActive = $state(false);
+  $effect(() => {
+    const m = app.media;
+    const useProxy = Boolean(m?.proxy_ready && m.monitor_visual !== 'image');
+    const hasVisualVideo = Boolean(m && (useProxy || m.has_video));
+    stageKeyframes.sync({ mediaId: m?.id ?? '', useProxy, proxyVersion: m?.proxy_version ?? '', hasVisualVideo });
+  });
+  const stageScrub = createStageTrackpadScrubber({
+    getDuration: () => duration,
+    getTime: () => play.time,
+    getPlaying: () => Boolean(video && !video.paused && !video.ended),
+    getKeyframes: () => stageKeyframes.list,
+    onBegin: () => { scrub.cancel(); stageScrubActive = true; },
+    onEnd: () => { stageScrubActive = false; },
+    pause: () => video?.pause(),
+    resume: () => { if (video && video.paused) void video.play().catch(() => {}); },
+    setTime: (t) => { play.time = t; play.stopAt = 0; },
+    seekKeyframe: (t) => seekGate.request(t, { minIntervalMs: KEYFRAME_SCRUB_MIN_INTERVAL_MS }),
+    seekFallback: (t) => seekGate.request(t),
+    commitSeek: (t, onLanded) => seekGate.request(t, { exact: true, onLanded }),
+    onFinish: (t) => { resetCondensedTracking(t); revealPlayhead(t); },
+    onHud: (hud) => {
+      stageScrubHud = hud ? { timeText: tc(hud.targetTime, false), deltaText: formatScrubDelta(hud.deltaSec), keyframe: hud.keyframe } : null;
+    },
+  });
+  $effect(() => { if (app.view !== 'review') stageScrub.cancel(); });
 
   // 擦洗：拖动播放头或进度条时，play.time 立刻跟手，video.currentTime 最多每 110ms 写一次，
   // 避免一次拖动触发上百个 seek 请求把解码器拖死。状态机在 lib/scrub.ts。
@@ -476,7 +507,7 @@
   const playhead = createPlayheadTracker({
     stepPan: () => scrubPan.step(),
     getVideo: () => video,
-    scrubActive: () => scrub.active,
+    scrubActive: () => scrub.active || stageScrub.active,
     play,
     follow: () => follow,
     getView: () => ({ start: viewStart, span: viewSpan }),
@@ -524,6 +555,7 @@
       return () => untrack(() => {
         unbindHealth();
         // 组件级闸门只能 cancel 不能 dispose（`{#if src}` 重建节点后仍要继续用）。
+        stageScrub.cancel();
         seekGate.cancel();
         unbindLoop();
         detachVideo(node);
@@ -579,6 +611,7 @@
     // 暂停时的跳转也要让播放头可见（跟随开启时）；视频尚未绑定也要平移波形
     untrack(() => revealPlayhead(t));
     if (!video) return;
+    stageScrub.cancel();
     scrub.cancel(t);
     // 走闸门而不是直写：连点章节时只保留最后一个落点，不把解码器踩死。
     // 起播必须等**落点兑现**（`onLanded`）——闸门可能把这次请求排队、甚至整条去重，
@@ -693,6 +726,7 @@
 
   function seek(time: number) {
     // 外部定位打断在途擦洗，且不把播放重新拉起来
+    stageScrub.cancel();
     scrub.cancel(time);
     scrubPan.reset();
     seekTo(time);
@@ -710,6 +744,7 @@
     e.preventDefault();
     canvasFocus(e);
     trackDrag = true;
+    stageScrub.cancel();
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     } catch {
@@ -786,6 +821,7 @@
     // 武装交给第一次 pointermove：单击刻度条时指针本来就在近缘热区里，
     // 不能因为按下的位置靠边就自己滚起来。
     scrubPan.arm(clientX);
+    stageScrub.cancel();
     scrub.begin(t);
   }
 
@@ -1448,6 +1484,9 @@
       {stageHeight}
       maxStageHeight={maxStageHeight}
       ondragbar={(h) => setStageHeight(h)}
+      onwheelscrub={(e) => { if (stageScrub.onWheel(e)) e.preventDefault(); }}
+      scrubHud={stageScrubHud}
+      scrubActive={stageScrubActive}
       gate={videoGate}
       proxyReason={app.media?.proxy_reason ?? ''}
       onvideo={(node) => (video = node)}

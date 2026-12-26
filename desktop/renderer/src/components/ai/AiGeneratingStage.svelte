@@ -26,6 +26,11 @@
   const etaText = $derived.by(() => {
     if (etaS === null || !Number.isFinite(etaS) || etaS <= 0) return '';
     const sec = Math.max(1, Math.round(etaS));
+    if (sec >= 3600) {
+      const h = Math.floor(sec / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      return m > 0 ? `预计剩余 ${h} 小时 ${m} 分` : `预计剩余 ${h} 小时`;
+    }
     return sec >= 60 ? `预计剩余 ${Math.floor(sec / 60)} 分 ${sec % 60} 秒` : `预计剩余 ${sec}s`;
   });
   const subText = $derived([stage || '正在处理当前范围', `${pct}%`, etaText].filter(Boolean).join(' · '));

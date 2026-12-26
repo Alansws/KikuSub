@@ -1333,7 +1333,7 @@
   @media (max-width: 900px) {
     .cols,
     .row {
-      grid-template-columns: 74px minmax(0, 1fr) 44px minmax(0, 1fr) 60px;
+      grid-template-columns: 86px minmax(0, 1fr) 44px minmax(0, 1fr) 60px;
       column-gap: var(--sp-2);
       padding: var(--sp-2) var(--sp-3);
     }

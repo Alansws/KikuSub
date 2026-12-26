@@ -68,11 +68,15 @@ export type RollToPlayheadPlan =
 const round3 = (value: number): number => Math.round(value * 1000) / 1000;
 
 function shortTc(sec: number): string {
-  const ms = Math.max(0, Math.round(sec * 1000));
+  const totalMs = Math.max(0, Math.round(sec * 1000));
   const pad = (n: number, w = 2) => String(n).padStart(w, '0');
-  const m = Math.floor(ms / 60000);
-  const rest = ms - m * 60000;
-  return `${pad(m)}:${pad(Math.floor(rest / 1000))}.${pad(rest % 1000, 3)}`;
+  const h = Math.floor(totalMs / 3_600_000);
+  const m = Math.floor((totalMs % 3_600_000) / 60_000);
+  const s = Math.floor((totalMs % 60_000) / 1000);
+  const ms = totalMs % 1000;
+  return h > 0
+    ? `${h}:${pad(m)}:${pad(s)}.${pad(ms, 3)}`
+    : `${pad(m)}:${pad(s)}.${pad(ms, 3)}`;
 }
 
 function isConnectedGap(leftEnd: number, rightStart: number): boolean {

@@ -622,7 +622,7 @@
   .thead,
   .row {
     display: grid;
-    grid-template-columns: var(--cue-margin-w) 46px 78px 78px 44px minmax(0, 1fr) 104px;
+    grid-template-columns: var(--cue-margin-w) 46px 88px 88px 44px minmax(0, 1fr) 104px;
     align-items: center;
   }
   /* 表头右端的一簇：贴表格右缘顶格（`--sp-2` = 8px），断点徽章永远钉在最右上角，
@@ -804,7 +804,7 @@
     font-weight: 600;
   }
   .c-t {
-    padding-left: 10px;
+    padding-left: 6px;
     font-family: var(--font-mono);
     font-size: var(--fs-mono);
     line-height: 16px;
@@ -1031,16 +1031,18 @@
     /* 1360 默认窗口：时间码各让 6px 给字幕文本 */
     .thead,
     .row {
-      grid-template-columns: var(--cue-margin-w) 42px 72px 72px 42px minmax(0, 1fr) 104px;
+      grid-template-columns: var(--cue-margin-w) 42px 82px 82px 42px minmax(0, 1fr) 104px;
     }
   }
 
   @media (max-width: 1220px) {
     .thead,
     .row {
-      grid-template-columns: var(--cue-margin-w) 38px 68px 68px 40px minmax(0, 1fr) 100px;
+      grid-template-columns: var(--cue-margin-w) 38px 78px 78px 40px minmax(0, 1fr) 100px;
     }
-    .c-t,
+    .c-t {
+      padding-left: var(--sp-1);
+    }
     .c-dur {
       padding-left: var(--sp-2);
     }

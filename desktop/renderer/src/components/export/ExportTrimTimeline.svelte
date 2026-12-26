@@ -324,7 +324,10 @@
       separatorStrong: sepStrong,
       text: ink3,
       xOf,
-      avoid: [phX - 28, phX + 28],
+      avoid: (() => {
+        const avoidHalf = playTime >= 3600 ? 44 : 28;
+        return [phX - avoidHalf, phX + avoidHalf];
+      })(),
     });
 
     const stripTop = RULER_H + 2;
@@ -669,7 +672,10 @@
   const inX = $derived(xOf(effIn));
   const outX = $derived(xOf(effOut));
   const playX = $derived(xOf(playTime));
-  const phShift = $derived(playX < 34 ? '0%' : playX > width - 34 ? '-100%' : '-50%');
+  const phShift = $derived.by(() => {
+    const edgeMargin = playTime >= 3600 ? 46 : 34;
+    return playX < edgeMargin ? '0%' : playX > width - edgeMargin ? '-100%' : '-50%';
+  });
   const zoomRatio = $derived(duration > 0 ? Math.max(1, duration / Math.max(0.1, viewSpan)) : 1);
   const multiCount = $derived(segments.length);
   /**
@@ -1008,7 +1014,7 @@
     border-color: var(--btn-line-hover);
   }
   .inline-input {
-    width: 76px;
+    width: 96px;
     outline: none;
     border-color: var(--accent);
   }

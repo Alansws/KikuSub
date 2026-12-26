@@ -108,9 +108,10 @@
       : ((bookmarkTime - viewStart) / viewSpan) * waveW,
   );
   const rightSide = $derived(playTime > viewStart);
-  const flagShift = $derived(
-    playheadX < 26 ? '0' : playheadX > waveW - 26 ? '-100%' : '-50%',
-  );
+  const flagShift = $derived.by(() => {
+    const edgeMargin = playTime >= 3600 ? 44 : 34;
+    return playheadX < edgeMargin ? '0' : playheadX > waveW - edgeMargin ? '-100%' : '-50%';
+  });
 </script>
 
 <div

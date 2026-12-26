@@ -68,11 +68,15 @@ def format_time_tag(seconds: float) -> str:
 
 
 def format_duration(seconds: float) -> str:
-    if seconds < 60:
-        return f"{seconds:.2f} 秒"
-    minutes = int(seconds // 60)
-    secs = seconds % 60
-    return f"{minutes} 分 {secs:.2f} 秒 ({seconds:.2f} 秒)"
+    total_cs = max(0, round(float(seconds) * 100))
+    if total_cs < 6000:
+        return f"{total_cs / 100:.2f} 秒"
+    if total_cs < 360_000:
+        m, rem_cs = divmod(total_cs, 6000)
+        return f"{m} 分 {rem_cs / 100:.2f} 秒"
+    h, rem_cs = divmod(total_cs, 360_000)
+    m, rem_cs = divmod(rem_cs, 6000)
+    return f"{h} 小时 {m} 分 {rem_cs / 100:.2f} 秒"
 
 
 def is_ellipsis_only(text: str) -> bool:

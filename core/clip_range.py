@@ -409,5 +409,12 @@ def clip_tag(start: float, end: float, title: str = "") -> str:
 
 
 def _clock(seconds: float) -> str:
-    total = max(0.0, float(seconds))
-    return f"{int(total // 60):02d}:{total % 60:06.3f}"
+    total_ms = max(0, round(float(seconds) * 1000))
+    ms = total_ms % 1000
+    total_s = total_ms // 1000
+    s = total_s % 60
+    total_m = total_s // 60
+    if total_m >= 60:
+        h, m = divmod(total_m, 60)
+        return f"{h}:{m:02d}:{s:02d}.{ms:03d}"
+    return f"{total_m:02d}:{s:02d}.{ms:03d}"

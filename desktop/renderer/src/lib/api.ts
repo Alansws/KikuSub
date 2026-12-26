@@ -853,6 +853,11 @@ export const api = {
     );
   },
 
+  keyframes: (id: string, proxy = false) =>
+    req<{ id: string; duration: number; keyframes: number[]; source: string; proxy: boolean }>(
+      `/api/media/${id}/keyframes${proxy ? '?proxy=1' : ''}`,
+    ),
+
   // ---- 参数 ----
   getParams: () =>
     req<{

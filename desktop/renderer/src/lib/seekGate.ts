@@ -50,6 +50,8 @@ export interface SeekGateDeps {
 export interface SeekRequestOptions {
   /** 显式跳转 / 擦洗松手落点：绕过节流，但仍走单飞队列。 */
   exact?: boolean;
+  /** 可选覆盖擦洗中段的最小节流间隔（ms）；缺省沿用创建时默认值（110ms）。 */
+  minIntervalMs?: number;
   /**
    * 落点兑现后调一次（`seeked` / 超时兜底 / 去重命中 / 写失败都算「兑现」）。
    *
@@ -81,7 +83,7 @@ export function createSeekGate(deps: SeekGateDeps): SeekGate {
   const exactTimeoutMs = deps.exactTimeoutMs ?? deps.timeoutMs ?? DEFAULT_EXACT_TIMEOUT_MS;
 
   let inflight = false;
-  let pending: { t: number; exact: boolean; onLanded?: () => void } | null = null;
+  let pending: { t: number; exact: boolean; minIntervalMs?: number; onLanded?: () => void } | null = null;
   let waitTimer: ReturnType<typeof setTimeout> | undefined;
   let throttleTimer: ReturnType<typeof setTimeout> | undefined;
   let lastWriteAt = 0;
@@ -162,11 +164,11 @@ export function createSeekGate(deps: SeekGateDeps): SeekGate {
       cb?.();
       return;
     }
-    const { t, exact, onLanded } = pending;
+    const { t, exact, minIntervalMs: reqMinInterval, onLanded } = pending;
     // 节流只在「已经落过一次」之后才有意义：首次请求必须立刻写，否则开片第一下
     // 拖动会被凭空推迟一个节流窗口（`lastWriteAt` 初值 0 时更会算出巨大的等待）。
     if (!exact && lastTarget !== null) {
-      const wait = minIntervalMs - (now() - lastWriteAt);
+      const wait = (reqMinInterval ?? minIntervalMs) - (now() - lastWriteAt);
       if (wait > 0) {
         // 擦洗中段：攒到节流窗口末尾再写。pending 期间新请求会覆盖它，
         // 所以这里只需要一个「到点再看一眼」的定时器。
@@ -202,7 +204,7 @@ export function createSeekGate(deps: SeekGateDeps): SeekGate {
       onLanded?.();
       return;
     }
-    pending = { t: target, exact, onLanded };
+    pending = { t: target, exact, minIntervalMs: opts?.minIntervalMs, onLanded };
     flush();
   }
 

@@ -102,9 +102,12 @@ test('导出规格一行：仅封装时说的是另一件事', () => {
   assert.equal(exportSpecLabel(null).includes('undefined'), false);
 });
 
-test('耗时标签：秒 / 分秒', () => {
+test('耗时标签：秒 / 分秒 / 时分秒', () => {
   assert.equal(secondsLabel(7), '7s');
   assert.equal(secondsLabel(80), '1m 20s');
   assert.equal(secondsLabel(120), '2m');
+  assert.equal(secondsLabel(3600), '1h');
+  assert.equal(secondsLabel(4520), '1h 15m 20s');
+  assert.equal(secondsLabel(7260), '2h 1m');
   assert.equal(secondsLabel(0), '');
 });
