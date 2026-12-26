@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from core import sensitive as sensitive_mode
 
+from .chapter_parallel import resolve_chapter_window
 from .cue_patch import DigestMismatchError, patch_session_cues
 from .deps import get_session, note_actor_activity
 from .payloads import mark_garble_edited, sync_qa_after_range
@@ -52,6 +53,8 @@ class CuePatchRequest(BaseModel):
     label: str = ""
     dry_run: bool = False
     expected_digest: str = ""
+    chapter: str = ""
+    lease: str = ""
 
 
 @router.post("/api/cues/batch-ops")
@@ -61,6 +64,11 @@ def batch_patch_cues(
     session: Session = Depends(get_session),
 ) -> dict:
     """在单次原子提交中执行多处字幕合并、删除与插入，仅占 1 步撤销栈。"""
+    chapter_window = (
+        resolve_chapter_window(session, request, payload.chapter)
+        if (payload.chapter or "").strip()
+        else None
+    )
     try:
         result = patch_session_cues(
             session,
@@ -68,6 +76,7 @@ def batch_patch_cues(
             label=payload.label,
             dry_run=payload.dry_run,
             expected_digest=payload.expected_digest,
+            chapter_window=chapter_window,
         )
     except DigestMismatchError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

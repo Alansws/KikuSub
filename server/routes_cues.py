@@ -312,8 +312,16 @@ def _draft_info(
 
 
 @router.get("/api/cues")
-def list_cues(session: Session = Depends(get_session)) -> dict:
+def list_cues(
+    request: Request,
+    chapter: str = "",
+    session: Session = Depends(get_session),
+) -> dict:
     """核对台快照 + 译文轨摘要（只给条数/过期下标，全量文本走 /api/translations）。"""
+    if str(chapter or "").strip():
+        from .chapter_parallel import build_chapter_cues_response
+
+        return build_chapter_cues_response(session, request, chapter, _snapshot)
     data = _snapshot(session)
     data["translations"] = {
         lang: {
