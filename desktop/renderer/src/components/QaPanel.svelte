@@ -31,6 +31,7 @@
     toast,
     transcribeRange,
   } from '../lib/store.svelte';
+  import { garble } from '../lib/garble.svelte';
   import { glossary, loadGlossary } from '../lib/glossary.svelte';
   import { timelineQaCounts, timelineQaIssues } from '../lib/timelineQa';
   import { dismissedSetFor, mediaDismissKey } from '../lib/timelineQaDismiss.svelte';
@@ -220,8 +221,8 @@
     {
       value: 'timeline',
       label: '时间轴',
-      count: timelineCount,
-      title: '时间轴体检：阅读速度（含译文）、单条超时、闪轴、碰撞与句内硬换行（实时计算）',
+      count: timelineCount + garble.errors.length,
+      title: '时间轴体检：阅读速度（含译文）、单条超时、闪轴、碰撞、句内硬换行与客观乱码（实时计算）',
     },
     {
       value: 'listen',

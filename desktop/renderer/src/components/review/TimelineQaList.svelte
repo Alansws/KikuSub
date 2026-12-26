@@ -9,9 +9,11 @@
    * 4. 顶部批量操作：「一键清理换行」「一键对齐全部」「恢复已忽略」，全部走一步 ⌘Z 历史。
    */
   import Icon from '../Icon.svelte';
+  import GarbleQaList from './GarbleQaList.svelte';
   import { MacButton } from '../ui';
   import { api } from '../../lib/api';
   import { chapters } from '../../lib/chapters.svelte';
+  import { garble } from '../../lib/garble.svelte';
   import { glossary } from '../../lib/glossary.svelte';
   import { flattenNewlines } from '../../lib/punctuation';
   import { cuesWithIds } from '../../lib/replaceAllCues';
@@ -156,6 +158,12 @@
     if (!active || qaView.timelineFilter === 'all') return activeScoped;
     return activeScoped.filter((issue) => active.kinds.includes(issue.kind));
   });
+
+  const garbleScopedCount = $derived(
+    activeChapter
+      ? garble.errors.filter((it) => spanInChapter(it.start, it.end, activeChapter)).length
+      : garble.errors.length,
+  );
 
   function locate(issue: TimelineQaIssue) {
     if (issue.cue_index < 0 || issue.cue_index >= app.cues.length) return;
@@ -548,13 +556,16 @@
   {/if}
 
   <div class="tqa-body">
+    <GarbleQaList {activeChapter} />
     {#if !app.cues.length}
-      <div class="tqa-empty">
-        <div class="tqa-empty-icon"><Icon name="wave" size={18} /></div>
-        <div class="tqa-empty-title">还没有可体检的字幕</div>
-        <div class="tqa-empty-sub">转写完成或导入字幕后，这里会按 CPS、时长、碰撞与句内换行逐条列出。</div>
-      </div>
-    {:else if !shown.length}
+      {#if garbleScopedCount === 0}
+        <div class="tqa-empty">
+          <div class="tqa-empty-icon"><Icon name="wave" size={18} /></div>
+          <div class="tqa-empty-title">还没有可体检的字幕</div>
+          <div class="tqa-empty-sub">转写完成或导入字幕后，这里会按 CPS、时长、碰撞与句内换行逐条列出。</div>
+        </div>
+      {/if}
+    {:else if !shown.length && garbleScopedCount === 0}
       <div class="tqa-empty">
         <div class="tqa-empty-icon"><Icon name="check" size={18} /></div>
         <div class="tqa-empty-title">

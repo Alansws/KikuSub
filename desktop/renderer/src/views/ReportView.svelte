@@ -12,6 +12,7 @@
     formatRtfSpeed,
     readinessTone,
   } from '../lib/reportHelpers';
+  import { openQaPanel } from '../lib/qaView.svelte';
   import { openSettings } from '../lib/settings/nav.svelte';
   import {
     app,
@@ -138,7 +139,9 @@
   }
 
   function handleGroupAction(group: ReportIssueGroup) {
-    if (group.action === 'align_timeline') {
+    if (group.id === 'garble_errors') {
+      openQaPanel('timeline');
+    } else if (group.action === 'align_timeline') {
       void runTimelineAlign();
     } else if (group.action === 'glossary') {
       setView('glossary');
