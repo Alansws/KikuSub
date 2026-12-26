@@ -27,7 +27,7 @@ description: >
 
 ## 1. 共享 · 多模态原生听觉铁律（Standard 模式）
 
-- **落盘与试听通道**：切片统一落盘 `$GEMINI_WORKSPACE_DIR`（先 `client:list_dir("$GEMINI_WORKSPACE_DIR")` 取 `<ws>`）；默认导出 24kHz 48kbps 单声道 **MP3**（需无损传 `--format wav`；`export-windows` 与 `uncertain export-clips` 均已内置弱音动态增益，无需外调 ffmpeg），一律通过 **`client:view_file`** 试听（**严禁使用 `local-code-mcp:view_file`**，不支持 `.mp3`/`.wav`；勿硬编码 `clip.mp3` 防误听旧文件）。
+- **落盘与试听通道**：切片优先落盘 `$GEMINI_WORKSPACE_DIR`（先 `client:list_dir("$GEMINI_WORKSPACE_DIR")` 取 `<ws>`；未设置该变量的客户端落盘当前会话临时目录）；默认导出 24kHz 48kbps 单声道 **MP3**（需无损传 `--format wav`；`export-windows` 与 `uncertain export-clips` 均已内置弱音动态增益，无需外调 ffmpeg），一律通过当前客户端支持原生音频的读文件工具试听（如 `client:view_file` / `read_file`；**严禁使用 `local-code-mcp:view_file`**，不支持 `.mp3`/`.wav`；勿硬编码 `clip.mp3` 防误听旧文件）。
 - **并发与清理**：并行试听上限 **≤ 3 窗**且单批总音频 ≤ 120s，听完立即删除临时切片；读切片超时先重试 1 次，仍失败必须 `handoff add` 闭环，禁静默跳过或仅口头备注。
 - **按需升级听音阶梯**（平时默认最省资源：`export-windows` 用 `--channels mono`，`uncertain export-clips` 用 `--channels auto`；仅对局部疑难窗重切，命中缓存秒返）：
   1. 常规对白 → `--channels mono`；
@@ -54,12 +54,12 @@ kikusub style status --json && kikusub glossary list --json
 # 密集音声用 --window 25 --count 3；长片/含留白与 BGM 素材用 --window 50 --count 2（超 20 min 用 --to-time 分棒）
 kikusub export-windows --out <ws> --from-time 00:00 --to-time 15:00 --window 50 --overlap 0.5 --count 2 --channels mono --json
 ```
-1. **逐批连听**：单批切 2–3 窗（≤ 120s，仅随附当窗 A/B 轨与主译文），并行 `client:view_file` 试听 `files[]` 后即删临时音频；遇配乐/偏耳/旁白压背景对话按 §1 听音阶梯局部升级（`--vocals` / `--channels lr|side`），用 `next_from_tc` 推进至本棒终点。
-2. **同步整理断句**：拆开粘连双人对话；同说话人遵守三原则：① 禁悬在助词/连体词尾硬断（如 `は/が/を/に/には/って`）；② 间隙 ≤ 0.4s 且合完 ≤ 28 字 / ≤ 5s 的完整意群优先 `merge`；③ 错把下句开头吸进上句尾时挪词并微调边界时间。
+1. **逐批连听**：先核对 `style status`（若 `active_profile` 为其他特定作品且未绑定当前工程，先切换至匹配预设或 `default`）；单批切 2–3 窗（≤ 120s，仅随附当窗 A/B 轨与主译文），并行试听 `files[]` 后即删临时音频；遇配乐/偏耳/旁白压背景对话按 §1 听音阶梯局部升级（`--vocals` / `--channels lr|side`），用 `next_from_tc` 推进至本棒终点。
+2. **同步整理断句**：拆开粘连双人对话；同说话人遵守三原则：① 禁悬在助词/连体词尾硬断（如 `は/が/を/に/には/って`）；② 间隙 ≤ 0.4s 且合完 ≤ 28 字 / ≤ 5s 的完整意群优先 `merge`；③ 错把下句开头吸进上句尾时挪词并微调边界时间。无剧情对白的纯歌曲/OP/ED 乱码可直接整段删除，片尾彩蛋对白保留精校。
 3. **双红线高频写回（支持边听边校边译，保证 `stale == 0`）**：每听完 **约 4–6 分钟音频（2–3 批）或累计满 40–50 条台词，先到者即触发**，立刻落盘写回（禁久听不提交）：
    - 有 **≥ 2 处** `merge`/`delete`/`insert` 结构调整时先 `kikusub cues-patch --file /tmp/patch.json --json`，再**重新执行 `kikusub cues --json` 刷新条号**；
-   - 提交本段 `propose polish --apply`（先落盘确认好的专名进 `glossary`）；
-   - **若本次任务含翻译，直接边听边译**：先对本段条号跑 `kikusub clean-fillers --from <N> --to <M> --dry-run --json`（有命中则 `--apply`，删完起点不动），再对本段执行 `prompts render --kind translate` → `propose translate --apply`（清零 `style_warnings`），避免后续再清气声导致译文批量 `stale`。
+   - 提交本段 `propose polish --from <N> --to <M> --auto-digest --apply`（轻量补丁只需写改动项的 `i` 与 `after`，CLI 自动算 `digest`；先落盘确认好的专名进 `glossary`）；
+   - **若本次任务含翻译，直接边听边译**：先对本段条号跑 `kikusub clean-fillers --from <N> --to <M> --dry-run --json`（有命中则 `--apply`，删完起点不动），再**先执行并读取** `prompts render --kind translate` 输出后再写译文（严禁 `> /dev/null` 空跑或写完后补跑），提交 `propose translate --lang zh-Hans --from <N> --to <M> --auto-digest --apply` 并当批清零 `style_warnings`，避免后续再清气声导致译文批量 `stale`。
 4. **长片单棒接力**：单会话连续精听上限 **12–15 分钟（或约 150 条台词，先到为准）**；超 20 分钟用 `--to-time` 分棒。本棒全部写回并同步 `glossary` 后主动停步，汇报已校区间与待决项并给出下一棒起点，全片收尾再走 §3.3 质检。
 
 ### 2.3 通道 B · 人工疑难句专场复核（已有黄旗直奔此处）
@@ -84,20 +84,20 @@ kikusub export-windows --out <ws> --from-time 00:00 --to-time 15:00 --window 50 
   ```
 
 ### 3.2 独立润色、句首气声清理与翻译（未边听边译或单跑润色/翻译时）
-1. **核对风格**：先 `kikusub project --json`、`kikusub prompts list --json`、`kikusub style status --json`，**核对 `active_profile` 与当前作品系列匹配**。
-2. **原文润色（Agent 本体，≤ 150 条/批）**：有改动填简短 `note`；**严禁原文不修而在译文里脑补圆场**，模糊音节须结合前后句语义核验，未收敛词句入 `handoff`。
+1. **核对风格**：先 `kikusub project --json`、`kikusub prompts list --json`、`kikusub style status --json`，**核对 `active_profile` 与当前作品匹配**；若当前激活的是其他特定作品且未绑定本工程，先切回匹配预设或 `default`（`kikusub style profile use default --json`），禁带着无关作品风格库硬翻。
+2. **原文润色（Agent 本体，≤ 150 条/批）**：有改动填简短 `note`；**严禁原文不修而在译文里脑补圆场**，模糊音节须结合前后句语义核验，未收敛词句入 `handoff`。可传 `--from <N> --to <M> --auto-digest` 走轻量补丁（JSON 仅填 `i` 与 `after`）。
    ```bash
    kikusub prompts render --kind polish --mode dual --from 1 --to 150 --json
-   kikusub propose polish --file /tmp/polish_001_150.json --apply --json
+   kikusub propose polish --file /tmp/polish_001_150.json --from 1 --to 150 --auto-digest --apply --json
    ```
 3. **句首气声清理（润色后、翻译前执行一次，保证译后 `stale == 0`）**：默认安全档（`あっ / あー / んっ`），**删完起点不动**（绝不挪时间码）；`--tier all` 会连带删实义应答词，无人工确认禁用；`--dry-run` 为 0 直接跳过 `--apply`。翻译前按需跑 `kikusub structure-check --json`，跨词硬切碎句按条号倒序 `merge` 后刷新条号。
    ```bash
    kikusub clean-fillers --dry-run --json && kikusub clean-fillers --apply --json
    ```
-4. **翻译（Agent 本体 40–60 条/批，上限 120）**：每批重新 `prompts render` 并核对 `style_count > 0`；`propose translate` 若返回 `style_warning_count > 0` 须先清零 `style_warnings` 再进 `clean-punct`；译中发现原文错字先 `edit` 回修再落译文。提案 JSON 严格遵循 `references/digest.md` 与 `references/proposal.schema.json`（1-based `i`，禁含 `start`/`end`）。
+4. **翻译（Agent 本体 40–60 条/批，上限 120）**：每批须**先执行并读取** `prompts render` 输出后再生成译文（严禁 `> /dev/null` 空跑或写完后补跑），并核对 `style_count > 0`；`propose translate` 若返回 `style_warning_count > 0` 须当批清零再进 `clean-punct`；译中发现原文错字先 `edit` 回修再落译文。可传 `--from <N> --to <M> --auto-digest` 自动补全 `before` 与 `digest`（完整提案仍遵循 `references/digest.md` 与 `references/proposal.schema.json`，1-based `i`，禁含 `start`/`end`）。
    ```bash
    kikusub prompts render --kind translate --lang zh-Hans --from 1 --to 60 --json
-   kikusub propose translate --lang zh-Hans --file /tmp/zh_001_060.json --apply --json
+   kikusub propose translate --lang zh-Hans --file /tmp/zh_001_060.json --from 1 --to 60 --auto-digest --apply --json
    # 仅用户明确要求人工外带时：kikusub relay export --kind translate --lang zh-Hans --by-chapters --out /tmp/kikusub-relay --json
    ```
 
@@ -105,7 +105,7 @@ kikusub export-windows --out <ws> --from-time 00:00 --to-time 15:00 --window 50 
 ```bash
 # 1) 双轨标点收尾（未翻译改 --tracks source；整片省略 --chapter）
 kikusub clean-punct --chapter "<章名>" --tracks both --apply --json
-# 2) 时间轴自检与 6 项红绿灯总检（全绿方可交付；确认无台词用 qa mark --status skipped --resolution not-speech 销项）
+# 2) 时间轴自检与 6 项红绿灯总检（全绿方可交付；拦下 pending_qa 空档/补漏须先复听确认——嘈杂/配乐段加 --vocals——再 qa mark --status skipped --resolution not-speech，禁凭记忆批量销项）
 kikusub qa timeline --json && kikusub qa timeline --align --json && kikusub qa final --json
 # 3) 仅在用户确认参数并要求导出时执行（封面/发光硬字幕试看与清理规范见 references/asset-workflows.md）
 kikusub export srt --format SRT --track both --lang zh-Hans --json
