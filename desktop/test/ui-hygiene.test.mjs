@@ -500,6 +500,35 @@ test('设置页选中图标在 --sb-tone 局部作用域求值，且主侧栏不
   );
 });
 
+// ---------------------------------------------------------------- 6. 2026-12-26 审美一致性与反反弹守卫
+
+test('SelectControl 尺寸档必须与 MacButton 对齐（sm=24px / md=28px，支持前置 icon）', () => {
+  const select = fs.readFileSync(path.join(UI_DIR, 'SelectControl.svelte'), 'utf8');
+  assert.match(select, /\.ui-select-sm\s+\.ui-select-native\s*\{[^}]*height:\s*24px/, 'SelectControl sm 必须为 24px');
+  assert.match(select, /\.ui-select-md\s+\.ui-select-native\s*\{[^}]*height:\s*28px/, 'SelectControl md 必须为 28px');
+  assert.match(select, /icon\?:\s*string/, 'SelectControl 必须支持可选前置 icon');
+});
+
+test('三个红框与核心页面禁止回流：灰字按钮覆写 / 页头摘要行 / 工具条裸字段标签 / Emoji 按钮', () => {
+  const arb = fs.readFileSync(path.join(SRC, 'components/ArbitrationCard.svelte'), 'utf8');
+  assert.doesNotMatch(arb, /\.arb-clue-toggle\)[^{]*\{[^}]*--ink-3/, 'ArbitrationCard 禁止把线索按钮覆写成 --ink-3 灰字');
+  assert.doesNotMatch(arb, /\.arb-copy-ext-ico/, 'ArbitrationCard 禁止回流 22px 裸复制图标');
+  assert.doesNotMatch(arb, />\s*\+(?:线索|追问)/, 'ArbitrationCard 禁止手打 +线索/+追问');
+
+  const styHead = fs.readFileSync(path.join(SRC, 'components/style/StyleHeader.svelte'), 'utf8');
+  assert.doesNotMatch(styHead, /class="lead"/, 'StyleHeader 禁止回流独立灰字摘要行 .lead');
+
+  const styView = fs.readFileSync(path.join(SRC, 'views/StyleMemoryView.svelte'), 'utf8');
+  assert.doesNotMatch(styView, /<label class="sort">/, 'StyleMemoryView 工具条禁止放表单式 <label class="sort">');
+  assert.doesNotMatch(styView, /✓\s*默认生效/, 'StyleMemoryView 禁止手打 ✓ 充当图标');
+
+  const qaItem = fs.readFileSync(path.join(SRC, 'components/qa/QaListenItem.svelte'), 'utf8');
+  assert.doesNotMatch(qaItem, /🎧/, 'QaListenItem 禁止用 Emoji 充当复核图标');
+
+  const bq = fs.readFileSync(path.join(SRC, 'components/BatchQueueModal.svelte'), 'utf8');
+  assert.doesNotMatch(bq, />\s*[↑↓]\s*<\/IconButton>/, 'BatchQueueModal 禁止在 IconButton 里手打 ↑/↓');
+});
+
 // ---------------------------------------------------------------- 基线维护
 
 /**
