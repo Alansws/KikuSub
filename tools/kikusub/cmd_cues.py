@@ -335,7 +335,7 @@ def _window_pending_gaps(
     sensitive: bool,
 ) -> list[dict]:
     try:
-        qa_resp = client.get("/api/qa?all_scopes=1")
+        qa_resp = client.get("/api/qa?all_scopes=1&mode=v2")
     except CliError:
         return []
     if not isinstance(qa_resp, dict) or qa_resp.get("detached"):

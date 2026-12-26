@@ -215,6 +215,7 @@ def build_parser(
     qa.add_argument("--from", dest="start", type=parse_timecode, default=None, help="按起始时间限定质检范围（秒或 MM:SS）")
     qa.add_argument("--to", dest="end", type=parse_timecode, default=None, help="按结束时间限定质检范围（秒或 MM:SS）")
     qa.add_argument("--all", dest="all_scopes", action="store_true", help="忽略会话锁定作用域，查看/操作全片质检项")
+    qa.add_argument("--raw", action="store_true", help="返回未经过 QA v2 过滤的原始质检队列（排障用）")
     qa.add_argument("--label", default="", help="写入历史检查点说明")
     qa.set_defaults(func=cmds["cmd_qa"])
 

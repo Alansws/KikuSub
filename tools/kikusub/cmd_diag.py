@@ -380,7 +380,9 @@ def cmd_qa(client: Client, args) -> dict:
         return payload
 
     sensitive = client.is_sensitive()
-    qparams: dict[str, str] = {}
+    qparams: dict[str, str] = {
+        "mode": "raw" if getattr(args, "raw", False) else "v2",
+    }
     if chapter_arg:
         qparams["chapter"] = chapter_arg
     if start_arg is not None:
