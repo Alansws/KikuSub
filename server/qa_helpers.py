@@ -34,12 +34,22 @@ def is_detached(session: Session, media_path: str | None = None) -> bool:
     return is_qa_detached(session, media_path)
 
 
-def filter_qa_items(items: list[dict], start_s: float, end_s: float) -> list[dict]:
+def filter_qa_items(
+    items: list[dict],
+    start_s: float,
+    end_s: float,
+    *,
+    owner_start_only: bool = False,
+) -> list[dict]:
     lo = float(start_s)
     hi = float(end_s)
     out: list[dict] = []
     for item in items:
         it_s = float(item.get("start", 0.0) or 0.0)
+        if owner_start_only:
+            if lo <= it_s < hi:
+                out.append(item)
+            continue
         it_e = float(item.get("end", it_s) or it_s)
         if it_e > lo and it_s < hi:
             out.append(item)

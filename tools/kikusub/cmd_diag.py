@@ -349,6 +349,11 @@ def cmd_qa(client: Client, args) -> dict:
         return payload
 
     if action in {"adopt", "sync", "mark", "skip"}:
+        lease_arg = str(getattr(client, "lease", "") or "").strip()
+        if lease_arg and action == "adopt":
+            raise CliError(
+                "并行分章模式禁止执行 qa adopt（会改变全片条数），请改用 cues-patch --chapter <章名> --lease <lease> 插入补漏字幕"
+            )
         ids = _parse_qa_ids(getattr(args, "ids", None))
         if action in {"mark", "skip"} and not ids:
             raise CliError(f"kikusub qa {action} 需要通过 --ids 指定至少一个条目标识")
@@ -364,6 +369,8 @@ def cmd_qa(client: Client, args) -> dict:
         }
         if chapter_arg:
             body["chapter"] = chapter_arg
+        if lease_arg:
+            body["lease"] = lease_arg
         if start_arg is not None:
             body["start"] = float(start_arg)
         if end_arg is not None:

@@ -352,11 +352,14 @@ def reconcile_qa_range(
     tol: float = 0.15,
     cue_count: int | None = None,
     project_dir: str | Path | None = None,
+    owner_window: tuple[float, float] | None = None,
 ) -> tuple[str, int]:
     """将与 ``[start, end]`` 时间重叠的 ``pending`` 质检项自动标记为指定状态。
 
     用于 ``retry --apply`` 补录成功或 ``handoff add`` 转交人耳时联动消项，
     避免右侧质检面板长期悬挂已处理的过期 pending。
+    传入 ``owner_window=(win_s, win_e)`` 时，仅处理 ``win_s <= item.start < win_e``
+    的条目，防止 ``tol`` 越界误消相邻章的待核 QA。
     """
     payload = _parse_audit_payload(qa_payload)
     items = [dict(item) for item in (payload.get("items") or []) if isinstance(item, dict)]
@@ -367,6 +370,8 @@ def reconcile_qa_range(
     target_status = status if status in VALID_STATUSES else "done"
     lo = float(start) - tol
     hi = float(end) + tol
+    win_s = float(owner_window[0]) if owner_window is not None else None
+    win_e = float(owner_window[1]) if owner_window is not None else None
     updated = 0
     for item in items:
         item_id = str(item.get("id") or "")
@@ -379,6 +384,8 @@ def reconcile_qa_range(
             continue
         it_s = float(item.get("start", 0.0) or 0.0)
         it_e = float(item.get("end", 0.0) or 0.0)
+        if win_s is not None and win_e is not None and not (win_s <= it_s < win_e):
+            continue
         if it_e > lo and it_s < hi:
             statuses[item_id] = {"status": target_status, "resolution": resolution}
             updated += 1
@@ -426,6 +433,7 @@ def batch_adopt_or_mark(
     start_s: float | None = None,
     end_s: float | None = None,
     project_dir: str | Path | None = None,
+    owner_start_only: bool = False,
 ) -> tuple[QaActionResult, dict]:
     """批量操作质检队列（单步历史、零正文泄漏友好）：
 
@@ -435,6 +443,7 @@ def batch_adopt_or_mark(
     - ``action="sync"``：把已被现有字幕时间覆盖的 ``pending`` 漏检项批量标为 ``done (filled)``。
     - ``action="mark"`` / ``"skip"``：按 ``ids`` 批量修改状态。
     - 传入 ``start_s`` / ``end_s`` 时，仅操作时间上落在该作用域区间内的条目，绝不越界触碰其他章节。
+    - 传入 ``owner_start_only=True`` 时，严格按半开起止归属（``start_s <= item.start < end_s``）。
     """
     from .retry_quality import assess_retry_cues, is_auto_adoptable_ensemble
 
@@ -452,6 +461,12 @@ def batch_adopt_or_mark(
         if start_s is None and end_s is None:
             return True
         it_s = float(item.get("start", 0.0) or 0.0)
+        if owner_start_only:
+            if start_s is not None and it_s < float(start_s):
+                return False
+            if end_s is not None and it_s >= float(end_s):
+                return False
+            return True
         it_e = float(item.get("end", it_s) or it_s)
         if start_s is not None and it_e <= float(start_s):
             return False

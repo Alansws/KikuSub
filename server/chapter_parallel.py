@@ -758,7 +758,7 @@ ALLOW_WITHOUT_LEASE: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
-# 2. 并行期凭有效租约放行的 5 个章内端点（handler 首行再调 enforce_chapter_write_guard）
+# 2. 并行期凭有效租约放行的章内端点（handler 首行再调 enforce_chapter_write_guard）
 LEASE_REQUIRED: frozenset[tuple[str, str]] = frozenset(
     {
         ("POST", "/api/cues/batch-ops"),
@@ -766,6 +766,9 @@ LEASE_REQUIRED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/ai/proposal"),
         ("POST", "/api/ai/apply"),
         ("POST", "/api/translations"),
+        ("POST", "/api/handoff"),
+        ("POST", "/api/handoff/batch"),
+        ("POST", "/api/qa/batch"),
     }
 )
 
@@ -881,8 +884,6 @@ BLOCK_IN_PARALLEL: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/glossary/extract"),
         ("POST", "/api/glossary/global"),
         ("POST", "/api/glossary/global/promote"),
-        ("POST", "/api/handoff"),
-        ("POST", "/api/handoff/batch"),
         ("POST", "/api/history/checkpoint"),
         ("POST", "/api/jobs"),
         ("POST", "/api/jobs/{job_id}/pause"),
@@ -917,7 +918,6 @@ BLOCK_IN_PARALLEL: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/prompts/{template_id}/reset"),
         ("POST", "/api/prompts/{template_id}/select"),
         ("POST", "/api/qa/action"),
-        ("POST", "/api/qa/batch"),
         ("POST", "/api/qa/garble/dismiss"),
         ("POST", "/api/qa/timeline/align"),
         ("POST", "/api/qa/triage/adopt"),

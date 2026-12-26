@@ -673,6 +673,10 @@ def _has_rescue_attempt(attempts: list) -> bool:
 def cmd_handoff(client: Client, args) -> dict:
     action = args.handoff_action
     if action == "add":
+        chapter_arg = str(getattr(args, "chapter", "") or "").strip()
+        lease_arg = str(getattr(client, "lease", "") or "").strip()
+        if chapter_arg and not lease_arg:
+            raise CliError("handoff add --chapter 仅用于并行分章模式，必须同时提供 --lease <lease_id>")
         batch_file = str(getattr(args, "file", None) or "").strip()
         if batch_file:
             path = Path(batch_file).expanduser()
@@ -726,7 +730,12 @@ def cmd_handoff(client: Client, args) -> dict:
                         "若当前为纯文本 Agent 无法读音频，请显式加 --skip-ear 跳过。",
                         error_code="HANDOFF_EAR_REQUIRED",
                     )
-            payload = client.post("/api/handoff/batch", {"items": entries})
+            batch_body: dict = {"items": entries}
+            if chapter_arg:
+                batch_body["chapter"] = chapter_arg
+            if lease_arg:
+                batch_body["lease"] = lease_arg
+            payload = client.post("/api/handoff/batch", batch_body)
             audio_channels = try_session_audio_channels(client)
             if audio_channels and audio_channels >= 2 and any(
                 not _has_rescue_attempt(e.get("tried_attempts") or []) for e in entries
@@ -777,6 +786,10 @@ def cmd_handoff(client: Client, args) -> dict:
             "raw_dbfs": args.raw_dbfs,
             "vocals_dbfs": args.vocals_dbfs,
         }
+        if chapter_arg:
+            body["chapter"] = chapter_arg
+        if lease_arg:
+            body["lease"] = lease_arg
         if not client.is_sensitive() and not bool(getattr(args, "skip_ear", False)):
             if not _has_ear_attempt(attempts):
                 raise CliError(

@@ -37,10 +37,11 @@
    - 若返回 HTTP 409（`CHAPTER_LEASE_CONFLICT`：章节已被占用、区间重叠或工程有活跃后台任务），**立即停步汇报，禁止擅自换章或强行操作**。
    - **跳过 `SKILL.md §2.2` 开头的 `kikusub checkpoint`**（总控已打基线；并行期调用 `checkpoint` 会被 409 拦截）。
 
-2. **严禁调用全局写命令（409 硬拒清单与替代做法）**：
-   - 并行期严禁调用 `scope set`、`checkpoint`、`edit`、`merge`、`split`、`delete`、`insert`、`translate edit`、`handoff add`、`glossary apply`、`uncertain apply`、`clean-punct`、`qa timeline --align`、`export` 以及全局 `style`/`lexicon` 写操作（服务端守卫一律 409 拦截）。
+2. **严禁调用全局写命令（409 硬拒清单与租约放行边界）**：
+   - 并行期严禁调用 `scope set`、`checkpoint`、`edit`、`merge`、`split`、`delete`、`insert`、`translate edit`、`handoff resolve/delete/clear`、`qa adopt`、`glossary apply`、`uncertain apply`、`clean-punct`、`qa timeline --align`、`export` 以及全局 `style`/`lexicon` 写操作（服务端守卫一律 409 拦截）。
    - **单条修原文替代做法**：译中即使仅发现 1 条原文错字，也禁止调 `kikusub edit`，必须走 `propose polish --chapter "<章名>" --lease <lease_id> --auto-digest --apply` 或 `cues-patch --chapter "<章名>" --lease <lease_id>`。
-   - **人耳兜底替代做法**：遇听不清需人工介入的片段，**不要调 `handoff add`**，改为在完工汇报中记下精确时间码与原句，交由收尾单会话统一登记。
+   - **并行期已放行 `handoff add`**：遇听不清需人工介入的片段，可当场执行 `kikusub handoff add --chapter "<章名>" --lease <lease_id> --tried "multimodal-ear(export-windows)" ... --json` 落盘（仍禁 `handoff resolve/delete/clear`）。
+   - **并行期 QA 销项边界**：`qa adopt` 在并行期仍被 409 拦截（补漏统一走 `cues-patch --chapter "<章名>" --lease <lease_id>`），但 **`qa mark` / `qa skip` / `qa sync` 已按租约章放行**（并行 `mark`/`skip` 必带 `--ids`，仅改本章 `.qa.json` 状态）。
 
 3. **临时文件与听音目录必须按章名隔离（严禁 `/tmp/` 撞车）**：
    - 无独立 `$GEMINI_WORKSPACE_DIR` 时，并行窗口所有临时 JSON 与音频目录**一律带章名前缀或独立子目录**：
@@ -49,13 +50,14 @@
    - **严禁裸用** `/tmp/patch.json`、`/tmp/polish_001_150.json`、`/tmp/zh_001_060.json` 或共享 `/tmp/kikusub`；清理临时音频时只删本章子目录内的文件，避免误删隔壁章正在试听的切片。
 
 4. **章内命令显式携带 `--chapter "<章名>" --lease <lease_id>`；`export-windows` 按精确时间窗锚定（不传 `--chapter`）**：
-   - 支持 `--chapter` 的章内命令（`cues`、`cues-patch`、`clean-fillers`、`prompts render`、`propose polish/translate`）统一显式携带 `--chapter "<章名>" --lease <lease_id>`（去沙箱环境同时带 `--project <project_id>`）。
+   - 支持 `--chapter` 的章内命令（`cues`、`cues-patch`、`clean-fillers`、`prompts render`、`propose polish/translate`、`handoff add`、`qa mark/skip/sync`）统一显式携带 `--chapter "<章名>" --lease <lease_id>`（去沙箱环境同时带 `--project <project_id>`）。
    - **`kikusub export-windows` 不接受 `--chapter` 参数**：必须改传 `--lease <lease_id>`（用于续期）+ `--out /tmp/kikusub_<章名>` + 派单词给出的精确 `--from-time <章起> --to-time <章止>`（用浮点秒或 `HH:MM:SS.mmm`，不越界到相邻章节，也不被整秒 `end_tc` 截断章尾）。
    - `--lease` 支持写在子命令前或子命令后；**不依赖自动落盘**（仅当显式配置独立 `KIKUSUB_LEASE_FILE` 时才会按会话隔离写入）。
 
-5. **全程使用本章 `1..N` 相对序号（警惕 `export-windows` 的全局条号）**：
+5. **全程使用本章 `1..N` 相对序号 + 随窗 `pending_qa` 顺手核销**：
    - 服务端按唯一归属规则 `chapter.start <= cue.start < chapter.end` 动态切片并映射全局槽位；他章的 `merge`/`delete`/`insert` 不会破坏本章的 `1..N` 或 `chapter_digest`。
    - **关键防错位**：`export-windows` 返回的 `windows[].cues[].i` 是**全片全局条号**（且会随他章增删实时漂移），仅作听音对照；提交 `cues-patch`、`clean-fillers`、`prompts render`、`propose polish/translate` 时，**所有条号必须以 `kikusub cues --chapter "<章名>" --lease <lease_id> --no-metrics --json` 返回的章内 `1..N`（按 `id`/时间戳/文本对应）为准**。
+   - **随窗核销闭环**：`export-windows` 返回的 `windows[].pending_qa` 已自动附带当窗待核 QA（与 `qa final` 同源）；听音时顺眼核完：真漏句随 `cues-patch` 插入（自动消项），纯喘息/摩擦音攒到每 4–6 分钟写回节点一次批量执行 `kikusub qa mark --ids <id1,id2> --status skipped --resolution not-speech --chapter "<章名>" --lease <lease_id> --json`。
    - 本章自身执行 `cues-patch` 改变条数后，必须立即重新执行 `kikusub cues --chapter "<章名>" --lease <lease_id> --no-metrics --json` 刷新章内条号。
 
 6. **动态对齐共享词表与显式风格库（遇冲突不覆盖）**：
@@ -71,6 +73,6 @@
 
 1. `kikusub chapters leases --json` 确认活跃租约为 `0`；
 2. 裁决词表 `conflict_candidates` 冲突候选，必要时跑 `kikusub glossary scan --json && kikusub glossary apply --json`；
-3. 复核并行前遗留的 `open` 黄旗（`kikusub uncertain list --status open --with-context 10 --include-rules --json` → 通道 B），并将各 Worker 上报的待兜底片段统一执行 `kikusub handoff add`；
+3. `kikusub handoff list --json` 核验并行期已当场登记的交接项；复核并行前遗留的 `open` 黄旗（`kikusub uncertain list --status open --with-context 10 --include-rules --json` → 通道 B）；
 4. 复查各章节交界处前后 `±3` 条字幕衔接；
 5. 全片执行 `kikusub clean-punct --tracks both --apply --json` → `kikusub qa timeline --align --json` → `kikusub qa final --json`。

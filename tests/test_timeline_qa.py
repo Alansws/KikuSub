@@ -155,6 +155,23 @@ def test_evaluate_covers_all_eleven_kinds_default_dlsite_and_legacy_compat():
     assert len(dl_flash) == 1
 
 
+def test_dlsite_flash_hard_error_threshold_250ms():
+    """DLsite flash 硬 error 线为 250ms：0.24s error、0.25s/0.322s warn、1.00s 通过。"""
+    def _flash(dur: float, text: str = "なに?"):
+        return [it for it in timeline_qa.evaluate_timeline_qa([_cue(1.0, 1.0 + dur, text)]) if it["kind"] == "flash"]
+
+    err = _flash(0.24, "は")
+    assert len(err) == 1 and err[0]["severity"] == "error"
+
+    w_250 = _flash(0.25, "は")
+    assert len(w_250) == 1 and w_250[0]["severity"] == "warn"
+
+    w_322 = _flash(0.322, "なに?")
+    assert len(w_322) == 1 and w_322[0]["severity"] == "warn"
+
+    assert _flash(1.0, "なに?") == []
+
+
 def test_glossary_length_descending_masking_and_ass_stripping():
     """多实体长度降序遮罩：命中长规范名「星野美咲」时不得误报短实体「美咲」，且剥离 ASS 标签。"""
     entities = [

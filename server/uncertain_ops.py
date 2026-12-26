@@ -1160,6 +1160,7 @@ def export_audio_windows(
     lang: str = "",
     audio_format: str = "mp3",
     vocals: bool = False,
+    pending_qa_items: Sequence[dict] | None = None,
 ) -> dict:
     """按连续时间窗分批导出归一化单/双声道音频（默认 MP3，支持 WAV 与按需纯人声）与当窗字幕（敏感模式 403 硬拒）。"""
     if getattr(session, "mode", "standard") == MODE_SENSITIVE:
@@ -1194,6 +1195,7 @@ def export_audio_windows(
             "translation_lang": tr_lang,
             "vocals": bool(vocals),
             "vocals_cache_hit": False,
+            "pending_qa_count": 0,
             "windows": [],
         }
 
@@ -1277,6 +1279,28 @@ def export_audio_windows(
                     item["translation"] = tr_texts[idx0]
                 win_cues.append(item)
 
+        qa_list = list(pending_qa_items or [])
+        win_qa_lo = round(win_cursor, 3)
+        win_qa_hi = round(step_end, 3)
+        win_qa: list[dict[str, Any]] = []
+        for qa_it in qa_list:
+            if not isinstance(qa_it, dict):
+                continue
+            it_s = float(qa_it.get("start", 0.0) or 0.0)
+            it_e = float(qa_it.get("end", it_s) or it_s)
+            if win_qa_lo <= it_s < win_qa_hi:
+                win_qa.append(
+                    {
+                        "id": str(qa_it.get("id") or ""),
+                        "kind": str(qa_it.get("kind") or ""),
+                        "start": round(it_s, 3),
+                        "end": round(it_e, 3),
+                        "dur": round(max(0.0, it_e - it_s), 2),
+                        "range_tc": f"{_fmt_mmss(it_s)}–{_fmt_mmss(it_e)}",
+                        "text": str(qa_it.get("text") or ""),
+                    }
+                )
+
         cue_range = [win_cues[0]["i"], win_cues[-1]["i"]] if win_cues else []
         actual_mode = infer_output_channel_mode(files)
         win_entry: dict[str, Any] = {
@@ -1289,6 +1313,7 @@ def export_audio_windows(
             "files": [str(p) for p in files],
             "cue_range": cue_range,
             "cues": win_cues,
+            "pending_qa": win_qa,
         }
         if channels == "side" and actual_mode != "side":
             win_entry["channel_fallback"] = "mono_source"
@@ -1307,5 +1332,6 @@ def export_audio_windows(
         "translation_lang": tr_lang,
         "vocals": bool(vocals),
         "vocals_cache_hit": bool(v_src.cache_hit) if v_src else False,
+        "pending_qa_count": sum(len(w.get("pending_qa") or []) for w in windows_out),
         "windows": windows_out,
     }

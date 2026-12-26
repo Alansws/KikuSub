@@ -33,7 +33,7 @@
  *
  * ## DLsite 音声规范预设（`opts.preset === 'dlsite'`，默认 `standard` 与现网逐字节一致）
  *
- * - 三语种统一 `minDur = 1.0s`（warn）、`minDurHard = 0.5s`（error）、`maxDur = 12s`（warn），
+ * - 三语种统一 `minDur = 1.0s`（warn）、`minDurHard = 0.25s`（error）、`maxDur = 12s`（warn），
  *   见 `DLSITE_LANG_PROFILES`；CPS 沿用现有温和阈值；
  * - 多人对白换行豁免 `isMultiSpeakerNewline()`：每行都以 `-` / `－` / `—` / `ー ` 开头时不报 newline；
  * - 字符合规 `detectCharsetIssues()`：乱码 / 非法控制符 / 残留 ASS·HTML 标签 / 译者署名 /
@@ -140,13 +140,13 @@ export const LANG_PROFILES: Record<'zh' | 'ja' | 'en', LangProfile> = {
 
 /**
  * DLsite 音声规范（仅 `preset === 'dlsite'` 生效）：
- * - 三语种统一 `minDur = 1.0s`（warn）、`minDurHard = 0.5s`（error）、`maxDur = 12s`（warn）；
+ * - 三语种统一 `minDur = 1.0s`（warn）、`minDurHard = 0.25s`（error）、`maxDur = 12s`（warn）；
  * - CPS 不新增单行硬字数上限，沿用现有温和阈值（中 12/16、日 10/13、英 22/28）。
  */
 export const DLSITE_LANG_PROFILES: Record<'zh' | 'ja' | 'en', LangProfile> = {
-  zh: { ...LANG_PROFILES.zh, minDur: 1.0, minDurHard: 0.5, maxDur: 12 },
-  ja: { ...LANG_PROFILES.ja, minDur: 1.0, minDurHard: 0.5, maxDur: 12 },
-  en: { ...LANG_PROFILES.en, minDur: 1.0, minDurHard: 0.5, maxDur: 12 },
+  zh: { ...LANG_PROFILES.zh, minDur: 1.0, minDurHard: 0.25, maxDur: 12 },
+  ja: { ...LANG_PROFILES.ja, minDur: 1.0, minDurHard: 0.25, maxDur: 12 },
+  en: { ...LANG_PROFILES.en, minDur: 1.0, minDurHard: 0.25, maxDur: 12 },
 };
 
 /**

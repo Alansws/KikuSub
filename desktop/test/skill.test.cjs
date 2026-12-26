@@ -43,6 +43,9 @@ test('随包技能目录是完整的', () => {
   assert.ok(parallelDoc.includes('export-windows` 不接受 `--chapter`'), 'parallel-chapters.md 缺少 export-windows 不接受 --chapter 的约束');
   assert.ok(parallelDoc.includes('全片全局条号'), 'parallel-chapters.md 缺少 export-windows 返回全局条号的防错位警示');
   assert.ok(parallelDoc.includes('跳过 `SKILL.md §2.2` 开头的 `kikusub checkpoint`'), 'parallel-chapters.md 缺少并行期跳过 checkpoint 防 409 约束');
+  assert.ok(parallelDoc.includes('windows[].pending_qa'), 'parallel-chapters.md 缺少随窗 pending_qa 规范');
+  assert.ok(parallelDoc.includes('kikusub qa mark --ids'), 'parallel-chapters.md 缺少并行 qa mark 规范');
+  assert.ok(parallelDoc.includes('kikusub handoff add --chapter "<章名>" --lease <lease_id>'), 'parallel-chapters.md 缺少并行 handoff add --lease 规范');
   assert.ok(!skillDoc.includes('kikusub batch'), 'SKILL.md 不应包含被禁用的 kikusub batch');
   assert.ok(!skillDoc.includes('kikusub anki'), 'SKILL.md 不应包含被禁用的 kikusub anki');
   assert.ok(!skillDoc.includes('kikusub ui'), 'SKILL.md 不应包含被禁用的 kikusub ui');
@@ -69,6 +72,7 @@ test('随包技能目录是完整的', () => {
   assert.ok(cliRef.includes('--no-metrics'), 'cli-reference.md 缺少 cues --no-metrics 说明');
   assert.ok(cliRef.includes('divergence_clusters'), 'cli-reference.md 缺少 divergence_clusters 说明');
   assert.ok(cliRef.includes('--export-track L,R'), 'cli-reference.md 缺少 --export-track L,R 说明');
+  assert.ok(cliRef.includes('pending_qa_count'), 'cli-reference.md 缺少 export-windows pending_qa_count 说明');
 });
 
 /**

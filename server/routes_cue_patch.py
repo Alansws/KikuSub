@@ -95,9 +95,20 @@ def batch_patch_cues(
         if not payload.dry_run:
             if edited_cue_ids:
                 mark_garble_edited(request, session, edited_cue_ids)
+            owner_window = (
+                (float(chapter_window["start"]), float(chapter_window["end"]))
+                if chapter_window
+                else None
+            )
             for op in payload.ops:
                 if isinstance(op, InsertPatchOp):
-                    if sync_qa_after_range(request, session, float(op.start), float(op.end)):
+                    if sync_qa_after_range(
+                        request,
+                        session,
+                        float(op.start),
+                        float(op.end),
+                        owner_window=owner_window,
+                    ):
                         qa_synced = True
             note_actor_activity(
                 request,

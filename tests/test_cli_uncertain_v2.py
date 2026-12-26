@@ -1318,3 +1318,111 @@ def test_cli_vocals_flag_passthrough_and_timeout(tmp_path, monkeypatch, capsys):
     assert recorded[-1][1]["vocals"] is False
     assert recorded[-1][2] == 120.0
 
+
+def test_export_windows_attaches_same_source_pending_qa(tmp_path, monkeypatch):
+    from core import qa as qa_core
+    from core.audit import write_audit_payload
+    from server import uncertain_ops
+
+    app, tc, media, _cues = _setup_app(tmp_path)
+    sid = tc.get("/api/session", headers=AUTH).json()["id"]
+    sess = app.state.sessions.get(sid)
+
+    # 假装切窗生成文件，专注验证 pending_qa 归集逻辑
+    def _fake_extract(src, clip, dest_dir, stem, **_kw):
+        p = Path(dest_dir) / f"{stem}.mp3"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"mp3")
+        return [p]
+
+    monkeypatch.setattr(uncertain_ops, "extract_wav_variants", _fake_extract)
+
+    # 构造主轨字幕，使 ens-offset 被偏移去重滤除
+    tc.post(
+        "/api/cues",
+        headers=AUTH,
+        json={
+            "cues": [
+                {"start": 53.0, "end": 54.6, "text": "もっと奥まで来て！"},
+            ],
+            "label": "init-qa",
+        },
+    )
+
+    qa_items = [
+        {"id": "cov-win1", "kind": "coverage", "start": 10.0, "end": 12.0, "dur": 2.0},
+        {"id": "missed-high-edge", "kind": "missed", "start": 24.8, "end": 27.5, "dur": 2.7, "peak": 0.4},
+        {"id": "missed-low", "kind": "missed", "start": 15.0, "end": 15.8, "dur": 0.8, "peak": 0.1},
+        {
+            "id": "ens-clean",
+            "kind": "ensemble",
+            "start": 30.0,
+            "end": 31.5,
+            "text": "おいしい、大好き",
+            "cues": [{"start": 30.0, "end": 31.5, "text": "おいしい、大好き"}],
+        },
+        {
+            "id": "ens-noisy",
+            "kind": "ensemble",
+            "start": 35.0,
+            "end": 36.5,
+            "text": "あーっ、あーっ、あーっ",
+            "cues": [{"start": 35.0, "end": 36.5, "text": "あーっ、あーっ、あーっ"}],
+        },
+        {
+            "id": "ens-offset",
+            "kind": "ensemble",
+            "start": 55.0,
+            "end": 56.5,
+            "text": "もっと奥まで来て",
+            "cues": [{"start": 55.0, "end": 56.5, "text": "もっと奥まで来て"}],
+        },
+        {"id": "drop-1", "kind": "dropped", "start": 18.0, "end": 19.0, "text": "dropped"},
+    ]
+    raw_qa = qa_core.make_audit_payload(media.name, qa_items, {}, 1, 0, 1, None, phase="done")
+    write_audit_payload(media, raw_qa, project_dir=sess.project_dir or None)
+    sess.set_qa_payload(raw_qa, bump=False)
+
+    r = tc.post(
+        "/api/cues/export-windows",
+        headers=AUTH,
+        json={"from_time": 0.0, "to_time": 60.0, "window": 25.0, "overlap": 0.5, "count": 3},
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["pending_qa_count"] == 3
+    w1_ids = [it["id"] for it in data["windows"][0]["pending_qa"]]
+    w2_ids = [it["id"] for it in data["windows"][1]["pending_qa"]]
+    w3_ids = [it["id"] for it in data["windows"][2]["pending_qa"]]
+    # 跨 25.0s 边界的 missed-high-edge 仅归属 w1（24.8 < 25.0），绝不在 w2 重复
+    assert w1_ids == ["cov-win1", "missed-high-edge"]
+    assert w2_ids == ["ens-clean"]
+    assert w3_ids == []
+
+    # 标记 skipped 后立即消失
+    r_mark = tc.post(
+        "/api/qa/batch",
+        headers=AUTH,
+        json={"action": "mark", "ids": ["cov-win1"], "status": "skipped", "resolution": "not-speech"},
+    )
+    assert r_mark.status_code == 200, r_mark.text
+    r2 = tc.post(
+        "/api/cues/export-windows",
+        headers=AUTH,
+        json={"from_time": 0.0, "to_time": 60.0, "window": 25.0, "overlap": 0.5, "count": 3},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["pending_qa_count"] == 2
+    assert [it["id"] for it in r2.json()["windows"][0]["pending_qa"]] == ["missed-high-edge"]
+
+    # detached 会话时 pending_qa 为 []
+    sess.review_source = {"kind": "import", "name": "external.srt"}
+    r3 = tc.post(
+        "/api/cues/export-windows",
+        headers=AUTH,
+        json={"from_time": 0.0, "to_time": 60.0, "window": 25.0, "overlap": 0.5, "count": 3},
+    )
+    assert r3.status_code == 200
+    assert r3.json()["pending_qa_count"] == 0
+
+
