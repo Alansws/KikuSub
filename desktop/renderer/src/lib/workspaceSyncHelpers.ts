@@ -194,14 +194,64 @@ export function mergeGlobalAgentFeed(
   return next;
 }
 
-const PIPELINE_STAGES = new Set([
-  'transcribe',
-  'scan',
-  'retry',
-  'polish',
-  'translate',
-  'export',
-]);
+export type PipelineStageKey = 'transcribe' | 'review' | 'translate' | 'qa' | 'export';
+
+/** 将当前与历史磁盘时间线里的阶段值归一到 5 阶段步进条。 */
+export function normalizePipelineStage(stage: string | null | undefined): PipelineStageKey | '' {
+  switch (String(stage || '').trim().toLowerCase()) {
+    case 'transcribe':
+    case 'script_align':
+      return 'transcribe';
+    case 'review':
+    case 'polish':
+    case 'retry':
+    case 'structure':
+      return 'review';
+    case 'translate':
+      return 'translate';
+    case 'qa':
+    case 'scan':
+      return 'qa';
+    case 'export':
+      return 'export';
+    default:
+      return '';
+  }
+}
+
+/** 将运行中任务 kind 映射到 5 阶段步进条；非流程任务（如 proxy）返回空串。 */
+export function stageForRunningTask(kind: string | null | undefined): PipelineStageKey | '' {
+  switch (String(kind || '').trim().toLowerCase()) {
+    case 'transcribe':
+    case 'dual':
+    case 'script-align':
+      return 'transcribe';
+    case 'local_polish':
+    case 'local_arbitrate':
+    case 'local_structure':
+    case 'ai-polish':
+    case 'compare':
+      return 'review';
+    case 'local_translate':
+    case 'ai-translate':
+      return 'translate';
+    case 'local_anomaly_scan':
+      return 'qa';
+    case 'export':
+      return 'export';
+    default:
+      return '';
+  }
+}
+
+/**
+ * 判断一条时间线是否真正触发过本机 LM Studio / 本地视觉模型（严禁用 `category === 'local_llm'`，
+ * 因为 Standard 模式的 `propose polish/translate` 也会被归入 `local_llm` 分类）。
+ */
+export function isLocalModelTimelineEntry(entry: { label?: string | null }): boolean {
+  const label = String(entry?.label || '');
+  return label.includes('本地') || label.includes('视觉提取') || label.includes('视觉探测');
+}
 
 /** 过滤旧版残留的静默检查点噪音条目。 */
 export function effectiveTimelineEntries(
@@ -210,13 +260,13 @@ export function effectiveTimelineEntries(
   return entries.filter((entry) => entry.category !== 'checkpoint');
 }
 
-/** 仅当存在运行中流水线任务或时间线里确实出现过流水线阶段时，才渲染 6 阶段步进条。 */
+/** 仅当存在运行中流水线任务或时间线里确实出现过流水线阶段时，才渲染 5 阶段步进条。 */
 export function hasActivePipelineStage(
   entries: readonly AgentTimelineEntry[],
   activeTask: { kind?: string } | null | undefined,
 ): boolean {
-  if (activeTask && activeTask.kind) return true;
-  return entries.some((entry) => Boolean(entry.stage && PIPELINE_STAGES.has(entry.stage)));
+  if (stageForRunningTask(activeTask?.kind)) return true;
+  return entries.some((entry) => Boolean(normalizePipelineStage(entry.stage)));
 }
 
 /**
