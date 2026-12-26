@@ -13,11 +13,14 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from core import qa_v2
+from core.audit import load_audit_payload
 from core.review_flags import _UNSET
+from core.sensitive import MODE_SENSITIVE
 
-from . import uncertain_ops
+from . import qa_helpers, uncertain_ops
 from .deps import get_session, note_actor_activity
-from .payloads import _info_or_400, _snapshot, mark_garble_edited
+from .payloads import _info_or_400, _parse, _snapshot, mark_garble_edited
 from .security import require_token
 from .sessions import Session
 
@@ -268,6 +271,30 @@ def export_audio_windows(
     out_dir = str(payload.out_dir or "").strip() or str(
         Path(request.app.state.config.output_dir) / "clips"
     )
+    actionable_qa: list[dict] = []
+    if getattr(session, "mode", "standard") != MODE_SENSITIVE:
+        try:
+            mpath_str = str(info.path)
+            if not qa_helpers.is_detached(session, mpath_str):
+                with session.lock:
+                    raw_qa = (
+                        load_audit_payload(
+                            mpath_str, project_dir=session.project_dir or None
+                        )
+                        or session.qa_payload
+                    )
+                    review_cues = list(session.review_cues)
+                parsed_qa = _parse(raw_qa)
+                actionable_qa = qa_v2.filter_actionable_qa_items(
+                    parsed_qa.get("items") or [],
+                    parsed_qa.get("statuses") or {},
+                    review_cues,
+                    rescued_ranges=qa_helpers.rescued_ranges(request, session),
+                    handoff_ranges=qa_helpers.handoff_ranges(request, session),
+                    include_done=False,
+                )
+        except Exception:  # noqa: BLE001 - QA 附带查询绝不阻断切窗
+            actionable_qa = []
     return uncertain_ops.export_audio_windows(
         session,
         info.path,
@@ -283,6 +310,7 @@ def export_audio_windows(
         lang=payload.lang,
         audio_format=payload.format,
         vocals=payload.vocals,
+        pending_qa_items=actionable_qa,
     )
 
 

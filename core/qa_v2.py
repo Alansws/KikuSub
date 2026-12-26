@@ -12,9 +12,52 @@
 
 from __future__ import annotations
 
+import difflib
+import re
 from typing import Iterable, Sequence
 
 from . import garble_qa, retry_quality
+from .dual_review import compare_key, fold_kana
+
+_WAVE_TRIM_RE = re.compile(r"[〜～ー]+")
+
+
+def _norm_jp_text(text: str) -> str:
+    """日文轻量归一：复用双引擎 compare_key + 平片假名归一，再剥离波浪号/长音尾饰。"""
+    return _WAVE_TRIM_RE.sub("", fold_kana(compare_key(text, ignore_punct=True)))
+
+
+def _is_ensemble_covered(
+    start: float,
+    end: float,
+    text: str,
+    cues: Sequence,
+    *,
+    margin_s: float = 2.0,
+) -> bool:
+    """判定副引擎 ``ensemble`` 候选项是否已被主轨覆盖（几何重叠或 ±2.0s 文本同源覆盖）。"""
+    if end > start and _overlap_ratio(start, end, cues) >= 0.3:
+        return True
+    norm_ens = _norm_jp_text(text)
+    if len(norm_ens) < 2:
+        return False
+    lo = float(start) - margin_s
+    hi = float(end) + margin_s
+    for cue in cues or []:
+        c_s = float(getattr(cue, "start", 0.0) or 0.0)
+        c_e = float(getattr(cue, "end", c_s) or c_s)
+        if c_e < lo or c_s > hi:
+            continue
+        norm_cue = _norm_jp_text(str(getattr(cue, "text", "") or ""))
+        if not norm_cue:
+            continue
+        if len(norm_ens) >= 3 and norm_ens in norm_cue:
+            return True
+        if len(norm_cue) >= 3 and norm_cue in norm_ens and (len(norm_cue) / len(norm_ens)) >= 0.6:
+            return True
+        if difflib.SequenceMatcher(None, norm_ens, norm_cue, autojunk=False).ratio() >= 0.55:
+            return True
+    return False
 
 
 _SENSITIVE_STRIP_KEYS = (
@@ -229,7 +272,7 @@ def filter_actionable_qa_items(
             if entry is None:
                 continue
             if status == "pending":
-                if end > start and _overlap_ratio(start, end, cue_list) >= 0.3:
+                if _is_ensemble_covered(start, end, str(raw.get("text") or ""), cue_list):
                     continue
                 if _range_covered_by(start, end, rescued) or _range_covered_by(start, end, handoff):
                     continue
@@ -334,7 +377,7 @@ def build_triage_report(
             end = float(raw.get("end", start) or start)
             dur = max(0.0, float(raw.get("dur") if raw.get("dur") is not None else (end - start)))
             if kind == "ensemble":
-                if end > start and _overlap_ratio(start, end, cue_list) >= 0.3:
+                if _is_ensemble_covered(start, end, str(raw.get("text") or ""), cue_list):
                     continue
                 if _range_covered_by(start, end, rescued) or _range_covered_by(start, end, handoff):
                     continue

@@ -117,6 +117,63 @@ def test_triage_blockers_next_action_and_sensitive_redaction():
     assert final_rep["checks"]["translation_and_style"]["style_warnings"] == [{"i": 1, "kind": "banned_zh"}]
 
 
+def test_ensemble_offset_text_dedup_prevents_false_positives_and_short_cue_overkill():
+    cues = [
+        SubtitleCue(start=53.0, end=54.6, text="もっと奥まで来て！"),
+        SubtitleCue(start=73.0, end=73.8, text="そうか"),
+        SubtitleCue(start=90.0, end=91.5, text="ただいま帰ったよ"),
+    ]
+    raw_items = [
+        # 1. 偏移 <= 2.0s 且文本高度吻合 -> 应滤除
+        {
+            "id": "ens-offset-dup",
+            "kind": "ensemble",
+            "start": 55.0,
+            "end": 56.5,
+            "text": "もっと奥まで来て",
+            "cues": [{"start": 55.0, "end": 56.5, "text": "もっと奥まで来て"}],
+        },
+        # 2. 偏移 <= 2.0s 但内容完全不同 -> 绝不误滤
+        {
+            "id": "ens-diff-content",
+            "kind": "ensemble",
+            "start": 55.0,
+            "end": 56.5,
+            "text": "おいしい、大好き",
+            "cues": [{"start": 55.0, "end": 56.5, "text": "おいしい、大好き"}],
+        },
+        # 3. 短句包含反例：主轨 3 字「そうか」绝不能误杀副引擎长漏句（覆盖比 < 0.6）
+        {
+            "id": "ens-short-sub-counterexample",
+            "kind": "ensemble",
+            "start": 74.5,
+            "end": 76.5,
+            "text": "そうか、それなら今すぐ行こう",
+            "cues": [{"start": 74.5, "end": 76.5, "text": "そうか、それなら今すぐ行こう"}],
+        },
+        # 4. 偏移 > 2.0s（如 5s 后的重复台词）-> 绝不误滤
+        {
+            "id": "ens-far-repeat",
+            "kind": "ensemble",
+            "start": 96.5,
+            "end": 98.0,
+            "text": "ただいま帰ったよ",
+            "cues": [{"start": 96.5, "end": 98.0, "text": "ただいま帰ったよ"}],
+        },
+    ]
+
+    filtered = qa_v2.filter_actionable_qa_items(raw_items, {}, cues, include_done=False)
+    kept_ids = {it["id"] for it in filtered}
+    assert kept_ids == {"ens-diff-content", "ens-short-sub-counterexample", "ens-far-repeat"}
+
+    rep = qa_v2.build_triage_report(cues, None, {"items": raw_items, "statuses": {}})
+    triaged_ids = {
+        it["id"]
+        for it in (rep["advisories"]["ensemble_clean"] + rep["advisories"]["ensemble_pending"])
+    }
+    assert triaged_ids == {"ens-diff-content", "ens-short-sub-counterexample", "ens-far-repeat"}
+
+
 def test_audit_persists_across_session_id_change_and_isolates_same_stem(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(audit, "OUTPUT_DIR", tmp_path)
     media_a = tmp_path / "dir_a" / "TRACK1.wav"
