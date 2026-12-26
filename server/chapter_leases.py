@@ -92,7 +92,7 @@ class ChapterLeaseRegistry:
     def list_active(self) -> list[dict]:
         with self._lock:
             self._prune_locked()
-            items = sorted(self._leases.values(), key=lambda l: (l.start, l.claimed_at))
+            items = sorted(self._leases.values(), key=lambda lease: (lease.start, lease.claimed_at))
             return [item.to_dict() for item in items]
 
     def claim(

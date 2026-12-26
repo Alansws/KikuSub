@@ -700,7 +700,8 @@ def get_manual_prompt(
         from .chapter_parallel import build_chapter_prompt_slice
         return build_chapter_prompt_slice(session, request, chapter=chapter, kind=kind, lang=lang, template_id=template_id, mode=mode, from_index=from_index, to_index=to_index, indices=indices, style_profile=style_profile, background=background)
     cues = session.review_cues
-    if not cues: raise ApiError("SESSION_NO_CUES")
+    if not cues:
+        raise ApiError("SESSION_NO_CUES")
     alt = session.alt_review
     if kind == "polish" and mode == "dual" and (alt is None or not alt.cues):
         raise HTTPException(status_code=409, detail="当前没有第二版字幕：先在转写页把另一引擎的稿放进双引擎复核，或到双引擎复核页导入一份已有字幕")
@@ -1045,13 +1046,16 @@ def save_proposal(
     if win is not None:
         return save_chapter_proposal(session, request, chapter=win["chapter_id"], kind=kind, lang=lang, proposal=payload.proposal, silent_activity=payload.silent_activity)
     texts = _current_texts(session)
-    if not texts: raise HTTPException(status_code=409, detail="当前没有可对照的字幕，无法保存提案")
+    if not texts:
+        raise HTTPException(status_code=409, detail="当前没有可对照的字幕，无法保存提案")
     data = dict(payload.proposal or {})
     data["version"], data["kind"] = proposals.PROPOSAL_VERSION, kind
-    if kind == "translate": data["dst_lang"] = data.get("dst_lang") or lang
+    if kind == "translate":
+        data["dst_lang"] = data.get("dst_lang") or lang
     alt_texts = [cue.text for cue in session.alt_review.cues] if session.alt_review else None
     check, span = _validate_scoped(data, texts, alt_texts)
-    if not check.ok: return _rejected(check)
+    if not check.ok:
+        return _rejected(check)
 
     path = _path_for(request, session, kind, lang)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1153,7 +1157,8 @@ def apply_proposal(
 ) -> dict:
     """把提案（或其中被采纳的部分）写进核对台。**时间码不变，历史只压一次。**"""
     kind, lang = _normalize(payload.kind, payload.lang)
-    if kind != "polish": raise HTTPException(status_code=422, detail="翻译提案请走 /api/translations 应用")
+    if kind != "polish":
+        raise HTTPException(status_code=422, detail="翻译提案请走 /api/translations 应用")
     from .chapter_leases import allow_chapter_lease_write
     from .chapter_parallel import apply_chapter_polish_locked, enforce_chapter_write_guard
     win, lid = enforce_chapter_write_guard(session, request, chapter=payload.chapter, lease=payload.lease)

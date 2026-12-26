@@ -276,9 +276,11 @@ class Session:
         with self.lock:
             k = str(key or "")
             pending = self._pending_auto_milestones.pop(k, None)
-            if pending is None: return ""
+            if pending is None:
+                return ""
             ms_id, p_rev, p_at = pending
-            if pre_rev is not None and ((int(pre_rev) < p_rev) if k else (int(pre_rev) != p_rev)): return ""
+            if pre_rev is not None and ((int(pre_rev) < p_rev) if k else (int(pre_rev) != p_rev)):
+                return ""
             return "" if (time.time() - p_at > 60.0) else ms_id
 
     def _state(

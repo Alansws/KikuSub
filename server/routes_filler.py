@@ -168,7 +168,6 @@ def clean_fillers(
         session, request, chapter=payload.chapter, lease=payload.lease
     )
     use_chapter_local = bool(lease_id or payload.chapter_local)
-    chapter_q = str(payload.chapter or "").strip()
     is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
 
     fillers = lexicon_store.load_fillers()

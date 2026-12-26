@@ -13,7 +13,6 @@ from fastapi.testclient import TestClient
 from core import handoff as handoff_store
 from core import qa as qa_core
 from core.audit import load_audit_payload, write_audit_payload
-from core.chapters import ChapterMark
 from core.subtitles import SubtitleCue
 from server.app import create_app
 from server.config import ServerConfig
