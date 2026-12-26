@@ -85,8 +85,10 @@ def create_cue_milestone(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     if payload.silent_timeline:
+        from .chapter_leases import extract_lease_token
+
         request.state.skip_activity = True
-        session.set_pending_auto_milestone(item["id"], pre_rev)
+        session.set_pending_auto_milestone(item["id"], pre_rev, key=extract_lease_token(request))
     else:
         note_actor_activity(
             request,

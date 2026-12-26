@@ -20,6 +20,7 @@ from core import chapters as chapter_store
 from core.dual_scope import format_clock
 from core.subtitles import SubtitleCue
 
+from .chapter_leases import extract_lease_token
 from .deps import _ensure_chapters_synced, media_duration, note_actor_activity, settings_path
 from .errors import ApiError
 from .payloads import _draft_stem, _media_stem, _output_dir, _snapshot, mark_garble_edited
@@ -628,6 +629,67 @@ def apply_chapter_translation_locked(
         return result
 
 
+def project_has_active_jobs(request: Request | None, project_id: str) -> bool:
+    """检查指定工程当前是否有活跃后台任务或本地短批任务。"""
+    if request is None:
+        return False
+    pid = str(project_id or "")
+    jobs = getattr(request.app.state, "jobs", None)
+    if jobs is not None and hasattr(jobs, "active_jobs"):
+        for job in jobs.active_jobs():
+            if not pid or str(getattr(job, "project_id", "") or "") == pid:
+                return True
+    try:
+        from .routes_ai_local import active_local_batch
+
+        batch = active_local_batch(request.app)
+        if batch is not None:
+            b_pid = str(batch.get("project_id") if isinstance(batch, dict) else getattr(batch, "project_id", "") or "")
+            if not pid or not b_pid or b_pid == pid:
+                return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+def enforce_chapter_write_guard(
+    session: "Session",
+    request: Request | None,
+    *,
+    chapter: str = "",
+    lease: str = "",
+) -> tuple[dict | None, str]:
+    """校验并行分章写入请求的租约与章节一致性，返回 ``(chapter_window, lease_id)``。"""
+    token = extract_lease_token(request, lease)
+    has_active = session.chapter_leases.has_active_leases()
+    chapter_q = str(chapter or "").strip()
+
+    if token:
+        lease_info = session.chapter_leases.touch_and_validate(token)
+        if chapter_q:
+            win = resolve_chapter_window(session, request, chapter_q)
+            if win["chapter_id"] != lease_info["chapter_id"]:
+                raise ApiError(
+                    "CHAPTER_LEASE_CONFLICT",
+                    message=(
+                        f"租约 {token} 绑定章节「{lease_info['chapter_title']}」，"
+                        f"不能用于写入章节「{win['label']}」"
+                    ),
+                )
+            return win, token
+        return resolve_chapter_window(session, request, lease_info["chapter_id"]), token
+
+    if has_active:
+        raise ApiError(
+            "PARALLEL_MODE_LOCKED",
+            message="并行分章模式进行中，请携带有效 --lease 后再提交章内修改",
+        )
+
+    if chapter_q:
+        return resolve_chapter_window(session, request, chapter_q), ""
+    return None, ""
+
+
 __all__ = [
     "apply_chapter_polish_locked",
     "apply_chapter_translation_locked",
@@ -635,7 +697,9 @@ __all__ = [
     "build_chapter_prompt_slice",
     "chapter_source_digest",
     "cues_owned_by_chapter",
+    "enforce_chapter_write_guard",
     "map_local_index",
+    "project_has_active_jobs",
     "resolve_chapter_window",
     "save_chapter_proposal",
 ]

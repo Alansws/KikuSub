@@ -61,6 +61,9 @@ export const ERROR_TEXT: Record<string, string> = {
   SETTINGS_INVALID: '设置项不合法',
   TTS_MODEL_MISSING: '语音模型还没安装，到设置里下载',
 
+  CHAPTER_LEASE_CONFLICT: '章节已被锁定或租约已失效，请先确认章节占用状态',
+  PARALLEL_MODE_LOCKED: '并行分章模式进行中，界面编辑已暂停，全部章节释放后自动恢复',
+
   INTERNAL: '服务内部错误',
   // 前端自造（后端不会产生）：网络层失败没有 HTTP 响应。
   NETWORK: '连不上本地服务',

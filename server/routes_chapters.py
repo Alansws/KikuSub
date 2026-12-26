@@ -101,6 +101,30 @@ class ChapterOut(BaseModel):
     coverage: dict[str, Any]
 
 
+class ChapterLeaseItem(BaseModel):
+    lease_id: str
+    chapter_id: str
+    chapter_title: str
+    start: float
+    end: float
+    owner: str = ""
+    claimed_at: float
+    last_seen_at: float
+    ttl_s: float
+    expires_at: float
+
+
+class ChapterClaimRequest(BaseModel):
+    chapter: str = Field(..., min_length=1, max_length=160)
+    owner: str = Field(default="", max_length=80)
+
+
+class ChapterReleaseRequest(BaseModel):
+    lease_id: str = Field(default="", max_length=64)
+    chapter: str = Field(default="", max_length=160)
+    all: bool = False
+
+
 class ChaptersPayloadResponse(BaseModel):
     marks: list[ChapterMarkOut]
     chapters: list[ChapterOut]
@@ -114,6 +138,7 @@ class ChaptersPayloadResponse(BaseModel):
     out_of_order_numbers: bool
     uncovered_gaps: list[dict[str, Any]]
     active_scope: dict[str, Any] | None = None
+    active_leases: list[ChapterLeaseItem] = Field(default_factory=list)
 
 
 class ChaptersSaveResponse(ChaptersPayloadResponse):
@@ -310,6 +335,7 @@ def _payload(session: Session, request: Request) -> dict:
         "out_of_order_numbers": out_of_order,
         "uncovered_gaps": uncovered_gaps,
         "active_scope": session.get_active_scope(),
+        "active_leases": session.chapter_leases.list_active(),
     }
 
 
@@ -328,6 +354,7 @@ def get_chapters(request: Request, session: Session = Depends(get_session)) -> d
             "out_of_order_numbers": False,
             "uncovered_gaps": [],
             "active_scope": session.get_active_scope(),
+            "active_leases": session.chapter_leases.list_active(),
         }
     # 同一会话里可能刚被别的路径改过边车：内存是唯一真源，这里只补一次绑定。
     if not session.chapters_dir:
@@ -554,3 +581,68 @@ def renumber_chapters(
         }
     )
     return data
+
+
+@router.get("/api/chapters/leases")
+def list_chapter_leases(session: Session = Depends(get_session)) -> dict:
+    """列出当前工程所有活跃的并行分章租约。"""
+    leases = session.chapter_leases.list_active()
+    return {"items": leases, "count": len(leases)}
+
+
+@router.post("/api/chapters/claim")
+def claim_chapter_lease(
+    payload: ChapterClaimRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """认领区间章节的内存租约（TTL 2 小时），拒绝同章/重叠/活跃后台任务。"""
+    from .chapter_parallel import project_has_active_jobs, resolve_chapter_window
+    from .errors import ApiError
+
+    win = resolve_chapter_window(session, request, payload.chapter)
+    if project_has_active_jobs(request, session.project_id):
+        raise ApiError(
+            "CHAPTER_LEASE_CONFLICT",
+            message="当前工程有正在运行的后台任务，暂不能进入并行分章模式",
+        )
+    lease = session.chapter_leases.claim(
+        win["chapter_id"],
+        win["label"],
+        start=win["start"],
+        end=win["end"],
+        owner=payload.owner,
+    )
+    session.bump("chapters")
+    return {
+        **lease,
+        "title": win["label"],
+        "chapter_digest": win["chapter_digest"],
+    }
+
+
+@router.post("/api/chapters/release")
+def release_chapter_lease(
+    payload: ChapterReleaseRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """释放指定租约、指定章节或全部租约（幂等）。"""
+    from .chapter_leases import extract_lease_token
+    from .chapter_parallel import resolve_chapter_window
+
+    lease_id = str(payload.lease_id or "").strip()
+    chapter_q = str(payload.chapter or "").strip()
+    if payload.all:
+        released = session.chapter_leases.release(all_leases=True)
+    elif lease_id:
+        released = session.chapter_leases.release(lease_id=lease_id)
+    elif chapter_q:
+        win = resolve_chapter_window(session, request, chapter_q)
+        released = session.chapter_leases.release(chapter_id=win["chapter_id"])
+    else:
+        hdr_lease = extract_lease_token(request)
+        released = session.chapter_leases.release(lease_id=hdr_lease) if hdr_lease else 0
+    if released > 0:
+        session.bump("chapters")
+    return {"released": released, "active_leases": session.chapter_leases.list_active()}

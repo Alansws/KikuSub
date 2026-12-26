@@ -86,6 +86,9 @@ ERRORS: dict[str, ErrorSpec] = {
         _spec("WORKSPACE_SAVE_FAILED", 500, "工程保存失败", "检查磁盘空间与目录权限", True),
         _spec("SETTINGS_INVALID", 422, "设置项不合法"),
         _spec("TTS_MODEL_MISSING", 424, "TTS 模型未安装", "到设置 → 语音里下载"),
+        # ---- 并行分章租约 ----
+        _spec("CHAPTER_LEASE_CONFLICT", 409, "章节租约冲突或已失效", "确认章节未被占用且租约有效"),
+        _spec("PARALLEL_MODE_LOCKED", 409, "并行分章进行中，当前操作已暂停", "待所有章节释放后再试"),
         # ---- 兜底 ----
         _spec("INTERNAL", 500, "服务内部错误", "把诊断包发给开发者", True),
     )
