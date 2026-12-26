@@ -56,6 +56,7 @@ class SaveProposalRequest(BaseModel):
     kind: str = "polish"
     lang: str = ""
     proposal: dict = Field(default_factory=dict)
+    silent_activity: bool = False
 
 
 class AiConfigPatch(BaseModel):
@@ -1062,11 +1063,10 @@ def save_proposal(
     write_text_atomic(path, proposals.dump_proposal(data))
     session.bump()
     emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "project_id": session.project_id, "kind": kind})
-    note_actor_activity(
-        request,
-        session,
-        f"提交 AI {kind} 提案（{len(data.get('items') or [])} 条）",
-    )
+    if payload.silent_activity:
+        request.state.skip_activity = True
+    else:
+        note_actor_activity(request, session, f"提交 AI {kind} 提案（{len(data.get('items') or [])} 条）")
     return {
         "path": str(path),
         "count": len(data.get("items") or []),

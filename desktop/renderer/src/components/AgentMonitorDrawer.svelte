@@ -3,10 +3,10 @@
    * Agent 实时可见性驾驶舱（Phase 4 · Step 4.3）：
    *
    * 悬浮于底栏上方右侧的可折叠监视抽屉：
-   * - 展示锁定作用域、安全模式徽标、6 阶段流水线指示器；
+   * - 展示锁定作用域、安全模式徽标、5 阶段流水线指示器；
    * - 运行中展示任务进度条、批/段范围、吞吐速率、ETA、累计计数与二次确认安全中断；
    * - 下方为最新置顶的实时操作时间线（零台词正文），带焦点信息可点击跳转核对台；
-   * - 底部提供「打开本地模型回放页」与「跳到人耳交接」快捷入口。
+   * - 底部提供「打开质检」、「人耳交接」与按需显示的「打开本地模型回放页」快捷入口。
    *
    * 全部视觉严格走 app.css 设计令牌，不写主题分支、不主动抢焦点。
    */
@@ -15,10 +15,16 @@
   import type { AgentCategory, AgentTimelineEntry } from '../lib/api';
   import { backgroundJobs } from '../lib/backgroundJobs.svelte';
   import { handoff, openHandoffPanel, refreshHandoff } from '../lib/handoff.svelte';
-  import { rollbackAgentEntry } from '../lib/historyStore.svelte';
   import { getActiveProjectId } from '../lib/projectApi';
+  import { openQaPanel } from '../lib/qaView.svelte';
   import { app, openMedia } from '../lib/store.svelte';
-  import { effectiveTimelineEntries, hasActivePipelineStage } from '../lib/workspaceSyncHelpers';
+  import {
+    effectiveTimelineEntries,
+    hasActivePipelineStage,
+    isLocalModelTimelineEntry,
+    normalizePipelineStage,
+    stageForRunningTask,
+  } from '../lib/workspaceSyncHelpers';
   import {
     agentTaskLabel,
     cancelActiveAgentTask,
@@ -33,10 +39,9 @@
 
   const PIPELINE_STAGES = [
     { key: 'transcribe', label: '转写' },
-    { key: 'scan', label: '扫漏' },
-    { key: 'retry', label: '补漏' },
-    { key: 'polish', label: '仲裁/润色' },
+    { key: 'review', label: '精校' },
     { key: 'translate', label: '翻译' },
+    { key: 'qa', label: '质检' },
     { key: 'export', label: '导出' },
   ] as const;
 
@@ -64,47 +69,6 @@
     }
   });
 
-  function stageForRunningTask(): string {
-    const task = activeTask;
-    if (!task) return '';
-    switch (task.kind) {
-      case 'transcribe':
-      case 'dual':
-        return 'transcribe';
-      case 'local_anomaly_scan':
-        return 'scan';
-      case 'local_polish':
-      case 'local_arbitrate':
-        return 'polish';
-      case 'local_translate':
-        return 'translate';
-      case 'export':
-        return 'export';
-      default:
-        return '';
-    }
-  }
-
-  const stageStates = $derived.by(() => {
-    const seen = new Set<string>();
-    let latestStage = '';
-    for (const item of workspaceSync.timeline) {
-      if (item.stage) {
-        seen.add(item.stage);
-        latestStage = item.stage;
-      }
-    }
-    const activeStage = stageForRunningTask() || latestStage;
-    return PIPELINE_STAGES.map((st) => {
-      const isCurrent = activeStage === st.key;
-      const isDone = seen.has(st.key) && !(isCurrent && running);
-      return {
-        ...st,
-        state: isCurrent && running ? 'running' : isCurrent ? 'current' : isDone ? 'done' : 'idle',
-      };
-    });
-  });
-
   const isAllScope = $derived(workspaceSync.drawerScope === 'all');
   const scopeOptions = $derived([
     { value: 'current', label: '当前工程' },
@@ -119,11 +83,42 @@
     },
   ]);
 
+  const currentEffectiveTimeline = $derived(effectiveTimelineEntries(workspaceSync.timeline));
   const effectiveTimeline = $derived(
-    effectiveTimelineEntries(isAllScope ? workspaceSync.globalTimeline : workspaceSync.timeline),
+    isAllScope ? effectiveTimelineEntries(workspaceSync.globalTimeline) : currentEffectiveTimeline,
   );
   const showPipelineStepper = $derived(
-    !isAllScope && hasActivePipelineStage(effectiveTimeline, activeTask),
+    !isAllScope && hasActivePipelineStage(currentEffectiveTimeline, activeTask),
+  );
+
+  const stageStates = $derived.by(() => {
+    const seen = new Set<string>();
+    let latestStage = '';
+    for (const item of currentEffectiveTimeline) {
+      const stg = normalizePipelineStage(item.stage);
+      if (stg) {
+        seen.add(stg);
+        latestStage = stg;
+      }
+    }
+    const runningStage = stageForRunningTask(activeTask?.kind);
+    const activeStage = runningStage || latestStage;
+    return PIPELINE_STAGES.map((st) => {
+      const isRunningStage = Boolean(runningStage) && runningStage === st.key;
+      const isCurrent = activeStage === st.key;
+      const isDone = seen.has(st.key) && !isRunningStage;
+      return {
+        ...st,
+        state: isRunningStage ? 'running' : isCurrent ? 'current' : isDone ? 'done' : 'idle',
+      };
+    });
+  });
+
+  const showLocalTraceBtn = $derived(
+    Boolean(workspaceSync.latestTraceHtml) &&
+      (workspaceSync.sensitive ||
+        Boolean(activeBatch) ||
+        workspaceSync.timeline.some((it) => isLocalModelTimelineEntry(it))),
   );
 
   const reversedTimeline = $derived.by(() => {
@@ -261,6 +256,11 @@
     openHandoffPanel();
     toggleAgentDrawer(false);
   }
+
+  function handleOpenQa(): void {
+    openQaPanel('timeline');
+    toggleAgentDrawer(false);
+  }
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
@@ -326,7 +326,7 @@
       </div>
     {:else if !isAllScope && reversedTimeline.length > 0}
       <div class="ad-summary-strip">
-        最近已完成 {reversedTimeline.length} 项操作 · 可直接回退
+        最近已完成 {reversedTimeline.length} 项操作 · 点击条目可定位
       </div>
     {/if}
 
@@ -457,52 +457,81 @@
             {@const hasFocus = item.focus_index !== null || item.focus_time !== null}
             {@const clickable = hasFocus || (isOtherProject && Boolean(item.media_path))}
             <li class="ad-row" class:undone={Boolean(item.undone)}>
-              {#if clickable}
-                <button
-                  class="ad-row-btn"
-                  data-row-hit
-                  onclick={() => void handleTimelineClick(item)}
-                  title={isOtherProject
-                    ? `点击切到工程「${item.media_name || item.project_id}」${hasFocus ? '并定位' : ''}（切到该工程后可回退）`
-                    : `${item.label}（点击定位到核对台）`}
-                >
-                  <span class="ad-time">{formatClockTime(item.at)}</span>
-                  <span class="ad-ic"><Icon name={categoryIcon(item.category)} size={11} /></span>
-                  {#if isAllScope && (item.media_name || item.project_id)}
-                    <span class="ad-proj-pill">{item.media_name || item.project_id}</span>
-                  {/if}
-                  <span class="ad-lbl">{item.label}</span>
-                  {#if item.delta}
-                    <span class="ad-delta">{item.delta}</span>
-                  {/if}
-                </button>
+              {#if isAllScope}
+                {#if clickable}
+                  <button
+                    class="ad-row-card clickable"
+                    data-row-hit
+                    onclick={() => void handleTimelineClick(item)}
+                    title={isOtherProject
+                      ? `点击切到工程「${item.media_name || item.project_id}」${hasFocus ? '并定位' : ''}`
+                      : `${item.label}（点击定位到核对台）`}
+                  >
+                    <div class="ad-card-top">
+                      <span class="ad-ic"><Icon name={categoryIcon(item.category)} size={11} /></span>
+                      {#if item.media_name || item.project_id}
+                        <span class="ad-proj-pill">{item.media_name || item.project_id}</span>
+                      {/if}
+                      <span class="ad-time">{formatClockTime(item.at)}</span>
+                      {#if item.undone}
+                        <span class="ad-undone-badge">已撤回</span>
+                      {/if}
+                    </div>
+                    <div class="ad-card-body">
+                      <span class="ad-card-lbl">{item.label}</span>
+                      {#if item.delta}
+                        <span class="ad-delta">{item.delta}</span>
+                      {/if}
+                    </div>
+                  </button>
+                {:else}
+                  <div class="ad-row-card" title={item.label}>
+                    <div class="ad-card-top">
+                      <span class="ad-ic"><Icon name={categoryIcon(item.category)} size={11} /></span>
+                      {#if item.media_name || item.project_id}
+                        <span class="ad-proj-pill">{item.media_name || item.project_id}</span>
+                      {/if}
+                      <span class="ad-time">{formatClockTime(item.at)}</span>
+                      {#if item.undone}
+                        <span class="ad-undone-badge">已撤回</span>
+                      {/if}
+                    </div>
+                    <div class="ad-card-body">
+                      <span class="ad-card-lbl">{item.label}</span>
+                      {#if item.delta}
+                        <span class="ad-delta">{item.delta}</span>
+                      {/if}
+                    </div>
+                  </div>
+                {/if}
               {:else}
-                <div
-                  class="ad-row-static"
-                  title={isOtherProject ? `${item.label}（点击切到该工程后可回退）` : item.label}
-                >
-                  <span class="ad-time">{formatClockTime(item.at)}</span>
-                  <span class="ad-ic"><Icon name={categoryIcon(item.category)} size={11} /></span>
-                  {#if isAllScope && (item.media_name || item.project_id)}
-                    <span class="ad-proj-pill">{item.media_name || item.project_id}</span>
-                  {/if}
-                  <span class="ad-lbl">{item.label}</span>
-                  {#if item.delta}
-                    <span class="ad-delta">{item.delta}</span>
-                  {/if}
-                </div>
-              {/if}
-              {#if item.undone}
-                <span class="ad-undone-badge">已撤回</span>
-              {:else if item.can_rollback && !isOtherProject}
-                <MacButton
-                  variant="secondary"
-                  size="sm"
-                  onclick={() => void rollbackAgentEntry(item)}
-                  title="回退到此操作之前"
-                >
-                  撤回
-                </MacButton>
+                {#if clickable}
+                  <button
+                    class="ad-row-btn"
+                    data-row-hit
+                    onclick={() => void handleTimelineClick(item)}
+                    title={`${item.label}（点击定位到核对台）`}
+                  >
+                    <span class="ad-time">{formatClockTime(item.at)}</span>
+                    <span class="ad-ic"><Icon name={categoryIcon(item.category)} size={11} /></span>
+                    <span class="ad-lbl">{item.label}</span>
+                    {#if item.delta}
+                      <span class="ad-delta">{item.delta}</span>
+                    {/if}
+                  </button>
+                {:else}
+                  <div class="ad-row-static" title={item.label}>
+                    <span class="ad-time">{formatClockTime(item.at)}</span>
+                    <span class="ad-ic"><Icon name={categoryIcon(item.category)} size={11} /></span>
+                    <span class="ad-lbl">{item.label}</span>
+                    {#if item.delta}
+                      <span class="ad-delta">{item.delta}</span>
+                    {/if}
+                  </div>
+                {/if}
+                {#if item.undone}
+                  <span class="ad-undone-badge">已撤回</span>
+                {/if}
               {/if}
             </li>
           {/each}
@@ -510,20 +539,29 @@
       {/if}
     </section>
 
-    <footer class="ad-foot">
-      {#if workspaceSync.latestTraceHtml}
-        <button
-          class="ad-foot-btn"
+    {#if showLocalTraceBtn}
+      <div class="ad-trace-row">
+        <MacButton
+          variant="secondary"
+          size="sm"
+          style="flex: 1;"
           onclick={openLatestTraceHtml}
           title={`在浏览器打开 ${workspaceSync.latestTraceHtml}`}
         >
           <Icon name="report" size={12} />
           打开本地模型回放页
-        </button>
-      {/if}
+        </MacButton>
+      </div>
+    {/if}
+
+    <footer class="ad-foot">
+      <button class="ad-foot-btn" onclick={handleOpenQa} title="打开质检面板">
+        <Icon name="search" size={12} />
+        打开质检
+      </button>
       <button class="ad-foot-btn" onclick={handleJumpHandoff} title="切换到核对台人耳交接清单">
         <Icon name="listcheck" size={12} />
-        跳到人耳交接
+        人耳交接
         {#if handoff.pending > 0}
           <b class="ad-foot-badge">{handoff.pending}</b>
         {/if}
@@ -537,7 +575,7 @@
     position: fixed;
     right: 12px;
     bottom: calc(var(--statusbar-h) + 8px);
-    width: min(392px, calc(100vw - 24px));
+    width: min(432px, calc(100vw - 24px));
     max-height: min(560px, calc(100vh - var(--topbar-h) - var(--statusbar-h) - 24px));
     z-index: 60;
     display: flex;
@@ -1014,8 +1052,8 @@
     border-color: var(--line-hover);
   }
   .ad-proj-pill {
-    flex: 0 0 auto;
-    max-width: 96px;
+    flex: 0 1 auto;
+    max-width: 190px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1027,6 +1065,61 @@
     background: var(--fill);
     border: 1px solid var(--line-2);
     color: var(--ink-2);
+  }
+  .ad-row-card {
+    appearance: none;
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 6px var(--sp-2);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--line-2);
+    background: var(--paper);
+    color: var(--ink-2);
+    font: inherit;
+    font-size: 11.5px;
+    text-align: left;
+  }
+  .ad-row-card.clickable {
+    cursor: pointer;
+  }
+  .ad-row-card.clickable:hover {
+    background: var(--row-hover);
+    border-color: var(--line-hover);
+    color: var(--ink);
+  }
+  .ad-card-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .ad-card-top .ad-time {
+    margin-left: auto;
+  }
+  .ad-card-body {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+  }
+  .ad-card-lbl {
+    flex: 1 1 auto;
+    min-width: 0;
+    line-height: 1.38;
+    display: -webkit-box;
+    line-clamp: 2;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+  }
+  .ad-trace-row {
+    display: flex;
+    padding-top: 2px;
   }
   .ad-undone-badge {
     flex: 0 0 auto;

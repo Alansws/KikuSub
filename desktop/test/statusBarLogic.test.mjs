@@ -315,6 +315,11 @@ test('Agent 驾驶舱常驻、切工程防串片与历史面板分工静态守�
 
   assert.doesNotMatch(drawerSrc, /openHistoryPanel/);
   assert.doesNotMatch(drawerSrc, /查看全部历史/);
+  assert.doesNotMatch(drawerSrc, /rollbackAgentEntry/);
+  assert.doesNotMatch(drawerSrc, /label:\s*'扫漏'|label:\s*'补漏'/);
+  assert.match(drawerSrc, /openQaPanel/);
+  assert.match(drawerSrc, /normalizePipelineStage/);
+  assert.match(drawerSrc, /isLocalModelTimelineEntry/);
 
   assert.match(statusSrc, /const\s+showAgentCapsule\s*=\s*\$derived\(\s*app\.connected\s*\)/);
 });

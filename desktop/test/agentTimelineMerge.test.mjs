@@ -4,8 +4,11 @@ import test from 'node:test';
 import {
   effectiveTimelineEntries,
   hasActivePipelineStage,
+  isLocalModelTimelineEntry,
   mergeAgentTimeline,
   mergeGlobalAgentFeed,
+  normalizePipelineStage,
+  stageForRunningTask,
 } from '../renderer/src/lib/workspaceSyncHelpers.ts';
 
 function row(id, overrides = {}) {
@@ -68,8 +71,41 @@ test('effectiveTimelineEntries 与 hasActivePipelineStage 纯函数判定', () =
   ];
   assert.equal(effectiveTimelineEntries(entries).length, 1);
   assert.equal(hasActivePipelineStage(entries, null), false);
+  assert.equal(hasActivePipelineStage(entries, { kind: 'proxy' }), false);
   assert.equal(hasActivePipelineStage(entries, { kind: 'local_polish' }), true);
-  assert.equal(hasActivePipelineStage([row(3, { stage: 'translate' })], null), true);
+  assert.equal(hasActivePipelineStage([row(3, { stage: 'review' })], null), true);
+  assert.equal(hasActivePipelineStage([row(4, { stage: 'qa' })], null), true);
+  assert.equal(hasActivePipelineStage([row(5, { stage: 'retry' })], null), true);
+  assert.equal(hasActivePipelineStage([row(6, { stage: 'translate' })], null), true);
+});
+
+test('normalizePipelineStage / stageForRunningTask / isLocalModelTimelineEntry 兼容映射', () => {
+  assert.equal(normalizePipelineStage('transcribe'), 'transcribe');
+  assert.equal(normalizePipelineStage('script_align'), 'transcribe');
+  assert.equal(normalizePipelineStage('review'), 'review');
+  assert.equal(normalizePipelineStage('polish'), 'review');
+  assert.equal(normalizePipelineStage('retry'), 'review');
+  assert.equal(normalizePipelineStage('structure'), 'review');
+  assert.equal(normalizePipelineStage('translate'), 'translate');
+  assert.equal(normalizePipelineStage('qa'), 'qa');
+  assert.equal(normalizePipelineStage('scan'), 'qa');
+  assert.equal(normalizePipelineStage('export'), 'export');
+  assert.equal(normalizePipelineStage('unknown'), '');
+  assert.equal(normalizePipelineStage(''), '');
+
+  assert.equal(stageForRunningTask('local_structure'), 'review');
+  assert.equal(stageForRunningTask('local_polish'), 'review');
+  assert.equal(stageForRunningTask('local_translate'), 'translate');
+  assert.equal(stageForRunningTask('local_anomaly_scan'), 'qa');
+  assert.equal(stageForRunningTask('export'), 'export');
+  assert.equal(stageForRunningTask('proxy'), '');
+  assert.equal(stageForRunningTask(null), '');
+
+  assert.equal(isLocalModelTimelineEntry({ label: '本地短批润色第 1/3 批' }), true);
+  assert.equal(isLocalModelTimelineEntry({ label: '视觉提取画面文字（12 帧）' }), true);
+  assert.equal(isLocalModelTimelineEntry({ label: '视觉探测完成' }), true);
+  assert.equal(isLocalModelTimelineEntry({ label: '应用 AI 提案（润色）' }), false);
+  assert.equal(isLocalModelTimelineEntry({ label: '局部应用译文' }), false);
 });
 
 test('mergeGlobalAgentFeed: 权威快照去重、确定性排序、同引用复用与清理幽灵条目', () => {

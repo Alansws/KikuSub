@@ -1207,6 +1207,7 @@ export interface SaveProposalRequest {
   kind?: string;
   lang?: string;
   proposal?: Record<string, unknown>;
+  silent_activity?: boolean;
 }
 
 export interface SaveRequest {

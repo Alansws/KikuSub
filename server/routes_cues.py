@@ -927,7 +927,7 @@ def clean_punct(
             session,
             label,
             category="edit",
-            stage="polish",
+            stage="qa",
             scope_label=scope_label,
             delta=" · ".join(parts),
         )
@@ -1341,6 +1341,7 @@ def export_cues(
             window.start, window.end, safe_label(payload.clip_label)
         )
 
+    base_count = len(cues)
     span_cues = cues
     if fmt == "ASS":
         if track == "target":
@@ -1433,6 +1434,9 @@ def export_cues(
             out_path = next_available_path(requested)
             renamed = True
     write_text_atomic(out_path, text)
+    cue_cnt = len(span_cues) if track == "target" else base_count
+    track_tag = "双语" if track == "both" else ("译文" if track == "target" else "")
+    note_actor_activity(request, session, f"导出{track_tag}字幕 {fmt}（{cue_cnt} 条）", category="export", stage="export")
     return {
         "path": str(out_path),
         "name": out_path.name,
