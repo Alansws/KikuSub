@@ -29,6 +29,9 @@ UI_MODULES = ("gradio", "fastapi", "uvicorn", "starlette", "electron")
 # 它被 11 个路由依赖——一旦它反过来 import 路由，环就回来了。
 STATE_LAYER = (
     "sessions",
+    "session_cues",
+    "session_annotations",
+    "session_activity",
     "project_runtime",
     "jobs",
     "job_registry",
