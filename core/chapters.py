@@ -835,3 +835,129 @@ def find_uncovered_gaps(
             }
         )
     return gaps
+
+
+def auto_split_chapters(
+    cues,
+    duration: float,
+    *,
+    start_s: float = 0.0,
+    end_s: float | None = None,
+    parts: int | None = None,
+    chunk_min: float = 15.0,
+    prefix: str = "P",
+    existing_marks: list[ChapterMark] | None = None,
+) -> tuple[list[ChapterMark], dict]:
+    """按**条数均衡 + 最大静音空档中点**自动切分章节（零拦腰切断单条字幕）。"""
+    s0 = max(0.0, float(start_s or 0.0))
+    cue_end_max = max((float(c.end) for c in cues), default=0.0)
+    eff_end = float(end_s) if end_s is not None else (float(duration) if duration > 0 else cue_end_max)
+    if eff_end <= s0:
+        raise ValueError(f"自动分章时间范围非法：[{s0}, {eff_end}]")
+
+    scoped_cues = sorted(
+        [c for c in cues if s0 <= float(c.start) < eff_end],
+        key=lambda c: (float(c.start), float(c.end)),
+    )
+    if parts is None:
+        span_min = max(1.0, (eff_end - s0) / 60.0)
+        eff_parts = max(2, int(round(span_min / max(1.0, float(chunk_min or 15.0)))))
+    else:
+        eff_parts = int(parts)
+        if eff_parts < 2:
+            raise ValueError("parts 必须 >= 2")
+
+    degraded = False
+    if len(scoped_cues) < eff_parts:
+        eff_parts = max(1, len(scoped_cues))
+        degraded = True
+
+    cut_times: list[float] = []
+    if eff_parts > 1 and scoped_cues:
+        n = len(scoped_cues)
+        for k in range(1, eff_parts):
+            target_idx = int(round(n * k / eff_parts))
+            target_idx = max(1, min(n - 1, target_idx))
+            target_t = float(scoped_cues[target_idx].start)
+
+            def _best_gap_in(half_win: float) -> tuple[float, float] | None:
+                best_gap = -1e18
+                best_dist = 1e18
+                best_cut: float | None = None
+                lo_cut = (cut_times[-1] if cut_times else s0) + MIN_CHAPTER_SPAN_S
+                for i in range(1, n):
+                    prev_end = float(scoped_cues[i - 1].end)
+                    next_start = float(scoped_cues[i].start)
+                    mid = (prev_end + next_start) / 2.0
+                    if mid <= lo_cut or mid >= eff_end - MIN_CHAPTER_SPAN_S:
+                        continue
+                    dist = abs(mid - target_t)
+                    if dist > half_win:
+                        continue
+                    gap = next_start - prev_end
+                    if gap > best_gap + 1e-6 or (abs(gap - best_gap) <= 1e-6 and dist < best_dist):
+                        best_gap = gap
+                        best_dist = dist
+                        best_cut = mid
+                if best_cut is None:
+                    return None
+                return best_gap, best_cut
+
+            cand = _best_gap_in(120.0)
+            if cand is None or cand[0] < 1.0:
+                cand2 = _best_gap_in(240.0)
+                if cand2 is not None and (cand is None or cand2[0] > cand[0]):
+                    cand = cand2
+
+            if cand is not None and cand[0] > 0.0:
+                cut_t = cand[1]
+            else:
+                # 全部重叠或无缝相接：退回目标条数处的相邻交界，不截断 cue 内部
+                cut_t = float(scoped_cues[target_idx].start)
+                if cut_t <= (cut_times[-1] if cut_times else s0) + MIN_CHAPTER_SPAN_S:
+                    cut_t = max(float(scoped_cues[target_idx - 1].end), (cut_times[-1] if cut_times else s0) + MIN_CHAPTER_SPAN_S)
+            if cut_t <= s0 or cut_t >= eff_end:
+                continue
+            if cut_times and cut_t <= cut_times[-1] + MIN_CHAPTER_SPAN_S:
+                continue
+            cut_times.append(round(cut_t, 3))
+
+    boundaries = [round(s0, 3), *cut_times, round(eff_end, 3)]
+    new_marks: list[ChapterMark] = []
+    summaries: list[dict] = []
+    for idx in range(len(boundaries) - 1):
+        b0, b1 = boundaries[idx], boundaries[idx + 1]
+        if b1 - b0 < MIN_CHAPTER_SPAN_S:
+            continue
+        title = f"{prefix}{idx + 1}"
+        new_marks.append(ChapterMark(id=f"ch_{uuid.uuid4().hex[:8]}", start=b0, end=b1, title=title))
+        cnt = sum(1 for c in scoped_cues if b0 <= float(c.start) < b1)
+        summaries.append(
+            {
+                "title": title,
+                "start": b0,
+                "end": b1,
+                "range_tc": f"{format_clock(b0)}–{format_clock(b1)}",
+                "cue_count": cnt,
+                "duration_s": round(b1 - b0, 3),
+            }
+        )
+
+    kept_existing: list[ChapterMark] = []
+    for m in existing_marks or []:
+        if m.end is None:
+            kept_existing.append(m)
+            continue
+        ms, me = float(m.start), float(m.end)
+        if ms < s0 < me:
+            if s0 - ms >= MIN_CHAPTER_SPAN_S:
+                kept_existing.append(ChapterMark(id=m.id, start=ms, end=round(s0, 3), title=m.title))
+        elif me <= s0 or ms >= eff_end:
+            kept_existing.append(m)
+
+    combined = normalize_marks([*kept_existing, *new_marks], max(float(duration or 0.0), eff_end))
+    return combined, {
+        "parts": len(summaries),
+        "degraded": degraded,
+        "chapters": summaries,
+    }

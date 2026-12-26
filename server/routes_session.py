@@ -470,6 +470,11 @@ def _busy_project_ids(request: Request) -> set[str]:
     lb = active_local_batch(request.app)
     if isinstance(lb, dict) and lb.get("project_id"):
         busy.add(str(lb["project_id"]))
+    projects = getattr(request.app.state, "projects", None)
+    if projects is not None and hasattr(projects, "all"):
+        for sess in projects.all():
+            if sess.project_id and sess.chapter_leases.has_active_leases():
+                busy.add(str(sess.project_id))
     return busy
 
 

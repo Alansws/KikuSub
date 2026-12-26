@@ -646,3 +646,66 @@ def release_chapter_lease(
     if released > 0:
         session.bump("chapters")
     return {"released": released, "active_leases": session.chapter_leases.list_active()}
+
+
+class ChapterAutoSplitRequest(BaseModel):
+    start: float = Field(default=0.0, ge=0.0)
+    end: float | None = Field(default=None, ge=0.0)
+    parts: int | None = Field(default=None, ge=2, le=50)
+    chunk_min: float = Field(default=15.0, ge=1.0, le=120.0)
+    prefix: str = Field(default="P", min_length=1, max_length=24)
+    dry_run: bool = False
+
+
+@router.post("/api/chapters/auto-split")
+def auto_split_chapter_route(
+    payload: ChapterAutoSplitRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """按条数均衡 + 最大静音空档自动切分章节（并行期被守卫拦截）。"""
+    duration = _duration(request, session)
+    if not session.review_cues:
+        raise HTTPException(status_code=409, detail="当前没有字幕，无法自动分章")
+    try:
+        marks, meta = chapter_store.auto_split_chapters(
+            session.review_cues,
+            duration,
+            start_s=payload.start,
+            end_s=payload.end,
+            parts=payload.parts,
+            chunk_min=payload.chunk_min,
+            prefix=payload.prefix,
+            existing_marks=list(session.chapters or []),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    prompts = [
+        (
+            f"请校译「{ch['title']}」（{ch['range_tc']}，约 {ch['cue_count']} 条）。"
+            f"先运行 `kikusub chapters claim \"{ch['title']}\" --json` 获取 `<lease_id>`；"
+            f"后续所有命令显式携带 `--chapter \"{ch['title']}\" --lease <lease_id>`；"
+            f"完成后运行 `kikusub chapters release --lease <lease_id> --json` 停步。"
+        )
+        for ch in meta["chapters"]
+    ]
+    if not payload.dry_run:
+        if session.media_path and not session.chapters_dir:
+            session.sync_chapters(
+                media_path=session.media_path,
+                output_dir=_output_dir(request),
+                restore=False,
+                duration=duration,
+            )
+        label = f"自动分章（{payload.prefix}1–{payload.prefix}{meta['parts']}）"
+        session.set_chapters(marks, label=label, duration=duration)
+        note_actor_activity(request, session, label)
+
+    return {
+        "dry_run": bool(payload.dry_run),
+        "parts": meta["parts"],
+        "degraded": meta["degraded"],
+        "chapters": meta["chapters"],
+        "prompts": prompts,
+    }
