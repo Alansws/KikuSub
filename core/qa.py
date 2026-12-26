@@ -352,11 +352,14 @@ def reconcile_qa_range(
     tol: float = 0.15,
     cue_count: int | None = None,
     project_dir: str | Path | None = None,
+    owner_window: tuple[float, float] | None = None,
 ) -> tuple[str, int]:
     """将与 ``[start, end]`` 时间重叠的 ``pending`` 质检项自动标记为指定状态。
 
     用于 ``retry --apply`` 补录成功或 ``handoff add`` 转交人耳时联动消项，
     避免右侧质检面板长期悬挂已处理的过期 pending。
+    传入 ``owner_window=(win_s, win_e)`` 时，仅处理 ``win_s <= item.start < win_e``
+    的条目，防止 ``tol`` 越界误消相邻章的待核 QA。
     """
     payload = _parse_audit_payload(qa_payload)
     items = [dict(item) for item in (payload.get("items") or []) if isinstance(item, dict)]
@@ -367,6 +370,8 @@ def reconcile_qa_range(
     target_status = status if status in VALID_STATUSES else "done"
     lo = float(start) - tol
     hi = float(end) + tol
+    win_s = float(owner_window[0]) if owner_window is not None else None
+    win_e = float(owner_window[1]) if owner_window is not None else None
     updated = 0
     for item in items:
         item_id = str(item.get("id") or "")
@@ -379,6 +384,8 @@ def reconcile_qa_range(
             continue
         it_s = float(item.get("start", 0.0) or 0.0)
         it_e = float(item.get("end", 0.0) or 0.0)
+        if win_s is not None and win_e is not None and not (win_s <= it_s < win_e):
+            continue
         if it_e > lo and it_s < hi:
             statuses[item_id] = {"status": target_status, "resolution": resolution}
             updated += 1

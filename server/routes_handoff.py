@@ -16,6 +16,7 @@ from core import handoff as handoff_store
 from core import qa as qa_core
 from core.audit import load_audit_payload
 
+from .chapter_parallel import enforce_chapter_write_guard
 from .deps import chapter_for_time, get_session, media_path, note_actor_activity, resolve_scope
 from .payloads import _output_dir
 from .security import require_token
@@ -24,7 +25,7 @@ from .sessions import Session
 router = APIRouter(tags=["handoff"], dependencies=[Depends(require_token)])
 
 
-class HandoffAddRequest(BaseModel):
+class HandoffItemInput(BaseModel):
     start: float
     end: float
     reason: str = Field(default="", max_length=handoff_store.MAX_REASON)
@@ -33,33 +34,85 @@ class HandoffAddRequest(BaseModel):
     vocals_dbfs: float | None = None
 
 
+class HandoffAddRequest(HandoffItemInput):
+    chapter: str = ""
+    lease: str = ""
+
+
 class HandoffBatchAddRequest(BaseModel):
-    items: list[HandoffAddRequest] = Field(default_factory=list)
+    items: list[HandoffItemInput] = Field(default_factory=list)
+    chapter: str = ""
+    lease: str = ""
 
 
-def _reconcile_qa_for_handoff(session: Session, mpath: str, start: float, end: float) -> int:
+def _validate_handoff_in_chapter(
+    win: dict,
+    start: float,
+    end: float,
+    *,
+    item_idx: int | None = None,
+) -> None:
+    prefix = f"第 {item_idx} 项 " if item_idx is not None else ""
+    win_s = float(win["start"])
+    win_e = float(win["end"])
+    s0 = float(start)
+    s1 = float(end)
+    if s1 <= s0:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{prefix}时间区间不合法：{s0} → {s1}",
+        )
+    if s0 < win_s - 1e-3 or s0 >= win_e or s1 > win_e + 1e-3:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"{prefix}时间区间 {s0:.3f}–{s1:.3f}s 超出章节「{win['label']}」"
+                f"范围 [{win_s:.3f}, {win_e:.3f})s"
+            ),
+        )
+
+
+def _reconcile_qa_for_handoff(
+    session: Session,
+    mpath: str,
+    start: float,
+    end: float,
+    *,
+    chapter_window: dict | None = None,
+) -> int:
     """登记人耳交接后，联动将时间重叠的 pending 质检项标为 skipped (handoff)。"""
     try:
         from .payloads import is_qa_detached
 
         if is_qa_detached(session, mpath):
             return 0
-        cur_qa = session.qa_payload or load_audit_payload(
-            mpath, project_dir=session.project_dir or None
-        )
-        new_qa, updated = qa_core.reconcile_qa_range(
-            cur_qa,
-            mpath,
-            start,
-            end,
-            status="skipped",
-            resolution="handoff",
-            cue_count=len(session.review_cues),
-            project_dir=session.project_dir or None,
-        )
-        if updated > 0:
-            session.set_qa_payload(new_qa, bump=False)
-        return updated
+        s0 = float(start)
+        s1 = float(end)
+        owner_window: tuple[float, float] | None = None
+        if chapter_window is not None:
+            win_s = float(chapter_window["start"])
+            win_e = float(chapter_window["end"])
+            owner_window = (win_s, win_e)
+            s0 = max(s0, win_s)
+            s1 = min(s1, win_e)
+        with session.lock:
+            cur_qa = load_audit_payload(
+                mpath, project_dir=session.project_dir or None
+            ) or session.qa_payload
+            new_qa, updated = qa_core.reconcile_qa_range(
+                cur_qa,
+                mpath,
+                s0,
+                s1,
+                status="skipped",
+                resolution="handoff",
+                cue_count=len(session.review_cues),
+                project_dir=session.project_dir or None,
+                owner_window=owner_window,
+            )
+            if updated > 0:
+                session.set_qa_payload(new_qa, bump=False)
+            return updated
     except Exception:  # noqa: BLE001 - QA 联动绝不阻断 handoff 落盘
         return 0
 
@@ -250,31 +303,40 @@ def create_handoff(
     request: Request,
     session: Session = Depends(get_session),
 ) -> dict:
+    win, _lease_id = enforce_chapter_write_guard(
+        session, request, chapter=payload.chapter, lease=payload.lease
+    )
+    if win is not None:
+        _validate_handoff_in_chapter(win, payload.start, payload.end)
     out_dir = _output_dir(request)
     mpath = media_path(request, session)
-    effective_attempts, verified_attempts, unverified_claims = _verify_attempts(
-        session, payload.start, payload.end, payload.tried_attempts
-    )
-    try:
-        item, items = handoff_store.add_handoff(
-            out_dir,
-            mpath,
-            start=payload.start,
-            end=payload.end,
-            reason=payload.reason,
-            tried_attempts=effective_attempts,
-            raw_dbfs=payload.raw_dbfs,
-            vocals_dbfs=payload.vocals_dbfs,
-            project_dir=session.project_dir or None,
+    with session.lock:
+        effective_attempts, verified_attempts, unverified_claims = _verify_attempts(
+            session, payload.start, payload.end, payload.tried_attempts
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    qa_synced = _reconcile_qa_for_handoff(session, mpath, item.start, item.end)
-    session.bump("qa")
+        try:
+            item, items = handoff_store.add_handoff(
+                out_dir,
+                mpath,
+                start=payload.start,
+                end=payload.end,
+                reason=payload.reason,
+                tried_attempts=effective_attempts,
+                raw_dbfs=payload.raw_dbfs,
+                vocals_dbfs=payload.vocals_dbfs,
+                project_dir=session.project_dir or None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        qa_synced = _reconcile_qa_for_handoff(
+            session, mpath, item.start, item.end, chapter_window=win
+        )
+        session.bump("qa")
+    prefix = f"[{win['label']}] " if win is not None else ""
     note_actor_activity(
         request,
         session,
-        f"登记人耳交接 {handoff_store.format_clock(item.start)}–{handoff_store.format_clock(item.end)}",
+        f"{prefix}登记人耳交接 {handoff_store.format_clock(item.start)}–{handoff_store.format_clock(item.end)}",
         focus_time=item.start,
     )
     return {
@@ -293,48 +355,65 @@ def create_handoffs_batch(
     session: Session = Depends(get_session),
 ) -> dict:
     """批量登记人耳交接记录（避免在 shell 循环里反复发起 HTTP 与编码踩坑）。"""
+    win, _lease_id = enforce_chapter_write_guard(
+        session, request, chapter=payload.chapter, lease=payload.lease
+    )
     out_dir = _output_dir(request)
     mpath = media_path(request, session)
     if not payload.items:
-        items = handoff_store.load_handoffs(
-            out_dir, mpath, project_dir=session.project_dir or None
-        )
+        with session.lock:
+            items = handoff_store.load_handoffs(
+                out_dir, mpath, project_dir=session.project_dir or None
+            )
         return {
             "added": 0,
             "qa_synced": 0,
             "unverified_claims": [],
             **_summary(items, output_dir=out_dir, mpath=mpath, cues=session.review_cues, session=session, request=request),
         }
+    # 先全量校验时间合法性与章节边界，防止半写落盘
+    for idx, entry in enumerate(payload.items, start=1):
+        if win is not None:
+            _validate_handoff_in_chapter(win, entry.start, entry.end, item_idx=idx)
+        elif float(entry.start) < 0 or float(entry.end) <= float(entry.start):
+            raise HTTPException(
+                status_code=422,
+                detail=f"第 {idx} 项时间区间不合法：{entry.start} → {entry.end}",
+            )
     added_items: list[handoff_store.HandoffItem] = []
     qa_synced_total = 0
     all_items: list[handoff_store.HandoffItem] = []
     all_unverified: list[str] = []
-    for entry in payload.items:
-        effective_attempts, _verified, unverified = _verify_attempts(
-            session, entry.start, entry.end, entry.tried_attempts
-        )
-        all_unverified.extend(unverified)
-        try:
-            item, all_items = handoff_store.add_handoff(
-                out_dir,
-                mpath,
-                start=entry.start,
-                end=entry.end,
-                reason=entry.reason,
-                tried_attempts=effective_attempts,
-                raw_dbfs=entry.raw_dbfs,
-                vocals_dbfs=entry.vocals_dbfs,
-                project_dir=session.project_dir or None,
+    with session.lock:
+        for entry in payload.items:
+            effective_attempts, _verified, unverified = _verify_attempts(
+                session, entry.start, entry.end, entry.tried_attempts
             )
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        added_items.append(item)
-        qa_synced_total += _reconcile_qa_for_handoff(session, mpath, item.start, item.end)
-    session.bump("qa")
+            all_unverified.extend(unverified)
+            try:
+                item, all_items = handoff_store.add_handoff(
+                    out_dir,
+                    mpath,
+                    start=entry.start,
+                    end=entry.end,
+                    reason=entry.reason,
+                    tried_attempts=effective_attempts,
+                    raw_dbfs=entry.raw_dbfs,
+                    vocals_dbfs=entry.vocals_dbfs,
+                    project_dir=session.project_dir or None,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            added_items.append(item)
+            qa_synced_total += _reconcile_qa_for_handoff(
+                session, mpath, item.start, item.end, chapter_window=win
+            )
+        session.bump("qa")
+    prefix = f"[{win['label']}] " if win is not None else ""
     note_actor_activity(
         request,
         session,
-        f"批量登记人耳交接（{len(added_items)} 处）",
+        f"{prefix}批量登记人耳交接（{len(added_items)} 处）",
         focus_time=added_items[0].start if added_items else None,
     )
     return {

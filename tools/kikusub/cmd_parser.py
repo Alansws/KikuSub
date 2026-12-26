@@ -410,6 +410,11 @@ def build_parser(
     ho_add.add_argument("--raw-dbfs", type=float, default=None, help="原声轨平均电平 dBFS")
     ho_add.add_argument("--vocals-dbfs", type=float, default=None, help="人声轨平均电平 dBFS")
     ho_add.add_argument(
+        "--chapter",
+        default="",
+        help="并行分章模式专用：指定章节（须配合 --lease）",
+    )
+    ho_add.add_argument(
         "--skip-ear",
         dest="skip_ear",
         action="store_true",

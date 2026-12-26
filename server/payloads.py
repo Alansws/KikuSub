@@ -511,10 +511,13 @@ def sync_qa_after_range(
     end: float,
     *,
     resolution: str = "filled",
+    owner_window: tuple[float, float] | None = None,
 ) -> bool:
     """区间写回（如 rescue --adopt）后同步消项 `coverage`/`missed`/`ensemble`。
 
     绝不误伤 `dropped`/`suspect`/`nonverbal`；会话处于 detached 状态或无媒体时跳过。
+    并行分章态传入 ``owner_window=(win_s, win_e)`` 时，将区间钳制至该章并仅消归属本
+    章起止的条目（严防 ``tol=0.15`` 跨章误消）。
     """
     mpath = str(getattr(session, "media_path", "") or "")
     if not mpath and getattr(session, "media_id", ""):
@@ -528,20 +531,28 @@ def sync_qa_after_range(
         from core import qa as qa_core
         from core.audit import load_audit_payload
 
+        s0 = float(start)
+        s1 = float(end)
+        if owner_window is not None:
+            win_s, win_e = float(owner_window[0]), float(owner_window[1])
+            s0 = max(s0, win_s)
+            s1 = min(s1, win_e)
+
         with session.lock:
-            cur_qa = session.qa_payload or load_audit_payload(
+            cur_qa = load_audit_payload(
                 mpath, project_dir=session.project_dir or None
-            )
+            ) or session.qa_payload
             new_qa, synced = qa_core.reconcile_qa_range(
                 cur_qa,
                 mpath,
-                float(start),
-                float(end),
+                s0,
+                s1,
                 status="done",
                 resolution=resolution,
                 cue_count=len(session.review_cues),
                 kinds={"coverage", "missed", "ensemble"},
                 project_dir=session.project_dir or None,
+                owner_window=owner_window,
             )
             if synced > 0:
                 session.set_qa_payload(new_qa, bump=True)
