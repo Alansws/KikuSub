@@ -129,6 +129,33 @@
       "reverted": false
     },
     {
+      "name": "ja: 句首单假名口吃停顿转半角空格防粘连",
+      "input": "た、助けて!",
+      "opts": { "flavor": "ja" },
+      "expected": "た 助けて!",
+      "end": 0,
+      "mid": 1,
+      "reverted": false
+    },
+    {
+      "name": "ja: 句首单假名重叠口吃转半角空格",
+      "input": "や、やめて",
+      "opts": { "flavor": "ja" },
+      "expected": "や やめて",
+      "end": 0,
+      "mid": 1,
+      "reverted": false
+    },
+    {
+      "name": "ja: 引号内单假名口吃停顿转半角空格",
+      "input": "「い、勇者？」",
+      "opts": { "flavor": "ja" },
+      "expected": "「い 勇者？」",
+      "end": 0,
+      "mid": 1,
+      "reverted": false
+    },
+    {
       "name": "target(zh): 默认 half 停顿逗号转单半角空格并清行尾句号",
       "input": "今天，下雨了。",
       "opts": { "flavor": "target", "lang": "zh-Hans" },
