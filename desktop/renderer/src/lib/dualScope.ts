@@ -161,3 +161,18 @@ export function scopeStatSuffix(scope: ScopeLike | null | undefined): string {
   if (!scope || scope.kind === 'all') return '';
   return '仅本段';
 }
+
+/**
+ * 为 `only_b`（A 漏句）计算在核对台按时间升序的插入下标（0-based）。
+ * 与 `Session.insert_cue` 口径一致：插在第一条 `start > targetStart` 之前，否则追加末尾。
+ */
+export function findInsertIndex(
+  cues: ReadonlyArray<{ start: number }>,
+  start: number,
+): number {
+  const target = Number(start) || 0;
+  for (let i = 0; i < cues.length; i += 1) {
+    if ((Number(cues[i]?.start) || 0) > target) return i;
+  }
+  return cues.length;
+}

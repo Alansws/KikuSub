@@ -12,6 +12,7 @@ import test from 'node:test';
 
 import {
   clockOf,
+  findInsertIndex,
   replaceConfirmText,
   replaceIsDestructive,
   replaceLabel,
@@ -147,4 +148,14 @@ test('空范围文案：章节里没有可对照的句子', () => {
 test('统计口径后缀：范围对照补「仅本段」', () => {
   assert.equal(scopeStatSuffix(chapterScope()), '仅本段');
   assert.equal(scopeStatSuffix(fullScope()), '');
+});
+
+test('findInsertIndex 按 start 升序找到插入位置', () => {
+  const cues = [{ start: 2 }, { start: 5 }, { start: 10 }];
+  assert.equal(findInsertIndex(cues, 0.5), 0);
+  assert.equal(findInsertIndex(cues, 2), 1);
+  assert.equal(findInsertIndex(cues, 4.9), 1);
+  assert.equal(findInsertIndex(cues, 7), 2);
+  assert.equal(findInsertIndex(cues, 15), 3);
+  assert.equal(findInsertIndex([], 3), 0);
 });
