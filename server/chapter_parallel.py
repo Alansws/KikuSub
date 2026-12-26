@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from fastapi import HTTPException, Request
+from starlette.requests import HTTPConnection
 
 from core import ai_proposal as proposals
 from core import chapters as chapter_store
@@ -958,13 +959,15 @@ BLOCK_IN_PARALLEL: frozenset[tuple[str, str]] = frozenset(
 )
 
 
-def parallel_route_guard(request: Request) -> None:
-    """FastAPI 全局前置守卫：在任意 handler 执行前校验租约 TTL 与并行锁。"""
-    session = peek_request_project(request)
+def parallel_route_guard(request: HTTPConnection) -> None:
+    """FastAPI 全局前置守卫：在任意 HTTP handler 执行前校验租约 TTL 与并行锁（跳过 WebSocket）。"""
+    if request.scope.get("type") != "http":
+        return
+    session = peek_request_project(request)  # type: ignore[arg-type]
     if session is None:
         return
     route = request.scope.get("route")
-    method = request.method.upper()
+    method = str(request.scope.get("method") or "GET").upper()
     route_key = (method, getattr(route, "path", request.url.path))
 
     if route_key not in LEASE_MANAGEMENT_ROUTES:
