@@ -509,59 +509,44 @@
     <GlossaryTriggerButton />
 
     <!-- 翻译风格校准：按「AI 初译 vs 我的终稿」的对比样本动态注入（关闭时不带） -->
-    <label
-      class="aiw-style-pick"
-      title="开关动态翻译风格校准"
-    >
-      <Icon name="sparkle" size={10} />
-      <!-- 2026-12：裸 `<select>` → `SelectControl`（原来这枚下拉没有任何皮肤，
-           直接吃浏览器原生外观）。`data-style-pick` 由 `SelectControl` 透传到
-           `<select>` 上，`verify_style_memory.mjs` 按它取值。 -->
-      <!-- 三态（2026-12-13 / S-B2）：`''` 从没设置过（库里有样本时自动跟随当前分组）、
-           `off` 用户显式关掉、其它 = 选定分组。旧实现只有两态，于是「从没设置过」
-           被显示成「关闭」，52 条样本一次都没生效。 -->
-      <SelectControl
-        class="aiw-style-select"
-        selectClass="aiw-select"
-        size="sm"
-        value={styleProfileChoice.value}
-        ariaLabel="翻译风格校准分组"
-        data-style-pick
-        onchange={(e) => setStyleProfileChoice(e.currentTarget.value)}
-      >
-        <!-- 三态必须**三个** option（2026-12-14 T4）：旧实现只给 `off` 一个 option、
-             靠文案切换假装三态，于是 `value === ''` 时没有匹配项，下拉显示错位。
-             文案统一带「风格：」前缀，一眼能分清「自动 / 关闭 / 选定分组」。 -->
-        <option value="">
-          {styleMemory.examples.length
-            ? `风格：自动（${styleMemory.profiles.find((p) => p.id === (styleMemory.active || 'default'))?.name ?? '通用默认'}）`
-            : '风格：默认'}
-        </option>
-        <option value={STYLE_OFF}>风格：关闭</option>
-        {#each styleMemory.profiles as profile (profile.id)}
-          <option value={profile.id}>风格：{profile.name}</option>
-        {/each}
-      </SelectControl>
-    </label>
-
-    <IconButton
-      variant="ghost"
+    <SelectControl
+      class="aiw-style-select"
+      selectClass="aiw-select"
       size="sm"
-      class="aiw-style-preview-btn"
-      data-style-preview
-      disabled={!stylePreviewEnabled}
-      label={stylePreviewEnabled
-        ? '预览本次校准示范'
-        : styleProfileChoice.value === STYLE_OFF
-          ? '译文风格已关闭，开启后可预览示范'
-          : '译文风格暂无样本'}
-      onclick={() => {
-        const span = aiScopeSpan();
-        void previewStyleBatch(span.from, span.to);
-      }}
+      icon="sparkle"
+      value={styleProfileChoice.value}
+      ariaLabel="翻译风格校准分组"
+      title="开关动态翻译风格校准"
+      data-style-pick
+      onchange={(e) => setStyleProfileChoice(e.currentTarget.value)}
     >
-      <Icon name="eye" size={12} />
-    </IconButton>
+      <option value="">
+        {styleMemory.examples.length
+          ? `风格：自动（${styleMemory.profiles.find((p) => p.id === (styleMemory.active || 'default'))?.name ?? '通用默认'}）`
+          : '风格：默认'}
+      </option>
+      <option value={STYLE_OFF}>风格：关闭</option>
+      {#each styleMemory.profiles as profile (profile.id)}
+        <option value={profile.id}>风格：{profile.name}</option>
+      {/each}
+    </SelectControl>
+
+    {#if stylePreviewEnabled}
+      <MacButton
+        variant="ghost"
+        size="sm"
+        class="aiw-style-preview-btn"
+        data-style-preview
+        title="预览本次翻译将带入的风格校准示范"
+        onclick={() => {
+          const span = aiScopeSpan();
+          void previewStyleBatch(span.from, span.to);
+        }}
+      >
+        <Icon name="eye" size={12} />
+        <span>示范</span>
+      </MacButton>
+    {/if}
 
     {#if isGapMode}
       <div class="aiw-status-inline">

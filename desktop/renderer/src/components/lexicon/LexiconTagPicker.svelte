@@ -175,7 +175,9 @@
       }}
     />
     {#if input.trim()}
-      <button type="button" class="tp-add" onclick={() => addTag(input)}>添加</button>
+      <MacButton variant="secondary" size="sm" class="tp-add" onclick={() => addTag(input)}>
+        添加
+      </MacButton>
     {/if}
   </div>
 
@@ -274,37 +276,11 @@
     border-color: var(--accent-ring-color);
     box-shadow: 0 0 0 2px var(--accent-ring);
   }
-  .tp-add {
-    appearance: none;
-    border: 0;
-    height: 24px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--rad-control);
-    background: var(--accent-soft);
-    color: var(--accent-text);
-    font: inherit;
-    font-size: var(--fs-label);
-    cursor: default;
-  }
   .tp-undo {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
     font-size: var(--fs-label);
     color: var(--ink-2);
-  }
-  :global(.tp-undo-btn) {
-    height: auto;
-    padding: 0;
-    font-size: var(--fs-label);
-  }
-  :global(.tp-manage) {
-    height: auto;
-    padding: 0 var(--sp-1);
-    color: var(--ink-3);
-    font-size: var(--fs-label);
-  }
-  :global(.tp-manage:hover) {
-    color: var(--accent-text);
   }
 </style>

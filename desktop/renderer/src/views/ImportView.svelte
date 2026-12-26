@@ -493,13 +493,16 @@
 
     {#if hasAnyLibrary}
       <div class="library-bar">
-        <input
-          type="search"
-          class="session-search"
-          bind:value={sessionQuery}
-          placeholder="搜索工程、作品文件夹或风格"
-          aria-label="搜索工程、作品文件夹或风格"
-        />
+        <label class="session-search-wrap">
+          <Icon name="search" size={12} />
+          <input
+            type="search"
+            class="session-search"
+            bind:value={sessionQuery}
+            placeholder="搜索工程、作品文件夹或风格"
+            aria-label="搜索工程、作品文件夹或风格"
+          />
+        </label>
         {#if looseRecents.length > 0}
           <SegmentedControl
             options={VIEW_OPTIONS}
@@ -732,13 +735,21 @@
     color: inherit; line-height: 1.3;
   }
   .library-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); min-width: 0; }
-  .session-search {
+  .session-search-wrap {
     width: 240px; max-width: 100%; height: 28px; padding: 0 var(--sp-2);
+    display: inline-flex; align-items: center; gap: 6px;
     border-radius: var(--rad-control); border: 1px solid var(--well-line);
     background: var(--input-bg); box-shadow: var(--input-shadow);
-    color: var(--ink); font-size: var(--fs-sm);
+    color: var(--ink-3);
   }
-  .session-search:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 1px; }
+  .session-search-wrap:focus-within {
+    border-color: var(--accent-ui);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .session-search {
+    flex: 1 1 auto; min-width: 0; border: 0; background: transparent;
+    outline: none; color: var(--ink); font: inherit; font-size: var(--fs-sm);
+  }
   .collections-sec, .library-sec { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
   .collections-list { display: flex; flex-direction: column; gap: var(--sp-2); }
   .library-title-wrap { display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-1); }

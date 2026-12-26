@@ -68,8 +68,11 @@
     // 导出页走带条在窄窗里只要折行，视频区就矮 26px —— 所以低频动作一律图标化。
     loop: '<path d="M3 6.5A3.5 3.5 0 0 1 6.5 3H12"/><path d="M9.8 1.2 12.2 3l-2.4 1.8"/><path d="M13 9.5A3.5 3.5 0 0 1 9.5 13H4"/><path d="M6.2 14.8 3.8 13l2.4-1.8"/>',
     'chevron-right': '<path d="M6 3.5 10.5 8 6 12.5"/>',
+    'chevron-up': '<path d="M3.5 10 8 5.5 12.5 10"/>',
     'chevron-down': '<path d="M3.5 6 8 10.5 12.5 6"/>',
     'chevrons-up-down': '<path d="M5.2 6.2 8 3.4l2.8 2.8"/><path d="M5.2 9.8 8 12.6l2.8-2.8"/>',
+    'arrow-right': '<path d="M3 8h10"/><path d="M9.2 4.4 13 8l-3.8 3.6"/>',
+    sort: '<path d="M5.2 3.2v9.6"/><path d="M3 5.4 5.2 3.2 7.4 5.4"/><path d="M10.8 12.8V3.2"/><path d="M8.6 10.6 10.8 12.8 13 10.6"/>',
     target:
       '<circle cx="8" cy="8" r="5.2"/><circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none"/><path d="M8 1v2M8 13v2M1 8h2M13 8h2"/>',
     sparkle:

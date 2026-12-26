@@ -265,12 +265,6 @@
     flex: 0 0 auto;
     max-width: 118px;
   }
-  .qa-bar :global(.qa-source-sel) {
-    height: 24px;
-    font-size: 11.5px;
-    font-weight: 550;
-    padding: 0 var(--sp-6) 0 var(--sp-2);
-  }
   .qa-chips {
     flex: 1 1 auto;
     min-width: 0;
@@ -334,13 +328,11 @@
   .qa-bar :global(.qa-chapter-btn),
   .qa-bar :global(.qa-tool) {
     flex: 0 0 auto;
-    width: 24px;
-    height: 24px;
   }
   .qa-tools {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: var(--sp-1);
     flex: 0 0 auto;
   }
   .chapter-pills {

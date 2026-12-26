@@ -626,7 +626,7 @@
                           disabled={idx === 0}
                           onclick={() => moveStagedBatchPath(idx, -1)}
                         >
-                          ↑
+                          <Icon name="chevron-up" size={12} />
                         </IconButton>
                         <IconButton
                           size="sm"
@@ -635,7 +635,7 @@
                           disabled={idx === batchState.stagedItems.length - 1}
                           onclick={() => moveStagedBatchPath(idx, 1)}
                         >
-                          ↓
+                          <Icon name="chevron-down" size={12} />
                         </IconButton>
                         <IconButton
                           size="sm"
@@ -728,7 +728,7 @@
                             disabled={batchState.busy || queuedIdx <= 0}
                             onclick={() => void onMoveQueuedItem(item.id, -1)}
                           >
-                            ↑
+                            <Icon name="chevron-up" size={12} />
                           </IconButton>
                           <IconButton
                             size="sm"
@@ -737,7 +737,7 @@
                             disabled={batchState.busy || queuedIdx < 0 || queuedIdx >= queuedItemIds.length - 1}
                             onclick={() => void onMoveQueuedItem(item.id, 1)}
                           >
-                            ↓
+                            <Icon name="chevron-down" size={12} />
                           </IconButton>
                         {/if}
                         {#if !isRunning}

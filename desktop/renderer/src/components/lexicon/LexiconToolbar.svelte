@@ -310,7 +310,7 @@
               ariaExpanded={tagsExpanded}
               onclick={() => (tagsExpanded = !tagsExpanded)}
             >
-              {tagsExpanded ? '收起' : `展开 +${hiddenTagCount}`}
+              <span>{tagsExpanded ? '收起' : `展开其余 ${hiddenTagCount}`}</span>
               <span class="expand-chevron" class:open={tagsExpanded}>
                 <Icon name="chevron-down" size={10} />
               </span>
@@ -343,7 +343,7 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    height: 30px;
+    height: 26px;
     padding: 0 var(--sp-2);
     border-radius: var(--rad-control);
     border: 1px solid var(--line-2);
@@ -412,16 +412,6 @@
   .fp-row :global(.ui-select) {
     width: 100%;
   }
-  .fp-row :global(select) {
-    width: 100%;
-    height: 28px;
-    border-radius: var(--rad-control);
-    border: 1px solid var(--line-2);
-    background-color: var(--input-bg);
-    box-shadow: var(--shadow-card);
-    font-size: var(--fs-sm);
-    color: var(--ink-2);
-  }
   .fp-foot {
     display: flex;
     justify-content: flex-end;
@@ -468,21 +458,12 @@
     gap: 6px;
   }
   .tag-rail :global(.ui-btn.tag-expand-btn) {
-    height: var(--sp-6);
-    padding: 0 10px;
-    gap: var(--sp-1);
     border-radius: var(--rad-pill);
     border: 1px dashed var(--btn-line);
-    background: transparent;
-    color: var(--ink-3);
-    font-size: var(--fs-label);
-    font-weight: 500;
   }
   .tag-rail :global(.ui-btn.tag-expand-btn:hover:not(:disabled)) {
-    background: var(--fill);
     border-color: var(--btn-line-hover);
     border-style: solid;
-    color: var(--ink);
   }
   .expand-chevron {
     display: inline-flex;

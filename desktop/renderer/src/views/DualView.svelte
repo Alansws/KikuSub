@@ -445,11 +445,14 @@
 <svelte:window onkeydown={onWindowKey} />
 
 {#snippet retryAction()}
-  <button type="button" class="aiw-link" onclick={() => void loadAltDiff()}>重试</button>
+  <MacButton variant="link" size="sm" onclick={() => void loadAltDiff()}>重试</MacButton>
 {/snippet}
 
 {#snippet dualPolishAction()}
-  <MacButton variant="link" size="sm" onclick={sendToDualPolish}>用 AI 双源润色本段 →</MacButton>
+  <MacButton variant="link" size="sm" onclick={sendToDualPolish}>
+    <span>用 AI 双源润色本段</span>
+    <Icon name="arrow-right" size={11} />
+  </MacButton>
 {/snippet}
 
 <WorkbenchDiffLayout framed={dual.exists} class="dual">

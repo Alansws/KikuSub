@@ -291,9 +291,7 @@
     padding-top: var(--sp-1);
     border-top: 0.5px solid var(--line-2);
   }
-  /* 皮肤由 SelectControl 提供，这里只保宽度区间（预设名长短差异大）。 */
-  .preset-bar :global(.preset-select) {
-    height: 26px;
+  .preset-bar :global(.preset-select-wrap) {
     max-width: 220px;
     min-width: 140px;
   }
@@ -306,7 +304,7 @@
   }
   .preset-input {
     width: 180px;
-    height: 26px;
+    height: 24px;
     padding: 0 var(--sp-2);
     border-radius: var(--rad-control);
     border: 0.5px solid var(--line);

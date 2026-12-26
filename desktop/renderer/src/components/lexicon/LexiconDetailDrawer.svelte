@@ -431,7 +431,8 @@
         </div>
         <div class="ex-foot">
           <MacButton size="sm" variant="ghost" onclick={addExample}>
-            + 添加例句
+            <Icon name="plus" size={11} />
+            <span>添加例句</span>
           </MacButton>
         </div>
       </InsetGroup>
@@ -471,7 +472,8 @@
 
           {#if !relateOpen}
             <MacButton size="sm" variant="ghost" data-lex-relate-open onclick={() => void openRelateSearch()}>
-              + 关联词条
+              <Icon name="plus" size={11} />
+              <span>关联词条</span>
             </MacButton>
           {:else}
             <div class="relate-search">

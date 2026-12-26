@@ -178,7 +178,8 @@
         <PopoverControl bind:open={warnOpen} align="right" width={320} ariaLabel="导出提示">
           {#snippet trigger({ toggle })}
             <button type="button" class="warn-chip" aria-expanded={warnOpen} onclick={toggle}>
-              ⚠ {warnCount} 条提示
+              <Icon name="warn" size={11} />
+              <span>{warnCount} 条提示</span>
             </button>
           {/snippet}
           {#snippet children()}
@@ -342,10 +343,13 @@
     }
   }
   .warn-chip {
-    height: 18px;
-    padding: 0 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    height: 24px;
+    padding: 0 var(--sp-2);
     border: 0;
-    border-radius: var(--rad-xs);
+    border-radius: var(--rad-control);
     background: var(--warn-soft);
     color: var(--warn);
     font: inherit;
@@ -373,7 +377,7 @@
   }
   .row {
     display: grid;
-    grid-template-columns: 34px minmax(0, 1fr) auto 20px;
+    grid-template-columns: 34px minmax(0, 1fr) auto 24px;
     align-items: center;
     gap: var(--sp-2);
     height: 28px;
@@ -417,7 +421,10 @@
     border: 0;
     background: transparent;
     color: var(--accent);
+    width: 24px;
+    height: 24px;
     padding: 0;
+    border-radius: var(--rad-control);
     display: inline-flex;
     align-items: center;
     justify-content: center;

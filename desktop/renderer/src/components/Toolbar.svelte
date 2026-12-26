@@ -204,6 +204,8 @@
       <HistoryPopover />
     {/if}
 
+    <span class="tb-sep" aria-hidden="true"></span>
+
     <MacButton
       variant="ghost"
       size="sm"

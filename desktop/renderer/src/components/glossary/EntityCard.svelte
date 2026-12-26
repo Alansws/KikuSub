@@ -170,7 +170,8 @@
         class="ec-add-alias"
         onclick={() => void startAddAlias()}
       >
-        + 添错词
+        <Icon name="plus" size={11} />
+        <span>添错词</span>
       </MacButton>
     {/if}
   </div>
@@ -249,13 +250,8 @@
   }
   .ec-head-right :global(.ec-asr) {
     flex: none;
-    height: 20px;
-    padding: 0 7px;
     border: 1px solid var(--line);
     border-radius: var(--rad-pill);
-    background: transparent;
-    color: var(--ink-3);
-    font-size: var(--fs-label);
     font-family: var(--font-mono);
     letter-spacing: 0.02em;
   }
@@ -267,11 +263,6 @@
     border-color: var(--accent-line);
     background: var(--accent-soft);
     color: var(--accent-text);
-  }
-  .ec-head-right :global(.ec-del) {
-    width: 22px;
-    height: 22px;
-    color: var(--ink-3);
   }
   .ec-head-right :global(.ec-del:hover:not(:disabled)) {
     color: var(--danger);
@@ -341,13 +332,8 @@
     min-width: 0;
   }
   .ec-aliases :global(.ec-add-alias) {
-    height: 20px;
-    padding: 0 7px;
     border-radius: var(--rad-pill);
     border: 1px dashed var(--line);
-    background: transparent;
-    color: var(--ink-3);
-    font-size: var(--fs-label);
   }
   .ec-aliases :global(.ec-add-alias:hover:not(:disabled)) {
     border-color: var(--accent-line);
@@ -386,11 +372,7 @@
   }
   .ec-foot :global(.ec-hits) {
     flex: none;
-    height: 20px;
-    padding: 0 6px;
     border-radius: var(--rad-pill);
-    color: var(--ink-3);
-    font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
   }
   .ec-foot :global(.ec-hits b) {

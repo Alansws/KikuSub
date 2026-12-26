@@ -1015,9 +1015,9 @@
     border: 1px solid var(--line);
     background: var(--fill);
     color: var(--ink-2);
-    border-radius: 3px;
+    border-radius: 4px;
     padding: 0 var(--sp-1);
-    height: 18px;
+    height: 24px;
     font-size: var(--fs-label);
     font-family: var(--font-mono);
     cursor: pointer;
@@ -1063,14 +1063,8 @@
     gap: var(--sp-1);
     padding-top: 2px;
   }
-  .acts :global(.act) {
-    height: 22px;
-    padding: 0 7px;
-    font-size: 11px;
-  }
   .acts :global(.dismiss-btn) {
     margin-left: auto;
-    color: var(--ink-3);
   }
   .tqa-empty {
     padding: 26px 14px;

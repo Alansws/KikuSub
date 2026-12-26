@@ -19,13 +19,16 @@ function walkSvelte(dir, out = []) {
   return out;
 }
 
-test('DESIGN.md v2.1 已收录 #28/#29 与节奏律 #17/#18（且未覆盖 #25-#27）', () => {
-  assert.match(DESIGN, /version:\s*"2\.1"/);
+test('DESIGN.md v2.2 已收录 #28-#31、节奏律 #17/#18 与 §4 尺寸对齐表（且未覆盖 #25-#27）', () => {
+  assert.match(DESIGN, /version:\s*"2\.2"/);
   assert.match(DESIGN, /^25\.\s+\*\*一级入口预算/m);
   assert.match(DESIGN, /^26\.\s+\*\*同类资产一页多签/m);
   assert.match(DESIGN, /^27\.\s+\*\*一个词只指一件事/m);
   assert.match(DESIGN, /^28\.\s+\*\*禁止单列过度堆叠切换器与窄栏微按钮墙/m);
-  assert.match(DESIGN, /^29\.\s+\*\*禁止卡片双重左缩进、实线外框回流与裸字符控件/m);
+  assert.match(DESIGN, /^29\.\s+\*\*禁止卡片双重左缩进/m);
+  assert.match(DESIGN, /^30\.\s+\*\*双向可识别律/m);
+  assert.match(DESIGN, /^31\.\s+\*\*数字唯一出处律/m);
+  assert.match(DESIGN, /同排同档与禁止魔改铁律/);
   assert.match(DESIGN, /^17\.\s+\*\*双栏配置页重心平衡律/m);
   assert.match(DESIGN, /^18\.\s+\*\*媒体库启动台统一度量/m);
   assert.match(DESIGN, /size="hero"/);

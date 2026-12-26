@@ -97,7 +97,8 @@
           }}
           title="保存当前工作区为命名里程碑"
         >
-          + 存档
+          <Icon name="plus" size={11} />
+          <span>存档</span>
         </MacButton>
       </div>
 

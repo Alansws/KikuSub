@@ -163,9 +163,9 @@
               : `把这一句送给 ${selectedReviewEngineLabel() || '另一个引擎'} 再听一遍（换引擎约 20–40 秒）`}
         >
           {#if secondOpinion.status === 'running' && secondOpinion.requested.includes(cueIndex)}
-            <span class="spin"></span>复核中
+            <span class="spin"></span><span>复核中</span>
           {:else}
-            🎧 复核
+            <Icon name="wave" size={12} /><span>复核</span>
           {/if}
         </MacButton>
       {/if}
@@ -338,14 +338,8 @@
     flex-wrap: wrap;
     margin-top: 2px;
   }
-  .acts :global(.act) {
-    height: 22px;
-    padding: 0 7px;
-    font-size: 11.5px;
-  }
   .acts :global(.act.skip) {
     margin-left: auto;
-    color: var(--ink-3);
   }
   .alt {
     margin-top: 6px;

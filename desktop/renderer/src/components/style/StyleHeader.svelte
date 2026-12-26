@@ -1,12 +1,8 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
-  import { MacButton, PopoverControl } from '../ui';
+  import { IconButton, MacButton, PopoverControl } from '../ui';
   import {
-    activeExamples,
-    activeProfileName,
-    activeTermPrefs,
     copyVisibleExamples,
-    effectiveInheritedTermPrefs,
     exportStyleMemory,
     openStyleDistill,
     openStyleHarvest,
@@ -20,10 +16,6 @@
   let { inHub = false }: { inHub?: boolean } = $props();
 
   let moreOpen = $state(false);
-  const allActive = $derived(activeExamples());
-  const pinnedCount = $derived(allActive.filter((row) => row.pinned).length);
-  const ownRuleCount = $derived(activeTermPrefs().length);
-  const inheritedRuleCount = $derived(effectiveInheritedTermPrefs().length);
   const boundProfileName = $derived(
     styleMemory.profiles.find((row) => row.id === styleMemory.projectBoundProfile)?.name ??
       styleMemory.projectBoundProfile,
@@ -34,32 +26,27 @@
         styleMemory.projectBoundProfile !== styleMemory.active,
     ),
   );
+  const boundTooltip = $derived(
+    `当前片由作品集「${styleMemory.projectBoundCollectionName || '未命名'}」绑定「${boundProfileName}」，点击切换查看`,
+  );
 </script>
 
-<header class="sty-head">
-  <div class="titles">
-    <div class="title-row">
-      {#if !inHub}
-        <h1>译文风格</h1>
-      {/if}
-      <span class="lead">
-        {activeProfileName()} · {allActive.length} 条对比样本 · {ownRuleCount} 条规则{#if inheritedRuleCount}（+{inheritedRuleCount} 继承）{/if} · {pinnedCount} 黄金置顶
-      </span>
-      {#if showBoundHint}
-        <MacButton
-          size="sm"
-          variant="ghost"
-          class="bound-hint"
-          data-sty-bound-hint
-          title="点击查看作品集绑定分组"
-          onclick={() => setViewingStyleProfile(styleMemory.projectBoundProfile)}
-        >
-          当前片由作品集「{styleMemory.projectBoundCollectionName || '未命名'}」绑定「{boundProfileName}」
-        </MacButton>
-      {/if}
-    </div>
-  </div>
+{#snippet actionControls()}
   <div class="head-actions">
+    {#if showBoundHint}
+      <MacButton
+        size="sm"
+        variant="ghost"
+        class="bound-hint"
+        data-sty-bound-hint
+        title={boundTooltip}
+        onclick={() => setViewingStyleProfile(styleMemory.projectBoundProfile)}
+      >
+        <Icon name="layers" size={11} />
+        <span>作品集绑定</span>
+      </MacButton>
+    {/if}
+    <!-- tier-mix-ok: 作品集绑定提示为轻量上下文跳转，与右侧主次动作群自然分隔 -->
     <MacButton
       size="sm"
       variant="secondary"
@@ -68,7 +55,7 @@
       onclick={() => void openStyleDistill()}
     >
       <Icon name="sparkle" size={11} />
-      提炼风格规则
+      <span>提炼风格规则</span>
     </MacButton>
     {#if app.cues.length}
       <MacButton
@@ -79,7 +66,7 @@
         onclick={() => void openStyleHarvest(styleMemory.viewing)}
       >
         <Icon name="sparkle" size={11} />
-        从本片收割
+        <span>从本片收割</span>
       </MacButton>
     {/if}
     {#if styleMemory.activeTab === 'examples'}
@@ -91,7 +78,7 @@
         onclick={openStyleNew}
       >
         <Icon name="plus" size={11} />
-        新建
+        <span>新建</span>
       </MacButton>
     {/if}
     <PopoverControl
@@ -104,20 +91,18 @@
       onclose={() => (moreOpen = false)}
     >
       {#snippet trigger({ open: isOpen, toggle })}
-        <MacButton
+        <IconButton
           size="sm"
           variant="ghost"
-          icon
           active={isOpen}
           data-sty-more
           ariaHaspopup="menu"
           ariaExpanded={isOpen}
-          title="更多操作"
-          ariaLabel="风格库更多操作"
+          label="更多操作"
           onclick={toggle}
         >
           <Icon name="more" size={14} />
-        </MacButton>
+        </IconButton>
       {/snippet}
       {#snippet children()}
         <div class="menu" role="menu" data-sty-menu>
@@ -179,7 +164,16 @@
       {/snippet}
     </PopoverControl>
   </div>
-</header>
+{/snippet}
+
+{#if inHub}
+  {@render actionControls()}
+{:else}
+  <header class="sty-head">
+    <h1>译文风格</h1>
+    {@render actionControls()}
+  </header>
+{/if}
 
 <style>
   .sty-head {
@@ -189,51 +183,19 @@
     gap: var(--sp-4);
     flex-wrap: wrap;
   }
-  .titles {
-    flex: 1 1 auto;
-    min-width: 240px;
-  }
-  .title-row {
-    display: flex;
-    align-items: baseline;
-    gap: var(--sp-2);
-    flex-wrap: wrap;
-  }
-  .titles h1 {
+  .sty-head h1 {
     margin: 0;
     font-size: var(--fs-display);
     font-weight: 650;
     letter-spacing: -0.01em;
     color: var(--ink);
   }
-  .lead {
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-  }
-  .bound-hint {
-    appearance: none;
-    border: 0;
-    background: var(--fill);
-    color: var(--ink-2);
-    font: inherit;
-    font-size: var(--fs-label);
-    padding: 2px var(--sp-2);
-    border-radius: var(--rad-pill);
-    cursor: default;
-    transition:
-      background var(--dur-fast) var(--ease),
-      color var(--dur-fast) var(--ease);
-  }
-  .bound-hint:hover {
-    background: var(--accent-soft);
-    color: var(--accent-text);
-  }
   .head-actions {
     display: inline-flex;
     align-items: center;
-    gap: var(--sp-2);
+    gap: var(--sp-1);
     flex: 0 0 auto;
+    margin-left: auto;
   }
   .head-actions :global(.ui-btn) {
     flex: 0 0 auto;

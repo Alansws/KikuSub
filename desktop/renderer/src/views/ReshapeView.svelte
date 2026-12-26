@@ -982,10 +982,10 @@
   }
   .line-del {
     flex: 0 0 18px;
-    width: 18px;
-    height: 18px;
+    width: 24px;
+    height: 24px;
     border: 0;
-    border-radius: 3px;
+    border-radius: var(--rad-control);
     background: transparent;
     color: var(--ink-3);
     display: grid;

@@ -290,12 +290,6 @@
   .foot-spacer {
     margin-left: auto;
   }
-  /* 详情展开器：MacButton ghost + 现有 `.detail-btn` 钩子（布局脚本按它取元素）。 */
-  .card-foot :global(.detail-btn) {
-    font-size: var(--fs-label);
-    color: var(--ink-2);
-    gap: var(--sp-1);
-  }
   .chev {
     display: grid;
     place-items: center;

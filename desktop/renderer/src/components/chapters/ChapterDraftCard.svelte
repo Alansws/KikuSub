@@ -296,25 +296,29 @@
     {/if}
 
     <div class="compose-sub">
-      <button
-        type="button"
+      <MacButton
+        variant="ghost"
+        size="sm"
         class="sub-link"
         onclick={onAddPoint}
         disabled={chapters.saving}
         title="在当前播放头插入一个关键时刻点（快捷键 M）"
       >
-        <Icon name="flag" size={10} /> + 时刻点
-      </button>
+        <Icon name="flag" size={11} />
+        <span>时刻点</span>
+      </MacButton>
       {#if splittableAtPlayhead}
-        <button
-          type="button"
+        <MacButton
+          variant="ghost"
+          size="sm"
           class="sub-link"
           onclick={() => void splitChapterAtPlayhead(splittableAtPlayhead.id)}
           disabled={chapters.saving}
           title={`在 ${tcShort(play.time)} 将「${splittableAtPlayhead.title}」一分为二`}
         >
-          <Icon name="split" size={10} /> 拆分「{splittableAtPlayhead.title}」
-        </button>
+          <Icon name="split" size={11} />
+          <span>拆分「{splittableAtPlayhead.title}」</span>
+        </MacButton>
       {/if}
     </div>
   </div>
@@ -349,26 +353,14 @@
   .compose-sub {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding-top: 2px;
+    gap: var(--sp-1);
+    padding-top: var(--sp-1);
     border-top: 1px solid var(--line);
   }
-  .sub-link {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    border: 0;
-    padding: 2px 0;
-    background: transparent;
-    color: var(--ink-3);
-    font-size: 11px;
-    cursor: pointer;
+  .compose-sub :global(.sub-link) {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .sub-link:hover:not(:disabled) {
-    color: var(--accent-text);
   }
   .manual-box {
     display: flex;
@@ -394,7 +386,7 @@
   .manual-input-wrap {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: var(--sp-1);
   }
   .manual-input-wrap .e-time {
     flex: 1;

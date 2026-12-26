@@ -454,7 +454,8 @@
             例句（{lexicon.draft.examples.length}）{#if lexicon.draft.examples.length > 1}<span class="lx-examples-tip"> · 点选切换编辑</span>{/if}
           </span>
           <MacButton size="sm" variant="ghost" class="lx-add-ex" onclick={addDraftExample}>
-            + 添加例句
+            <Icon name="plus" size={11} />
+            <span>添加例句</span>
           </MacButton>
         </div>
 
@@ -1189,22 +1190,7 @@
   }
   .lx-romaji :global(.lx-regen) {
     position: absolute;
-    right: 4px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 22px;
-    height: 22px;
-    border: 0;
-    border-radius: var(--rad-chip);
-    background: transparent;
-    color: var(--ink-3);
-    cursor: default;
-    transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
-  }
-  .lx-romaji :global(.lx-regen:hover) {
-    color: var(--ink);
-    background: var(--hover);
+    right: 2px;
   }
   .lx-row {
     display: grid;

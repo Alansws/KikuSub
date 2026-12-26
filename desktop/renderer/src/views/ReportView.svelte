@@ -317,9 +317,10 @@
             {:else}
               <div class="kpi-val muted">尚未翻译</div>
               <div class="kpi-sub">
-                <button type="button" class="link-btn" onclick={() => setView('translate')}>
-                  去翻译页 →
-                </button>
+                <MacButton variant="link" size="sm" onclick={() => setView('translate')}>
+                  <span>去翻译页</span>
+                  <Icon name="arrow-right" size={11} />
+                </MacButton>
               </div>
             {/if}
           </div>

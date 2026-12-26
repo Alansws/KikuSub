@@ -54,24 +54,9 @@
  * `<label>` 保持 inline，图标按 baseline 对齐，于是被下拉框拖到下半截——
  * 用户看到的就是「图标与下拉错位」。
  */
-.aiw-style-pick {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: 0 0 auto;
+.aiw-style-select {
   min-width: 0;
-  color: var(--ink-3);
-}
-
-.aiw-style-pick .aiw-style-select {
-  min-width: 0;
-}
-
-/* 顶栏 Popover 里的提示词模板下拉与其它 26px 控件同高（2026-12 4D 修复：
-   之前 .tpl-wrap 作用域样式没命中子组件根节点，实测只有 24px）。 */
-.ui-select.ui-select-md .aiw-select.tpl-select {
-  height: 26px;
-  max-width: 240px;
+  max-width: 180px;
 }
 
 /*

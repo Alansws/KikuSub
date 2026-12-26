@@ -306,7 +306,7 @@
   .drawer-nav {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: var(--sp-1);
     flex-shrink: 0;
   }
   .drawer-body {

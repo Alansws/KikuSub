@@ -245,10 +245,7 @@
     padding: 0 var(--sp-4);
   }
   .transport :global(.playbtn) {
-    width: 26px;
-    height: 26px;
-    flex: 0 0 26px;
-    padding: 0;
+    flex: 0 0 auto;
     border-radius: var(--rad-pill);
   }
   .transport :global(.playbtn:hover) {
@@ -350,10 +347,7 @@
     flex: 0 0 auto;
   }
   .transport :global(.zbtn) {
-    flex: 0 0 20px;
-    width: 20px;
-    height: 20px;
-    padding: 0;
+    flex: 0 0 auto;
   }
   .zoom-slider {
     appearance: none;
@@ -387,17 +381,9 @@
   }
   .transport :global(.mini-text) {
     flex: 0 0 auto;
-    padding: 0 7px;
   }
-  /* 跟随是「开关」，走 MacButton 的标准 pressed 态（`--accent-soft` 底 +
-     `--accent-text` 字，由 `active` 属性提供）。原来这里自绘了白色凸起胶囊 +
-     `--shadow-seg` —— 那是**分段控件的选中语法**，混在左侧扁平的 ghost 工具
-     （全景 / 聚焦）旁边看着像「误激活」。这里只留小圆点与紧凑内边距。 */
   .transport :global(.follow-pill) {
     flex: 0 0 auto;
-    gap: 5px;
-    padding: 0 var(--sp-2);
-    font-size: var(--fs-sm);
   }
   .transport :global(.follow-pill i) {
     width: 5px;

@@ -226,7 +226,8 @@
                     title={`把「${word}」加进「以后别删」`}
                     onclick={() => void mute(hit, word)}
                   >
-                    + 别删「{word}」
+                    <Icon name="plus" size={11} />
+                    <span>别删「{word}」</span>
                   </MacButton>
                 {/each}
               </div>
@@ -457,11 +458,6 @@
     align-items: center;
     gap: var(--sp-1);
     flex: 0 0 auto;
-  }
-  /* 行内动作平时弱化，Hover / 展开时才显眼（DESIGN §3.4 第 4 条）。
-     弱化靠**文字色**而不是整体透明度：0.55 的透明度叠在未勾选行上会让按钮彻底不可辨。 */
-  .fc-actions :global(.ui-btn) {
-    color: var(--ink-3);
   }
   .fc-hit:hover .fc-actions :global(.ui-btn),
   .fc-hit.off:hover .fc-actions :global(.ui-btn),

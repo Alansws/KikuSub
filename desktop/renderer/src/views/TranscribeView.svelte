@@ -526,13 +526,13 @@
         >
           {#snippet extraActions()}
             {#if dockState === 'error'}
-              <MacButton variant="ghost" size="sm" onclick={() => openSettings('env')} title="打开环境与诊断查看日志">
-                <Icon name="doc" size={11} />查看日志
+              <MacButton variant="ghost" size="md" onclick={() => openSettings('env')} title="打开环境与诊断查看日志">
+                <Icon name="doc" size={12} />查看日志
               </MacButton>
             {/if}
             <MacButton
               variant="secondary"
-              size="sm"
+              size="md"
               onclick={() => setView('report')}
               disabled={!app.report && !(dockState === 'error' && app.job)}
               title={dockState === 'error' && app.job
@@ -895,29 +895,8 @@
     position: relative;
     display: inline-flex;
     align-items: center;
-    min-width: 0;
-  }
-  .duo-select {
-    appearance: none;
-    font: inherit;
-    font-size: 12px;
-    color: var(--ink);
-    background: transparent;
-    border: 0;
-    border-radius: var(--rad-control);
-    padding: 0 var(--sp-4) 0 var(--sp-2);
-    height: 24px;
-    max-width: 190px;
     min-width: 120px;
-  }
-  .duo-select:focus {
-    outline: none;
-  }
-  .duo-field :global(svg) {
-    position: absolute;
-    right: 6px;
-    pointer-events: none;
-    color: var(--ink-3);
+    max-width: 190px;
   }
 
   @media (max-width: 1080px) {

@@ -238,17 +238,6 @@
     gap: var(--sp-1);
     flex: 0 0 auto;
   }
-  :global(.chapters-panel .new-chapter-btn) {
-    height: 24px;
-    padding: 0 var(--sp-2);
-    gap: var(--sp-1);
-    font-size: 11.5px;
-  }
-  :global(.chapters-panel .chapter-more) {
-    width: 24px;
-    height: 24px;
-    font-size: 14px;
-  }
   .chapter-menu-inner {
     display: flex;
     flex-direction: column;
@@ -316,9 +305,6 @@
     white-space: nowrap;
   }
   :global(.chapters-panel .order-btn) {
-    height: 22px;
-    padding: 0 var(--sp-2);
-    font-size: 11px;
     flex: none;
   }
 </style>

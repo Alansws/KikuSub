@@ -10,6 +10,7 @@
    * 重排页的批次会随覆盖平移（第 1 批 218 条合成 165 条后，第 2 批的**当前**
    * 条号会变），所以悬停气泡同时给出原稿区间与当前表区间，消除「条号怎么变了」。
    */
+  import Icon from '../Icon.svelte';
   import { MacButton } from '../ui';
 
   export interface RailChunk {
@@ -109,9 +110,9 @@
             {chunk.index}
           {/if}
           {#if chunk.status === 'applied'}
-            <span class="pill-mark">✓</span>
+            <span class="pill-mark"><Icon name="check" size={10} /></span>
           {:else if chunk.index === active}
-            <span class="pill-mark dot">●</span>
+            <span class="pill-mark dot" aria-hidden="true"></span>
           {/if}
         </button>
       {/each}
@@ -125,14 +126,14 @@
       </span>
     {/if}
 
-    <button
-      type="button"
-      class="rail-link"
+    <MacButton
+      variant="ghost"
+      size="sm"
       onclick={() => onEditSize?.()}
       title="改每批条数：已应用的批次原样保留，只重切剩余部分"
     >
       每批 {chunkSize} 条
-    </button>
+    </MacButton>
     <MacButton variant="ghost" size="sm" onclick={() => onDisable?.()} title="关掉分批，整段一次做完">
       不拆批
     </MacButton>
@@ -174,8 +175,8 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    height: 22px;
-    padding: 0 7px;
+    height: 24px;
+    padding: 0 var(--sp-2);
     border: 1px solid var(--line);
     border-radius: var(--rad-pill);
     background: var(--raise);
@@ -219,12 +220,15 @@
     font-size: var(--fs-label);
   }
   .pill-mark {
-    font-size: var(--fs-label);
-    line-height: 1;
+    display: inline-flex;
+    align-items: center;
     color: var(--success);
   }
   .pill-mark.dot {
-    color: var(--accent);
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
   }
 
   .rail-spacer {
@@ -237,21 +241,5 @@
     font-size: var(--fs-label);
     color: var(--success);
     white-space: nowrap;
-  }
-
-  .rail-link {
-    flex: 0 0 auto;
-    border: 0;
-    background: none;
-    padding: 0 2px;
-    color: var(--ink-3);
-    font-size: var(--fs-label);
-    font-variant-numeric: tabular-nums;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .rail-link:hover {
-    color: var(--ink);
-    text-decoration: underline;
   }
 </style>

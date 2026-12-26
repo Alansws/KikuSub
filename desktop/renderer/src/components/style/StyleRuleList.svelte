@@ -409,7 +409,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 1px;
+    gap: var(--sp-1);
     opacity: 0;
     transition: opacity var(--dur) var(--ease);
   }

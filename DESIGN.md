@@ -1,7 +1,7 @@
 ---
 name: KikuSub
-version: "2.1"
-updated: 2026-12-26 02:23
+version: "2.2"
+updated: 2026-12-26 13:30
 description: macOS Native Pro Media Workstation Design System (Light Studio + Pro Dark Studio).
 palette_hues:
   cobalt: 255
@@ -11,7 +11,7 @@ palette_hues:
 created: 2026-12-15 23:43
 ---
 
-# KikuSub 设计系统（v2.1 · macOS Native Pro Studio）
+# KikuSub 设计系统（v2.2 · macOS Native Pro Studio）
 
 > **强制前置**：本文是 KikuSub 前端 UI/UX 的**唯一设计真理来源**（`AGENTS.md` 红线）。改布局、组件、样式、配色前必读；外部评审与本文或契约冲突时，以本文与契约守卫为准。
 
@@ -32,7 +32,7 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 5. **禁止 Diff 列表刷屏徽标与常驻厚边框按钮**：行内操作平时隐藏，仅 Hover / 焦点行浮现。
 6. **禁止页面底部 sticky footer**：主动作由 `Toolbar` 或右侧 Inspector 承接，底栏只留 `24px` 只读 `StatusBar`。
 7. **禁止滥用 `--well`**：只做 `SegmentedControl` 凹槽与小型底座；输入框用 `--input-bg` + 细边；高重复元数据用 `--ink-3` 纯文字，标签/胶囊用 `--fill` / `--accent-soft`。工具条内的可交互下拉选择器在浅/深双色下均采用抬升控件材质（`--raise` + `--btn-line` + `--shadow-btn`），**禁止使用 `--fill` 灰底叠在 `--canvas` 上**；所有可编辑输入槽统一使用 `--input-bg` + `--well-line` + `--input-shadow`，严禁使用 `--well`。
-8. **禁止多行工具栏与重复控件**：顶栏 ≤ 2 层；不重复全局撤销/重做；低频工具收进 `⋯` `PopoverControl`；快速录入默认折叠。
+8. **禁止多行工具栏、表单式字段标签与纯灰字整行**：标题栏以下到内容区以上严格 ≤ 3 层（TabBar → 对象/动作行 → 工具条），禁止仅含灰字说明/摘要的独立整行；工具条控件 ≤ 4 组，低频筛选收进带激活计数的 `PopoverControl`、低频动作收进 `⋯`；「字段标签 + 下拉」写法只允许出现在 `InsetRow` 表单，工具条靠前置图标或 `前缀：值` 自解释；不重复全局撤销/重做，快速录入默认折叠。
 9. **禁止每屏多个实心主按钮**：每屏/每弹窗严格唯一 `primary`；破坏性批量动作禁用实心蓝；可编辑格不得伪装禁用态，默认透明或 `--input-bg`，仅 Hover/Focus 显描边或轻底纹。
 10. **禁止 sticky 叠层穿帮**：固定页签、表头、底部操作区必须与滚动内容物理分离（Header + ScrollBody + Footer 三段 flex）；检查器内二级 `TabBar`（如导出页 `常规 ｜ 样式 ｜ 编码`）必须固定于滚动区之外的吸顶带（`.inspector-subtabs`），严禁放入 `.inspector-body` 随表单滚出视野；滚动边缘约 10px 渐隐。
 11. **禁止首层外露技术实现**：原始异常、CRF / CQ 数值、内部层级码（L1 / L2）、调试文件名只进 Tooltip / 任务报告 / 日志；首层只留自然语言与短标签。
@@ -44,7 +44,7 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 17. **禁止页面级操作进标题栏**：标题栏只留全局元素（侧栏开关 + 文件名 / 页名 + 状态 / 撤销重做历史 ｜ 外观、设置、检查器开关）；页面操作与上下文徽标回页面头部（核对台 `ReviewHeader`），后台进度只由底栏胶囊呈现。
 18. **侧栏计数与快捷键分轨**：计数常驻自己的槽位，快捷键固定占最右槽（导航与资源库均悬停/聚焦浮现）。
 19. **禁止用下拉箭头 `chevron-down` 伪装弹窗/面板触发器**：向下箭头仅限原地展开下拉菜单或锚定列表（`SelectControl` / `PopoverControl` 菜单）；点击打开独立面板或模态弹窗的按钮严禁带 `chevron-down`。
-20. **禁止对业务特定入口使用无文字裸图标，且主按钮固定居右**：只有全局高共识通用动作（关闭、更多 `⋯`、搜索、撤销/重做、播放、复制、删除、设置齿轮）允许纯 `IconButton`；业务特定入口（如「导出目录」）必须带 2–4 字短标签。页面页头与弹窗操作组中，唯一 `primary` 按钮必须固定位于最右侧。
+20. **禁止语义不明的裸图标与低于 24px 的命中区，且主按钮固定居右**：只有全局高共识通用动作（关闭、更多 `⋯`、搜索、撤销/重做、播放、删除、设置齿轮）允许纯 `IconButton`；业务特定或对象不自明的入口（如「导出目录」「复制上下文给外部 AI」「示范」）必须带 2–4 字短标签或收进 `⋯`；任何可交互图标禁止压到 24px 以下。页面页头与弹窗操作组中，唯一 `primary` 按钮必须固定位于最右侧。
 21. **禁止把长段说明书搬运进 `InfoTooltip` 或原生 `title`**：微文案实行硬预算——控件悬停 `title` **≤ 18 字**（动词短语 + 可选快捷键，不解释原理、不拼接绝对路径）；`InfoTooltip`（`ⓘ`）气泡 **≤ 35 字**（1–2 个短句说明后果或选项差异，禁止复述整段功能手册）。
 22. **禁止在窄列（`< 280px`）中塞入 ≥ 3 档横向 `SegmentedControl`**：表单双栏内若某列出现三档及以上分段控件，该字段必须独占整行（单列堆叠）或改用 `SelectControl`，且分段选项严格遵守 2–4 字短标。
 23. **禁止 `ModalSheet` 内容根节点重复叠加外层水平 padding**：弹窗主体内边距由 `ModalSheet.svelte` 的 `.ui-sheet-body` 统一提供，子内容容器一律 `padding: 0`。
@@ -53,7 +53,9 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 26. **同类资产一页多签，严禁双侧栏与双凹槽**：同属一条生产链路的资产页合为一个侧栏入口，顶层切换必须用 `44px TabBar`（下划线页签）替代重复 `<h1>`，不与页内 `SegmentedControl` 叠成两道凹槽，且页签内严禁再嵌二级左侧栏。
 27. **一个词只指一件事**：用户界面文案禁用「术语」；作品内专有名词称「本片专名」（类别用「设定」），跨片译文偏好称「译法偏好」，外语学习词卡称「个人词库」。
 28. **禁止单列过度堆叠切换器与窄栏微按钮墙**：同一视觉列（主列或 `368px` 检查器）首屏内，横向凹槽 `SegmentedControl` 严格 ≤ 2 条（含顶层模式切换）；禁止在两层导航之间夹入独立卡片形成「导航 → 卡片 → 导航」三明治；宽度 ≤ `368px` 的检查器中，≥ 5 档互斥选项禁止平铺为单行微按钮墙，必须改用 `SelectControl` 或带主控滑杆的组合控件。
-29. **禁止卡片双重左缩进、实线外框回流与裸字符控件**：`InsetGroup` 内嵌自定义控件块时，内容光学左缘必须严格对齐 `16px`（`var(--sp-4)`），禁止外容器与子项叠加 `32px` 双缩进；独立内容卡统一使用 `--surface` + `--shadow-card`（禁止补写 `1px solid var(--line)`）；折叠箭头与更多菜单触发必须使用 `<Icon name="chevron-right">` 与 `IconButton`（`<Icon name="more">`），禁止在界面中手写裸 Unicode `▸` / `⋯`。
+29. **禁止卡片双重左缩进、实线外框回流与裸字符/Emoji 充当图标**：`InsetGroup` 内嵌自定义控件块时，内容光学左缘必须严格对齐 `16px`（`var(--sp-4)`），禁止外容器与子项叠加 `32px` 双缩进；独立内容卡统一使用 `--surface` + `--shadow-card`（禁止补写 `1px solid var(--line)`）；按钮、折叠与排序入口必须使用 `<Icon>` 原语，严禁在界面中手打裸字符（`+`、`→`、`✓`、`×`、`▸`、`⋯`、`↑`、`↓`、`⚠`）或 Emoji 充当图标。
+30. **双向可识别律（可点不装只读，只读不装可点）**：`--ink-3` 配 `11px`（`--fs-label`）专供时间码、计数、快捷键等只读元数据，任何可交互按钮、链接或折叠触发器禁用此组合；弱化按钮统一走 `MacButton variant="ghost"`，只读 `Badge` 严禁悬停变色或阴影。
+31. **数字唯一出处律（Single Source of Count）**：同一概念的计数在同屏只挂在它管辖的控件上出现一次，禁止另起灰字摘要句复述 Tab、胶囊或分段已有的数字；同一概念跨处口径必须同源唯一（如含去重），拆分明细（自有 / 继承）收进悬停提示。
 
 ## 2. 表面层级与双主题语义 Token
 
@@ -173,6 +175,14 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 ## 4. 基础组件规范
 基础原语统一沉淀于 `components/ui/`（从 `index.ts` 导入），页面与弹窗禁止私写散装按钮/单选框。
 
+> **同排同档与禁止魔改铁律**：同一行或操作坞里的 `MacButton` / `IconButton` / `SelectControl` / `SegmentedControl` 必须使用同一 `size` 档，同组间距统一 `var(--sp-1)`、组间 `var(--sp-2)` 或分隔线（禁止 `1–3px` 魔数）。**禁止在父组件用 `:global(...)` 覆写原语的 `font-size`、`height`、`padding`、`width`、`color`**；尺寸与外观差异只能通过原语 props 表达。
+
+| 尺寸档 | `MacButton` / `IconButton` | `SelectControl` | `SegmentedControl` 项高 | 典型场景 |
+| :--- | :--- | :--- | :--- | :--- |
+| `sm` | `24px`（`--fs-sm` 12px） | `24px`（`--fs-sm` 12px） | `24px`（轨 29px） | 密集工具条、检查器操作坞、表格头、弹窗底部 |
+| `md` | `28px`（`--fs-control` 13px） | `28px`（`--fs-control` 13px） | `26px`（轨 31px） | 页头执行坞、`InsetRow` 表单、常规操作区 |
+| `lg` | `32px`（`--fs-control` 13px） | `32px`（`--fs-control` 13px） | — | 空态/启动台主动作 |
+
 1. **`Toolbar.svelte`**：高 `48px`（`--topbar-h`），横跨整窗；只放全局元素——左：侧栏开关 + 文档标题；中：单行页名 + 状态；右：撤销/重做/历史 ｜ 外观、设置、检查器开关。
 2. **`Sidebar.svelte`**：展开 `220px` / 收起 `52px`；3 段任务组（见 §3.4，绑定 `lib/viewMeta.ts` 与 `⌘1..⌘8`）；底部「资源库」2 项（`个人词库 ⌘9`，支持在「设置 › 通用」一键静音整个学习模块；`译制规范 ⌘0`，记忆上次子页签；设置入口收敛至顶栏，菜单与 `⌘,` 保留）。每枚 `.sb-item` 带 `data-sb-view` 语义钩子。右侧计数常驻 + 快捷键独立最右槽（统一悬停/聚焦浮现）。选中态无边框 `--sb-active-bg` + `--accent-text` 600；仅 `:focus-visible` 显焦点。
 3. **`SegmentedControl.svelte`**：`--seg-track` 轨道（亮色轻透无内描边，暗色回落 `--well`）+ `--seg-track-shadow`、内边距 2.5px、圆角 8px/6px；选项高 24/26px；选中态 `--seg-active-bg` + `--shadow-seg` + `--seg-ink-on` 550。
@@ -181,7 +191,7 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 6. **`IconButton.svelte`**：`label` 必填并输出 `aria-label` + `title`；`active` → `aria-pressed`；`sm 24` / `md 28` / `lg 32`（密集工具栏用 sm，非密集优先 md）。
 7. **`ToggleSwitch.svelte`**：`role="switch"` + `aria-checked`，38×22px 圆角 11px，开启 `--control-on`；禁与勾选混用。
 8. **`CheckBox.svelte`**：`role="checkbox"`，含 `indeterminate`（`mixed`），16px 圆角 5px；禁作二态开关。
-9. **`SelectControl.svelte`**：原生 `<select>` 外壳（`--raise` + `--btn-line` + `--shadow-btn` + 自绘 chevron）；禁自造下拉。
+9. **`SelectControl.svelte`**：原生 `<select>` 外壳（`--raise` + `--btn-line` + `--shadow-btn` + 自绘 chevron），尺寸与按钮对齐（`sm 24 / md 28 / lg 32`），支持可选前置 `icon`（用于工具条自解释排序/风格语义）；禁自造下拉。
 10. **`Badge.svelte`**：只读徽标，`tone="ok | warn | bad | info | neutral"` + 可选 `count`；禁 `cursor: pointer` 与 `:hover`。
 11. **`TabBar.svelte`**：下划线页签（`role="tablist"` / `role="tab"` / `aria-selected` / 左右键），不与子区 `SegmentedControl` 叠成两道凹槽。
 12. **`PopoverControl.svelte`**：`portal` 挂 `body` 并视口碰撞夹紧（`--raise`、12px 圆角、`--shadow-pop`、点外/Esc 关闭）。

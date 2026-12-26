@@ -392,15 +392,9 @@
               onclick={() => (hintExpanded = !hintExpanded)}
               title="补充空耳或罗马音线索"
             >
-              {hasResult ? '+追问' : '+线索'}
+              <Icon name={hasResult ? 'pencil' : 'plus'} size={12} />
+              <span>{hasResult ? '追问' : '线索'}</span>
             </MacButton>
-            <IconButton
-              class="arb-copy-ext-ico"
-              label={copiedExt ? '已复制上下文' : '复制上下文给外部 AI'}
-              onclick={copyExternal}
-            >
-              <Icon name={copiedExt ? 'check' : 'copy'} size={11} />
-            </IconButton>
           {:else}
             <MacButton
               variant="ghost"
@@ -409,7 +403,8 @@
               onclick={() => (hintExpanded = !hintExpanded)}
               title="展开线索与外部 AI 复制入口"
             >
-              {mode === 'diff' ? '外部 AI' : '+ 线索 / 外部 AI'}
+              <Icon name="pencil" size={12} />
+              <span>{mode === 'diff' ? '外部 AI' : '线索'}</span>
             </MacButton>
           {/if}
         </div>
@@ -469,17 +464,16 @@
         <div class="arb-hint-foot">
           <span>只发文本 · 不进历史</span>
           <div class="arb-hint-foot-acts">
-            {#if setupHint}
-              <MacButton
-                variant="ghost"
-                size="sm"
-                class="arb-link"
-                onclick={copyExternal}
-                title="复制上下文与线索给外部 AI"
-              >
-                {copiedExt ? '已复制' : '复制到外部'}
-              </MacButton>
-            {/if}
+            <MacButton
+              variant="ghost"
+              size="sm"
+              class="arb-link"
+              onclick={copyExternal}
+              title="复制上下文与线索给外部 AI"
+            >
+              <Icon name={copiedExt ? 'check' : 'copy'} size={11} />
+              <span>{copiedExt ? '已复制' : '复制给外部 AI'}</span>
+            </MacButton>
             {#if hasResult}
               <MacButton
                 variant="ghost"
@@ -495,9 +489,10 @@
         </div>
       </div>
       {#if setupHint}
-        <button type="button" class="arb-cfg-link" onclick={goSettings}>
-          配置软件内自动判定 →
-        </button>
+        <MacButton variant="link" size="sm" class="arb-cfg-link" onclick={goSettings}>
+          <span>配置软件内自动判定</span>
+          <Icon name="arrow-right" size={11} />
+        </MacButton>
       {/if}
     {/if}
   {/if}
@@ -533,8 +528,6 @@
   }
   .arb-card-head :global(.arb-ico-btn) {
     flex: 0 0 auto;
-    width: 22px;
-    height: 22px;
     margin-left: auto;
   }
   .arb-card-head :global(.arb-badge) {
@@ -619,7 +612,7 @@
     min-width: 0;
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: var(--sp-1);
     flex-wrap: nowrap;
   }
   .arb-right-acts {
@@ -627,16 +620,6 @@
     display: flex;
     align-items: center;
     gap: var(--sp-1);
-  }
-  .arb-left-acts :global(.arb-clue-toggle) {
-    color: var(--ink-3);
-    padding: 0 5px;
-    font-size: var(--fs-label);
-  }
-  .arb-left-acts :global(.arb-copy-ext-ico) {
-    width: 22px;
-    height: 22px;
-    flex: 0 0 auto;
   }
 
   .arb-hint {
@@ -703,26 +686,13 @@
   .arb-hint-foot-acts {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: var(--sp-1);
   }
   .arb-hint-row :global(.arb-send-followup) {
     flex: 0 0 auto;
-    height: 22px;
-    font-size: var(--fs-label);
   }
-  .arb-cfg-link {
+  .arb :global(.arb-cfg-link) {
     align-self: flex-start;
-    padding: 0 2px;
-    border: 0;
-    background: transparent;
-    color: var(--ink-3);
-    font: inherit;
-    font-size: var(--fs-label);
-    cursor: pointer;
-  }
-  .arb-cfg-link:hover {
-    color: var(--accent-text);
-    text-decoration: underline;
   }
   .arb-running {
     display: flex;
@@ -730,12 +700,6 @@
     gap: 6px;
     font-size: var(--fs-label);
     color: var(--ink-3);
-  }
-  :global(.arb-link) {
-    color: var(--accent-text);
-    height: 20px;
-    padding: 0 var(--sp-1);
-    font-size: var(--fs-label);
   }
   .spin {
     width: 9px;

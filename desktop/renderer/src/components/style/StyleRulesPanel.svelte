@@ -464,7 +464,8 @@
               data-sty-goto-default
               onclick={() => setViewingStyleProfile('default')}
             >
-              前往通用默认编辑 →
+              <span>前往通用默认编辑</span>
+              <Icon name="arrow-right" size={11} />
             </MacButton>
           </div>
           <div class="rule-list inherited-list" data-sty-inherited-rules>

@@ -316,21 +316,17 @@
   .sel-actions {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: var(--sp-1);
     flex: 0 0 auto;
   }
 
   .sel-hud-anchor :global(.hud-primary) {
     border-radius: var(--rad-pill);
-    padding: 0 var(--sp-2);
   }
   .sel-hud-anchor :global(.sel-danger) {
     border-radius: var(--rad-pill);
   }
   .sel-hud-anchor :global(.sel-close) {
-    width: 22px;
-    height: 22px;
-    padding: 0;
     color: var(--ink-2);
   }
 
