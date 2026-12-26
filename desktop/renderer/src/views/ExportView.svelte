@@ -88,20 +88,22 @@
     updateExportStyle,
   } from '../lib/store.svelte';
   import {
+    resetExportOutputName,
     setExportCodec,
+    setExportOutputName,
     setExportPerformance,
-  } from '../lib/exportRateControl.svelte';
+  } from '../lib/exportStore.svelte';
   import { styleMatches } from '../lib/exportStyleRender';
   import {
+    estimateState,
+    pauseExport,
     reconcileExportLangWith,
+    resumeExport,
     syncExportLangTrack,
     syncExportOutDir,
-  } from '../lib/exportDefaults.svelte';
+  } from '../lib/exportActions.svelte';
   import { batchLabel, etaLabel, telemetryOf } from '../lib/exportProgress';
-  import { resetExportOutputName, setExportOutputName } from '../lib/exportFilenameState.svelte';
   import { pipelineText } from '../lib/exportTelemetryText';
-  import { pauseExport, resumeExport } from '../lib/exportRunControl.svelte';
-import { estimateState } from '../lib/estimateState.svelte';
   import {
     exportSubtitle,
     anchorSubtitleDefaults,

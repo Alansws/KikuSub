@@ -28,7 +28,7 @@
   import { MacButton, PopoverControl, SelectControl } from '../ui';
   import { api } from '../../lib/api';
   import { exporter, toast } from '../../lib/store.svelte';
-  import { applyExportPreset } from '../../lib/exportPresetState.svelte';
+  import { applyExportPreset } from '../../lib/exportStore.svelte';
   import {
     configFromUi,
     matchesPreset,

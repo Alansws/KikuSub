@@ -17,26 +17,12 @@ import {
 } from './api';
 import type { CloneEngineKey } from './ttsApi';
 import * as ttsPrefs from './ttsPrefs';
+import { app, play, toast } from './state/kernel.svelte';
 
 export type { CloneEngineKey };
 export type TtsMode = ttsPrefs.TtsActiveMode;
 
-export interface TtsBridge {
-  app: any;
-  play: any;
-  toast: (...args: any[]) => void;
-}
-
-let bridge: TtsBridge | null = null;
-
-export function registerTtsBridge(next: TtsBridge): void {
-  bridge = next;
-}
-
-function deps(): TtsBridge {
-  if (!bridge) throw new Error('tts bridge 尚未注册（应由 store.svelte.ts 初始化）');
-  return bridge;
-}
+const deps = () => ({ app, play, toast });
 
 const prefs = {
   getItem: (key: string) => (typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null),
@@ -506,7 +492,7 @@ export async function extractTtsVoiceFromCue(index: number, name: string, refTex
   if (!cue) throw new Error('这句字幕不存在');
   if (!deps().app.media) throw new Error('还没有导入视频，无法切片');
   const voice = await api.extractTtsVoice({
-    media_id: deps().app.media.id,
+    media_id: app.media!.id,
     start: cue.start,
     end: cue.end,
     name,

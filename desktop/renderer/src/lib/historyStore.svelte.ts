@@ -1,7 +1,11 @@
 /**
- * 统一工作区历史与里程碑存档状态（2026-12-20 从 store.svelte.ts 抽离）。
+ * Layer 3 · 统一工作区历史与里程碑存档状态（Package 2A）。
+ *
+ * 直接静态依赖 L0–L2，已彻底删除 `registerHistoryBridge`。
  */
-import { api, type AgentTimelineEntry, type CueHistoryItem, type CueSnapshot } from './api';
+import { api, type AgentTimelineEntry, type CueHistoryItem } from './api';
+import { applyCueSnapshot } from './cuesStore.svelte';
+import { resetExportCoalesce } from './exportStore.svelte';
 import {
   createMilestone,
   deleteMilestone,
@@ -11,44 +15,24 @@ import {
   restoreMilestone,
   type MilestoneItem,
 } from './historyApi';
-import { registerProjectResetHook } from './projectLifecycle.svelte';
+import { refreshQa } from './qaStore.svelte';
+import { clampSelectedIndex } from './selection';
+import {
+  app,
+  onHistoryDirty,
+  play,
+  registerProjectResetHook,
+  scheduleDraftSave,
+  setView,
+  toast,
+} from './state/kernel.svelte';
+import { loadTranslations } from './translations.svelte';
 
 export type HistoryPanelTab = 'timeline' | 'milestones';
 export type HistoryFilterMode = 'all' | 'agent' | 'milestone';
 
-interface HistoryBridge {
-  app: {
-    connected: boolean;
-    view: string;
-    cues: { length: number };
-    canUndo: boolean;
-    canRedo: boolean;
-    undoLabel: string;
-    redoLabel: string;
-    undoAt: number;
-    redoAt: number;
-  };
-  play: {
-    selected: number;
-    selectNonce: number;
-  };
-  setView: (view: string) => void;
-  applyCueSnapshot: (data: CueSnapshot, opts?: { applyClientState?: boolean }) => void;
-  loadTranslations: () => Promise<unknown>;
-  refreshQa: () => Promise<unknown>;
-  scheduleDraftSave: () => void;
-  resetExportCoalesce: () => void;
-  clampSelectedIndex: (selected: number, count: number) => number;
-  toast: (msg: string, tone?: 'info' | 'warn' | 'error') => void;
-}
-
-let bridge: HistoryBridge | null = null;
 let syncWorkspaceCallback: (() => Promise<void>) | null = null;
 let syncChaptersCallback: (() => Promise<unknown>) | null = null;
-
-export function registerHistoryBridge(next: HistoryBridge): void {
-  bridge = next;
-}
 
 export function registerHistorySyncCallback(fn: () => Promise<void>): void {
   syncWorkspaceCallback = fn;
@@ -87,9 +71,12 @@ export function resetHistoryForDisconnect(): void {
 }
 
 registerProjectResetHook(resetHistoryForDisconnect);
+onHistoryDirty((force) => {
+  if (force || cueHistory.open) void loadCueHistory();
+});
 
 export async function loadCueHistory(): Promise<void> {
-  if (!bridge?.app.connected) return;
+  if (!app.connected) return;
   cueHistory.loading = true;
   cueHistory.error = '';
   try {
@@ -98,12 +85,12 @@ export async function loadCueHistory(): Promise<void> {
     cueHistory.cursor = data.cursor;
     cueHistory.cursorSeq = data.cursor_seq ?? 0;
     cueHistory.limit = data.limit ?? 200;
-    bridge.app.canUndo = data.can_undo;
-    bridge.app.canRedo = data.can_redo;
-    bridge.app.undoLabel = data.undo_label;
-    bridge.app.redoLabel = data.redo_label;
-    bridge.app.undoAt = data.undo_at;
-    bridge.app.redoAt = data.redo_at;
+    app.canUndo = data.can_undo;
+    app.canRedo = data.can_redo;
+    app.undoLabel = data.undo_label;
+    app.redoLabel = data.redo_label;
+    app.undoAt = data.undo_at;
+    app.redoAt = data.redo_at;
   } catch (err) {
     cueHistory.error = (err as Error).message;
   } finally {
@@ -112,7 +99,7 @@ export async function loadCueHistory(): Promise<void> {
 }
 
 export async function loadMilestones(): Promise<void> {
-  if (!bridge?.app.connected) return;
+  if (!app.connected) return;
   cueHistory.milestonesLoading = true;
   cueHistory.milestonesError = '';
   try {
@@ -137,8 +124,8 @@ export async function openHistoryPanel(opts?: {
   tab?: HistoryPanelTab;
   filter?: HistoryFilterMode;
 }): Promise<void> {
-  if (bridge && (bridge.app.view === 'lexicon' || bridge.app.view === 'style')) {
-    bridge.setView('review');
+  if (app.view === 'lexicon' || app.view === 'style') {
+    setView('review');
   }
   if (opts?.tab) cueHistory.activeTab = opts.tab;
   if (opts?.filter) cueHistory.filter = opts.filter;
@@ -147,38 +134,35 @@ export async function openHistoryPanel(opts?: {
 }
 
 async function afterWorkspaceJump(label: string, toastPrefix = '已回到'): Promise<void> {
-  if (!bridge) return;
   await Promise.allSettled([
-    bridge.loadTranslations(),
-    bridge.refreshQa(),
+    loadTranslations(),
+    refreshQa(),
     syncChaptersCallback ? syncChaptersCallback() : Promise.resolve(),
   ]);
-  bridge.scheduleDraftSave();
-  bridge.play.selected = bridge.clampSelectedIndex(bridge.play.selected, bridge.app.cues.length);
-  bridge.play.selectNonce += 1;
+  scheduleDraftSave();
+  play.selected = clampSelectedIndex(play.selected, app.cues.length);
+  play.selectNonce += 1;
   if (syncWorkspaceCallback) {
     await syncWorkspaceCallback().catch(() => {});
   }
   if (cueHistory.open) {
     await Promise.allSettled([loadCueHistory(), loadMilestones()]);
   }
-  bridge.toast(`${toastPrefix}：${label}`);
+  toast(`${toastPrefix}：${label}`);
 }
 
 export async function jumpCueHistory(index: number): Promise<void> {
-  if (!bridge) return;
-  bridge.resetExportCoalesce();
+  resetExportCoalesce();
   try {
     const data = await api.jumpCueHistory(index);
-    bridge.applyCueSnapshot(data, { applyClientState: true });
+    applyCueSnapshot(data, { applyClientState: true });
     await afterWorkspaceJump(data.label);
   } catch (err) {
-    bridge.toast((err as Error).message, 'error');
+    toast((err as Error).message, 'error');
   }
 }
 
 export async function createManualMilestone(title: string): Promise<boolean> {
-  if (!bridge) return false;
   const clean = title.trim();
   if (!clean) return false;
   cueHistory.creatingMilestone = true;
@@ -188,10 +172,10 @@ export async function createManualMilestone(title: string): Promise<boolean> {
     if (syncWorkspaceCallback) {
       await syncWorkspaceCallback().catch(() => {});
     }
-    bridge.toast(`已创建存档：${clean}`);
+    toast(`已创建存档：${clean}`);
     return true;
   } catch (err) {
-    bridge.toast((err as Error).message, 'error');
+    toast((err as Error).message, 'error');
     return false;
   } finally {
     cueHistory.creatingMilestone = false;
@@ -199,19 +183,17 @@ export async function createManualMilestone(title: string): Promise<boolean> {
 }
 
 export async function restoreMilestoneById(milestoneId: string): Promise<void> {
-  if (!bridge) return;
-  bridge.resetExportCoalesce();
+  resetExportCoalesce();
   try {
     const data = await restoreMilestone(milestoneId);
-    bridge.applyCueSnapshot(data, { applyClientState: true });
+    applyCueSnapshot(data, { applyClientState: true });
     await afterWorkspaceJump(data.restored_milestone?.title || '存档', '已恢复存档');
   } catch (err) {
-    bridge.toast((err as Error).message, 'error');
+    toast((err as Error).message, 'error');
   }
 }
 
 export async function deleteMilestoneById(milestoneId: string): Promise<void> {
-  if (!bridge) return;
   try {
     await deleteMilestone(milestoneId);
     cueHistory.milestones = cueHistory.milestones.filter((m) => m.id !== milestoneId);
@@ -219,18 +201,17 @@ export async function deleteMilestoneById(milestoneId: string): Promise<void> {
       await syncWorkspaceCallback().catch(() => {});
     }
   } catch (err) {
-    bridge.toast((err as Error).message, 'error');
+    toast((err as Error).message, 'error');
   }
 }
 
 export async function rollbackAgentEntry(entry: AgentTimelineEntry): Promise<void> {
-  if (!bridge) return;
-  bridge.resetExportCoalesce();
+  resetExportCoalesce();
   try {
     if (entry.pre_history_seq != null) {
       try {
         const data = await jumpCueHistoryBySeq(entry.pre_history_seq);
-        bridge.applyCueSnapshot(data, { applyClientState: true });
+        applyCueSnapshot(data, { applyClientState: true });
         await afterWorkspaceJump(`「${entry.label}」之前`, '已回退到');
         return;
       } catch (err) {
@@ -241,12 +222,12 @@ export async function rollbackAgentEntry(entry: AgentTimelineEntry): Promise<voi
     }
     if (entry.milestone_id) {
       const data = await restoreMilestone(entry.milestone_id);
-      bridge.applyCueSnapshot(data, { applyClientState: true });
+      applyCueSnapshot(data, { applyClientState: true });
       await afterWorkspaceJump(`「${entry.label}」之前`, '已通过存档回退到');
       return;
     }
-    bridge.toast('该操作没有可回退的快照点', 'warn');
+    toast('该操作没有可回退的快照点', 'warn');
   } catch (err) {
-    bridge.toast((err as Error).message, 'error');
+    toast((err as Error).message, 'error');
   }
 }
