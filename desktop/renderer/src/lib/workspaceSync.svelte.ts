@@ -37,6 +37,7 @@ import { loadChapters, refreshChapterCoverage } from './chapters.svelte';
 import { coverageSyncPlan, type CueSyncOutcome } from './chapterCoverage';
 import { refreshAltReview } from './dualReview.svelte';
 import { loadGlossary } from './glossary.svelte';
+import { refreshGarble } from './garble.svelte';
 import { refreshHandoff } from './handoff.svelte';
 import { registerProjectHydrateHook, registerProjectResetHook } from './projectLifecycle.svelte';
 import { registerHistorySyncCallback } from './historyStore.svelte';
@@ -287,6 +288,7 @@ async function syncMediaSwitch(mediaId: string): Promise<void> {
     loadTranslations({ keepPref: true }),
     refreshQa(),
     refreshHandoff(),
+    refreshGarble(),
     loadChapters(true),
     loadGlossary(true),
     refreshAltReview(),
@@ -439,6 +441,7 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
         if (outcome === 'applied') {
           touched = true;
           void refreshDraftInfo();
+          void refreshGarble();
         }
       })
     : Promise.resolve();
@@ -454,7 +457,7 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
   if (translationsAdvanced) tasks.push(translationsTask);
   if (qaAdvanced) {
     tasks.push(
-      Promise.allSettled([refreshQa(), refreshHandoff()]).then(() => {
+      Promise.allSettled([refreshQa(), refreshHandoff(), refreshGarble()]).then(() => {
         touched = true;
       }),
     );

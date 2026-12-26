@@ -13,6 +13,7 @@ export interface QaSummaryInput {
   qaPayload: Record<string, any> | null;
   reviewSourceKind?: string | null;
   handoffPending: number;
+  garbleErrorCount?: number;
   cues: readonly Cue[];
   videoFps?: number;
   translations?: readonly string[];
@@ -26,6 +27,7 @@ export interface QaSummary {
   qaDetached: boolean;
   qaPending: number;
   handoffPending: number;
+  garbleErrors: number;
   timelineCount: number;
   timelineErrors: number;
   mustPending: number;
@@ -35,7 +37,7 @@ export interface QaSummary {
 }
 
 /**
- * 汇总听写补漏、人耳交接与时间轴物理体检三源待核数。
+ * 汇总听写补漏、人耳交接、时间轴物理体检与客观乱码阻断待核数。
  */
 export function summarizeQaState(input: QaSummaryInput): QaSummary {
   const qaDetached =
@@ -53,19 +55,25 @@ export function summarizeQaState(input: QaSummaryInput): QaSummary {
   const timelineCount = timelineActive.length;
   const timelineErrors = timelineActive.filter((it) => it.severity === 'error').length;
   const handoffPending = Math.max(0, Number(input.handoffPending) || 0);
-  const mustPending = qaPending + handoffPending;
+  const garbleErrors = Math.max(0, Number(input.garbleErrorCount) || 0);
+  const mustPending = qaPending + handoffPending + garbleErrors;
   const totalBadge = mustPending + timelineCount;
-  const badgeTone: 'danger' | 'warn' | undefined = qaPending
-    ? 'danger'
-    : handoffPending || timelineErrors
-      ? 'warn'
-      : undefined;
-  const title = `质检待核队列（人耳交接 ${handoffPending} · 时间轴 ${timelineCount} · 听写补漏 ${qaPending}）`;
+  const badgeTone: 'danger' | 'warn' | undefined =
+    qaPending || garbleErrors
+      ? 'danger'
+      : handoffPending || timelineErrors
+        ? 'warn'
+        : undefined;
+  const title =
+    garbleErrors > 0
+      ? `质检待核队列（乱码 ${garbleErrors} · 人耳交接 ${handoffPending} · 时间轴 ${timelineCount} · 听写补漏 ${qaPending}）`
+      : `质检待核队列（人耳交接 ${handoffPending} · 时间轴 ${timelineCount} · 听写补漏 ${qaPending}）`;
 
   return {
     qaDetached,
     qaPending,
     handoffPending,
+    garbleErrors,
     timelineCount,
     timelineErrors,
     mustPending,

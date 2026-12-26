@@ -13,6 +13,7 @@
   import { backgroundJobs } from '../lib/backgroundJobs.svelte';
   import { telemetryOf } from '../lib/exportProgress';
   import { etaChipText, percentText } from '../lib/exportTelemetryText';
+  import { garble } from '../lib/garble.svelte';
   import { handoff } from '../lib/handoff.svelte';
   import { glossary } from '../lib/glossary.svelte';
   import { summarizeQaState } from '../lib/qaSummary';
@@ -63,6 +64,7 @@
       qaPayload: qa.payload,
       reviewSourceKind: app.reviewSource?.kind,
       handoffPending: handoff.pending,
+      garbleErrorCount: garble.errors.length,
       cues: app.cues,
       videoFps: app.media?.video_fps,
       translations: activeTranslationTexts,
