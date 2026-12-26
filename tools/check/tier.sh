@@ -43,6 +43,7 @@ if [ "$JSON" = "1" ]; then exec 3>&1 1>&2; fi
 # 临时目录钉在仓库内：Agent 沙箱里 /private/var/folders 下的 mkdir 会被代理拦掉，
 # 表现为 tmp_path 用例整片 FileExistsError（假红）。
 export TMPDIR="${KIKUSUB_TIER_TMPDIR:-$REPO_ROOT/build/tmp}"
+export KIKUSUB_ASSET_SNAPSHOTS_DIR="${KIKUSUB_ASSET_SNAPSHOTS_DIR:-$TMPDIR/asset_snapshots}"
 mkdir -p "$TMPDIR" 2>/dev/null || true
 # 过期 pytest 临时目录（>24h）会自动堆积到几百 MB；每次入口顺手清掉。
 find "$TMPDIR" -mindepth 1 -maxdepth 1 -type d -name 'pytest-of-*' -mmin +1440 \
