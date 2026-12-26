@@ -28,14 +28,21 @@ test('随包技能目录是完整的', () => {
   assert.ok(files.includes('references/digest.md'), '缺 digest.md');
   assert.ok(files.includes('references/asset-workflows.md'), '缺 asset-workflows.md');
   assert.ok(files.includes('references/sensitive-mode.md'), '缺 sensitive-mode.md');
+  assert.ok(files.includes('references/parallel-chapters.md'), '缺 parallel-chapters.md');
   assert.ok(files.includes('references/text-triage-fallback.md'), '缺 text-triage-fallback.md');
   assert.ok(files.includes('references/proposal.schema.json'), '缺 schema');
 
   const skillDoc = fs.readFileSync(path.join(SOURCE, 'SKILL.md'), 'utf8');
   const sensitiveDoc = fs.readFileSync(path.join(SOURCE, 'references', 'sensitive-mode.md'), 'utf8');
+  const parallelDoc = fs.readFileSync(path.join(SOURCE, 'references', 'parallel-chapters.md'), 'utf8');
   const triageDoc = fs.readFileSync(path.join(SOURCE, 'references', 'text-triage-fallback.md'), 'utf8');
   assert.ok(skillDoc.split('\n').length <= 160, `SKILL.md 超过 160 行精简预算（当前 ${skillDoc.split('\n').length}）`);
   assert.ok(skillDoc.length <= 12500, `SKILL.md 超过 12500 字符精简硬顶（当前 ${skillDoc.length}）`);
+  assert.ok(parallelDoc.includes('总控派单会话（Dispatcher）'), 'parallel-chapters.md 缺少总控派单标准流程');
+  assert.ok(parallelDoc.includes('/tmp/kikusub_<章名>'), 'parallel-chapters.md 缺少按章名隔离临时目录规范');
+  assert.ok(parallelDoc.includes('export-windows` 不接受 `--chapter`'), 'parallel-chapters.md 缺少 export-windows 不接受 --chapter 的约束');
+  assert.ok(parallelDoc.includes('全片全局条号'), 'parallel-chapters.md 缺少 export-windows 返回全局条号的防错位警示');
+  assert.ok(parallelDoc.includes('跳过 `SKILL.md §2.2` 开头的 `kikusub checkpoint`'), 'parallel-chapters.md 缺少并行期跳过 checkpoint 防 409 约束');
   assert.ok(!skillDoc.includes('kikusub batch'), 'SKILL.md 不应包含被禁用的 kikusub batch');
   assert.ok(!skillDoc.includes('kikusub anki'), 'SKILL.md 不应包含被禁用的 kikusub anki');
   assert.ok(!skillDoc.includes('kikusub ui'), 'SKILL.md 不应包含被禁用的 kikusub ui');

@@ -1,35 +1,76 @@
 # 并行分章模式（同片多 Agent 锁区并发 SOP）
 
-当同一部影片拆成多个区间章节、由多个 Agent 会话并发校译时，严格遵守以下 7 条纪律（单会话非并行模式仍沿用主 `SKILL.md` 常规流程，无需 `--lease`）。
+当同一部影片拆成多个区间章节、由多个 Agent 会话并发校译时，按「**总控派单（Dispatcher）→ 并行执行（Worker）→ 收尾验收（Finisher）**」三阶段执行（单会话非并行模式仍沿用主 `SKILL.md` 常规流程，无需 `--lease`）。
 
-## 7 条操作纪律
+## 一、总控派单会话（Dispatcher）标准 4 步流程
 
-1. **派单前自动分章，开工首步认领租约**：
-   - 派单会话执行 `kikusub chapters auto-split --parts <N> --json`（按条数均衡 + 最大静音空档切分，不截断单条字幕）。
+并行开工前由单一总控会话完成，避免各 Worker 重复盘点或把手册抄写 N 遍：
+
+1. **一次盘点现状与排雷**：
+   ```bash
+   kikusub status --json && kikusub style status --json && kikusub glossary list --json && kikusub uncertain list --status open --json
+   ```
+   - 核对 `translations[lang]` 的 `missing` / `stale` 区间：只切未译区段，不碰已译且 `stale == 0` 的前段；
+   - 核对 `style status` 的 `active_profile`：若当前激活的是其他特定作品且未绑定本工程，派单词中统一显式指定 `--style-profile default`（**禁止在并行期改动全局 `active_profile`**）；
+   - 若存在历史 `open` 黄旗，收进「收尾提示词」由收尾会话统一走通道 B，禁止并行窗口越界处理。
+
+2. **仅对未译区段自动分章**：
+   - 执行 `kikusub chapters auto-split --from <起始秒或时间码> [--to <结束>] --parts <N> --json`（可先加 `--dry-run` 预演核对各章条数与时长，按单会话精听甜点区 **约 10–15 分钟 / 100–170 条** 定 `N`；按条数均衡 + 最大静音空档切分，不截断单条字幕）。
+
+3. **打并行开工前基线检查点**（**必须在任何 Worker `claim` 之前执行**，并行期 `checkpoint` 会被 409 硬拒）：
+   ```bash
+   kikusub checkpoint "并行开工前基线（P1–P<N>，#<起>–#<止>）" --json
+   ```
+
+4. **输出精简的 N 条 Worker 派单词 + 1 条收尾提示词**：
+   - **Worker 派单词不再重复抄写 SOP 规则**，仅携带最小闭环信息：
+     - `project_id`（无 `$GEMINI_WORKSPACE_DIR` 的去沙箱环境每条命令均需显式传 `--project <project_id>`）；
+     - 目标章名（如 `P1`）与**精确时间窗**（直接给 `chapters list` 返回的浮点秒 `start`–`end` 或 `HH:MM:SS.mmm`，供 `export-windows` 锚定；勿只给截断到整秒的 `end_tc` 以免漏切章尾残秒）；
+     - 显式风格库参数（如 `--style-profile default`）与当前已有专名表（`glossary`）；
+     - 注明「先读 `SKILL.md` 与 `references/parallel-chapters.md` 后直接开工」。
+   - **收尾提示词**携带：`project_id`、风格库参数、待复核的历史 `open` 黄旗条号，以及下方「三、收尾清单」。
+
+## 二、并行执行窗口（Worker）7 条操作纪律
+
+1. **开工首步认领租约，跳过 `checkpoint`**：
    - 每个并行 Agent 开工第一步执行 `kikusub chapters claim "<章名>" --json` 拿到 `<lease_id>`（TTL 2 小时，只读与写命令自动续期）。
    - 若返回 HTTP 409（`CHAPTER_LEASE_CONFLICT`：章节已被占用、区间重叠或工程有活跃后台任务），**立即停步汇报，禁止擅自换章或强行操作**。
+   - **跳过 `SKILL.md §2.2` 开头的 `kikusub checkpoint`**（总控已打基线；并行期调用 `checkpoint` 会被 409 拦截）。
 
-2. **严禁调用 `kikusub scope set`**：并行期全局作用域写操作会被服务端 409 拦截。
+2. **严禁调用全局写命令（409 硬拒清单与替代做法）**：
+   - 并行期严禁调用 `scope set`、`checkpoint`、`edit`、`merge`、`split`、`delete`、`insert`、`translate edit`、`handoff add`、`glossary apply`、`uncertain apply`、`clean-punct`、`qa timeline --align`、`export` 以及全局 `style`/`lexicon` 写操作（服务端守卫一律 409 拦截）。
+   - **单条修原文替代做法**：译中即使仅发现 1 条原文错字，也禁止调 `kikusub edit`，必须走 `propose polish --chapter "<章名>" --lease <lease_id> --auto-digest --apply` 或 `cues-patch --chapter "<章名>" --lease <lease_id>`。
+   - **人耳兜底替代做法**：遇听不清需人工介入的片段，**不要调 `handoff add`**，改为在完工汇报中记下精确时间码与原句，交由收尾单会话统一登记。
 
-3. **后续所有命令统一显式携带 `--chapter "<章名>" --lease <lease_id>`**：
-   - 包括只读命令（`cues`、`prompts render`、`export-windows` 等）与写入命令（`cues-patch`、`clean-fillers`、`propose polish/translate --apply`）。
+3. **临时文件与听音目录必须按章名隔离（严禁 `/tmp/` 撞车）**：
+   - 无独立 `$GEMINI_WORKSPACE_DIR` 时，并行窗口所有临时 JSON 与音频目录**一律带章名前缀或独立子目录**：
+     - 听音目录：`--out /tmp/kikusub_<章名>`（如 `/tmp/kikusub_P1`）；
+     - 提案与补丁文件：`/tmp/<章名>_patch.json`、`/tmp/<章名>_polish_001_050.json`、`/tmp/<章名>_zh_001_050.json`。
+   - **严禁裸用** `/tmp/patch.json`、`/tmp/polish_001_150.json`、`/tmp/zh_001_060.json` 或共享 `/tmp/kikusub`；清理临时音频时只删本章子目录内的文件，避免误删隔壁章正在试听的切片。
+
+4. **章内命令显式携带 `--chapter "<章名>" --lease <lease_id>`；`export-windows` 按精确时间窗锚定（不传 `--chapter`）**：
+   - 支持 `--chapter` 的章内命令（`cues`、`cues-patch`、`clean-fillers`、`prompts render`、`propose polish/translate`）统一显式携带 `--chapter "<章名>" --lease <lease_id>`（去沙箱环境同时带 `--project <project_id>`）。
+   - **`kikusub export-windows` 不接受 `--chapter` 参数**：必须改传 `--lease <lease_id>`（用于续期）+ `--out /tmp/kikusub_<章名>` + 派单词给出的精确 `--from-time <章起> --to-time <章止>`（用浮点秒或 `HH:MM:SS.mmm`，不越界到相邻章节，也不被整秒 `end_tc` 截断章尾）。
    - `--lease` 支持写在子命令前或子命令后；**不依赖自动落盘**（仅当显式配置独立 `KIKUSUB_LEASE_FILE` 时才会按会话隔离写入）。
 
-4. **全程使用本章 `1..N` 相对序号**：
-   - 服务端按唯一归属规则 `chapter.start <= cue.start < chapter.end` 动态切片并映射全局槽位。
-   - 其他章的 `merge`/`delete`/`insert` 不会破坏本章的 `1..N` 或 `chapter_digest`；但本章自身执行 `cues-patch` 改变条数后，必须重新执行 `kikusub cues --chapter "<章名>" --lease <lease_id> --json` 刷新条号。
+5. **全程使用本章 `1..N` 相对序号（警惕 `export-windows` 的全局条号）**：
+   - 服务端按唯一归属规则 `chapter.start <= cue.start < chapter.end` 动态切片并映射全局槽位；他章的 `merge`/`delete`/`insert` 不会破坏本章的 `1..N` 或 `chapter_digest`。
+   - **关键防错位**：`export-windows` 返回的 `windows[].cues[].i` 是**全片全局条号**（且会随他章增删实时漂移），仅作听音对照；提交 `cues-patch`、`clean-fillers`、`prompts render`、`propose polish/translate` 时，**所有条号必须以 `kikusub cues --chapter "<章名>" --lease <lease_id> --no-metrics --json` 返回的章内 `1..N`（按 `id`/时间戳/文本对应）为准**。
+   - 本章自身执行 `cues-patch` 改变条数后，必须立即重新执行 `kikusub cues --chapter "<章名>" --lease <lease_id> --no-metrics --json` 刷新章内条号。
 
-5. **动态对齐共享词表（遇冲突不覆盖）**：
+6. **动态对齐共享词表与显式风格库（遇冲突不覆盖）**：
    - 每处理一个新窗口前重新执行 `kikusub glossary list --json`。
-   - `glossary add` 已升级为并发幂等 upsert；若返回 `status="conflict"` 与 `warning`，**必须沿用已有译名**（新译名已记录进 `conflict_candidates`），待收尾统一裁决。
+   - `glossary add` 已升级为并发幂等 upsert；若返回 `status="conflict"` 与 `warning`，**必须沿用已有译名**（新译名已记录进 `conflict_candidates`），待收尾统一裁决；并行期禁跑 `glossary apply`。
+   - 每次 `prompts render` 与 `propose translate` 显式透传派单词指定的 `--style-profile`（如 `--style-profile default`），禁止修改全局 `active_profile`。
 
-6. **完工立即释放租约并停步**：
-   - 本章校译完成即执行 `kikusub chapters release --lease <lease_id> --json` 停步。
-   - **禁止**在并行期内跑全片 `clean-punct`、`qa timeline`、`qa final` 或导出。
+7. **完工立即释放租约并停步**：
+   - 本章校译完成即执行 `kikusub chapters release --lease <lease_id> --json` 停步，并简明汇报：完成时间窗与条数、新增专名、以及需转交收尾登记的兜底片段（若有）。
    - 若某个会话异常卡死需要紧急解锁，可用 `kikusub chapters release --all --json`。
 
-7. **全部租约释放后的收尾清单（单会话执行）**：
-   - `kikusub chapters leases --json` 确认活跃租约为 `0`；
-   - 裁决词表 `conflict_candidates` 冲突候选；
-   - 复查各章节交界处前后 `±3` 条字幕衔接；
-   - 全片 `clean-punct --tracks both --apply --json` → `qa timeline --align --json` → `qa final --json`。
+## 三、全部租约释放后的收尾清单（单会话执行）
+
+1. `kikusub chapters leases --json` 确认活跃租约为 `0`；
+2. 裁决词表 `conflict_candidates` 冲突候选，必要时跑 `kikusub glossary scan --json && kikusub glossary apply --json`；
+3. 复核并行前遗留的 `open` 黄旗（`kikusub uncertain list --status open --with-context 10 --include-rules --json` → 通道 B），并将各 Worker 上报的待兜底片段统一执行 `kikusub handoff add`；
+4. 复查各章节交界处前后 `±3` 条字幕衔接；
+5. 全片执行 `kikusub clean-punct --tracks both --apply --json` → `kikusub qa timeline --align --json` → `kikusub qa final --json`。
