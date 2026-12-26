@@ -41,6 +41,7 @@ STATE_LAYER = (
     "errors",
     "security",
     "payloads",
+    "local_batch_service",
 )
 
 # ---------------------------------------------------------------- 冻结白名单

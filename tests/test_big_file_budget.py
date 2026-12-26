@@ -151,7 +151,7 @@ BUDGET = {
     #              原样再导出全部符号，实测 3145 → 2509 → 1379，预算按实测下调。
     "core/video_export.py": 1379,
     "core/transcribe.py": 2289,
-    "core/ai_local_batch.py": 2177,
+    "core/ai_local_batch.py": 832,
     "core/qwen_ctc.py": 1786,
     "core/agent_diag.py": 1227,
     "core/lexicon.py": 1078,
@@ -160,6 +160,7 @@ BUDGET = {
     #              单句 AI 判定与单句补译搬进 `server/routes_ai_arbitrate.py`；
     #              `routes_ai.py` 只留配置/提案/翻译/中转，实测 3227 → 1484 → 1211，预算按实测下调。
     "server/routes_ai.py": 1211,
+    "server/routes_ai_local.py": 907,
     # 2026-12-18（Phase 5）：拆出 server/job_registry.py 与 server/job_runners/*.py，
     #              jobs.py 仅留门面与向后兼容再导出，实测 2471 → 386，预算按实测下调。
     "server/jobs.py": 386,
