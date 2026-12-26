@@ -14,7 +14,7 @@ import { api } from './api';
 import { getActiveProjectId } from './projectApi';
 import { ai, aiBatchActive, loadAiProposal } from './aiWorkspace.svelte';
 import { loadStructure, structure } from './structure.svelte';
-import { focusReshapeRange, reshape, setMode } from './reshape.svelte';
+import { focusReshapeRange, reshape } from './reshape.svelte';
 import { app, toast } from './store.svelte';
 import {
   acquireWorkspaceSocket,
@@ -98,8 +98,7 @@ async function watchRevision(mediaStem: string, items: ProposalItemMeta[]): Prom
     } else if (item.kind === 'structure') {
       await loadStructure(true);
       if (structure.ops.length > 0) {
-        setMode('ops');
-        messages.push('外部 Agent 提交了结构建议，已切到结构提案视图');
+        messages.push(`外部 Agent 提交了 ${structure.ops.length} 条结构建议，可在 AI 润色 › 重排润色 查看`);
       } else {
         messages.push('外部 Agent 提交了结构建议，到「AI 润色 → 重排润色」查看');
       }

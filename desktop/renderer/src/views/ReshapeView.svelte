@@ -6,18 +6,20 @@
    * 左侧 `312px` 两个清爽 `InsetGroup` 分组卡（步骤操作 + 本段速览），
    * 右侧全宽圆角 `--surface` 对照舞台；粘贴统一走 `SrtPasteSheet`。
    */
-  import type { Snippet } from 'svelte';
   import Icon from '../components/Icon.svelte';
   import AiApplyBar from '../components/ai/AiApplyBar.svelte';
+  import AiMoreMenu from '../components/ai/AiMoreMenu.svelte';
   import ChunkRail from '../components/ai/ChunkRail.svelte';
   import ScopeChunkPopover from '../components/ai/ScopeChunkPopover.svelte';
   import SourceTemplatePopover from '../components/ai/SourceTemplatePopover.svelte';
   import StatusStrip, { type StatusItem } from '../components/ai/StatusStrip.svelte';
   import SrtPasteSheet from '../components/ai/SrtPasteSheet.svelte';
+  import StructureOpsSheet from '../components/ai/StructureOpsSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { EmptyState, InfoTooltip, MacButton, SegmentedControl, VirtualList, type SegmentOption } from '../components/ui';
+  import { EmptyState, InfoTooltip, MacButton, VirtualList } from '../components/ui';
   import '../components/ai/ai-workbench.css';
+  import { loadStructure, structure } from '../lib/structure.svelte';
   import { untrack } from 'svelte';
   import { confirmSheet } from '../lib/confirmSheet.svelte';
   import { monitorSrc } from '../lib/monitorSource';
@@ -49,7 +51,6 @@
     restoreReshapePlan,
     segmentKey,
     segmentState,
-    setMode,
     setReshapeChunkOn,
     setReshapeChunkSize,
     setSegment,
@@ -81,40 +82,17 @@
   import { loadAiProposal, aiApiReady, aiSetup } from '../lib/aiWorkspace.svelte';
   import { externalProposals, loadExternalReshape } from '../lib/externalProposals.svelte';
 
-  let { modeTabs = undefined }: { modeTabs?: Snippet } = $props();
-
   let editing = $state(0);
   let editingText = $state('');
   let sourceOpen = $state(false);
   let scopeOpen = $state(false);
+  let structureOpen = $state(false);
 
   const mediaSrc = $derived(
     monitorSrc(app.media),
   );
 
-  /**
-   * 「自动 API / 外部手动」通道（2026-12-14 T5）。
-   *
-   * 重排**不新增**后端直调管线（控复杂度），但顶栏要和锁轴润色**同一个位置、同一组控件**：
-   * 旧实现重排页没有这组开关，从锁轴润色切过来顶栏会突然少一截、跳一下。
-   * 这里固定选中「外部手动」，把「自动 API」置灰并用 tooltip 说明原因。
-   */
   const apiReady = $derived(aiSetup.loaded && aiApiReady());
-  const channelOptions: SegmentOption[] = [
-    {
-      value: 'api',
-      label: '自动 API',
-      icon: 'sparkle',
-      disabled: true,
-      title: '重排会改写时间轴，当前仅支持外部手动',
-    },
-    {
-      value: 'manual',
-      label: '外部手动',
-      icon: 'paste',
-      title: '复制提示词到网页版 / 任意聊天模型，再把回复粘回来',
-    },
-  ];
 
   const segment = $derived(currentSegment());
   const draft = $derived(activeDraft());
@@ -244,12 +222,11 @@
   });
 
   $effect(() => {
-    if (reshape.mode === 'ops') setMode('rewrite');
-  });
-
-  $effect(() => {
     void app.connected;
-    if (app.connected) void loadPrompts();
+    if (app.connected) {
+      void loadPrompts();
+      void loadStructure();
+    }
   });
 
   $effect(() => () => stopAudition());
@@ -473,6 +450,15 @@
         actions: external.stale ? undefined : externalActions,
       });
     }
+    if (structure.exists && structure.ops.length > 0) {
+      items.push({
+        id: 'ext-structure',
+        level: 1,
+        tone: 'info',
+        text: `外部 Agent 提交了 ${structure.ops.length} 条结构建议（合并/调轴/增删）`,
+        actions: structureActions,
+      });
+    }
     return items;
   });
 </script>
@@ -487,29 +473,18 @@
 {/snippet}
 
 {#snippet externalActions()}
-  <button type="button" class="aiw-link" onclick={() => void loadExternalReshape()}>
+  <MacButton variant="link" size="sm" onclick={() => void loadExternalReshape()}>
     载入到粘贴框
-  </button>
+  </MacButton>
 {/snippet}
 
-<WorkbenchDiffLayout framed={false} class="reshape">
-  {#snippet left()}
-    <div class="aiw-lane-wrap">
-      {@render modeTabs?.()}
-      <!-- 与 PolishView 同位置同控件（2026-12-14 T5）：切页时顶栏不再少一截。 -->
-      {#if apiReady}
-        <SegmentedControl
-          size="sm"
-          class="aiw-lane-seg"
-          options={channelOptions}
-          value="manual"
-          ariaLabel="执行通道"
-          onchange={() => {}}
-        />
-      {/if}
-    </div>
-  {/snippet}
+{#snippet structureActions()}
+  <MacButton variant="link" size="sm" onclick={() => (structureOpen = true)}>
+    查看并应用
+  </MacButton>
+{/snippet}
 
+<WorkbenchDiffLayout framed={!isEmpty} class="reshape">
   {#snippet center()}
     <SourceTemplatePopover
       bind:open={sourceOpen}
@@ -562,7 +537,7 @@
     <div class="aiw-actions">
       {#if !isEmpty || pendingPaste}
         <MacButton
-          variant={pendingPaste ? 'secondary' : 'primary'}
+          variant="secondary"
           size="sm"
           title={copyTitle}
           onclick={() => void copyPrompt()}
@@ -570,16 +545,24 @@
         >
           {reshape.loadingPrompt ? '准备中…' : '复制提示词'}
         </MacButton>
+        <MacButton
+          variant={pendingPaste && !isEmpty ? 'primary' : 'secondary'}
+          size="sm"
+          onclick={() => (reshape.pasteOpen = true)}
+          disabled={!app.cues.length}
+        >
+          {pendingPaste ? `粘贴第 ${reshape.chunkIndex} 批结果` : '粘贴结果'}
+        </MacButton>
       {/if}
-      <MacButton
-        variant={pendingPaste && !isEmpty ? 'primary' : 'secondary'}
-        size="sm"
-        onclick={() => (reshape.pasteOpen = true)}
-        disabled={!app.cues.length}
-      >
-        {pendingPaste ? `粘贴第 ${reshape.chunkIndex} 批结果` : '粘贴结果'}
-      </MacButton>
-
+      <AiMoreMenu
+        {apiReady}
+        hasProposal={!isEmpty}
+        onOpenStructure={() => {
+          void loadStructure(true);
+          structureOpen = true;
+        }}
+        onDiscard={() => discardDraft()}
+      />
       <InfoTooltip text={infoTipText} placement="bottom" label="重排润色说明" />
     </div>
   {/snippet}
@@ -601,26 +584,10 @@
 
   {#snippet status()}
     {#if statusItems.length}
-      <StatusStrip items={statusItems} />
+      <StatusStrip items={statusItems} variant="inline" />
     {/if}
   {/snippet}
 
-  <div class="body">
-    <!--
-      P7-2：整块左侧栏（260px「第 07 段 向导栏」）**删除**。
-      它把右侧画布挤窄 1/4，底下又是一大块死黑空地。
-
-      迁居后：
-        - 三步向导压缩成主画布顶部一条**紧凑操作条**（起点 / 粘贴 / 应用）；
-        - 「本段速览」浓缩成预览卡标题右侧的一行浅灰元信息；
-        - ops 模式的逐项勾选列表是**主内容不是侧栏说明** → 铺进主画布右侧。
-
-      A7 硬约束：「复制提示词」「粘贴结果」顶部工具栏已有 → 保留；
-      「覆盖/应用」按钮必须迁进主画布（原来在左栏第 3 步）。
-    -->
-
-    <section class="preview wdl-surface" class:is-empty={isEmpty}>
-      <!-- 本段速览：原来是一整块 InsetGroup，现在浓缩成标题右侧一行元信息（P7-2） -->
       {#if !isEmpty}
       <div class="preview-head">
         <span class="preview-title">本段预览</span>
@@ -866,9 +833,9 @@
           {/snippet}
         </AiApplyBar>
       {/if}
-    </section>
-  </div>
 </WorkbenchDiffLayout>
+
+<StructureOpsSheet bind:open={structureOpen} />
 
 <SrtPasteSheet
   bind:open={reshape.pasteOpen}

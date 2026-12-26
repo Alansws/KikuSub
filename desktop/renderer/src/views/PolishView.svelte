@@ -3,9 +3,11 @@
    * 锁轴润色页：全宽双栏/三栏比对工作台。
    * 时间轴铁律（D-1）不变：1:1 对齐，所有采用粒度都走 `apply_polish()`，一次 ⌘Z 全退。
    */
-  import type { Snippet } from 'svelte';
   import Icon from '../components/Icon.svelte';
   import AiApplyBar from '../components/ai/AiApplyBar.svelte';
+  import AiChannelPill from '../components/ai/AiChannelPill.svelte';
+  import AiGeneratingStage from '../components/ai/AiGeneratingStage.svelte';
+  import AiMoreMenu from '../components/ai/AiMoreMenu.svelte';
   import ChunkRail from '../components/ai/ChunkRail.svelte';
   import ScopeChunkPopover from '../components/ai/ScopeChunkPopover.svelte';
   import SourceTemplatePopover from '../components/ai/SourceTemplatePopover.svelte';
@@ -14,9 +16,8 @@
   import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { CheckBox, EmptyState, IconButton, InfoTooltip, MacButton, SegmentedControl, VirtualList } from '../components/ui';
+  import { CheckBox, EmptyState, IconButton, InfoTooltip, MacButton, VirtualList } from '../components/ui';
   import '../components/ai/ai-workbench.css';
-  import { openSettings } from '../lib/settings/nav.svelte';
   import { untrack } from 'svelte';
   import {
     ai,
@@ -24,6 +25,7 @@
     aiBatchActive,
     aiBatchKey,
     aiBatchSpan,
+    aiChannelView,
     aiChunkList,
     aiChunkPreview,
     aiCurrentChunk,
@@ -40,6 +42,7 @@
     parseAiPastedSrt,
     replanAiChunks,
     restoreAiChunkSnapshot,
+    saveAiProposalAs,
     selectAiChunk,
     setAiChannel,
     setAiChunkOn,
@@ -68,8 +71,6 @@
   import { charDiff } from '../lib/textDiff';
   import { mediaUnplayable } from '../lib/videoFallback';
 
-  let { modeTabs = undefined }: { modeTabs?: Snippet } = $props();
-
   let editing = $state(0);
   let draft = $state('');
   // 4D：双源默认折叠 B 栏，给终稿更多宽度；右上角图标按钮随时展开。
@@ -91,26 +92,9 @@
   );
 
   const apiReady = $derived(aiSetup.loaded && aiApiReady());
+  const channelView = $derived(aiChannelView(true));
   /** 页面级空态（无字幕 / 无提案）：不套整页白卡，由居中空态承接唯一 Primary。 */
   const isEmpty = $derived(!app.cues.length || !ai.proposal);
-
-  const channelOptions = $derived([
-    {
-      value: 'api',
-      label: '自动 API',
-      icon: 'sparkle',
-      disabled: !apiReady,
-      title: apiReady
-        ? '在本机调用已配置的模型生成建议（不修改字幕）'
-        : '设置 → AI 优化里启用并填写 API Key；也可以直接用「外部手动」',
-    },
-    {
-      value: 'manual',
-      label: '外部手动',
-      icon: 'paste',
-      title: '复制提示词到网页版 / 任意聊天模型，再把回复粘回来',
-    },
-  ]);
 
   const rows = $derived.by(() => {
     const map = new Map((ai.proposal?.items ?? []).map((it) => [it.i, it]));
@@ -469,22 +453,6 @@
   progress={ai.generating ? ai.progress : null}
   class="polish"
 >
-  {#snippet left()}
-    <div class="aiw-lane-wrap">
-      {@render modeTabs?.()}
-      {#if apiReady}
-        <SegmentedControl
-          size="sm"
-          class="aiw-lane-seg"
-          options={channelOptions}
-          value={ai.channel}
-          ariaLabel="执行通道"
-          onchange={(next) => setAiChannel(next as 'api' | 'manual')}
-        />
-      {/if}
-    </div>
-  {/snippet}
-
   {#snippet center()}
     <SourceTemplatePopover
       bind:open={sourceOpen}
@@ -561,17 +529,13 @@
 
   {#snippet right()}
     <div class="aiw-actions">
-      {#if ai.channel === 'api'}
-        {#if !apiReady && aiSetup.loaded}
-          <MacButton
-            variant="secondary"
-            size="sm"
-            onclick={() => openSettings('ai')}
-            title="在设置中启用并配置 AI Key"
-          >
-            去设置
-          </MacButton>
-        {/if}
+      <AiChannelPill
+        view={channelView}
+        model={aiSetup.model}
+        disabled={ai.generating || ai.applying}
+        onSelect={setAiChannel}
+      />
+      {#if channelView.isApi}
         {#if ai.generating}
           <MacButton
             variant="destructive"
@@ -582,23 +546,20 @@
           >
             {ai.cancelling ? '正在中断…' : '停止'}
           </MacButton>
-        {/if}
-        {#if !isEmpty || ai.generating}
+        {:else if !isEmpty}
           <MacButton
-            variant="primary"
+            variant="secondary"
             size="sm"
             onclick={startAiPolish}
-            disabled={ai.generating || !app.cues.length || !apiReady}
-            title={apiReady
-              ? '生成一份润色建议（不修改字幕）'
-              : '先在设置 → Agent 与 AI 里启用并配置 API Key'}
+            disabled={!app.cues.length}
+            title="重新生成润色建议（不修改字幕）"
           >
-            {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
+            重新生成
           </MacButton>
         {/if}
-      {:else}
+      {:else if !isEmpty || pendingPaste}
         <MacButton
-          variant={pendingPaste || isEmpty ? 'secondary' : 'primary'}
+          variant="secondary"
           size="sm"
           onclick={() => void copyAiPrompt()}
           disabled={!app.cues.length}
@@ -609,7 +570,7 @@
           复制提示词
         </MacButton>
         <MacButton
-          variant={pendingPaste ? 'primary' : 'secondary'}
+          variant={pendingPaste && !isEmpty ? 'primary' : 'secondary'}
           size="sm"
           onclick={openPasteSheet}
           disabled={!app.cues.length}
@@ -629,14 +590,19 @@
           <Icon name="panel-right" size={13} />
         </IconButton>
       {/if}
+      <AiMoreMenu
+        note={ai.proposal ? proposalNote : ''}
+        {apiReady}
+        hasProposal={Boolean(ai.proposal)}
+        onImport={() => void importAiProposal()}
+        onSaveAs={() => void saveAiProposalAs()}
+        onDiscard={() => void discardAiProposal()}
+      />
       <InfoTooltip
         text={[
           '锁定条数与时间码，仅润色文字；改断句请切「重排润色」。',
-          ai.proposal ? proposalNote : '',
           '应用后支持 ⌘Z 一次整批退回。',
-        ]
-          .filter(Boolean)
-          .join('\n')}
+        ].join('\n')}
         placement="bottom"
         label="锁轴润色说明"
       />
@@ -675,30 +641,38 @@
         <MacButton variant="secondary" size="md" onclick={() => setView('import')}>导入字幕</MacButton>
       {/snippet}
     </EmptyState>
+  {:else if !ai.proposal && ai.generating}
+    <AiGeneratingStage
+      title="正在润色字幕…"
+      stage={ai.stage}
+      progress={ai.progressPct || ai.progress}
+      etaS={ai.etaS}
+      cancelling={ai.cancelling}
+      onCancel={cancelAiPolish}
+    />
   {:else if !ai.proposal}
     <EmptyState
-      icon={ai.channel === 'api' ? 'sparkle' : 'paste'}
+      icon={channelView.isApi ? 'sparkle' : 'paste'}
       title="还没有润色建议"
-      text={ai.channel === 'api'
-        ? '调用本机配置的模型，按全片语境修正错别字与听写偏差，时间轴保持 1:1 不动。'
-        : '复制提示词给外部模型，再将返回的 SRT 粘回来逐条对比与采纳。'}
-      hint={ai.channel === 'api'
-        ? (apiReady ? '生成后可逐条对比、手改并采纳。' : '先在设置里配好 API Key。')
-        : '可在「粘贴结果」弹窗内直接拖入或导入建议文件。'}
+      text={channelView.isApi
+        ? '按全片语境修正错别字与听写偏差，时间轴保持 1:1 不动。'
+        : '按全片语境修正错别字与听写偏差，时间轴保持 1:1 不动。'}
+      hint={channelView.isApi
+        ? `当前模型：${aiSetup.model || '未填模型'} · ${scopeSummary}`
+        : `当前范围：${scopeSummary} · ${sourceSummary} · 外部手动模式`}
     >
       {#snippet actions()}
-        {#if ai.channel === 'api'}
-          <MacButton
-            variant="primary"
-            size="md"
-            onclick={startAiPolish}
-            disabled={ai.generating || !apiReady}
-          >
-            {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
+        {#if channelView.isApi}
+          <MacButton variant="primary" size="md" onclick={startAiPolish}>
+            {channelView.primaryActionLabel}
           </MacButton>
-          {#if !apiReady && aiSetup.loaded}
-            <MacButton variant="secondary" size="md" onclick={() => openSettings('ai')}>去设置</MacButton>
-          {/if}
+        {:else if pendingPaste}
+          <MacButton variant="primary" size="md" onclick={openPasteSheet}>
+            粘贴第 {ai.chunkIndex} 批结果
+          </MacButton>
+          <MacButton variant="secondary" size="md" onclick={() => void copyAiPrompt()}>
+            重新复制
+          </MacButton>
         {:else}
           <MacButton variant="primary" size="md" onclick={() => void copyAiPrompt()}>
             复制提示词
