@@ -24,7 +24,7 @@ def infer_activity_category(
     """根据显式指定、路由路径与操作摘要推断 `(category, stage)`。
 
     - `category`: `transcribe` / `scan` / `retry` / `qa` / `local_llm` / `edit` / `export` / `checkpoint`
-    - `stage`: 对应 GUI 6 阶段指示器 `transcribe` / `scan` / `retry` / `polish` / `translate` / `export` / `""`
+    - `stage`: 对应 GUI 5 阶段指示器 `transcribe` / `review` / `translate` / `qa` / `export` / `""`（兼容旧 `scan` / `retry` / `polish` / `structure`）
     """
     text = str(label or "")
     p = str(path or "").lower()
@@ -32,7 +32,19 @@ def infer_activity_category(
     stg = str(explicit_stage or "").strip().lower()
 
     if cat not in ACTIVITY_CATEGORIES:
-        if "/api/export" in p or "导出" in text:
+        if (
+            "/api/audio-clip" in p
+            or "/api/cues/export-windows" in p
+            or "/api/cues/uncertain" in p
+        ):
+            cat = "edit"
+            if not stg:
+                stg = "review"
+        elif (
+            "/api/export" in p
+            or "/api/cues/export" in p
+            or ("导出" in text and "音频片段" not in text and "中转" not in text)
+        ):
             cat = "export"
         elif "/api/evidence/gaps" in p or "扫漏" in text or "扫描空洞" in text or "异常巡检" in text:
             cat = "scan"
@@ -64,18 +76,56 @@ def infer_activity_category(
         elif cat == "transcribe":
             stg = "transcribe"
         elif cat == "scan":
-            stg = "scan"
+            stg = "qa"
         elif cat == "retry":
             stg = "retry"
         elif cat == "qa":
-            stg = "retry" if ("采纳" in text or "补漏" in text) else "scan"
+            stg = "retry" if ("采纳" in text or "补漏" in text) else "qa"
         elif cat == "local_llm":
-            if "翻译" in text or "译文" in text or "/api/translations" in p:
+            if "/api/ai/relay/export" in p or "导出人工中转包" in text or "删除 AI" in text:
+                stg = ""
+            elif "翻译" in text or "译文" in text or "/api/translations" in p:
                 stg = "translate"
             elif "异常巡检" in text:
-                stg = "scan"
+                stg = "qa"
             else:
-                stg = "polish"
+                stg = "review"
+        elif cat == "edit":
+            if "/api/cues/clean-punct" in p or "清理标点" in text:
+                stg = "qa"
+            elif (
+                "/api/cues/batch-ops" in p
+                or "/api/cues/uncertain" in p
+                or "/api/cues/resplit" in p
+                or "/api/cues/clean-fillers" in p
+                or "/api/glossary" in p
+                or "/api/cues/apply-range" in p
+                or "/api/audio-clip" in p
+                or "/api/cues/export-windows" in p
+                or (
+                    p.startswith("/api/cues/")
+                    and not any(
+                        tok in p
+                        for tok in (
+                            "undo",
+                            "redo",
+                            "draft",
+                            "history",
+                            "milestones",
+                            "export",
+                            "import",
+                            "clear",
+                        )
+                    )
+                )
+                or any(
+                    kw in text
+                    for kw in ("疑难句", "语气词", "批量结构", "合并", "切割", "音频片段")
+                )
+            ):
+                stg = "review"
+            else:
+                stg = ""
         else:
             stg = ""
 

@@ -549,9 +549,10 @@ def compute_timeline_snapshot(
         h_seq = cleaned.get("history_seq")
         pre_seq = cleaned.get("pre_history_seq")
         ms_id = str(cleaned.get("milestone_id") or "")
-        undone = h_seq is not None and int(h_seq) not in active_seqs
+        mutated = h_seq is not None
+        undone = mutated and int(h_seq) not in active_seqs
         can_rollback = (not undone) and (
-            (pre_seq is not None and int(pre_seq) in active_seqs) or bool(ms_id)
+            (mutated and pre_seq is not None and int(pre_seq) in active_seqs) or bool(ms_id)
         )
         cleaned["undone"] = undone
         cleaned["can_rollback"] = can_rollback
