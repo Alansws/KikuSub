@@ -36,6 +36,14 @@
   import { dismissedSetFor, mediaDismissKey } from '../lib/timelineQaDismiss.svelte';
   import { chapters } from '../lib/chapters.svelte';
   import {
+    filterListenItems,
+    listenGroupOf,
+    listenStatusOf,
+    resolveEffectiveListenGroup,
+    sortListenItems,
+    summarizeListenItems,
+  } from '../lib/qaListenFilter';
+  import {
     buildQaChapterRanges,
     qaView,
     setQaChapter,
@@ -228,8 +236,6 @@
   ]);
 
   const byGroup = $derived<Record<string, number>>(counts.by_group ?? {});
-  const groupOf = (item: any): string =>
-    item.group ?? (item.kind === 'coverage' || item.kind === 'ensemble' ? 'miss' : 'low');
 
   const chapterRanges = $derived(
     buildQaChapterRanges(chapters.marks ?? [], Number(app.media?.duration ?? 0)),
@@ -285,59 +291,47 @@
   const scopedListenItems = $derived(
     activeChapter ? items.filter((it) => spanInChapter(Number(it.start), Number(it.end), activeChapter)) : items,
   );
-  const missCount = $derived(
+  const rawMissCount = $derived(
     activeChapter
-      ? scopedListenItems.filter((item) => groupOf(item) === 'miss').length
-      : Number(byGroup.miss ?? items.filter((item) => groupOf(item) === 'miss').length),
+      ? scopedListenItems.filter((item) => listenGroupOf(item) === 'miss').length
+      : Number(byGroup.miss ?? items.filter((item) => listenGroupOf(item) === 'miss').length),
   );
-  const lowCount = $derived(
+  const rawLowCount = $derived(
     activeChapter
-      ? scopedListenItems.filter((item) => groupOf(item) === 'low').length
-      : Number(byGroup.low ?? items.filter((item) => groupOf(item) === 'low').length),
+      ? scopedListenItems.filter((item) => listenGroupOf(item) === 'low').length
+      : Number(byGroup.low ?? items.filter((item) => listenGroupOf(item) === 'low').length),
   );
-  const hasLowGroup = $derived(lowCount > 0);
-  const effectiveGroup = $derived<ListenGroup>(hasLowGroup ? qaView.listenGroup : 'miss');
+  const hasLowGroup = $derived(rawLowCount > 0);
+  const effectiveGroup = $derived<ListenGroup>(
+    resolveEffectiveListenGroup(qaView.listenGroup, rawMissCount, rawLowCount),
+  );
 
   const busy = $derived(
     app.job?.status === 'queued' || app.job?.status === 'running' || app.job?.status === 'cancelling',
   );
 
   function statusOf(id: string): string {
-    return statuses[id]?.status ?? 'pending';
+    return listenStatusOf(statuses, id);
   }
   function resolutionOf(id: string): string {
     return statuses[id]?.resolution ?? '';
   }
 
-  const ordered = $derived(
-    [...scopedListenItems].sort((a, b) => {
-      const sa = statusOf(a.id) === 'pending' ? 0 : 1;
-      const sb = statusOf(b.id) === 'pending' ? 0 : 1;
-      if (sa !== sb) return sa - sb;
-      const ga = groupOf(a) === 'miss' ? 0 : 1;
-      const gb = groupOf(b) === 'miss' ? 0 : 1;
-      if (ga !== gb) return ga - gb;
-      return Number(a.start) - Number(b.start);
-    }),
-  );
-
+  const ordered = $derived(sortListenItems(scopedListenItems, statuses));
   const shown = $derived(
-    ordered.filter((item) => {
-      if (effectiveGroup !== 'all' && groupOf(item) !== effectiveGroup) return false;
-      const st = statusOf(item.id);
-      if (qaView.listenFilter === 'pending') return st === 'pending';
-      if (qaView.listenFilter === 'done') return st !== 'pending';
-      return true;
-    }),
+    filterListenItems(ordered, statuses, effectiveGroup, qaView.listenFilter),
+  );
+  const listenSummary = $derived(
+    summarizeListenItems(scopedListenItems, statuses, effectiveGroup),
   );
 
   const total = $derived(Number(counts.total ?? 0));
-  const groupItems = $derived(
-    ordered.filter((item) => effectiveGroup === 'all' || groupOf(item) === effectiveGroup),
-  );
-  const viewTotal = $derived(groupItems.length);
-  const viewDone = $derived(groupItems.filter((item) => statusOf(item.id) !== 'pending').length);
-  const viewPending = $derived(groupItems.filter((item) => statusOf(item.id) === 'pending').length);
+  const missCount = $derived(activeChapter ? listenSummary.missCount : rawMissCount);
+  const lowCount = $derived(activeChapter ? listenSummary.lowCount : rawLowCount);
+  const listenTotal = $derived(listenSummary.listenTotal);
+  const viewTotal = $derived(listenSummary.viewTotal);
+  const viewDone = $derived(listenSummary.viewDone);
+  const viewPending = $derived(listenSummary.viewPending);
 
   function locate(item: any) {
     setView('review');
@@ -354,7 +348,7 @@
   }
 
   function inGroup(item: any): boolean {
-    return effectiveGroup === 'all' || groupOf(item) === effectiveGroup;
+    return effectiveGroup === 'all' || listenGroupOf(item) === effectiveGroup;
   }
 
   function advance(justHandled: string) {
@@ -444,6 +438,7 @@
       {viewPending}
       {viewDone}
       {viewTotal}
+      {listenTotal}
       {hasLowGroup}
       {missCount}
       {lowCount}
@@ -479,6 +474,7 @@
             {hasLowGroup}
             {effectiveGroup}
             onGoTranscribe={goTranscribe}
+            onSwitchGroup={(g: ListenGroup) => (qaView.listenGroup = g)}
           />
         {:else}
           {#each shown as item (item.id)}

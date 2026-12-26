@@ -80,19 +80,23 @@
       </div>
     </div>
 
-    <!-- tier-mix-ok: 转写为次级跳转，继续核对为当前工程主要继续入口 -->
     <div class="active-ops">
-      <MacButton
-        variant={cueCount > 0 ? 'ghost' : 'secondary'}
-        size="sm"
-        onclick={onTranscribe}
-      >
-        转写
-      </MacButton>
-      <MacButton variant="secondary" size="sm" onclick={onResumeReview}>
-        继续核对
-      </MacButton>
-      <IconButton label="当前工程操作" size="sm" onclick={onContextMenu}>
+      {#if cueCount > 0}
+        <MacButton variant="secondary" size="md" onclick={onTranscribe}>
+          转写
+        </MacButton>
+        <MacButton variant="primary" size="md" onclick={onResumeReview}>
+          继续核对
+        </MacButton>
+      {:else}
+        <MacButton variant="secondary" size="md" onclick={onResumeReview}>
+          核对台
+        </MacButton>
+        <MacButton variant="primary" size="md" onclick={onTranscribe}>
+          开始转写
+        </MacButton>
+      {/if}
+      <IconButton variant="secondary" label="当前工程操作" size="md" onclick={onContextMenu}>
         <Icon name="more" size={14} />
       </IconButton>
     </div>

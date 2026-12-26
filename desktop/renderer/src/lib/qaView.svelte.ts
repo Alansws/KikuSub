@@ -7,6 +7,11 @@
  * 100% 记忆用户最后停留位置，彻底杜绝「切回质检待核被强制跳回人耳交接」的回归。
  */
 import { app, qa, setView } from './store.svelte';
+import {
+  DEFAULT_LISTEN_GROUP,
+  type ListenFilter,
+  type ListenGroup,
+} from './qaListenFilter';
 import type { TimelineQaPreset } from './timelineQa';
 
 export type QaSource = 'handoff' | 'timeline' | 'listen';
@@ -19,8 +24,7 @@ export type TimelineFilter =
   | 'newline'
   | 'text'
   | 'dismissed';
-export type ListenFilter = 'pending' | 'done' | 'all';
-export type ListenGroup = 'miss' | 'low' | 'all';
+export type { ListenFilter, ListenGroup };
 
 const SOURCE_KEY = 'kikusub.qaSource';
 const PRESET_KEY = 'kikusub.timelineQaPreset';
@@ -56,7 +60,7 @@ export const qaView = $state<{
   timelineFilter: 'all',
   timelinePreset: readSavedPreset(),
   listenFilter: 'pending',
-  listenGroup: 'miss',
+  listenGroup: DEFAULT_LISTEN_GROUP,
   mediaKey: '',
 });
 
@@ -85,6 +89,7 @@ export function setTimelinePreset(_next: TimelineQaPreset): void {
 
 export function setQaChapter(chapterId: string): void {
   qaView.chapterId = chapterId || 'all';
+  qaView.listenGroup = DEFAULT_LISTEN_GROUP;
 }
 
 /** 换片时重置章节筛选，保留用户偏好的子页签。 */
@@ -92,6 +97,7 @@ export function syncQaViewMedia(mediaKey: string): void {
   if (qaView.mediaKey === mediaKey) return;
   qaView.mediaKey = mediaKey;
   qaView.chapterId = 'all';
+  qaView.listenGroup = DEFAULT_LISTEN_GROUP;
   if (qaView.timelineFilter === 'dismissed') {
     qaView.timelineFilter = 'all';
   }

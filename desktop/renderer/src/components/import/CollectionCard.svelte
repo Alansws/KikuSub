@@ -102,13 +102,15 @@
         <span class="col-sub">{formatCollectionSummary(collection)}</span>
       </span>
     </button>
-    <IconButton
-      label={`操作 ${collection.name}`}
-      size="sm"
-      onclick={(e) => onCollectionContextMenu(e, collection)}
-    >
-      <Icon name="more" size={13} />
-    </IconButton>
+    <span class="col-head-more">
+      <IconButton
+        label={`操作 ${collection.name}`}
+        size="sm"
+        onclick={(e) => onCollectionContextMenu(e, collection)}
+      >
+        <Icon name="more" size={13} />
+      </IconButton>
+    </span>
   </div>
 
   {#if expanded}
@@ -263,19 +265,16 @@
     color: var(--ink-3);
   }
 
-  .col-more {
-    width: 28px;
-    height: 28px;
-    border-radius: var(--rad-sm);
-    border: 0;
-    background: transparent;
-    color: var(--ink-3);
-    cursor: pointer;
-    flex-shrink: 0;
+  .col-head-more {
+    flex: 0 0 auto;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--dur-fast) var(--ease);
   }
-  .col-more:hover {
-    background: var(--fill);
-    color: var(--ink);
+  .col-head:hover .col-head-more,
+  .col-head:focus-within .col-head-more {
+    opacity: 1;
+    pointer-events: auto;
   }
 
   .col-members {

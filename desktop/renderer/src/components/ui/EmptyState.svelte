@@ -129,9 +129,11 @@
     margin-top: var(--sp-1);
   }
   .ui-empty-hero {
+    flex: 0 0 auto;
+    margin: 0;
     width: min(520px, 100%);
     gap: var(--sp-3);
-    padding: var(--sp-10) var(--sp-6);
+    padding: var(--sp-4) var(--sp-6) var(--sp-2);
   }
   .ui-empty-hero .ui-empty-icon {
     width: 60px;

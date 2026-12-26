@@ -80,7 +80,6 @@
     adoptBDisabled?: boolean;
   } = $props();
 
-  let hintExpanded = $state(false);
   let noteExpanded = $state(false);
 
   const cfg = $derived(arbitration.config);
@@ -139,7 +138,15 @@
     return '';
   });
 
-  const showHintBox = $derived(hintExpanded || Boolean(draft.trim()));
+  const hasActionButtons = $derived(
+    Boolean(
+      (compactLead && onRunB) ||
+        onRetryB ||
+        !setupHint ||
+        (record && canAdopt(match)) ||
+        onAdoptB,
+    ),
+  );
   const diff = $derived(charDiff(textA || '', record?.text || ''));
   const tag = $derived(`arb:${index}`);
   const playing = $derived(tts.playing && tts.tag === tag);
@@ -154,7 +161,6 @@
     const cur = index;
     if (cur !== lastIdx) {
       lastIdx = cur;
-      hintExpanded = false;
       noteExpanded = false;
     }
   });
@@ -342,7 +348,7 @@
           取消
         </MacButton>
       </div>
-    {:else}
+    {:else if hasActionButtons}
       <div class="arb-actions arb-run-row">
         <div class="arb-left-acts">
           {#if compactLead && onRunB}
@@ -359,7 +365,7 @@
             </MacButton>
           {:else if onRetryB}
             <MacButton
-              variant="ghost"
+              variant="secondary"
               size="sm"
               onclick={onRetryB}
               disabled={adoptBDisabled}
@@ -371,7 +377,7 @@
 
           {#if !setupHint}
             <MacButton
-              variant={compactLead ? 'ghost' : 'secondary'}
+              variant="secondary"
               size="sm"
               class="arb-run"
               onclick={hasResult ? rejudge : runInitial}
@@ -384,27 +390,6 @@
             >
               <Icon name="sparkle" size={11} />
               <span>{busyElsewhere ? '判定中…' : hasResult ? '重判' : compactLead ? 'AI 判定' : mainLabel}</span>
-            </MacButton>
-            <MacButton
-              variant="ghost"
-              size="sm"
-              class="arb-clue-toggle"
-              onclick={() => (hintExpanded = !hintExpanded)}
-              title="补充空耳或罗马音线索"
-            >
-              <Icon name={hasResult ? 'pencil' : 'plus'} size={12} />
-              <span>{hasResult ? '追问' : '线索'}</span>
-            </MacButton>
-          {:else}
-            <MacButton
-              variant="ghost"
-              size="sm"
-              class="arb-clue-toggle"
-              onclick={() => (hintExpanded = !hintExpanded)}
-              title="展开线索与外部 AI 复制入口"
-            >
-              <Icon name="pencil" size={12} />
-              <span>{mode === 'diff' ? '外部 AI' : '线索'}</span>
             </MacButton>
           {/if}
         </div>
@@ -433,67 +418,65 @@
       </div>
     {/if}
 
-    <!-- 按需展开的线索 / 外部 AI 面板（未配 AI 时也不常驻黄字刷屏） -->
-    {#if showHintBox}
-      <div class="arb-hint">
-        <div class="arb-hint-row">
-          <label for={hintId} class="arb-hint-label">线索</label>
-          <textarea
-            id={hintId}
-            rows="1"
-            title="输入空耳或罗马音线索（仅发文本）"
-            maxlength={MAX_HINT_CHARS}
-            value={draft}
-            placeholder={hasResult ? '补充线索或继续追问' : '例：斯国一 / sugoi / 像「やばい」'}
-            oninput={onHintInput}
-            onkeydown={onHintKeydown}
-          ></textarea>
-          {#if hasResult && !setupHint}
-            <MacButton
-              variant="secondary"
-              size="sm"
-              class="arb-send-followup"
-              onclick={sendFollowUp}
-              disabled={!canSendFollowUp}
-              title={!draft.trim() ? '先输入新线索' : '追加线索继续追问（⌘↩）'}
-            >
-              发送
-            </MacButton>
-          {/if}
-        </div>
-        <div class="arb-hint-foot">
-          <span>只发文本 · 不进历史</span>
-          <div class="arb-hint-foot-acts">
+    <!-- 线索 / 外部 AI 面板默认常驻（未配 AI 时也不常驻黄字刷屏） -->
+    <div class="arb-hint">
+      <div class="arb-hint-row">
+        <label for={hintId} class="arb-hint-label">线索</label>
+        <textarea
+          id={hintId}
+          rows="1"
+          title="输入空耳或罗马音线索（仅发文本）"
+          maxlength={MAX_HINT_CHARS}
+          value={draft}
+          placeholder={hasResult ? '补充线索继续追问' : '输入空耳 / 罗马音线索（可选）'}
+          oninput={onHintInput}
+          onkeydown={onHintKeydown}
+        ></textarea>
+        {#if hasResult && !setupHint}
+          <MacButton
+            variant="secondary"
+            size="sm"
+            class="arb-send-followup"
+            onclick={sendFollowUp}
+            disabled={!canSendFollowUp}
+            title={!draft.trim() ? '先输入新线索' : '追加线索继续追问（⌘↩）'}
+          >
+            发送
+          </MacButton>
+        {/if}
+      </div>
+      <div class="arb-hint-foot">
+        <span>只发文本 · 不进历史</span>
+        <div class="arb-hint-foot-acts">
+          <MacButton
+            variant="ghost"
+            size="sm"
+            class="arb-link"
+            onclick={copyExternal}
+            title="复制上下文与线索给外部 AI"
+          >
+            <Icon name={copiedExt ? 'check' : 'copy'} size={11} />
+            <span>{copiedExt ? '已复制' : '复制给外部 AI'}</span>
+          </MacButton>
+          {#if hasResult}
             <MacButton
               variant="ghost"
               size="sm"
               class="arb-link"
-              onclick={copyExternal}
-              title="复制上下文与线索给外部 AI"
+              onclick={reset}
+              title="清掉这一句的临时对话与结果"
             >
-              <Icon name={copiedExt ? 'check' : 'copy'} size={11} />
-              <span>{copiedExt ? '已复制' : '复制给外部 AI'}</span>
+              重置对话
             </MacButton>
-            {#if hasResult}
-              <MacButton
-                variant="ghost"
-                size="sm"
-                class="arb-link"
-                onclick={reset}
-                title="清掉这一句的临时对话与结果"
-              >
-                重置对话
-              </MacButton>
-            {/if}
-          </div>
+          {/if}
         </div>
       </div>
-      {#if setupHint}
-        <MacButton variant="link" size="sm" class="arb-cfg-link" onclick={goSettings}>
-          <span>配置软件内自动判定</span>
-          <Icon name="arrow-right" size={11} />
-        </MacButton>
-      {/if}
+    </div>
+    {#if setupHint}
+      <MacButton variant="link" size="sm" class="arb-cfg-link" onclick={goSettings}>
+        <span>配置软件内自动判定</span>
+        <Icon name="arrow-right" size={11} />
+      </MacButton>
     {/if}
   {/if}
 </section>
@@ -612,7 +595,7 @@
     min-width: 0;
     display: flex;
     align-items: center;
-    gap: var(--sp-1);
+    gap: var(--sp-2);
     flex-wrap: nowrap;
   }
   .arb-right-acts {

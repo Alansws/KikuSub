@@ -379,7 +379,7 @@
             placeholder="输入提示词正文"
           ></textarea>
           <div class="ph-editor-foot">
-            <MacButton variant="ghost" size="sm" onclick={cancelEdit}>
+            <MacButton variant="secondary" size="sm" onclick={cancelEdit}>
               <span>取消</span>
             </MacButton>
             <MacButton variant="primary" size="sm" disabled={saving} onclick={() => void saveDraft()}>

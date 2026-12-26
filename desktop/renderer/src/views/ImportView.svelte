@@ -15,9 +15,7 @@
   import {
     Badge,
     EmptyState,
-    IconButton,
     MacButton,
-    PopoverControl,
     SegmentedControl,
     type SegmentOption,
   } from '../components/ui';
@@ -39,7 +37,6 @@
     mergeProbePaths,
     normalizePathNfc,
   } from '../lib/collectionView';
-  import { openSettings } from '../lib/settings/nav.svelte';
   import { onWorkspaceEvent } from '../lib/workspaceSocket.svelte';
   import { bookmarkForPath } from '../lib/reviewBookmark.svelte';
   import {
@@ -104,7 +101,6 @@
   let pendingImport = $state<{ path: string; name: string } | null>(null);
   let pendingPurge = $state<{ path: string; name: string; mode: 'reset' | 'delete' } | null>(null);
   let purging = $state(false);
-  let moreOpen = $state(false);
   let sessionQuery = $state('');
   let ctxMenu = $state<{ x: number; y: number; item: RecentItem; isCurrent: boolean } | null>(null);
   let failedThumbs = $state<Record<string, true>>({});
@@ -117,15 +113,13 @@
   });
 
   const importSubtitle = $derived(importSubtitleFor(mediaImportMode));
-  const exportDir = $derived(app.config?.export_dir || app.settings?.export_dir || app.config?.output_dir || '');
   const thumbsReady = $derived(app.connected);
   const currentPath = $derived(String(app.media?.path ?? ''));
   const hasAnyLibrary = $derived(recents.length > 0 || collections.length > 0);
   const looseRecents = $derived(filterLooseRecents(recents, collections));
   const withoutCurrent = $derived(excludeCurrentProject(looseRecents, currentPath));
-  const baseRecents = $derived(
-    !withoutCurrent.length && looseRecents.length > 0 ? looseRecents.slice(0, 1) : withoutCurrent,
-  );
+  const baseRecents = $derived(withoutCurrent);
+  const hasOtherLibrary = $derived(collections.length > 0 || baseRecents.length > 0);
   const visibleCollections = $derived(filterCollections(collections, sessionQuery));
   const visibleRecents = $derived.by(() => {
     const q = sessionQuery.trim().toLowerCase();
@@ -239,14 +233,6 @@
     }).catch(() => {});
     return () => { cancelled = true; };
   });
-
-  function openExportFolder() {
-    if (!exportDir) {
-      toast('还没有可用的导出文件夹，请先到设置里选择', 'warn');
-      return;
-    }
-    void window.kikusub.openPath(exportDir);
-  }
 
   async function importWithPolicy(file: string) {
     if (/\.(srt|vtt|ass)$/i.test(file)) { await openMedia(file); return; }
@@ -427,20 +413,7 @@
   <div class="import-col">
     {#if hasAnyLibrary}
       <PageHeader title="导入素材" subtitle={importSubtitle}>
-        <!-- 严格遵守 DESIGN.md #20：[ ⋯ ] → [ 批量队列 ] → [ + 打开文件 ⌘O ] -->
-        <PopoverControl bind:open={moreOpen} align="right" width={208} variant="menu" ariaLabel="导入更多操作">
-          {#snippet trigger({ toggle })}
-            <IconButton label="导入更多操作" size="md" onclick={toggle}>
-              <Icon name="more" size={14} />
-            </IconButton>
-          {/snippet}
-          {#snippet children({ close })}
-            <div class="more-menu">
-              <button type="button" class="more-item" onclick={() => { close(); openExportFolder(); }}>打开导出文件夹</button>
-              <button type="button" class="more-item" onclick={() => { close(); openSettings('storage'); }}>设置导入策略</button>
-            </div>
-          {/snippet}
-        </PopoverControl>
+        <!-- DESIGN.md v3.0：少于 3 项不硬折 ⋯，页头收敛为两枚实体同档按钮 -->
         <MacButton variant="secondary" size="md" onclick={openBatchModal} title="打开批量处理队列">
           <Icon name="list" size={12} />批量队列
           {#if batchState.counts.total > 0}
@@ -449,26 +422,10 @@
             </Badge>
           {/if}
         </MacButton>
-        <MacButton variant="primary" size="md" onclick={pick} title="打开视频、音频或字幕（⌘O）">
-          <Icon name="plus" size={12} />打开文件 <kbd class="kbd-hint">⌘O</kbd>
+        <MacButton variant={app.media ? 'secondary' : 'primary'} size="md" onclick={pick} title="打开视频、音频或字幕（⌘O）">
+          <Icon name="plus" size={12} />打开文件
         </MacButton>
       </PageHeader>
-    {:else}
-      <div class="empty-top-bar">
-        <PopoverControl bind:open={moreOpen} align="right" width={208} variant="menu" ariaLabel="导入更多操作">
-          {#snippet trigger({ toggle })}
-            <IconButton label="导入更多操作" size="md" onclick={toggle}>
-              <Icon name="more" size={14} />
-            </IconButton>
-          {/snippet}
-          {#snippet children({ close })}
-            <div class="more-menu">
-              <button type="button" class="more-item" onclick={() => { close(); openExportFolder(); }}>打开导出文件夹</button>
-              <button type="button" class="more-item" onclick={() => { close(); openSettings('storage'); }}>设置导入策略</button>
-            </div>
-          {/snippet}
-        </PopoverControl>
-      </div>
     {/if}
 
     <OfflineSessionCard />
@@ -491,7 +448,7 @@
       />
     {/if}
 
-    {#if hasAnyLibrary}
+    {#if hasOtherLibrary}
       <div class="library-bar">
         <label class="session-search-wrap">
           <Icon name="search" size={12} />
@@ -503,7 +460,7 @@
             aria-label="搜索工程、作品文件夹或风格"
           />
         </label>
-        {#if looseRecents.length > 0}
+        {#if baseRecents.length > 0}
           <SegmentedControl
             options={VIEW_OPTIONS}
             value={recentView}
@@ -517,24 +474,28 @@
 
     {#if !hasAnyLibrary}
       <div class="page-empty-wrap">
-        <EmptyState
-          size="hero"
-          icon="film"
-          title="打开影片或音频开始制作字幕"
-          text="支持拖入窗口或点击选择，原文件不会被修改或上传。"
-        >
-          {#snippet actions()}
-            <MacButton variant="secondary" size="lg" onclick={openBatchModal}>
-              <Icon name="list" size={13} />批量队列
-            </MacButton>
-            <MacButton variant="primary" size="lg" onclick={pick}>
-              <Icon name="plus" size={14} />打开文件 <kbd class="kbd-hint">⌘O</kbd>
-            </MacButton>
-          {/snippet}
-        </EmptyState>
-        <p class="empty-formats">MP4 · MKV · MOV · WAV · MP3 · FLAC · SRT · ASS</p>
+        <div class="empty-hero-group">
+          <EmptyState
+            size="hero"
+            icon="film"
+            title="打开影片或音频开始制作字幕"
+            text="支持拖入窗口或点击选择，原文件不会被修改或上传。"
+          >
+            {#snippet actions()}
+              <MacButton variant="secondary" size="lg" onclick={openBatchModal}>
+                <Icon name="list" size={13} />批量队列
+              </MacButton>
+              <MacButton variant="primary" size="lg" onclick={pick} title="打开视频、音频或字幕（⌘O）">
+                <Icon name="plus" size={14} />打开文件
+              </MacButton>
+            {/snippet}
+          </EmptyState>
+          <p class="empty-formats">MP4 · MKV · MOV · WAV · MP3 · FLAC · SRT · ASS</p>
+        </div>
         <QuickstartGuide />
       </div>
+    {:else if app.media && !hasOtherLibrary}
+      <p class="single-hint">拖入其他视频、音频或字幕即可切换工程</p>
     {:else if sessionQuery.trim() && !visibleCollections.length && !visibleRecents.length}
       <EmptyState size="panel" icon="film" title="没有匹配的工程" text="试试更换关键词或清空搜索。">
         {#snippet actions()}
@@ -568,7 +529,7 @@
         </section>
       {/if}
 
-      {#if looseRecents.length}
+      {#if baseRecents.length}
         <section class="library-sec" aria-label="最近打开媒体库">
           <div class="library-title-wrap">
             <h2 class="library-title">最近打开</h2>
@@ -711,28 +672,22 @@
   .import-col { display: flex; flex-direction: column; gap: var(--sp-5); min-width: 0; }
   .import-pane.is-empty .import-col { min-height: 100%; }
   .import-col :global(.page-head) { margin-bottom: 0; }
-  .empty-top-bar { display: flex; justify-content: flex-end; }
   .page-empty-wrap {
     flex: 1; min-height: 0; display: flex; flex-direction: column;
-    align-items: center; justify-content: center; gap: var(--sp-6);
-    padding-bottom: clamp(var(--sp-6), 6vh, var(--sp-12));
+    align-items: center; justify-content: center; gap: var(--sp-8);
+    padding-bottom: clamp(var(--sp-8), 8vh, var(--sp-16));
+  }
+  .empty-hero-group {
+    display: flex; flex-direction: column; align-items: center; gap: var(--sp-2);
+    width: 100%;
   }
   .empty-formats {
-    margin: calc(var(--sp-3) * -1) 0 0; font-family: var(--font-mono);
+    margin: 0; font-family: var(--font-mono);
     font-size: var(--fs-label); letter-spacing: 0.04em; color: var(--ink-3); text-align: center;
   }
-  .more-menu { display: flex; flex-direction: column; gap: 1px; }
-  .more-item {
-    appearance: none; border: 0; background: transparent; color: var(--ink);
-    font: inherit; font-size: var(--fs-sm); text-align: left;
-    padding: var(--sp-1) var(--sp-2); border-radius: var(--rad-control);
-    cursor: default; white-space: nowrap;
-  }
-  .more-item:hover { background: var(--accent); color: var(--on-accent); }
-  .kbd-hint {
-    font-family: var(--font-mono); font-size: var(--fs-label); padding: 1px 5px;
-    border-radius: var(--rad-xs); background: color-mix(in srgb, var(--on-accent) 18%, transparent);
-    color: inherit; line-height: 1.3;
+  .single-hint {
+    margin: var(--sp-1) 0 0; font-size: var(--fs-sm);
+    color: var(--ink-3); text-align: center;
   }
   .library-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); min-width: 0; }
   .session-search-wrap {

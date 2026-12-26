@@ -4,7 +4,7 @@
    * 收纳低频入口：导入建议、另存副本、结构建议（重排）、启用 API/Agent 与丢弃。
    */
   import Icon from '../Icon.svelte';
-  import { IconButton, MacButton, PopoverControl } from '../ui';
+  import { MacButton, OverflowMenu } from '../ui';
   import { openSettings } from '../../lib/settings/nav.svelte';
 
   let {
@@ -28,18 +28,7 @@
   let open = $state(false);
 </script>
 
-<PopoverControl bind:open align="right" variant="menu" width={220} ariaLabel="更多操作">
-  {#snippet trigger({ open: isOpen, toggle })}
-    <IconButton
-      size="sm"
-      label="更多操作"
-      active={isOpen}
-      onclick={toggle}
-    >
-      <Icon name="more" size={14} />
-    </IconButton>
-  {/snippet}
-
+<OverflowMenu bind:open surface="canvas" align="right" width={220} size="sm" label="更多操作">
   {#snippet children()}
     <div class="amm-menu" role="menu">
       {#if note}
@@ -132,7 +121,7 @@
       {/if}
     </div>
   {/snippet}
-</PopoverControl>
+</OverflowMenu>
 
 <style>
   .amm-menu {

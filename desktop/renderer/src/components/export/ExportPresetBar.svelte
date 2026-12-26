@@ -25,7 +25,7 @@
    * 3. **删除必须二次确认**，绝不一键误删。
    */
   import Icon from '../Icon.svelte';
-  import { MacButton, PopoverControl, SelectControl } from '../ui';
+  import { IconButton, MacButton, OverflowMenu, SelectControl } from '../ui';
   import { api } from '../../lib/api';
   import { exporter, toast } from '../../lib/store.svelte';
   import { applyExportPreset } from '../../lib/exportStore.svelte';
@@ -235,30 +235,25 @@
       {/if}
     </div>
 
-    <button
-      type="button"
-      class="preset-act icon-only"
+    <IconButton
+      variant="ghost"
+      size="sm"
+      label="存为预设"
+      hint={current && !current.builtin ? '把当前配置保存到该预设' : '把当前配置存为新预设'}
+      ariaExpanded={naming}
       onclick={() => openNaming(!current || current.builtin)}
-      title={current && !current.builtin ? '把当前配置保存到该预设' : '把当前配置存为新预设'}
-      aria-label="存为预设"
-      aria-expanded={naming}
     >
       <Icon name="plus" size={12} />
-    </button>
+    </IconButton>
 
-    <PopoverControl bind:open={menuOpen} align="right" width={196} variant="menu" ariaLabel="预设更多操作">
-      {#snippet trigger({ toggle })}
-        <button
-          type="button"
-          class="preset-act icon-only"
-          aria-label="预设更多操作"
-          aria-expanded={menuOpen}
-          title="更多预设操作"
-          onclick={toggle}
-        >
-          <Icon name="more" size={13} />
-        </button>
-      {/snippet}
+    <OverflowMenu
+      bind:open={menuOpen}
+      surface="bar"
+      size="sm"
+      width={196}
+      label="预设更多操作"
+      hint="更多预设操作"
+    >
       {#snippet children({ close })}
         <div class="preset-menu">
           <button
@@ -298,7 +293,7 @@
           </button>
         </div>
       {/snippet}
-    </PopoverControl>
+    </OverflowMenu>
   </div>
 
   {#if summary || dirty}
@@ -348,8 +343,8 @@
           else if (e.key === 'Escape') naming = false;
         }}
       />
-      <!-- tier-mix-ok: 「保存」是主操作（secondary），「取消」是退出动作（ghost） -->
       <div class="preset-actions">
+        <MacButton variant="secondary" size="sm" onclick={() => (naming = false)}>取消</MacButton>
         {#if current && !current.builtin}
           <MacButton variant="secondary" size="sm" onclick={() => void save(false)} disabled={busy}>
             更新当前
@@ -358,7 +353,6 @@
         <MacButton variant="secondary" size="sm" onclick={() => void save(true)} disabled={busy}>
           另存为新预设
         </MacButton>
-        <MacButton variant="ghost" size="sm" onclick={() => (naming = false)}>取消</MacButton>
       </div>
       {#if error}<p class="preset-warn">{error}</p>{/if}
     </div>
@@ -414,35 +408,6 @@
     height: 6px;
     border-radius: 50%;
     background: var(--warn);
-  }
-  .preset-act {
-    appearance: none;
-    flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    height: 24px;
-    padding: 0 7px;
-    border: 1px solid var(--btn-line);
-    border-radius: var(--rad-control);
-    background: var(--raise);
-    box-shadow: var(--shadow-btn);
-    color: var(--ink-2);
-    font: inherit;
-    font-size: var(--fs-label);
-    cursor: pointer;
-    white-space: nowrap;
-    transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
-  }
-  .preset-act:hover:not(:disabled) {
-    background: var(--raise-hover);
-    border-color: var(--btn-line-hover);
-    color: var(--ink);
-  }
-  .preset-act.icon-only {
-    padding: 0 5px;
-    font-size: 13px;
-    line-height: 1;
   }
   .preset-sub {
     display: flex;

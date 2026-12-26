@@ -320,7 +320,6 @@
   /* 监看画面来源按钮：与引擎胶囊同一行，点击打开监看/代理面板。 */
   .review-head :global(.proxy-state) {
     flex: 0 0 auto;
-    height: 26px;
     border-radius: var(--rad-control);
     gap: 5px;
     font-size: var(--fs-sm);
@@ -350,9 +349,6 @@
   }
   .review-head :global(.proxy-state.busy .ps-dot) {
     background: var(--accent-ui);
-  }
-  .review-head :global(.export-act) {
-    height: 26px;
   }
 
   .punct-wrap {
@@ -414,14 +410,14 @@
       display: none;
     }
     .review-head :global(.top-act) {
-      width: 26px;
+      width: 24px;
       padding: 0;
       justify-content: center;
     }
     .review-head :global(.clean-menu-trigger),
     .review-head :global(.sub-menu-trigger) {
       width: auto;
-      min-width: 26px;
+      min-width: 24px;
       padding: 0 var(--sp-1);
     }
   }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
-  import { IconButton, MacButton, PopoverControl } from '../ui';
+  import { MacButton, OverflowMenu } from '../ui';
   import {
     copyVisibleExamples,
     exportStyleMemory,
@@ -36,7 +36,7 @@
     {#if showBoundHint}
       <MacButton
         size="sm"
-        variant="ghost"
+        variant="secondary"
         class="bound-hint"
         data-sty-bound-hint
         title={boundTooltip}
@@ -46,7 +46,6 @@
         <span>作品集绑定</span>
       </MacButton>
     {/if}
-    <!-- tier-mix-ok: 作品集绑定提示为轻量上下文跳转，与右侧主次动作群自然分隔 -->
     <MacButton
       size="sm"
       variant="secondary"
@@ -57,18 +56,6 @@
       <Icon name="sparkle" size={11} />
       <span>提炼风格规则</span>
     </MacButton>
-    {#if app.cues.length}
-      <MacButton
-        size="sm"
-        variant="primary"
-        data-sty-harvest
-        title="从当前影片收割差异句"
-        onclick={() => void openStyleHarvest(styleMemory.viewing)}
-      >
-        <Icon name="sparkle" size={11} />
-        <span>从本片收割</span>
-      </MacButton>
-    {/if}
     {#if styleMemory.activeTab === 'examples'}
       <MacButton
         size="sm"
@@ -81,29 +68,28 @@
         <span>新建</span>
       </MacButton>
     {/if}
-    <PopoverControl
+    {#if app.cues.length}
+      <MacButton
+        size="sm"
+        variant="primary"
+        data-sty-harvest
+        title="从当前影片收割差异句"
+        onclick={() => void openStyleHarvest(styleMemory.viewing)}
+      >
+        <Icon name="sparkle" size={11} />
+        <span>从本片收割</span>
+      </MacButton>
+    {/if}
+    <OverflowMenu
       bind:open={moreOpen}
-      align="right"
+      surface="canvas"
+      size="sm"
       width={184}
-      variant="menu"
       panelClass="sty-more-pop"
-      ariaLabel="风格库更多操作"
+      label="更多操作"
+      triggerAttrs={{ 'data-sty-more': '' }}
       onclose={() => (moreOpen = false)}
     >
-      {#snippet trigger({ open: isOpen, toggle })}
-        <IconButton
-          size="sm"
-          variant="ghost"
-          active={isOpen}
-          data-sty-more
-          ariaHaspopup="menu"
-          ariaExpanded={isOpen}
-          label="更多操作"
-          onclick={toggle}
-        >
-          <Icon name="more" size={14} />
-        </IconButton>
-      {/snippet}
       {#snippet children()}
         <div class="menu" role="menu" data-sty-menu>
           <button
@@ -162,7 +148,7 @@
           </button>
         </div>
       {/snippet}
-    </PopoverControl>
+    </OverflowMenu>
   </div>
 {/snippet}
 

@@ -388,7 +388,8 @@
       </SelectControl>
       <MacButton
         size="sm"
-        variant={styleMemory.selecting ? 'primary' : 'ghost'}
+        variant="secondary"
+        active={styleMemory.selecting}
         data-sty-selecting
         title={styleMemory.selecting ? '退出多选' : '开启批量多选'}
         onclick={() => toggleStyleSelecting()}

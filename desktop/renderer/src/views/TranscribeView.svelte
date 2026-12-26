@@ -526,7 +526,7 @@
         >
           {#snippet extraActions()}
             {#if dockState === 'error'}
-              <MacButton variant="ghost" size="md" onclick={() => openSettings('env')} title="打开环境与诊断查看日志">
+              <MacButton variant="secondary" size="md" onclick={() => openSettings('env')} title="打开环境与诊断查看日志">
                 <Icon name="doc" size={12} />查看日志
               </MacButton>
             {/if}

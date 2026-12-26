@@ -31,6 +31,14 @@
   background: var(--line);
 }
 
+.aiw-sep {
+  flex: 0 0 1px;
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--line);
+}
+
 .aiw-spacer {
   flex: 1 1 auto;
   min-width: 0;

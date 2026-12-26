@@ -263,29 +263,67 @@ test('裸动作 <button> 只降不升（棘轮基线）', () => {
  * 判定方式：把模板按「标签层级」粗分块（以缩进为近似），同一缩进块内同时出现
  * 两种 variant 就报错。允许显式豁免：在块内写 `<!-- tier-mix-ok: 理由 -->`。
  */
+test('全站 tier-mix-ok 豁免必须清零（必须为 0）', () => {
+  const hits = [];
+  for (const file of FILES) {
+    if (file.rel.startsWith('components/ui/')) continue;
+    const rawLines = file.raw.split('\n');
+    rawLines.forEach((line, index) => {
+      if (line.includes('tier-mix-ok')) hits.push(`${file.rel}:${index + 1}`);
+    });
+  }
+  assert.deepEqual(hits, [], '禁止新增或保留 tier-mix-ok 豁免：\n' + hits.join('\n'));
+});
+
 test('同一操作组不混用 secondary 与 ghost（必须为 0）', () => {
   const offenders = [];
   for (const file of FILES) {
     if (file.rel.startsWith('components/ui/')) continue;
-    // 显式豁免：文件里写了 `tier-mix-ok` 注释就跳过（理由必须写在那行里）。
-    if (/tier-mix-ok/.test(file.raw)) continue;
-    const lines = markupOf(file.raw).split('\n');
+    const rawLines = file.raw.split('\n');
+    const markup = markupOf(file.raw);
+    const lines = markup.split('\n');
     const hits = [];
-    lines.forEach((line, index) => {
-      const m = line.match(/variant="(secondary|ghost)"/);
-      if (m) hits.push({ variant: m[1], line: index + 1, indent: line.match(/^\s*/)[0].length });
-    });
-    // 只看**真正并排**的一对：行距 ≤ 4 且缩进差 ≤ 2。
-    // 第一版按「全文件同缩进」分组，把不同容器的按钮也算成一伙，
-    // 24 条报错里绝大多数是假红（例如 ChaptersPanel 的头尾两段）。
+
+    const hasNearbyExemption = (lineNo) => {
+      for (let d = 1; d <= 2; d += 1) {
+        const idx = lineNo - 1 - d;
+        if (idx >= 0 && /<!--\s*tier-mix-ok:\s*\S+/.test(rawLines[idx])) return true;
+      }
+      return false;
+    };
+
+    for (const tag of tagsOf(markup, 'MacButton')) {
+      const line = markup.slice(0, tag.at).split('\n').length;
+      const indent = lines[line - 1].match(/^\s*/)[0].length;
+      const m = tag.attrs.match(/variant="(secondary|ghost)"/);
+      if (m) {
+        hits.push({ variant: m[1], line, indent });
+        continue;
+      }
+      const tm = tag.attrs.match(/variant=\{[^}]*\?\s*'(ghost|secondary)'\s*:\s*'(ghost|secondary)'\s*\}/);
+      if (tm && tm[1] !== tm[2]) {
+        hits.push({ variant: 'mixed-ternary', line, indent });
+      }
+    }
+
+    for (const tag of tagsOf(markup, 'IconButton')) {
+      const line = markup.slice(0, tag.at).split('\n').length;
+      const indent = lines[line - 1].match(/^\s*/)[0].length;
+      const m = tag.attrs.match(/variant="(secondary|ghost|toolbar)"/);
+      const variant = m ? m[1] : 'ghost';
+      if (variant === 'secondary' || variant === 'ghost') {
+        hits.push({ variant, line, indent });
+      }
+    }
+
+    hits.sort((a, b) => a.line - b.line);
     for (let i = 1; i < hits.length; i += 1) {
       const a = hits[i - 1];
       const b = hits[i];
       if (a.variant === b.variant) continue;
       if (Math.abs(a.line - b.line) > 4) continue;
       if (Math.abs(a.indent - b.indent) > 2) continue;
-      // 中间夹了分支/闭合标记就说明它们不在同一块里（`{#if}` / `{:else}` / `{/if}`）：
-      // 互斥分支各写一种档位是正常的，不能算「并排混搭」。
+      if (hasNearbyExemption(a.line) || hasNearbyExemption(b.line)) continue;
       const between = lines.slice(a.line, b.line - 1).join('\n');
       if (/\{[:#/]/.test(between)) continue;
       offenders.push(
@@ -296,8 +334,7 @@ test('同一操作组不混用 secondary 与 ghost（必须为 0）', () => {
   assert.deepEqual(
     offenders,
     [],
-    '相邻的 secondary 与 ghost 属于同一操作组（R1）：统一档位，或写 <!-- tier-mix-ok: 理由 -->：\n' +
-      offenders.join('\n'),
+    '相邻的 secondary 与 ghost 属于同一操作组（R1）：统一档位：\n' + offenders.join('\n'),
   );
 });
 
@@ -511,7 +548,7 @@ test('SelectControl 尺寸档必须与 MacButton 对齐（sm=24px / md=28px，�
 
 test('三个红框与核心页面禁止回流：灰字按钮覆写 / 页头摘要行 / 工具条裸字段标签 / Emoji 按钮', () => {
   const arb = fs.readFileSync(path.join(SRC, 'components/ArbitrationCard.svelte'), 'utf8');
-  assert.doesNotMatch(arb, /\.arb-clue-toggle\)[^{]*\{[^}]*--ink-3/, 'ArbitrationCard 禁止把线索按钮覆写成 --ink-3 灰字');
+  assert.doesNotMatch(arb, /arb-clue-toggle/, 'ArbitrationCard 线索框默认常驻，禁止回流 .arb-clue-toggle 折叠按钮');
   assert.doesNotMatch(arb, /\.arb-copy-ext-ico/, 'ArbitrationCard 禁止回流 22px 裸复制图标');
   assert.doesNotMatch(arb, />\s*\+(?:线索|追问)/, 'ArbitrationCard 禁止手打 +线索/+追问');
 
