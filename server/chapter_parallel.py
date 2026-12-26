@@ -20,7 +20,9 @@ from core import chapters as chapter_store
 from core.dual_scope import format_clock
 from core.subtitles import SubtitleCue
 
-from .deps import _ensure_chapters_synced, media_duration
+from .deps import _ensure_chapters_synced, media_duration, note_actor_activity, settings_path
+from .errors import ApiError
+from .payloads import _draft_stem, _media_stem, _output_dir, _snapshot, mark_garble_edited
 
 if TYPE_CHECKING:
     from .sessions import Session
@@ -162,10 +164,478 @@ def build_chapter_cues_response(
         return data
 
 
+def _chapter_proposal_path(request: Request, session: "Session", kind: str, lang: str, chapter_id: str):
+    stem = _draft_stem(_media_stem(request, session))
+    return proposals.proposal_path(
+        _output_dir(request),
+        stem,
+        kind,
+        lang,
+        project_dir=session.project_dir or None,
+        chapter_id=chapter_id,
+    )
+
+
+def _rejected_proposal(check) -> dict:
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse(
+        status_code=check.status,
+        content={
+            "detail": "；".join(check.errors) or "提案无效",
+            "errors": check.errors,
+            "warnings": check.warnings,
+        },
+    )
+
+
+def _validate_chapter_scoped(data: dict, chapter_texts: list[str], alt_texts: list[str] | None = None):
+    total = len(chapter_texts)
+    try:
+        span = proposals.source_span(data, total)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    first, last = span
+    scoped = span != (1, total)
+    check = proposals.validate_proposal(
+        data,
+        chapter_texts[first - 1 : last],
+        alt_texts,
+        span=span if scoped else None,
+    )
+    return check, span
+
+
+def build_chapter_prompt_slice(
+    session: "Session",
+    request: Request,
+    *,
+    chapter: str,
+    kind: str,
+    lang: str = "",
+    template_id: str = "",
+    mode: str = "single",
+    from_index: int = 1,
+    to_index: int | None = None,
+    indices: str = "",
+    style_profile: str = "",
+    background: str = "",
+) -> dict:
+    """在章内 ``1..N`` 坐标系内渲染 ``GET /api/ai/prompt?chapter=...``（支持 50 条子窗口）。"""
+    from core import ai_gap, ai_polish, ai_translate
+    from core import glossary as glossary_store
+    from core import prompts as prompt_store
+    from core.translation_style import DEFAULT_MAX_CPL
+
+    win = resolve_chapter_window(session, request, chapter)
+    with session.lock:
+        global_indices = cues_owned_by_chapter(session.review_cues, win["start"], win["end"])
+        if not global_indices:
+            raise ApiError("SESSION_NO_CUES", message=f"章节「{win['label']}」内暂无字幕")
+        chapter_cues = [session.review_cues[g - 1] for g in global_indices]
+        ch_digest = chapter_source_digest(session.review_cues, global_indices)
+        total = len(chapter_cues)
+        alt = session.alt_review
+
+        if kind == "polish" and mode == "dual" and (alt is None or not alt.cues):
+            raise HTTPException(
+                status_code=409,
+                detail="当前没有第二版字幕：先在转写页把另一引擎的稿放进双引擎复核，或导入已有字幕",
+            )
+
+        start = max(1, int(from_index or 1))
+        end = total if to_index is None else min(total, int(to_index))
+        if start > total or start > end:
+            raise HTTPException(status_code=422, detail=f"章内片段范围不合法：第 {start}–{end} 条（本章共 {total} 条）")
+
+        cid = str(getattr(session, "collection_id", "") or "")
+        glossary_entries = glossary_store.load_entities(
+            _output_dir(request),
+            session.media_path,
+            project_dir=session.project_dir or None,
+            collection_id=cid,
+        )
+        glossary_block = glossary_store.format_prompt_block(glossary_entries, kind=kind)
+        sub_indices = list(range(start - 1, end))
+        sub_digest = proposals.source_digest([c.text for c in chapter_cues[start - 1 : end]])
+
+        sparse: list[int] = []
+        if (indices or "").strip():
+            try:
+                sparse = ai_gap.normalize_indices(indices, total)
+            except ai_gap.GapError as exc:
+                raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+            if sparse and kind != "translate":
+                raise HTTPException(status_code=422, detail="补译批次只支持翻译；润色请走整段")
+
+        range_text = f"本章「{win['label']}」共 {total} 条（当前第 {start}–{end} 条，序号按章内 1..{total}）"
+        if sparse:
+            srt_gap = ai_gap.gap_srt(chapter_cues, sparse)
+            hint = ai_gap.gap_instructions(total, sparse, f"章节「{win['label']}」共 {total} 条")
+            prompt, template = prompt_store.render_prompt(
+                srt_gap,
+                ai_translate.lang_name(lang),
+                template_id=template_id or None,
+                category=prompt_store.CATEGORY_TRANSLATE,
+                range_text=hint,
+                background=background,
+                settings_path=settings_path(request),
+            )
+            if template is None:
+                raise HTTPException(status_code=500, detail="提示词库为空")
+            if glossary_block:
+                prompt = prompt.rstrip() + "\n\n" + glossary_block
+            return {
+                "prompt": prompt,
+                "count": len(sparse),
+                "total": total,
+                "lang": lang,
+                "chars": len(prompt),
+                "glossary_count": len(glossary_entries),
+                "max_cpl": DEFAULT_MAX_CPL,
+                "mode": "single",
+                "from": sparse[0],
+                "to": sparse[-1],
+                "range": {"from": sparse[0], "to": sparse[-1]},
+                "indices": sparse,
+                "sparse": True,
+                "digest": ai_gap.digest_of(chapter_cues, sparse),
+                "source_digest": ai_gap.digest_of(chapter_cues, sparse),
+                "chapter_digest": ch_digest,
+                "chapter": win["label"],
+                "chapter_id": win["chapter_id"],
+                "template_id": template["id"],
+                "template_name": template["name"],
+                "category": prompt_store.CATEGORY_TRANSLATE,
+            }
+
+        srt_a = ai_polish.srt_block(chapter_cues, sub_indices)
+        if kind == "polish":
+            srt_b = ""
+            if mode == "dual" and alt is not None:
+                t0 = chapter_cues[start - 1].start
+                t1 = chapter_cues[end - 1].end
+                b_indices = ai_polish.dual_context_cues(alt.cues, t0, t1)
+                srt_b = ai_polish.srt_block(alt.cues, b_indices)
+            category = (
+                prompt_store.CATEGORY_POLISH_DUAL
+                if mode == "dual"
+                else prompt_store.CATEGORY_POLISH_SINGLE
+            )
+            prompt, template = prompt_store.render_prompt(
+                srt_a,
+                "",
+                template_id=template_id or None,
+                category=category,
+                srt_a=srt_a,
+                srt_b=srt_b,
+                range_text=range_text,
+                background=background,
+                settings_path=settings_path(request),
+            )
+            if template is None:
+                prompt = ai_polish.build_manual_prompt(
+                    srt_a, srt_b=srt_b, range_hint=range_text, dual=(mode == "dual")
+                )
+                template = {"id": "builtin-polish", "name": "内置润色提示词", "category": category}
+            if glossary_block:
+                prompt = prompt.rstrip() + "\n\n" + glossary_block
+            return {
+                "prompt": prompt,
+                "count": end - start + 1,
+                "total": total,
+                "lang": "",
+                "chars": len(prompt),
+                "glossary_count": len(glossary_entries),
+                "mode": mode,
+                "from": start,
+                "to": end,
+                "range": {"from": start, "to": end},
+                "source_digest": sub_digest,
+                "chapter_digest": ch_digest,
+                "chapter": win["label"],
+                "chapter_id": win["chapter_id"],
+                "template_id": template["id"],
+                "template_name": template["name"],
+                "category": category,
+            }
+
+        prompt, template = prompt_store.render_prompt(
+            srt_a,
+            ai_translate.lang_name(lang),
+            template_id=template_id or None,
+            category=prompt_store.CATEGORY_TRANSLATE,
+            range_text=range_text,
+            background=background,
+            settings_path=settings_path(request),
+        )
+        if template is None:
+            raise HTTPException(status_code=500, detail="提示词库为空")
+        if glossary_block:
+            prompt = prompt.rstrip() + "\n\n" + glossary_block
+        return {
+            "prompt": prompt,
+            "count": end - start + 1,
+            "total": total,
+            "lang": lang,
+            "chars": len(prompt),
+            "glossary_count": len(glossary_entries),
+            "max_cpl": DEFAULT_MAX_CPL,
+            "mode": mode,
+            "from": start,
+            "to": end,
+            "range": {"from": start, "to": end},
+            "source_digest": sub_digest,
+            "chapter_digest": ch_digest,
+            "chapter": win["label"],
+            "chapter_id": win["chapter_id"],
+            "template_id": template["id"],
+            "template_name": template["name"],
+            "category": prompt_store.CATEGORY_TRANSLATE,
+        }
+
+
+def save_chapter_proposal(
+    session: "Session",
+    request: Request,
+    *,
+    chapter: str,
+    kind: str,
+    lang: str,
+    proposal: dict,
+    silent_activity: bool = False,
+):
+    """按章节隔离校验并落盘提案文件（保留 ``silent_activity`` 兼容）。"""
+    from core.textio import write_text_atomic
+
+    from .ws_workspace import emit_workspace_event
+
+    win = resolve_chapter_window(session, request, chapter)
+    with session.lock:
+        global_indices = cues_owned_by_chapter(session.review_cues, win["start"], win["end"])
+        if not global_indices:
+            raise HTTPException(status_code=409, detail=f"章节「{win['label']}」内暂无字幕，无法保存提案")
+        chapter_texts = [session.review_cues[g - 1].text for g in global_indices]
+        data = dict(proposal or {})
+        data["version"] = proposals.PROPOSAL_VERSION
+        data["kind"] = kind
+        if kind == "translate":
+            data["dst_lang"] = data.get("dst_lang") or lang
+        alt_texts = [cue.text for cue in session.alt_review.cues] if session.alt_review else None
+        check, span = _validate_chapter_scoped(data, chapter_texts, alt_texts)
+        if not check.ok:
+            return _rejected_proposal(check)
+        path = _chapter_proposal_path(request, session, kind, lang, win["chapter_id"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_text_atomic(path, proposals.dump_proposal(data))
+
+    session.bump()
+    emit_workspace_event(
+        request.app,
+        {
+            "type": "proposals_changed",
+            "session_id": session.id,
+            "project_id": session.project_id,
+            "kind": kind,
+        },
+    )
+    if silent_activity:
+        request.state.skip_activity = True
+    else:
+        note_actor_activity(
+            request,
+            session,
+            f"[{win['label']}] 提交 AI {kind} 提案（{len(data.get('items') or [])} 条）",
+        )
+    return {
+        "path": str(path),
+        "count": len(data.get("items") or []),
+        "range": {"from": span[0], "to": span[1]} if span != (1, len(chapter_texts)) else None,
+        "chapter": win["label"],
+        "chapter_id": win["chapter_id"],
+        "warnings": check.warnings,
+    }
+
+
+def apply_chapter_polish_locked(
+    session: "Session",
+    request: Request,
+    *,
+    chapter: str,
+    kind: str,
+    lang: str,
+    accept: list[int] | None = None,
+    edits: dict[int, str] | None = None,
+    proposal: dict | None = None,
+):
+    """全程持 ``session.lock`` 将章内润色提案精确写回对应全局槽位。"""
+    win = resolve_chapter_window(session, request, chapter)
+    with session.lock:
+        global_indices = cues_owned_by_chapter(session.review_cues, win["start"], win["end"])
+        if not global_indices:
+            raise HTTPException(status_code=409, detail=f"章节「{win['label']}」内暂无字幕")
+        chapter_cues = [session.review_cues[g - 1] for g in global_indices]
+        chapter_texts = [c.text for c in chapter_cues]
+
+        data = proposal
+        if data is None:
+            data = proposals.load_proposal(
+                _chapter_proposal_path(request, session, kind, lang, win["chapter_id"])
+            )
+            if data is None:
+                raise HTTPException(status_code=409, detail=f"找不到章节「{win['label']}」的提案文件")
+
+        alt_texts = [cue.text for cue in session.alt_review.cues] if session.alt_review else None
+        check, span = _validate_chapter_scoped(data, chapter_texts, alt_texts)
+        if not check.ok:
+            return _rejected_proposal(check)
+
+        accept_set = None if accept is None else {int(i) for i in accept}
+        scoped = span != (1, len(chapter_cues))
+        updated_chapter, changed = proposals.apply_polish_range(
+            chapter_cues,
+            list(data.get("items") or []),
+            span if scoped else None,
+            accept=accept_set,
+            edits={int(k): v for k, v in (edits or {}).items()},
+        )
+        edited_ids: list[str] = []
+        if changed:
+            new_cues = list(session.review_cues)
+            for local_0, g_i in enumerate(global_indices):
+                old_cue = session.review_cues[g_i - 1]
+                new_cue = updated_chapter[local_0]
+                if old_cue.text != new_cue.text:
+                    edited_ids.append(old_cue.id)
+                new_cues[g_i - 1] = new_cue
+            label = (
+                f"[{win['label']}] 应用 AI 提案（片段 {span[0]}–{span[1]}，{changed} 处）"
+                if scoped
+                else f"[{win['label']}] 应用 AI 提案（{changed} 处）"
+            )
+            session.replace_review(new_cues, label=label)
+            mark_garble_edited(request, session, edited_ids)
+            focus_global_0 = global_indices[span[0] - 1] - 1
+            note_actor_activity(request, session, label, focus_index=focus_global_0)
+        snap = _snapshot(session)
+
+    return {
+        **snap,
+        "changed": changed,
+        "range": {"from": span[0], "to": span[1]} if scoped else None,
+        "chapter": win["label"],
+        "chapter_id": win["chapter_id"],
+        "warnings": check.warnings,
+    }
+
+
+def apply_chapter_translation_locked(
+    session: "Session",
+    request: Request,
+    *,
+    chapter: str,
+    lang: str,
+    proposal: dict | None,
+    texts: list[str] | None,
+    accept: list[int] | None,
+    commit_fn,
+) -> dict:
+    """全程持 ``session.lock`` 将章内翻译提案精确合并至全局译文轨对应槽位。"""
+    win = resolve_chapter_window(session, request, chapter)
+    with session.lock:
+        cues = session.review_cues
+        global_indices = cues_owned_by_chapter(cues, win["start"], win["end"])
+        if not global_indices:
+            raise ApiError("SESSION_NO_CUES", message=f"章节「{win['label']}」内暂无字幕，无法应用译文")
+        chapter_texts = [cues[g - 1].text for g in global_indices]
+        ch_total = len(chapter_texts)
+        accept_set = {int(i) for i in accept} if accept is not None else None
+        entry = "in-app"
+        partial = False
+        first = last = 1
+        if proposal is not None:
+            data = dict(proposal)
+            if data.get("kind") != "translate":
+                raise HTTPException(status_code=422, detail="这不是一份翻译提案")
+            try:
+                first, last = proposals.source_span(data, ch_total)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            scoped = (first, last) != (1, ch_total)
+            check = proposals.validate_proposal(
+                data,
+                chapter_texts[first - 1 : last],
+                span=(first, last) if scoped else None,
+            )
+            if not check.ok:
+                raise HTTPException(
+                    status_code=check.status,
+                    detail="；".join(check.errors) or "提案无效",
+                )
+            scope_texts = [
+                str(item.get("after") or "")
+                for item in sorted(data["items"], key=lambda it: it["i"])
+            ]
+            entry = str(data.get("entry") or "in-app")
+            partial = scoped
+            updates = {
+                global_indices[first - 1 + offset] - 1: text
+                for offset, text in enumerate(scope_texts)
+                if accept_set is None or (first + offset) in accept_set
+            }
+            label = (
+                f"[{win['label']}] 局部应用 {lang} 译文（第 {first}–{last} 条，{len(updates)} 条）"
+                if scoped
+                else f"[{win['label']}] 应用 {lang} 译文（{len(updates)} 条）"
+            )
+        else:
+            raw_texts = [str(t or "") for t in (texts or [])]
+            if len(raw_texts) != ch_total:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"章内译文条数不符：{len(raw_texts)} 条译文 / 本章 {ch_total} 条字幕",
+                )
+            updates = {
+                global_indices[idx] - 1: text
+                for idx, text in enumerate(raw_texts)
+                if accept_set is None or (idx + 1) in accept_set
+            }
+            label = f"[{win['label']}] 应用 {lang} 译文（{len(updates)} 条）"
+
+        result, changed, kept = commit_fn(
+            session,
+            lang,
+            cues,
+            updates,
+            skip_empty=proposal is not None,
+            sync_unchanged_base=True,
+            label=label,
+            entry=entry,
+        )
+        result.update(
+            {
+                "applied": len(updates),
+                "changed": len(changed),
+                "kept_empty": kept,
+                "chapter": win["label"],
+                "chapter_id": win["chapter_id"],
+            }
+        )
+        if partial:
+            result.update({"partial": True, "range": {"from": first, "to": last}})
+        focus_global_0 = global_indices[first - 1] - 1
+        note_actor_activity(request, session, label, focus_index=focus_global_0)
+        return result
+
+
 __all__ = [
+    "apply_chapter_polish_locked",
+    "apply_chapter_translation_locked",
     "build_chapter_cues_response",
+    "build_chapter_prompt_slice",
     "chapter_source_digest",
     "cues_owned_by_chapter",
     "map_local_index",
     "resolve_chapter_window",
+    "save_chapter_proposal",
 ]

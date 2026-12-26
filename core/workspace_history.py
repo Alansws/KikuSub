@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -20,6 +21,7 @@ from typing import Any
 from .textio import write_text_atomic
 
 log = logging.getLogger(__name__)
+_LOCK = threading.RLock()
 
 SCHEMA_VERSION = 1
 AUTO_MILESTONE_LIMIT = 30
@@ -209,41 +211,42 @@ def create_milestone(
     snap = dict(snapshot or {})
     cue_count = len(snap.get("cues") or [])
 
-    doc = load_milestones_doc(output_dir, media_path, media_key, project_dir=project_dir)
-    items: list[dict[str, Any]] = doc["items"]
+    with _LOCK:
+        doc = load_milestones_doc(output_dir, media_path, media_key, project_dir=project_dir)
+        items: list[dict[str, Any]] = doc["items"]
 
-    if norm_kind == "manual":
-        manual_count = sum(1 for item in items if item.get("kind") != "auto")
-        if manual_count >= MANUAL_MILESTONE_LIMIT:
-            raise ValueError(f"手动里程碑已达上限（{MANUAL_MILESTONE_LIMIT} 条），请先清理旧存档")
+        if norm_kind == "manual":
+            manual_count = sum(1 for item in items if item.get("kind") != "auto")
+            if manual_count >= MANUAL_MILESTONE_LIMIT:
+                raise ValueError(f"手动里程碑已达上限（{MANUAL_MILESTONE_LIMIT} 条），请先清理旧存档")
 
-    record: dict[str, Any] = {
-        "id": f"ms_{uuid.uuid4().hex[:12]}",
-        "title": clean_title,
-        "kind": norm_kind,
-        "actor": norm_actor,
-        "category": clean_category,
-        "at": round(float(at if at is not None else time.time()), 3),
-        "cue_count": cue_count,
-        "summary": clean_summary,
-        "source_seq": int(source_seq or 0),
-        "snapshot": snap,
-    }
-    items.append(record)
+        record: dict[str, Any] = {
+            "id": f"ms_{uuid.uuid4().hex[:12]}",
+            "title": clean_title,
+            "kind": norm_kind,
+            "actor": norm_actor,
+            "category": clean_category,
+            "at": round(float(at if at is not None else time.time()), 3),
+            "cue_count": cue_count,
+            "summary": clean_summary,
+            "source_seq": int(source_seq or 0),
+            "snapshot": snap,
+        }
+        items.append(record)
 
-    if norm_kind == "auto":
-        auto_items = [item for item in items if item.get("kind") == "auto"]
-        if len(auto_items) > AUTO_MILESTONE_LIMIT:
-            auto_items.sort(key=lambda item: float(item.get("at") or 0.0))
-            evict_ids = {item["id"] for item in auto_items[: len(auto_items) - AUTO_MILESTONE_LIMIT]}
-            items = [item for item in items if item.get("id") not in evict_ids]
+        if norm_kind == "auto":
+            auto_items = [item for item in items if item.get("kind") == "auto"]
+            if len(auto_items) > AUTO_MILESTONE_LIMIT:
+                auto_items.sort(key=lambda item: float(item.get("at") or 0.0))
+                evict_ids = {item["id"] for item in auto_items[: len(auto_items) - AUTO_MILESTONE_LIMIT]}
+                items = [item for item in items if item.get("id") not in evict_ids]
 
-    doc["media_path"] = str(media_path or doc.get("media_path") or "")
-    doc["items"] = items
-    _write_json_with_bak(
-        milestones_path(output_dir, media_path, media_key, project_dir=project_dir), doc
-    )
-    return _strip_snapshot(record)
+        doc["media_path"] = str(media_path or doc.get("media_path") or "")
+        doc["items"] = items
+        _write_json_with_bak(
+            milestones_path(output_dir, media_path, media_key, project_dir=project_dir), doc
+        )
+        return _strip_snapshot(record)
 
 
 def delete_milestone(
@@ -254,15 +257,16 @@ def delete_milestone(
     *,
     project_dir: str | Path | None = None,
 ) -> bool:
-    doc = load_milestones_doc(output_dir, media_path, media_key, project_dir=project_dir)
-    before = len(doc["items"])
-    doc["items"] = [item for item in doc["items"] if item.get("id") != milestone_id]
-    if len(doc["items"]) == before:
-        return False
-    _write_json_with_bak(
-        milestones_path(output_dir, media_path, media_key, project_dir=project_dir), doc
-    )
-    return True
+    with _LOCK:
+        doc = load_milestones_doc(output_dir, media_path, media_key, project_dir=project_dir)
+        before = len(doc["items"])
+        doc["items"] = [item for item in doc["items"] if item.get("id") != milestone_id]
+        if len(doc["items"]) == before:
+            return False
+        _write_json_with_bak(
+            milestones_path(output_dir, media_path, media_key, project_dir=project_dir), doc
+        )
+        return True
 
 
 def save_history_tail(

@@ -57,6 +57,8 @@ class SaveProposalRequest(BaseModel):
     lang: str = ""
     proposal: dict = Field(default_factory=dict)
     silent_activity: bool = False
+    chapter: str = ""
+    lease: str = ""
 
 
 class AiConfigPatch(BaseModel):
@@ -143,11 +145,11 @@ class ImportRequest(BaseModel):
 class ApplyRequest(BaseModel):
     kind: str = "polish"
     lang: str = ""
-    # None = 全采纳；[] = 全拒绝（不压历史、不改字幕）
     accept: list[int] | None = None
     edits: dict[int, str] = Field(default_factory=dict)
-    # 内联提案优先；缺省则从磁盘读
     proposal: dict | None = None
+    chapter: str = ""
+    lease: str = ""
 
 
 def _normalize(kind: str, lang: str) -> tuple[str, str]:
@@ -686,20 +688,19 @@ def get_manual_prompt(
     indices: str = "",
     style_profile: str = "",
     background: str = "",
+    chapter: str = "",
     session: Session = Depends(get_session),
 ) -> dict:
-    """「一键复制提示词」：把当前字幕整成 SRT 塞进所选模板，供用户粘到任意聊天窗。
-
-    模板来自 ``prompts.json``（设置页可编辑、AI 优化台可切换）；没有选择时用
-    当前选中的模板。润色走内置提示词，不需要 API Key，也不要求 AI 优化开关。
-    """
+    """「一键复制提示词」：把当前字幕整成 SRT 塞进所选模板，供用户粘到任意聊天窗。"""
     kind, lang = _normalize(kind, lang)
-    cues = session.review_cues
-    if not cues:
-        raise ApiError("SESSION_NO_CUES")
     mode = (mode or "single").strip().lower()
     if mode not in ("single", "dual"):
         raise HTTPException(status_code=422, detail=f"未知的润色模式：{mode}")
+    if (chapter or "").strip():
+        from .chapter_parallel import build_chapter_prompt_slice
+        return build_chapter_prompt_slice(session, request, chapter=chapter, kind=kind, lang=lang, template_id=template_id, mode=mode, from_index=from_index, to_index=to_index, indices=indices, style_profile=style_profile, background=background)
+    cues = session.review_cues
+    if not cues: raise ApiError("SESSION_NO_CUES")
     alt = session.alt_review
     if kind == "polish" and mode == "dual" and (alt is None or not alt.cues):
         raise HTTPException(status_code=409, detail="当前没有第二版字幕：先在转写页把另一引擎的稿放进双引擎复核，或到双引擎复核页导入一份已有字幕")
@@ -1037,26 +1038,19 @@ def save_proposal(
     request: Request,
     session: Session = Depends(get_session),
 ) -> dict:
-    """保存/覆盖提案（前端「另存」与外部 agent 的兜底通道）。
-
-    写盘前必须校验：宁可拒绝，也不要落一份应用不了的提案。
-    """
+    """保存/覆盖提案（前端「另存」与外部 agent 的兜底通道）。写盘前必须校验。"""
     kind, lang = _normalize(payload.kind, payload.lang)
+    if (payload.chapter or "").strip():
+        from .chapter_parallel import save_chapter_proposal
+        return save_chapter_proposal(session, request, chapter=payload.chapter, kind=kind, lang=lang, proposal=payload.proposal, silent_activity=payload.silent_activity)
     texts = _current_texts(session)
-    if not texts:
-        raise HTTPException(status_code=409, detail="当前没有可对照的字幕，无法保存提案")
-
+    if not texts: raise HTTPException(status_code=409, detail="当前没有可对照的字幕，无法保存提案")
     data = dict(payload.proposal or {})
-    # 前端另存时可能只带 items：把身份字段按本次请求补齐，避免写坏契约
-    data["version"] = proposals.PROPOSAL_VERSION
-    data["kind"] = kind
-    if kind == "translate":
-        data["dst_lang"] = data.get("dst_lang") or lang
-
+    data["version"], data["kind"] = proposals.PROPOSAL_VERSION, kind
+    if kind == "translate": data["dst_lang"] = data.get("dst_lang") or lang
     alt_texts = [cue.text for cue in session.alt_review.cues] if session.alt_review else None
     check, span = _validate_scoped(data, texts, alt_texts)
-    if not check.ok:
-        return _rejected(check)
+    if not check.ok: return _rejected(check)
 
     path = _path_for(request, session, kind, lang)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1111,6 +1105,9 @@ def import_proposal(
     这比要求 agent 猜 output_dir 更可靠。
     """
     kind, lang = _normalize(payload.kind, payload.lang)
+    if (payload.chapter or "").strip():
+        from .chapter_parallel import save_chapter_proposal
+        return save_chapter_proposal(session, request, chapter=payload.chapter, kind=kind, lang=lang, proposal=payload.proposal, silent_activity=payload.silent_activity)
     texts = _current_texts(session)
     if not texts:
         raise HTTPException(status_code=409, detail="当前没有可对照的字幕，无法导入提案")
@@ -1159,8 +1156,10 @@ def apply_proposal(
     """把提案（或其中被采纳的部分）写进核对台。**时间码不变，历史只压一次。**"""
     kind, lang = _normalize(payload.kind, payload.lang)
     if kind != "polish":
-        # 译文走平行轨，不能覆盖 review_cues（文档 D-3 / §6.2.2），M3 再开
         raise HTTPException(status_code=422, detail="翻译提案请走 /api/translations 应用")
+    if (payload.chapter or "").strip():
+        from .chapter_parallel import apply_chapter_polish_locked
+        return apply_chapter_polish_locked(session, request, chapter=payload.chapter, kind=kind, lang=lang, accept=payload.accept, edits=payload.edits, proposal=payload.proposal)
 
     cues = session.review_cues
     if not cues:

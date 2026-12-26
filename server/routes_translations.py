@@ -37,8 +37,10 @@ class ApplyTranslationRequest(BaseModel):
     # 二选一：直接给译文数组（长度必须与核对台一致），或给一份 translate 提案
     texts: list[str] | None = None
     proposal: dict | None = None
-    # 逐条采纳的**全片 1 基序号**；缺省 = 全采纳。补译 / 取消勾选都靠它。
+    # 逐条采纳的**全片 1 基序号**（章内模式为章内 1..N）；缺省 = 全采纳。补译 / 取消勾选都靠它。
     accept: list[int] | None = None
+    chapter: str = ""
+    lease: str = ""
 
 
 class ImportTranslationRequest(BaseModel):
@@ -284,81 +286,95 @@ def apply_translation(
     lang = (payload.lang or "").strip()
     if not lang:
         raise HTTPException(status_code=422, detail="必须指定语种")
-    cues = session.review_cues
-    if not cues:
-        raise ApiError("SESSION_NO_CUES", message="当前没有字幕，无法应用译文")
+    if (payload.chapter or "").strip():
+        from .chapter_parallel import apply_chapter_translation_locked
 
-    total = len(cues)
-    accept = {int(i) for i in payload.accept} if payload.accept is not None else None
-    entry = "in-app"
-    partial = False
-    first = last = 1
-    if payload.proposal is not None:
-        data = dict(payload.proposal)
-        kind = data.get("kind")
-        if kind != "translate":
-            raise HTTPException(status_code=422, detail="这不是一份翻译提案")
-        try:
-            first, last = proposals.source_span(data, total)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        scoped = (first, last) != (1, total)
-        check = proposals.validate_proposal(
-            data,
-            [c.text for c in cues[first - 1 : last]],
-            span=(first, last) if scoped else None,
+        return apply_chapter_translation_locked(
+            session,
+            request,
+            chapter=payload.chapter,
+            lang=lang,
+            proposal=payload.proposal,
+            texts=payload.texts,
+            accept=payload.accept,
+            commit_fn=_commit_merged,
         )
-        if not check.ok:
-            raise HTTPException(
-                status_code=check.status,
-                detail="；".join(check.errors) or "提案无效",
-            )
-        scope_texts = [
-            str(item.get("after") or "")
-            for item in sorted(data["items"], key=lambda it: it["i"])
-        ]
-        entry = str(data.get("entry") or "in-app")
-        partial = scoped
-        updates = {
-            first - 1 + offset: text
-            for offset, text in enumerate(scope_texts)
-            if accept is None or (first + offset) in accept
-        }
-        label = (
-            f"局部应用 {lang} 译文（第 {first}–{last} 条，{len(updates)} 条）"
-            if scoped
-            else f"应用 {lang} 译文（{len(updates)} 条）"
-        )
-    else:
-        texts = [str(t or "") for t in (payload.texts or [])]
-        if len(texts) != total:
-            raise HTTPException(
-                status_code=422,
-                detail=f"译文条数不符：{len(texts)} 条译文 / {len(cues)} 条字幕",
-            )
-        updates = {
-            index: text
-            for index, text in enumerate(texts)
-            if accept is None or (index + 1) in accept
-        }
-        label = f"应用 {lang} 译文（{len(updates)} 条）"
+    with session.lock:
+        cues = session.review_cues
+        if not cues:
+            raise ApiError("SESSION_NO_CUES", message="当前没有字幕，无法应用译文")
 
-    result, changed, kept = _commit_merged(
-        session,
-        lang,
-        cues,
-        updates,
-        # 提案里的空 after = 本批没有这一条；直接给 texts 数组时每一格都是最终值。
-        skip_empty=payload.proposal is not None,
-        sync_unchanged_base=True,
-        label=label,
-        entry=entry,
-    )
-    result.update({"applied": len(updates), "changed": len(changed), "kept_empty": kept})
-    if partial:
-        result.update({"partial": True, "range": {"from": first, "to": last}})
-    note_actor_activity(request, session, label)
-    return result
+        total = len(cues)
+        accept = {int(i) for i in payload.accept} if payload.accept is not None else None
+        entry = "in-app"
+        partial = False
+        first = last = 1
+        if payload.proposal is not None:
+            data = dict(payload.proposal)
+            kind = data.get("kind")
+            if kind != "translate":
+                raise HTTPException(status_code=422, detail="这不是一份翻译提案")
+            try:
+                first, last = proposals.source_span(data, total)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            scoped = (first, last) != (1, total)
+            check = proposals.validate_proposal(
+                data,
+                [c.text for c in cues[first - 1 : last]],
+                span=(first, last) if scoped else None,
+            )
+            if not check.ok:
+                raise HTTPException(
+                    status_code=check.status,
+                    detail="；".join(check.errors) or "提案无效",
+                )
+            scope_texts = [
+                str(item.get("after") or "")
+                for item in sorted(data["items"], key=lambda it: it["i"])
+            ]
+            entry = str(data.get("entry") or "in-app")
+            partial = scoped
+            updates = {
+                first - 1 + offset: text
+                for offset, text in enumerate(scope_texts)
+                if accept is None or (first + offset) in accept
+            }
+            label = (
+                f"局部应用 {lang} 译文（第 {first}–{last} 条，{len(updates)} 条）"
+                if scoped
+                else f"应用 {lang} 译文（{len(updates)} 条）"
+            )
+        else:
+            texts = [str(t or "") for t in (payload.texts or [])]
+            if len(texts) != total:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"译文条数不符：{len(texts)} 条译文 / {len(cues)} 条字幕",
+                )
+            updates = {
+                index: text
+                for index, text in enumerate(texts)
+                if accept is None or (index + 1) in accept
+            }
+            label = f"应用 {lang} 译文（{len(updates)} 条）"
+
+        result, changed, kept = _commit_merged(
+            session,
+            lang,
+            cues,
+            updates,
+            # 提案里的空 after = 本批没有这一条；直接给 texts 数组时每一格都是最终值。
+            skip_empty=payload.proposal is not None,
+            sync_unchanged_base=True,
+            label=label,
+            entry=entry,
+        )
+        result.update({"applied": len(updates), "changed": len(changed), "kept_empty": kept})
+        if partial:
+            result.update({"partial": True, "range": {"from": first, "to": last}})
+        note_actor_activity(request, session, label)
+        return result
 
 
 # 注意：这条必须声明在 `/api/translations/{lang}/{index}` 之前。FastAPI 按声明顺序
