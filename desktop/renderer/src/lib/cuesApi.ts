@@ -75,6 +75,19 @@ export interface ChapterMark {
   coverage?: ChapterCoverage;
 }
 
+export interface ChapterLeaseInfo {
+  lease_id: string;
+  chapter_id: string;
+  chapter_title: string;
+  start: number;
+  end: number;
+  owner?: string;
+  claimed_at: number;
+  last_seen_at: number;
+  ttl_s: number;
+  expires_at: number;
+}
+
 export interface ChaptersPayload {
   marks: ChapterMark[];
   /** 实际写进容器的区间（已排序、已衔接 / 防重叠）。 */
@@ -92,6 +105,7 @@ export interface ChaptersPayload {
   out_of_order_numbers?: boolean;
   uncovered_gaps?: ChapterGap[];
   active_scope?: ActiveScopeInfo | null;
+  active_leases?: ChapterLeaseInfo[];
   scope_refreshed?: boolean;
   changed?: number;
   can_undo?: boolean;
@@ -993,6 +1007,25 @@ export function cuesApi(req: CuesReq) {
   /** 只传要改的那一段（另一端保持不动）。 */
   saveFillers: (body: { extra?: string[]; muted?: string[] }) =>
     req<FillersPayload>('/api/fillers', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  autoSplitChapters: (body: {
+    start?: number;
+    end?: number | null;
+    parts?: number | null;
+    chunk_min?: number;
+    prefix?: string;
+    dry_run?: boolean;
+  }) =>
+    req<{
+      dry_run: boolean;
+      parts: number;
+      degraded: boolean;
+      chapters: { title: string; start: number; end: number; range_tc: string; cue_count: number; duration_s: number }[];
+      prompts: string[];
+    }>('/api/chapters/auto-split', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

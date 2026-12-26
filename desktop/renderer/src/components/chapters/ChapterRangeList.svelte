@@ -99,6 +99,11 @@
               <span class="ord">#{ord}</span>
             {/if}
             <span class="t">{mark.title || '未命名'}</span>
+            {#if chapters.activeLeases.some((l) => l.chapter_id === mark.id)}
+              <span class="lease-lock" title="Agent 并行锁定中">
+                <Icon name="lock" size={11} />
+              </span>
+            {/if}
             {#if active}
               <span class="active-dot" title="当前活跃处理范围 / Agent 作用域"></span>
             {/if}
@@ -283,6 +288,12 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+  .lease-lock {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    color: var(--warn);
   }
   .active-dot {
     flex: none;

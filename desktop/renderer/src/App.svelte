@@ -16,6 +16,7 @@
   import StatusBar from './components/StatusBar.svelte';
   import DockProgressSync from './components/DockProgressSync.svelte';
   import AgentMonitorDrawer from './components/AgentMonitorDrawer.svelte';
+  import ParallelChapterBanner from './components/ParallelChapterBanner.svelte';
   import BatchQueueModal from './components/BatchQueueModal.svelte';
   import GlossaryDrawer from './components/glossary/GlossaryDrawer.svelte';
   import Inspector from './components/Inspector.svelte';
@@ -685,13 +686,11 @@
 />
 
 <div class="shell">
-  <!-- 标题栏横跨整窗：红绿灯永远落在它里面，侧栏不必再为原生控件让位 -->
   <Toolbar />
-
   <div class="shell-body">
     <Sidebar />
-
     <div class="main">
+      <ParallelChapterBanner />
       <div class="workspace">
         <section class="content">
           {#if visitedViews.has('import')}

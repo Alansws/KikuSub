@@ -18,6 +18,7 @@ import {
   type ChapterMark,
   type ChaptersPayload,
 } from './api';
+import type { ChapterLeaseInfo } from './cuesApi';
 import { CoverageGate, mergeCoverage } from './chapterCoverage';
 import {
   autoChapterName,
@@ -53,6 +54,8 @@ export const chapters = $state({
   uncoveredGaps: [] as ChapterGap[],
   /** 服务端当前会话锁定的活跃作用域（Agent / CLI / 章节联动）。 */
   activeScope: null as ActiveScopeInfo | null,
+  /** 并行分章模式下的活跃内存租约列表。 */
+  activeLeases: [] as ChapterLeaseInfo[],
   loading: false,
   saving: false,
   error: '',
@@ -196,6 +199,7 @@ function applyPayload(data: ChaptersPayload, path: string, prevClipId = ''): voi
     data.uncovered_gaps ??
     findUncoveredGaps(marks, data.duration || play.duration || app.media?.duration || 0);
   chapters.activeScope = data.active_scope ?? null;
+  chapters.activeLeases = data.active_leases ?? [];
   chapters.forPath = path;
   // 时刻点草稿指向的标记已经不在了（别的窗口删掉 / 撤销掉）：草稿一起作废；新建自由草稿（from=null）保留
   if (chapters.draft?.from && !marks.some((mark) => mark.id === chapters.draft?.from)) {
@@ -213,6 +217,7 @@ export async function loadChapters(force = false): Promise<void> {
     chapters.outOfOrderNumbers = false;
     chapters.uncoveredGaps = [];
     chapters.activeScope = null;
+    chapters.activeLeases = [];
     chapters.forPath = path;
     return;
   }
@@ -297,6 +302,7 @@ export async function refreshChapterCoverage(): Promise<void> {
     const next = mergeCoverage(chapters.marks, data.marks);
     if (next !== chapters.marks) chapters.marks = next;
     if (data.active_scope !== undefined) chapters.activeScope = data.active_scope ?? null;
+    if (data.active_leases !== undefined) chapters.activeLeases = data.active_leases ?? [];
   } catch {
     /* 静默：见上 */
   }
@@ -542,6 +548,7 @@ export function clearChaptersState(): void {
   chapters.outOfOrderNumbers = false;
   chapters.uncoveredGaps = [];
   chapters.activeScope = null;
+  chapters.activeLeases = [];
   chapters.forPath = '';
   chapters.selection = null;
   chapters.draft = null;
