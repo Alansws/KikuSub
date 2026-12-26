@@ -230,7 +230,7 @@
 
     <div class="right-controls">
       <MacButton
-        variant="ghost"
+        variant="secondary"
         size="sm"
         active={lexicon.selecting}
         title="多选：勾选后可批量打标签、导出或删除"
@@ -243,7 +243,7 @@
       </MacButton>
       {#if lexicon.selecting}
         <MacButton
-          variant="ghost"
+          variant="secondary"
           size="sm"
           title="全选当前筛选结果"
           onclick={() => selectAllVisible(visibleIds)}

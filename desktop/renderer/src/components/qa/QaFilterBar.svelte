@@ -24,6 +24,7 @@
     viewPending,
     viewDone,
     viewTotal,
+    listenTotal,
     hasLowGroup,
     missCount,
     lowCount,
@@ -43,6 +44,7 @@
     viewPending: number;
     viewDone: number;
     viewTotal: number;
+    listenTotal: number;
     hasLowGroup: boolean;
     missCount: number;
     lowCount: number;
@@ -142,27 +144,6 @@
           {chip.label}{#if chip.count}<span class="qc">{chip.count}</span>{/if}
         </button>
       {/each}
-      {#if hasLowGroup}
-        <span class="qa-div" aria-hidden="true"></span>
-        {#each [
-          { key: 'miss', label: '漏检', count: missCount },
-          { key: 'low', label: '低置信', count: lowCount },
-          { key: 'all', label: '全部', count: viewTotal },
-        ] as chip (chip.key)}
-          <button
-            type="button"
-            class="qa-chip"
-            class:active={effectiveGroup === chip.key}
-            aria-pressed={effectiveGroup === chip.key}
-            onclick={() => {
-              qaView.listenGroup = chip.key as ListenGroup;
-            }}
-            title={`问题类型：${chip.label}`}
-          >
-            {chip.label}{#if chip.count}<span class="qc">{chip.count}</span>{/if}
-          </button>
-        {/each}
-      {/if}
     {/if}
   </div>
 
@@ -246,6 +227,29 @@
   {/if}
 </div>
 
+{#if qaView.source === 'listen' && hasLowGroup}
+  <div class="qa-subbar" role="group" aria-label="问题类型筛选">
+    {#each [
+      { key: 'all', label: '全部', count: listenTotal },
+      { key: 'miss', label: '漏检', count: missCount },
+      { key: 'low', label: '低置信', count: lowCount },
+    ] as chip (chip.key)}
+      <button
+        type="button"
+        class="qa-chip"
+        class:active={effectiveGroup === chip.key}
+        aria-pressed={effectiveGroup === chip.key}
+        onclick={() => {
+          qaView.listenGroup = chip.key as ListenGroup;
+        }}
+        title={`问题类型：${chip.label}`}
+      >
+        {chip.label}{#if chip.count}<span class="qc">{chip.count}</span>{/if}
+      </button>
+    {/each}
+  </div>
+{/if}
+
 <style>
   .qa-bar {
     display: flex;
@@ -318,12 +322,16 @@
     font-variant-numeric: tabular-nums;
     opacity: 0.72;
   }
-  .qa-div {
-    flex: 0 0 1px;
-    width: 1px;
-    height: 14px;
-    background: var(--line);
-    margin: 0 1px;
+  .qa-subbar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3);
+    flex: 0 0 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    box-shadow: inset 0 -1px 0 var(--separator-soft);
   }
   .qa-bar :global(.qa-chapter-btn),
   .qa-bar :global(.qa-tool) {

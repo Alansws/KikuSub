@@ -127,6 +127,17 @@
     background: var(--raise-hover);
     border-color: var(--btn-line-hover);
   }
+  .ui-btn-secondary.ui-btn-active {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+    box-shadow: none;
+  }
+  .ui-btn-secondary.ui-btn-active:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--accent-text);
+    border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+  }
 
   .ui-btn-primary {
     background: var(--accent);
@@ -230,6 +241,9 @@
     background: transparent;
     border: 1px solid transparent;
     box-shadow: none;
+  }
+  .ui-btn-toolbar.ui-btn-sm {
+    height: 24px;
   }
   .ui-btn-toolbar:hover:not(:disabled) {
     background: var(--fill);

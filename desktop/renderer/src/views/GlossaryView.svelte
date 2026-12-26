@@ -251,7 +251,8 @@
 
       {#if activeTab === 'project'}
         <MacButton
-          variant={showExtract ? 'primary' : 'secondary'}
+          variant="secondary"
+          active={showExtract}
           size="sm"
           onclick={() => (showExtract = !showExtract)}
         >
@@ -259,7 +260,8 @@
           <span>AI 提取专名</span>
         </MacButton>
         <MacButton
-          variant={showScan ? 'primary' : 'secondary'}
+          variant="secondary"
+          active={showScan}
           size="sm"
           onclick={() => {
             showScan = !showScan;
@@ -271,7 +273,7 @@
           <Icon name="search" size={12} />
           <span>全片巡检</span>
         </MacButton>
-        <MacButton variant="primary" size="sm" onclick={startNew}>
+        <MacButton variant={draft || showExtract ? 'secondary' : 'primary'} size="sm" onclick={startNew}>
           <Icon name="plus" size={12} />
           <span>新建专名</span>
         </MacButton>
@@ -285,7 +287,7 @@
           <Icon name="plus" size={12} />
           <span>导入常用日语人名</span>
         </MacButton>
-        <MacButton variant="primary" size="sm" onclick={startNew}>
+        <MacButton variant={draft ? 'secondary' : 'primary'} size="sm" onclick={startNew}>
           <Icon name="plus" size={12} />
           <span>新建总库词条</span>
         </MacButton>
@@ -309,7 +311,7 @@
           </span>
         </div>
         <MacButton
-          variant="primary"
+          variant="secondary"
           size="sm"
           disabled={glossary.saving}
           onclick={() =>
@@ -510,7 +512,7 @@
           </label>
         </div>
         <div class="glv-editor-actions">
-          <MacButton variant="ghost" size="sm" onclick={cancelEdit}>
+          <MacButton variant="secondary" size="sm" onclick={cancelEdit}>
             <span>取消</span>
           </MacButton>
           <MacButton variant="primary" size="sm" onclick={() => void saveDraft()}>

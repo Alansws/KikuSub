@@ -28,9 +28,9 @@
   }
 
   const steps = [
-    { title: '1 · 导入素材', desc: '拖入视频、音频或已有字幕，原文件不会被修改或上传' },
-    { title: '2 · 本地转写', desc: '离线识别或用已有台本自动精确对齐时间轴' },
-    { title: '3 · 精校与导出', desc: '听音精修与双语翻译，最后导出字幕或压制成片' },
+    { title: '1 · 准备素材', desc: '视频、音频或现有字幕' },
+    { title: '2 · 本地转写', desc: '离线识别或台本精确对齐' },
+    { title: '3 · 精校与导出', desc: '听音修订、翻译并导出成片' },
   ];
 </script>
 
@@ -55,13 +55,13 @@
 <style>
   .qs-wrap {
     position: relative;
-    width: min(680px, 100%);
+    width: min(620px, 100%);
     margin: 0 auto;
-    padding: var(--sp-3) var(--sp-8) var(--sp-3) var(--sp-4);
+    padding: var(--sp-3) var(--sp-5);
     border-radius: var(--rad-card);
-    background: var(--surface);
-    box-shadow: var(--shadow-card);
-    text-align: left;
+    background: color-mix(in srgb, var(--surface) 68%, transparent);
+    border: 0.5px solid var(--line-2);
+    text-align: center;
   }
   .qs-grid {
     display: grid;
@@ -71,23 +71,32 @@
   .qs-cell {
     display: flex;
     flex-direction: column;
+    align-items: center;
     gap: var(--sp-1);
     min-width: 0;
   }
   .qs-title {
     font-size: var(--fs-sm);
-    font-weight: 600;
-    color: var(--ink);
+    font-weight: 550;
+    color: var(--ink-2);
   }
   .qs-desc {
-    font-size: 11.5px;
+    font-size: var(--fs-label);
     line-height: 1.45;
     color: var(--ink-3);
   }
   .qs-close {
     position: absolute;
-    top: var(--sp-2);
-    right: var(--sp-2);
+    top: var(--sp-1);
+    right: var(--sp-1);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--dur-fast) var(--ease);
+  }
+  .qs-wrap:hover .qs-close,
+  .qs-wrap:focus-within .qs-close {
+    opacity: 1;
+    pointer-events: auto;
   }
   @media (max-width: 640px) {
     .qs-grid {

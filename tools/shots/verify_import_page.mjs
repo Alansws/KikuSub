@@ -28,7 +28,84 @@ const CUES = [
   { start: 3.0, end: 4.4, text: '雨の日だけ、君はここに来る。' },
 ];
 
-const EVAL = String.raw`
+const SINGLE_EVAL = String.raw`
+  (async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const until = async (fn, ms = 12000) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        const hit = fn();
+        if (hit) return hit;
+        await sleep(90);
+      }
+      return null;
+    };
+    const text = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : null);
+    const q = (sel) => document.querySelector(sel);
+
+    const nav = document.querySelector('.sb-item[data-sb-view="import"]');
+    nav?.click();
+    if (!(await until(() => q('.import-pane') && q('.active-row')))) {
+      return JSON.stringify({ error: '导入页没有落地', title: q('.doc-title')?.textContent });
+    }
+    await sleep(400);
+
+    const headerBtns = [...document.querySelectorAll('.page-actions button')].map((el) => text(el));
+    const hasHeaderMore = Boolean(q('.page-actions button[aria-label="导入更多操作"]'));
+    const activeOpsButtons = [...document.querySelectorAll('.active-ops button')];
+    const activeOpsAllMd =
+      activeOpsButtons.length === 3 &&
+      activeOpsButtons.every((el) => el.classList.contains('ui-btn-md'));
+    const activeOpsNoGhost =
+      activeOpsButtons.length === 3 &&
+      activeOpsButtons.every((el) => !el.classList.contains('ui-btn-ghost'));
+    const primaryBtns = [...document.querySelectorAll('.import-pane button.ui-btn-primary')];
+    const primaryCount = primaryBtns.length;
+    const primaryInActiveCard = primaryCount === 1 && Boolean(q('.active-ops button.ui-btn-primary'));
+    const primaryHasKbd = primaryBtns.some((el) => Boolean(el.querySelector('kbd')));
+
+    return JSON.stringify({
+      hasDropzone: Boolean(q('.dropzone')),
+      hasDashedBorder: [...document.querySelectorAll('.import-pane *')].some(
+        (el) => getComputedStyle(el).borderStyle.includes('dashed'),
+      ),
+      hasActiveProject: Boolean(q('.active-row')),
+      activeOpsAllMd,
+      activeOpsNoGhost,
+      activeOpsCount: activeOpsButtons.length,
+      primaryCount,
+      primaryInActiveCard,
+      primaryHasKbd,
+      headerBtns,
+      hasHeaderMore,
+      singleState: {
+        hasLibraryBar: Boolean(q('.library-bar')),
+        hasRecentSection: Boolean(q('.library-sec')),
+        hasSingleHint: Boolean(q('.single-hint')),
+        listRows: document.querySelectorAll('.recent-row').length,
+      },
+      ellipsisButtons: [...document.querySelectorAll('.import-pane button')]
+        .map((el) => text(el))
+        .filter((label) => label && label.includes('…')),
+    });
+  })()
+`;
+
+const MULTI_SEED_EVAL = String.raw`
+  (async () => {
+    const now = Date.now();
+    const extraRecents = [
+      { path: '__MEDIA_PATH__', name: 'media.mp4', size: 4037, duration: 5, at: now },
+      { path: '/tmp/kikusub-import-verify/ep02.mp4', name: 'Frieren_EP02_1080p.mp4', size: 245 * 1024 * 1024, duration: 1420, at: now - 3600 * 1000 },
+      { path: '/tmp/kikusub-import-verify/ep03.mkv', name: 'Frieren_EP03_1080p.mkv', size: 312 * 1024 * 1024, duration: 1435, at: now - 86400 * 1000 },
+      { path: '/tmp/kikusub-import-verify/drama.wav', name: 'Radio_Drama_Vol4.wav', size: 96 * 1024 * 1024, duration: 1850, at: now - 172800 * 1000 },
+    ];
+    localStorage.setItem('kikusub.recent', JSON.stringify(extraRecents));
+    return JSON.stringify({ seeded: extraRecents.length });
+  })()
+`;
+
+const MULTI_EVAL = String.raw`
   (async () => {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const until = async (fn, ms = 12000) => {
@@ -51,38 +128,27 @@ const EVAL = String.raw`
 
     const nav = document.querySelector('.sb-item[data-sb-view="import"]');
     nav?.click();
-    if (!(await until(() => q('.import-pane') && document.querySelectorAll('.recent-row').length))) {
-      return JSON.stringify({ error: '导入页没有落地', title: q('.doc-title')?.textContent });
+    if (!(await until(() => q('.import-pane') && document.querySelectorAll('.recent-row').length >= 3))) {
+      return JSON.stringify({
+        error: '多工程态导入页没有落地',
+        listRows: document.querySelectorAll('.recent-row').length,
+        stored: localStorage.getItem('kikusub.recent')?.slice(0, 120),
+      });
     }
-    await sleep(500);
+    await sleep(400);
 
     const delBtn = q('.recent-del');
     const delOpacity = delBtn ? getComputedStyle(delBtn).opacity : null;
     const revealBtn = q('.recent-reveal');
     const revealOpacity = revealBtn ? getComputedStyle(revealBtn).opacity : null;
-    const headerBtns = [...document.querySelectorAll('.page-actions button')].map((el) => text(el));
-    q('.page-actions button[aria-label="导入更多操作"]')?.click();
-    await sleep(180);
-    const moreLabels = [...document.querySelectorAll('.more-menu .more-item')].map((el) => text(el));
-    q('.page-actions button[aria-label="导入更多操作"]')?.click();
-    await sleep(80);
 
     const out = {
-      hasDropzone: Boolean(q('.dropzone')),
-      hasDashedBorder: [...document.querySelectorAll('.import-pane *')].some(
-        (el) => getComputedStyle(el).borderStyle.includes('dashed'),
-      ),
-      hasActiveProject: Boolean(q('.active-row')),
       libraryTitle: text(q('.library-title')),
-      headerBtns,
-      moreLabels,
       hasRevealAction: Boolean(revealBtn),
       revealOpacity,
       delOpacity,
-      ellipsisButtons: [...document.querySelectorAll('.import-pane button')]
-        .map((el) => text(el))
-        .filter((label) => label && label.includes('…')),
       listRows: document.querySelectorAll('.recent-row').length,
+      primaryCount: document.querySelectorAll('.import-pane button.ui-btn-primary').length,
     };
 
     const gridBtn = [...document.querySelectorAll('.library-bar .ui-seg-item')].find((el) =>
@@ -120,11 +186,12 @@ function ensureSeed() {
   return seedPath;
 }
 
-function run() {
-  fs.rmSync(OUT, { recursive: true, force: true });
-  fs.mkdirSync(OUT, { recursive: true });
-  const profile = path.join(BASE, 'profile');
-  fs.rmSync(profile, { recursive: true, force: true });
+function run(evalScript, tag, { resetProfile = true } = {}) {
+  const outDir = path.join(BASE, `out-${tag}`);
+  fs.rmSync(outDir, { recursive: true, force: true });
+  fs.mkdirSync(outDir, { recursive: true });
+  const profile = path.join(BASE, `profile-${tag}`);
+  if (resetProfile) fs.rmSync(profile, { recursive: true, force: true });
   fs.mkdirSync(profile, { recursive: true });
 
   const extra = (process.env.KIKUSUB_SHOT_ELECTRON_ARGS || '').split(/\s+/).filter(Boolean);
@@ -133,11 +200,11 @@ function run() {
     KIKUSUB_ALLOW_MULTIPLE: '1',
     KIKUSUB_WIN_SIZE: '1360x838',
     KIKUSUB_SHOT_DELAY: '3500',
-    KIKUSUB_OUTPUT_DIR: OUT,
-    KIKUSUB_DATA_DIR: path.join(BASE, 'data'),
-    KIKUSUB_PREFERENCES_PATH: path.join(BASE, 'prefs.json'),
+    KIKUSUB_OUTPUT_DIR: outDir,
+    KIKUSUB_DATA_DIR: path.join(BASE, `data-${tag}`),
+    KIKUSUB_PREFERENCES_PATH: path.join(BASE, `prefs-${tag}.json`),
     KIKUSUB_DEV_SEED: ensureSeed(),
-    KIKUSUB_DEV_EVAL: EVAL,
+    KIKUSUB_DEV_EVAL: evalScript.replace('__MEDIA_PATH__', fs.realpathSync(MEDIA)),
   };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.NODE_OPTIONS;
@@ -146,7 +213,7 @@ function run() {
   try {
     stdout = execFileSync(
       'npx',
-      ['electron', '.', `--user-data-dir=${profile}`, `--screenshot=${path.join(BASE, 'import.png')}`, ...extra],
+      ['electron', '.', `--user-data-dir=${profile}`, `--screenshot=${path.join(BASE, `import-${tag}.png`)}`, ...extra],
       { cwd: path.join(ROOT, 'desktop'), env, stdio: 'pipe', timeout: 180_000 },
     ).toString();
   } catch (error) {
@@ -154,7 +221,7 @@ function run() {
     console.error(String(error.stderr ?? '').slice(-800));
   }
   const line = stdout.split('\n').filter((row) => row.startsWith('[eval]')).pop();
-  if (!line) throw new Error('渲染进程没有回传结果');
+  if (!line) throw new Error(`${tag}: 渲染进程没有回传结果`);
   return JSON.parse(line.slice('[eval] '.length));
 }
 
@@ -173,35 +240,53 @@ function check(name, condition, detail) {
 
 function main() {
   ensureMedia();
-  const data = run();
-  if (data.error) throw new Error(`${data.error}（${JSON.stringify(data)}）`);
+  const single = run(SINGLE_EVAL, 'single');
+  if (single.error) throw new Error(`${single.error}（${JSON.stringify(single)}）`);
+  run(MULTI_SEED_EVAL, 'multi', { resetProfile: true });
+  const multi = run(MULTI_EVAL, 'multi', { resetProfile: false });
+  if (multi.error) throw new Error(`${multi.error}（${JSON.stringify(multi)}）`);
 
-  check('网页式虚线上传框已移除', data.hasDropzone === false && data.hasDashedBorder === false, {
-    hasDropzone: data.hasDropzone,
-    hasDashedBorder: data.hasDashedBorder,
+  check('网页式虚线上传框已移除', single.hasDropzone === false && single.hasDashedBorder === false, {
+    hasDropzone: single.hasDropzone,
+    hasDashedBorder: single.hasDashedBorder,
   });
   check(
-    '页头提供「打开文件 ⌘O」「批量队列」',
-    data.headerBtns.some((b) => b.includes('打开文件')) &&
-      data.headerBtns.some((b) => b.includes('批量队列')),
-    data.headerBtns,
+    '页头仅保留「批量队列」与「打开文件」（无悬空 ⋯，无 <kbd>）',
+    single.hasHeaderMore === false &&
+      single.headerBtns.length === 2 &&
+      single.headerBtns.some((b) => b.includes('批量队列')) &&
+      single.headerBtns.some((b) => b.includes('打开文件')) &&
+      single.primaryHasKbd === false,
+    { hasHeaderMore: single.hasHeaderMore, headerBtns: single.headerBtns, primaryHasKbd: single.primaryHasKbd },
   );
   check(
-    '低频「导出文件夹」收进 ⋯ 菜单',
-    (data.moreLabels || []).some((label) => label.includes('导出文件夹')),
-    data.moreLabels,
+    '整屏严格唯一 primary 且有工程态归属 ActiveProjectCard',
+    single.primaryCount === 1 && single.primaryInActiveCard === true && multi.primaryCount === 1,
+    { singlePrimaryCount: single.primaryCount, primaryInActiveCard: single.primaryInActiveCard, multiPrimaryCount: multi.primaryCount },
+  );
+  check(
+    'ActiveProjectCard .active-ops 内 3 枚按钮统一 size="md" 且无 ghost 混排',
+    single.activeOpsAllMd === true && single.activeOpsNoGhost === true,
+    { activeOpsCount: single.activeOpsCount, activeOpsAllMd: single.activeOpsAllMd, activeOpsNoGhost: single.activeOpsNoGhost },
+  );
+  check(
+    '单工程态隐藏冗余搜索栏与重复「最近打开」，仅显示轻提示',
+    single.singleState.hasLibraryBar === false &&
+      single.singleState.hasRecentSection === false &&
+      single.singleState.hasSingleHint === true,
+    single.singleState,
   );
   check(
     '列表行 hover 操作含「在访达中显示」与「移除」',
-    data.hasRevealAction === true && data.revealOpacity === '0' && data.delOpacity === '0',
-    { revealOpacity: data.revealOpacity, delOpacity: data.delOpacity },
+    multi.hasRevealAction === true && multi.revealOpacity === '0' && multi.delOpacity === '0',
+    { revealOpacity: multi.revealOpacity, delOpacity: multi.delOpacity },
   );
-  check('有片时显示「当前工程」卡片', data.hasActiveProject === true);
-  check('「最近打开」媒体库为主角', data.libraryTitle === '最近打开' && data.listRows > 0, data);
-  check('行尾删除按钮默认隐藏（opacity: 0）', data.delOpacity === '0', data.delOpacity);
-  check('整页没有带尾省略号的按钮', Array.isArray(data.ellipsisButtons) && data.ellipsisButtons.length === 0);
-  check('画廊视图可切换且封面保持 16:9', data.gridCards > 0 && (data.gridCover?.w ?? 0) > (data.gridCover?.h ?? 0), data.gridCover);
-  check('切回列表视图仍有一行', data.listRowsAfter > 0, data.listRowsAfter);
+  check('有片时显示「当前工程」卡片', single.hasActiveProject === true);
+  check('多工程态「最近打开」列出 3 条其他工程', multi.libraryTitle === '最近打开' && multi.listRows === 3, multi);
+  check('行尾删除按钮默认隐藏（opacity: 0）', multi.delOpacity === '0', multi.delOpacity);
+  check('整页没有带尾省略号的按钮', Array.isArray(single.ellipsisButtons) && single.ellipsisButtons.length === 0);
+  check('画廊视图可切换且封面保持 16:9', multi.gridCards === 3 && (multi.gridCover?.w ?? 0) > (multi.gridCover?.h ?? 0), multi.gridCover);
+  check('切回列表视图仍有 3 行', multi.listRowsAfter === 3, multi.listRowsAfter);
 
   if (failures.length) {
     console.error(`\n导入页结构回归：${failures.length} 项失败`);

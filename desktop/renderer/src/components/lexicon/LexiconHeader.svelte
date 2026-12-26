@@ -5,7 +5,7 @@
    * 右侧仅留「复习 / 返回词库」+「+ 新建」+「⋯」菜单（含背诵遮罩切换、体检、补齐罗马音、导入、导出、管理标签）。
    */
   import Icon from '../Icon.svelte';
-  import { MacButton, PopoverControl } from '../ui';
+  import { MacButton, OverflowMenu } from '../ui';
   import {
     backfillRomaji,
     lexicon,
@@ -78,9 +78,8 @@
       {#if stats.missing_meaning > 0}
         <MacButton
           size="sm"
-          variant="ghost"
+          variant="secondary"
           active={lexicon.filter === 'incomplete'}
-          class="missing-tip"
           title="只看还没写中文释义的词条"
           onclick={() => setLexiconFilter(lexicon.filter === 'incomplete' ? 'all' : 'incomplete')}
         >
@@ -106,30 +105,18 @@
       新建
     </MacButton>
 
-    <PopoverControl
+    <OverflowMenu
       bind:open={moreOpen}
-      align="right"
+      surface="canvas"
+      size="sm"
       width={224}
-      variant="menu"
       panelClass="lex-more-menu"
-      ariaLabel="更多词库操作"
+      active={mask !== 'off'}
+      label="更多词库操作"
+      hint={mask !== 'off' ? `当前遮罩：${mask === 'meaning' ? '遮释义' : '遮日语'}` : ''}
+      triggerAttrs={{ 'data-lex-more': '' }}
       onclose={() => (moreOpen = false)}
     >
-      {#snippet trigger({ open, toggle })}
-        <MacButton
-          size="sm"
-          variant="ghost"
-          icon
-          active={open || mask !== 'off'}
-          ariaLabel="更多词库操作"
-          ariaExpanded={open}
-          title={mask !== 'off' ? `更多（当前遮罩：${mask === 'meaning' ? '遮释义' : '遮日语'}）` : '更多操作'}
-          data-lex-more
-          onclick={toggle}
-        >
-          <Icon name="more" size={14} />
-        </MacButton>
-      {/snippet}
       {#snippet children()}
         <div class="lex-menu" role="menu" aria-label="更多词库操作">
           <div class="lm-section-title">背诵遮罩</div>
@@ -210,7 +197,7 @@
           </button>
         </div>
       {/snippet}
-    </PopoverControl>
+    </OverflowMenu>
   </div>
 </header>
 
@@ -242,21 +229,6 @@
     font-size: var(--fs-label);
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
-  }
-  .missing-tip {
-    appearance: none;
-    border: 0;
-    padding: 1px var(--sp-2);
-    border-radius: var(--rad-pill);
-    background: var(--fill);
-    color: var(--danger);
-    font: inherit;
-    font-size: var(--fs-label);
-    font-weight: 500;
-    cursor: default;
-  }
-  .missing-tip:hover {
-    background: var(--hover);
   }
   .head-actions {
     display: inline-flex;

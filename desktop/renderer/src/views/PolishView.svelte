@@ -581,7 +581,7 @@
       {/if}
       {#if ai.proposal && ai.mode === 'dual' && dual.exists}
         <IconButton
-          variant="ghost"
+          variant="secondary"
           size="sm"
           label={bCollapsed ? '展开 B 栏' : '折叠 B 栏'}
           active={bCollapsed}
@@ -598,6 +598,7 @@
         onSaveAs={() => void saveAiProposalAs()}
         onDiscard={() => void discardAiProposal()}
       />
+      <span class="aiw-sep" aria-hidden="true"></span>
       <InfoTooltip
         text={[
           '锁定条数与时间码，仅润色文字；改断句请切「重排润色」。',
@@ -637,8 +638,8 @@
       text="先在转写页跑一次，或从导入页导入一份 SRT。"
     >
       {#snippet actions()}
-        <MacButton variant="primary" size="md" onclick={() => setView('transcribe')}>去转写页</MacButton>
         <MacButton variant="secondary" size="md" onclick={() => setView('import')}>导入字幕</MacButton>
+        <MacButton variant="primary" size="md" onclick={() => setView('transcribe')}>去转写页</MacButton>
       {/snippet}
     </EmptyState>
   {:else if !ai.proposal && ai.generating}
@@ -667,17 +668,17 @@
             {channelView.primaryActionLabel}
           </MacButton>
         {:else if pendingPaste}
-          <MacButton variant="primary" size="md" onclick={openPasteSheet}>
-            粘贴第 {ai.chunkIndex} 批结果
-          </MacButton>
           <MacButton variant="secondary" size="md" onclick={() => void copyAiPrompt()}>
             重新复制
           </MacButton>
+          <MacButton variant="primary" size="md" onclick={openPasteSheet}>
+            粘贴第 {ai.chunkIndex} 批结果
+          </MacButton>
         {:else}
+          <MacButton variant="secondary" size="md" onclick={openPasteSheet}>粘贴结果</MacButton>
           <MacButton variant="primary" size="md" onclick={() => void copyAiPrompt()}>
             复制提示词
           </MacButton>
-          <MacButton variant="secondary" size="md" onclick={openPasteSheet}>粘贴结果</MacButton>
         {/if}
       {/snippet}
     </EmptyState>

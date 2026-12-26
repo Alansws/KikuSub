@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
-  import { IconButton, MacButton, PopoverControl } from '../ui';
+  import { MacButton, OverflowMenu } from '../ui';
   import type { ChapterGap, ChapterMark } from '../../lib/api';
   import { formatClock } from '../../lib/clipRange';
   import {
@@ -19,6 +19,7 @@
     splittableAtPlayhead,
     suggestedGap,
     hasDraft,
+    emptyState = false,
     composeOpen = $bindable(false),
     moreOpen = $bindable(false),
     onToggleCompose,
@@ -34,6 +35,7 @@
     splittableAtPlayhead: ChapterMark | null;
     suggestedGap: ChapterGap | null;
     hasDraft: boolean;
+    emptyState?: boolean;
     composeOpen?: boolean;
     moreOpen?: boolean;
     onToggleCompose: () => void;
@@ -62,7 +64,7 @@
   </div>
   <div class="head-acts">
     <MacButton
-      variant={composeOpen ? 'secondary' : 'primary'}
+      variant={composeOpen || hasDraft || emptyState ? 'secondary' : 'primary'}
       size="sm"
       class="new-chapter-btn"
       active={composeOpen}
@@ -72,27 +74,18 @@
     >
       <Icon name="plus" size={11} /> 新建章节
     </MacButton>
-    <PopoverControl
+    <OverflowMenu
       bind:open={moreOpen}
+      surface="canvas"
+      size="sm"
       align="right"
       width={228}
-      variant="menu"
+      label="更多章节操作"
+      hint="选区新建 / 标起止 / 时刻点 / 重排"
+      triggerClass="chapter-more"
       panelClass="chapter-menu"
-      ariaLabel="更多章节操作"
       onclose={() => (moreOpen = false)}
     >
-      {#snippet trigger({ open: isOpen, toggle })}
-        <IconButton
-          class="chapter-more"
-          label="更多章节操作"
-          hint="选区新建 / 标起止 / 时刻点 / 重排"
-          active={isOpen}
-          ariaExpanded={isOpen}
-          onclick={toggle}
-        >
-          <Icon name="more" size={13} />
-        </IconButton>
-      {/snippet}
       {#snippet children()}
         <div class="chapter-menu-inner" role="menu" aria-label="更多章节操作">
           <button
@@ -188,7 +181,7 @@
           {/if}
         </div>
       {/snippet}
-    </PopoverControl>
+    </OverflowMenu>
   </div>
 </header>
 

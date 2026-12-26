@@ -563,6 +563,7 @@
         }}
         onDiscard={() => discardDraft()}
       />
+      <span class="aiw-sep" aria-hidden="true"></span>
       <InfoTooltip text={infoTipText} placement="bottom" label="重排润色说明" />
     </div>
   {/snippet}
@@ -620,8 +621,8 @@
           text="先在转写页跑一次，或从导入页导入一份 SRT，再回来重排断句。"
         >
           {#snippet actions()}
-            <MacButton variant="primary" size="md" onclick={() => setView('transcribe')}>去转写页</MacButton>
             <MacButton variant="secondary" size="md" onclick={() => setView('import')}>导入字幕</MacButton>
+            <MacButton variant="primary" size="md" onclick={() => setView('transcribe')}>去转写页</MacButton>
           {/snippet}
         </EmptyState>
       {:else if isEmpty}
@@ -632,8 +633,8 @@
           hint="可在「粘贴结果」弹窗内直接拖入 .srt 文件。"
         >
           {#snippet actions()}
-            <MacButton variant="primary" size="md" onclick={() => void copyPrompt()}>复制提示词</MacButton>
             <MacButton variant="secondary" size="md" onclick={() => (reshape.pasteOpen = true)}>粘贴结果</MacButton>
+            <MacButton variant="primary" size="md" onclick={() => void copyPrompt()}>复制提示词</MacButton>
           {/snippet}
         </EmptyState>
       {:else if draft}

@@ -128,7 +128,9 @@ test('R8 IconButton：label 必填 + 自动出 aria-label/title + active 映射 
   assert.ok(!/label\?:\s*string/.test(text), 'label 不许变成可选');
   assert.match(text, /ariaLabel=\{label\}/, '必须把 label 绑到 aria-label');
   assert.match(text, /\{title\}/, '必须输出 title');
-  assert.match(text, /ariaPressed=\{active \? true : undefined\}/, 'active 必须映射到 aria-pressed');
+  assert.match(text, /resolvedAriaPressed/, 'active 必须通过 resolvedAriaPressed 映射到 aria-pressed（菜单触发器除外）');
+  assert.match(text, /ariaHaspopup === 'menu'/, '菜单触发器必须抑制 aria-pressed 避免与 aria-expanded 冲突');
+  assert.match(text, /ariaPressed=\{resolvedAriaPressed\}/, '必须传递 resolvedAriaPressed');
   assert.match(text, /from '\.\/MacButton\.svelte'/, '必须基于 MacButton 封装（不另写一套皮肤）');
 });
 
@@ -160,6 +162,24 @@ test('§2.1 MacButton 的 link 档：无底无框，只给跳转用', () => {
   const css = styleOf('MacButton.svelte');
   assert.match(css, /\.ui-btn-link\s*\{[\s\S]*?background:\s*transparent/, 'link 必须无底色');
   assert.match(css, /\.ui-btn-link:hover[\s\S]*?text-decoration:\s*underline/, 'link 悬停必须有下划线');
+});
+
+test('MacButton secondary.active 激活态样式齐备', () => {
+  const css = styleOf('MacButton.svelte');
+  assert.match(css, /\.ui-btn-secondary\.ui-btn-active\s*\{[\s\S]*?--accent-soft/, 'secondary.active 必须使用 --accent-soft');
+  assert.match(css, /\.ui-btn-secondary\.ui-btn-active:hover/, 'secondary.active 必须有 hover 反馈');
+});
+
+test('OverflowMenu 原语：surface 双档映射 + 复用 PopoverControl 与 IconButton + ariaHaspopup="menu"', () => {
+  const text = source('OverflowMenu.svelte');
+  assert.match(text, /surface = 'canvas'/, '默认 surface 必须是 canvas（实体按钮防悬空裸黑点）');
+  assert.match(text, /surface === 'canvas' \? 'secondary' : 'ghost'/, 'canvas 必须映射 secondary，bar 映射 ghost');
+  assert.match(text, /from '\.\/PopoverControl\.svelte'/, '必须复用 PopoverControl');
+  assert.match(text, /from '\.\/IconButton\.svelte'/, '必须复用 IconButton');
+  assert.match(text, /ariaHaspopup="menu"/, '触发器必须声明 ariaHaspopup="menu"');
+  assert.match(text, /\{\.\.\.triggerAttrs\}/, '必须透传 triggerAttrs 兼容自动化脚本钩子');
+  const index = fs.readFileSync(path.join(UI, 'index.ts'), 'utf8');
+  assert.match(index, /export \{ default as OverflowMenu \}/, 'index.ts 漏了 OverflowMenu');
 });
 
 test('新原语全部从 components/ui/index.ts 导出（页面不许深链）', () => {

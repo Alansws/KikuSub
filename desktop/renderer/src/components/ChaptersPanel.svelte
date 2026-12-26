@@ -2,6 +2,8 @@
   /**
    * 检查器「章节」页签 —— 分章生产驾驶舱（子区块拆在 `components/chapters/*`）。
    */
+  import Icon from './Icon.svelte';
+  import { EmptyState, InlineNotice, MacButton } from './ui';
   import ChapterHeader from './chapters/ChapterHeader.svelte';
   import ChapterDraftCard from './chapters/ChapterDraftCard.svelte';
   import ChapterRangeList, { type EditingMark } from './chapters/ChapterRangeList.svelte';
@@ -53,6 +55,7 @@
     );
   });
 
+  const showEmptyState = $derived(!orderedMarks.length && !chapters.draft && !composeOpen);
   const rangeOrdinalMap = $derived.by(() => {
     const map = new Map<string, number>();
     let n = 0;
@@ -209,6 +212,7 @@
     {splittableAtPlayhead}
     {suggestedGap}
     hasDraft={Boolean(chapters.draft)}
+    emptyState={showEmptyState}
     bind:composeOpen
     bind:moreOpen
     onToggleCompose={() => {
@@ -243,10 +247,21 @@
     <p class="err">{chapters.error}</p>
   {/if}
 
-  {#if !orderedMarks.length && !chapters.draft}
-    <p class="chapter-empty">
-      还没有章节：点「＋ 新建章节」输入标题即可创建，或在核对台按 I 设入点、移到结尾按 O 设出点，再按 Enter 快速建章。
-    </p>
+  {#if showEmptyState}
+    <div class="chapter-empty chapter-empty-center">
+      <EmptyState
+        size="panel"
+        icon="flag"
+        title="还没有章节"
+        text="按 I / O 标起止后按 Enter 快速建章，或直接新建章节。"
+      >
+        {#snippet actions()}
+          <MacButton variant="primary" size="sm" onclick={() => (composeOpen = true)}>
+            <Icon name="plus" size={11} /> 新建章节
+          </MacButton>
+        {/snippet}
+      </EmptyState>
+    </div>
   {:else if rangeMarks.length || pointMarks.length}
     {#if rangeMarks.length}
       <ChapterRangeList
@@ -262,9 +277,9 @@
         onUseAsTranscribe={useAsTranscribe}
       />
     {:else}
-      <p class="chapter-empty">
+      <InlineNotice tone="info" icon="info" class="chapter-empty">
         还没有区间章节：按 I / O 标起止新建，或从「＋ 新建章节」旁的下拉选择选区新建。下面的时刻点是独立书签，不会自动变成章节。
-      </p>
+      </InlineNotice>
     {/if}
 
     {#if pointMarks.length}
@@ -281,6 +296,7 @@
 
 <style>
   .chapters-panel {
+    flex: 1;
     padding: 10px var(--sp-3) 14px;
     display: flex;
     flex-direction: column;
@@ -290,15 +306,16 @@
     overflow-y: auto;
     overflow-x: hidden;
   }
-  .chapter-empty {
-    margin: 0;
-    font-size: 11px;
-    line-height: 17px;
-    color: var(--ink-3);
+  .chapter-empty-center {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
   }
   .err {
     margin: 0;
-    font-size: 11px;
+    font-size: var(--fs-label);
     color: var(--danger);
   }
 </style>

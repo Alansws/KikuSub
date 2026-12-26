@@ -97,7 +97,7 @@ const EVAL = String.raw`
     out.card = Boolean(document.querySelector('.arb'));
     out.head = text(document.querySelector('.arb-head b'));
     out.bEmptyTip = text(document.querySelector('.arb-tip.hint'));
-    out.hasHintInput = Boolean(document.querySelector('.arb-clue-toggle') || document.querySelector('.arb-hint textarea'));
+    out.hasHintInput = Boolean(document.querySelector('.arb-hint textarea')) && !document.querySelector('.arb-clue-toggle');
     out.expandLabel = text(document.querySelector('.arb-expand')) || (document.querySelector('.arb-expand')?.getAttribute('aria-label') ?? '');
     out.runLabel = text(document.querySelector('.arb-run'));
     out.rejudgeLabelBefore = text(document.querySelector('.arb-run'));
@@ -120,9 +120,7 @@ const EVAL = String.raw`
     out.bBadges = [...document.querySelectorAll('.second-opinion .ui-badge')].map(text);
 
     stage = 'draft-typing';
-    // 先展开线索框（默认收起）-> 输入草稿 -> 切到另一句 -> 切回来：线程缓存应保留草稿并保持展开。
-    document.querySelector('.arb-clue-toggle')?.click();
-    await sleep(100);
+    // 线索框默认常驻 -> 输入草稿 -> 切到另一句 -> 切回来：线程缓存应保留草稿。
     const input = document.querySelector('.arb-hint textarea');
     if (input) {
       input.value = '听起来像 スゴイ';
@@ -224,8 +222,6 @@ const EVAL = String.raw`
 
     stage = 'clean-rejudge';
     // ---- 重新判定：必须清空历史，只带干净材料 ----
-    document.querySelector('.arb-clue-toggle')?.click();
-    await sleep(80);
     const sidebarInput = document.querySelector('.arb-hint textarea');
     if (sidebarInput) {
       sidebarInput.value = '';
@@ -256,10 +252,6 @@ const EVAL = String.raw`
 
     stage = 'send-followup';
     // ---- 发送追问：只有输入框非空时才追加进 history ----
-    if (!document.querySelector('.arb-hint textarea')) {
-      document.querySelector('.arb-clue-toggle')?.click();
-      await sleep(80);
-    }
     const followInput = document.querySelector('.arb-hint textarea');
     followInput.value = '新しいヒント';
     followInput.dispatchEvent(new Event('input', { bubbles: true }));

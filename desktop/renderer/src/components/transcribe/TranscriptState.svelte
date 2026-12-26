@@ -190,7 +190,7 @@
         <div class="rail-meta">{lastRun.rangeText} · {lastRun.countText}</div>
         {#if lastRun.canReplay && onReplayAlt}
           <div class="rail-actions">
-            <MacButton variant="ghost" size="sm" onclick={onReplayAlt} disabled={running}>
+            <MacButton variant="secondary" size="sm" onclick={onReplayAlt} disabled={running}>
               <Icon name="refresh" size={11} />作为第二版重跑这段
             </MacButton>
           </div>

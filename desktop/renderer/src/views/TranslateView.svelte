@@ -633,6 +633,7 @@
         onSaveAs={() => void saveAiProposalAs()}
         onDiscard={() => void discardAiProposal()}
       />
+      <span class="aiw-sep" aria-hidden="true"></span>
       <InfoTooltip
         text={[
           '译文写入独立平行轨，不改动原文与时间轴。',
@@ -674,8 +675,8 @@
       text="先转写或导入一份日文字幕，翻译只读取核对台里的原文一列。"
     >
       {#snippet actions()}
-        <MacButton variant="primary" size="md" onclick={() => setView('transcribe')}>去转写页</MacButton>
         <MacButton variant="secondary" size="md" onclick={() => setView('import')}>导入字幕</MacButton>
+        <MacButton variant="primary" size="md" onclick={() => setView('transcribe')}>去转写页</MacButton>
       {/snippet}
     </EmptyState>
   {:else if !hasProposal && isGapMode}
@@ -708,17 +709,17 @@
             {channelView.primaryActionLabel}
           </MacButton>
         {:else if pendingPaste}
-          <MacButton variant="primary" size="md" onclick={openPasteSheet}>
-            粘贴第 {ai.chunkIndex} 批结果
-          </MacButton>
           <MacButton variant="secondary" size="md" onclick={() => void copyAiPrompt()}>
             重新复制
           </MacButton>
+          <MacButton variant="primary" size="md" onclick={openPasteSheet}>
+            粘贴第 {ai.chunkIndex} 批结果
+          </MacButton>
         {:else}
+          <MacButton variant="secondary" size="md" onclick={openPasteSheet}>粘贴结果</MacButton>
           <MacButton variant="primary" size="md" onclick={() => void copyAiPrompt()}>
             复制提示词
           </MacButton>
-          <MacButton variant="secondary" size="md" onclick={openPasteSheet}>粘贴结果</MacButton>
         {/if}
       {/snippet}
     </EmptyState>

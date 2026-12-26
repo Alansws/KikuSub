@@ -643,7 +643,7 @@
           <div class="dual-menu" role="menu">
             <button type="button" class="dual-menu-item" role="menuitem" onclick={sendToDualPolish}>
               <Icon name="sparkle" size={12} />
-              <span>送去 AI 双源润色 →</span>
+              <span>送去 AI 双源润色</span>
             </button>
             <div class="dual-menu-sep" role="separator"></div>
             <button type="button" class="dual-menu-item" role="menuitem" onclick={importB}>
@@ -678,8 +678,8 @@
       text="在转写页把产出选成「第二版」并换一个引擎转写，或直接导入已有字幕作为 B 版对照。"
     >
       {#snippet actions()}
-        <MacButton variant="primary" size="md" onclick={goTranscribe}>去转写页生成第二版</MacButton>
         <MacButton variant="secondary" size="md" onclick={importB}>导入已有字幕作为 B 版</MacButton>
+        <MacButton variant="primary" size="md" onclick={goTranscribe}>去转写页生成第二版</MacButton>
       {/snippet}
     </EmptyState>
   {:else}

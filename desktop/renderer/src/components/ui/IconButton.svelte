@@ -30,6 +30,8 @@
     size = 'sm',
     active = false,
     disabled = false,
+    ariaHaspopup = undefined,
+    ariaPressed = undefined,
     class: extraClass = '',
     onclick = undefined,
     children,
@@ -43,12 +45,23 @@
     size?: 'sm' | 'md' | 'lg';
     active?: boolean;
     disabled?: boolean;
+    ariaHaspopup?: 'menu' | 'listbox' | 'tree' | 'grid' | 'dialog' | boolean;
+    ariaPressed?: boolean;
     class?: string;
     onclick?: (e: MouseEvent) => void;
     children?: Snippet;
   } & Record<string, unknown> = $props();
 
   const title = $derived(hint ? `${label}（${hint}）` : label);
+  const resolvedAriaPressed = $derived(
+    ariaPressed !== undefined
+      ? ariaPressed
+      : ariaHaspopup === 'menu'
+        ? undefined
+        : active
+          ? true
+          : undefined,
+  );
 </script>
 
 <MacButton
@@ -59,7 +72,8 @@
   icon
   {title}
   ariaLabel={label}
-  ariaPressed={active ? true : undefined}
+  {ariaHaspopup}
+  ariaPressed={resolvedAriaPressed}
   class={extraClass}
   {onclick}
   {...rest}

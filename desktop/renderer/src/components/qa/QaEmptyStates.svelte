@@ -17,6 +17,7 @@
     hasLowGroup,
     effectiveGroup,
     onGoTranscribe,
+    onSwitchGroup,
   }: {
     detached: boolean;
     detachedReason: string;
@@ -30,6 +31,7 @@
     hasLowGroup: boolean;
     effectiveGroup: ListenGroup;
     onGoTranscribe: () => void;
+    onSwitchGroup: (group: ListenGroup) => void;
   } = $props();
 </script>
 
@@ -99,6 +101,25 @@
         可以切到「全部」回看已处理的记录。
       {/if}
     </div>
+    {#if effectiveGroup === 'miss' && missCount === 0 && lowCount > 0}
+      <MacButton
+        variant="secondary"
+        size="sm"
+        class="empty-cta"
+        onclick={() => onSwitchGroup('low')}
+      >
+        查看低置信 ({lowCount})
+      </MacButton>
+    {:else if effectiveGroup === 'low' && lowCount === 0 && missCount > 0}
+      <MacButton
+        variant="secondary"
+        size="sm"
+        class="empty-cta"
+        onclick={() => onSwitchGroup('miss')}
+      >
+        查看漏检 ({missCount})
+      </MacButton>
+    {/if}
   </div>
 {/if}
 
