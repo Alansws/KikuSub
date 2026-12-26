@@ -1,8 +1,10 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import InfoTooltip from './InfoTooltip.svelte';
 
   let {
     title = '',
+    titleInfo = '',
     description = '',
     compact = false,
     /**
@@ -18,6 +20,7 @@
     children,
   }: {
     title?: string;
+    titleInfo?: string;
     description?: string;
     compact?: boolean;
     rule?: boolean;
@@ -31,6 +34,9 @@
     <div class="ui-group-head" class:ui-group-head-rule={rule}>
       {#if title}
         <h3 class="ui-group-title">{title}</h3>
+      {/if}
+      {#if titleInfo}
+        <InfoTooltip text={titleInfo} />
       {/if}
       {#if rule}
         <span class="ui-group-rule" aria-hidden="true"></span>

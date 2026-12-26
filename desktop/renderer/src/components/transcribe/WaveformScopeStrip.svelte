@@ -232,7 +232,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
-    padding: var(--sp-3) var(--sp-4);
+    padding: var(--sp-2) var(--sp-4);
     border-bottom: 0.5px solid var(--line-2);
   }
 
@@ -282,7 +282,7 @@
 
   .wave-track {
     position: relative;
-    height: 54px;
+    height: 48px;
     border-radius: var(--rad-seg);
     background: var(--canvas);
     box-shadow: inset 0 0 0 0.5px var(--line-2);

@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
-  import { Badge } from '../ui';
+  import { Badge, IconButton } from '../ui';
   import { mediaThumbUrl } from '../../lib/api';
   import type { CollectionItem, CollectionMember } from '../../lib/collectionApi';
   import { formatCollectionSummary, normalizePathNfc } from '../../lib/collectionView';
@@ -73,7 +73,9 @@
       onclick={() => onToggle(collection.collection_id)}
       title={collection.root_dir || collection.name}
     >
-      <span class="col-caret" class:is-open={expanded} aria-hidden="true">▸</span>
+      <span class="col-caret" class:is-open={expanded} aria-hidden="true">
+        <Icon name="chevron-right" size={11} />
+      </span>
       <span class="col-cover">
         <Icon name="folder" size={14} />
         {#if coverThumbSrc && !failedThumbs[coverThumbSrc]}
@@ -100,15 +102,13 @@
         <span class="col-sub">{formatCollectionSummary(collection)}</span>
       </span>
     </button>
-    <button
-      type="button"
-      class="col-more"
-      title="文件夹操作"
-      aria-label={`操作 ${collection.name}`}
+    <IconButton
+      label={`操作 ${collection.name}`}
+      size="sm"
       onclick={(e) => onCollectionContextMenu(e, collection)}
     >
-      ⋯
-    </button>
+      <Icon name="more" size={13} />
+    </IconButton>
   </div>
 
   {#if expanded}
@@ -155,6 +155,15 @@
               <span class="col-m-sub">{memberStatusText(member)}</span>
             </span>
           </button>
+          <span class="col-m-reveal">
+            <IconButton
+              label={`在访达中显示 ${member.name}`}
+              size="sm"
+              onclick={() => void window.kikusub.revealInFinder(member.media_path)}
+            >
+              <Icon name="folder" size={12} />
+            </IconButton>
+          </span>
         </div>
       {/each}
     </div>
@@ -164,7 +173,6 @@
 <style>
   .col-card {
     background: var(--surface);
-    border: 1px solid var(--line);
     border-radius: var(--rad-card);
     overflow: hidden;
     box-shadow: var(--shadow-card);
@@ -192,11 +200,11 @@
   }
 
   .col-caret {
-    font-size: var(--fs-label);
+    display: inline-grid;
+    place-items: center;
     color: var(--ink-3);
     transition: transform 0.14s ease;
-    width: 12px;
-    text-align: center;
+    width: 14px;
     flex-shrink: 0;
   }
   .col-caret.is-open {
@@ -205,11 +213,11 @@
 
   .col-cover {
     position: relative;
-    width: 34px;
-    height: 34px;
-    border-radius: var(--rad-sm);
-    background: var(--well);
-    color: var(--ink-2);
+    width: 48px;
+    height: 36px;
+    border-radius: var(--rad-control);
+    background: var(--stage-bg);
+    color: var(--hud-ink-2);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -271,19 +279,40 @@
   }
 
   .col-members {
-    border-top: 1px solid var(--line-2);
+    border-top: 0.5px solid var(--line-2);
     display: flex;
     flex-direction: column;
   }
 
   .col-member-row {
-    border-bottom: 1px solid var(--line-2);
+    position: relative;
+    display: flex;
+    align-items: center;
   }
-  .col-member-row:last-child {
-    border-bottom: 0;
+  .col-member-row + .col-member-row::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: var(--sp-6);
+    right: 0;
+    height: 0.5px;
+    background: var(--line-2);
+    pointer-events: none;
   }
   .col-member-row.is-current {
     background: var(--accent-soft);
+  }
+  .col-m-reveal {
+    flex: 0 0 auto;
+    margin-right: var(--sp-2);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--dur-fast) var(--ease);
+  }
+  .col-member-row:hover .col-m-reveal,
+  .col-member-row:focus-within .col-m-reveal {
+    opacity: 0.85;
+    pointer-events: auto;
   }
 
   .col-member-btn {
@@ -313,11 +342,11 @@
 
   .col-m-thumb {
     position: relative;
-    width: 26px;
-    height: 26px;
-    border-radius: var(--rad-sm);
-    background: var(--well);
-    color: var(--ink-3);
+    width: 48px;
+    height: 27px;
+    border-radius: 4px;
+    background: var(--stage-bg);
+    color: var(--hud-ink-2);
     display: inline-flex;
     align-items: center;
     justify-content: center;

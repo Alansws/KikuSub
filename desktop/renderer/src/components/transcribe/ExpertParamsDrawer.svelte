@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
   import ParamPanel from '../ParamPanel.svelte';
-  import { MacButton, SelectControl } from '../ui';
+  import { MacButton, SegmentedControl, SelectControl, type SegmentOption } from '../ui';
   import {
     applyPreset,
     deletePreset,
@@ -9,7 +9,19 @@
     tuning,
   } from '../../lib/store.svelte';
 
-  let { engine }: { engine: string } = $props();
+  let {
+    engine,
+    outputFormat = $bindable('SRT'),
+  }: {
+    engine: string;
+    outputFormat?: string;
+  } = $props();
+
+  const formatOptions: SegmentOption[] = [
+    { value: 'SRT', label: 'SRT' },
+    { value: 'VTT', label: 'VTT' },
+    { value: 'TXT', label: 'TXT' },
+  ];
 
   let open = $state(false);
   // 重挂载（切产出 / 切页回来）时把已激活的预设接回下拉，避免「当前预设：X」与「未选择」打架。
@@ -100,6 +112,7 @@
       {:else}
         {paramCount ? `${paramCount} 项` : '按需调整'}{#if changedCount} · 已改 {changedCount} 项{/if}
       {/if}
+      {#if outputFormat !== 'SRT'} · {outputFormat}{/if}
     </span>
   </button>
 
@@ -169,6 +182,16 @@
           <MacButton variant="ghost" size="sm" onclick={toggleNaming}>取消</MacButton>
         </div>
       {/if}
+
+      <div class="format-bar">
+        <span class="pb-label">自动保存格式</span>
+        <SegmentedControl
+          options={formatOptions}
+          bind:value={outputFormat}
+          size="sm"
+          ariaLabel="输出格式"
+        />
+      </div>
 
       <ParamPanel {engine} />
     </div>
@@ -259,6 +282,14 @@
     font-size: 12px;
     font-weight: 550;
     color: var(--ink-2);
+  }
+  .format-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding-top: var(--sp-1);
+    border-top: 0.5px solid var(--line-2);
   }
   /* 皮肤由 SelectControl 提供，这里只保宽度区间（预设名长短差异大）。 */
   .preset-bar :global(.preset-select) {

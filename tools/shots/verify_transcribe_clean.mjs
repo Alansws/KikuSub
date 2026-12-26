@@ -48,7 +48,18 @@ const evalScript = (state) => `
     }
     await sleep(600);
 
+    const tablist = q('.wf-tabbar [role="tablist"]');
+    const tabs = [...document.querySelectorAll('.wf-tabbar [role="tab"]')].map((el) => ({
+      label: text(el),
+      selected: el.getAttribute('aria-selected') === 'true',
+    }));
+
     // Stage 4B：「产出」升级为页面级三卡（主稿 / 第二版 / 两版一起）。
+    const mainEl = q('.tr-main');
+    const railEl = q('.tr-rail');
+    const defaultMainH = mainEl ? Math.round(mainEl.getBoundingClientRect().height) : 0;
+    const defaultRailH = railEl ? Math.round(railEl.getBoundingClientRect().height) : 0;
+
     const bothBtn = document.querySelector('[data-output-mode="both"]');
     bothBtn?.click();
     await sleep(400);
@@ -111,11 +122,22 @@ const evalScript = (state) => `
       hasScopePill: Boolean(q('.scope-pill')),
       waveRangeToggle: Boolean(q('.wave-strip [aria-label="本次范围"]')),
       railPosition: getComputedStyle(q('.tr-rail')).position,
-      glossaryOutsideEngines: (() => {
-        const card = [...document.querySelectorAll('.tr-main .ui-group-card')].find((el) =>
-          (el.textContent || '').includes('专名词表'),
+      glossaryInRail: (() => {
+        const card = [...document.querySelectorAll('.tr-rail .ui-group-card')].find((el) =>
+          (el.textContent || '').includes('本片专名'),
         );
-        return Boolean(card) && !(card.textContent || '').includes('Anime Whisper');
+        return Boolean(card);
+      })(),
+      hasWfTablist: Boolean(tablist),
+      wfTabs: tabs,
+      defaultMainH,
+      defaultRailH,
+      heightRatio: defaultRailH > 0 ? Number((defaultMainH / defaultRailH).toFixed(2)) : 99,
+      duoInsideEngineCard: (() => {
+        const engineGroup = [...document.querySelectorAll('.tr-main .ui-group')].find((el) =>
+          (el.querySelector('.ui-group-title')?.textContent || '').trim() === '识别引擎',
+        );
+        return Boolean(engineGroup?.querySelector('.duo-field'));
       })(),
       outputGroupTitle: [...document.querySelectorAll('.tr-main .ui-group-title')].some(
         (el) => text(el) === '输出设置',
@@ -126,6 +148,20 @@ const evalScript = (state) => `
       drawerStaysOpen,
     };
 
+    // 切到「台本对齐」检查 RunDock 主按钮与大编辑区
+    const alignTab = [...document.querySelectorAll('.wf-tabbar [role="tab"]')].find((el) =>
+      text(el) === '台本对齐',
+    );
+    alignTab?.click();
+    await sleep(300);
+    out.alignDockBtn = text(q('.top-strip .dock .ui-btn-primary'));
+    out.alignPreviewH = Math.round(q('.sa-preview')?.getBoundingClientRect().height || 0);
+    const asrTab = [...document.querySelectorAll('.wf-tabbar [role="tab"]')].find((el) =>
+      text(el) === '语音转写',
+    );
+    asrTab?.click();
+    await sleep(200);
+
     const manageBtn = [...document.querySelectorAll('.ui-group-action button')].find((el) =>
       text(el)?.includes('管理引擎'),
     );
@@ -133,6 +169,8 @@ const evalScript = (state) => `
     await sleep(300);
     out.engineTabSelected =
       document.querySelector('#set-tab-engines')?.getAttribute('aria-selected') === 'true';
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await sleep(250);
 
     return JSON.stringify(out);
   })()
@@ -243,7 +281,13 @@ function main() {
     check('波形头部去掉重复的「整片」徽标', data.hasScopePill === false);
     check('「整片 / 区间」切换并入波形头部', data.waveRangeToggle === true);
     check('右栏为 Sticky 摘要（position: sticky）', data.railPosition === 'sticky', data.railPosition);
-    check('专名词表已移出识别引擎卡、独立成行', data.glossaryOutsideEngines === true);
+    check('顶部存在「语音转写 | 台本对齐」TabBar', data.hasWfTablist === true && (data.wfTabs ?? []).length === 2, data.wfTabs);
+    check('右栏包含「本片专名」入口（转写辅助）', data.glossaryInRail === true);
+    check('「两版一起」副引擎选择器内联在识别引擎卡内', data.duoInsideEngineCard === true);
+    check('默认态左栏首屏高度 ≤ 666px', data.defaultMainH > 0 && data.defaultMainH <= 666, data.defaultMainH);
+    check('默认态左右栏高度比 ≤ 1.6', data.heightRatio <= 1.6, { main: data.defaultMainH, rail: data.defaultRailH, ratio: data.heightRatio });
+    check('切到「台本对齐」时 RunDock 主按钮变为「开始台本对齐」', (data.alignDockBtn || '').includes('开始台本对齐'), data.alignDockBtn);
+    check('台本对齐清洗预览框高度 ≥ 300px', data.alignPreviewH >= 300, data.alignPreviewH);
     check('「转写配置」已收拢为「输出设置」', data.outputGroupTitle === true);
     check(
       '预设行默认只留「预设 ⌄ + 存为预设」（无灰禁用按钮）',
