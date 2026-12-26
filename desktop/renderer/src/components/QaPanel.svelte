@@ -156,10 +156,6 @@
     typeof window === 'undefined' ||
     !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  const reportFindings = $derived(
-    Number(app.report?.quality?.coverage ?? 0) +
-      Number(app.report?.quality?.low_confidence ?? 0),
-  );
   const mediaKey = $derived(mediaDismissKey(app.media));
 
   $effect(() => {
@@ -467,7 +463,6 @@
             {detachedSource}
             hasItems={items.length > 0}
             {phase}
-            {reportFindings}
             {scanned}
             {missCount}
             {lowCount}

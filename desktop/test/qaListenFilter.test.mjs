@@ -110,3 +110,20 @@ test('QaFilterBar 静态结构守卫：.qa-subbar 位于 .qa-bar 之外，且类
   assert.match(subbarBlock, /label:\s*'全部',\s*count:\s*listenTotal/, '.qa-subbar 全部计数必须使用 listenTotal');
   assert.doesNotMatch(subbarBlock, /count:\s*viewTotal/, '.qa-subbar 禁止误用 viewTotal');
 });
+
+test('GUI QA v2 切换与 Report v1 / QA v1 死字段清理静态守卫', () => {
+  const cuesApi = fs.readFileSync(path.join(ROOT, 'renderer/src/lib/cuesApi.ts'), 'utf8');
+  assert.match(cuesApi, /'\/api\/qa\?mode=v2'/, 'cuesApi.getQa 必须请求 /api/qa?mode=v2');
+
+  const emptyStates = fs.readFileSync(
+    path.join(ROOT, 'renderer/src/components/qa/QaEmptyStates.svelte'),
+    'utf8',
+  );
+  assert.doesNotMatch(emptyStates, /scanned\.dropped/);
+  assert.doesNotMatch(emptyStates, /scanned\.suspect/);
+  assert.doesNotMatch(emptyStates, /reportFindings/);
+
+  const qaPanel = fs.readFileSync(path.join(ROOT, 'renderer/src/components/QaPanel.svelte'), 'utf8');
+  assert.doesNotMatch(qaPanel, /app\.report\?\.quality\?\.coverage/);
+  assert.doesNotMatch(qaPanel, /app\.report\?\.quality\?\.low_confidence/);
+});
