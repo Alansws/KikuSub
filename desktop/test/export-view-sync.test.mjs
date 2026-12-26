@@ -116,14 +116,14 @@ test('语种列表为空 → 保持原样（不要在没译文时把语种清空
   assert.equal(reconcileExportLang([], 'zh-Hans'), 'zh-Hans');
 });
 
-test('exportDefaults.svelte.ts 不碰历史（不调 editExportUi / checkpoint）', () => {
+test('exportActions.svelte.ts 不碰历史（不调 editExportUi / checkpoint）', () => {
   const source = fs.readFileSync(
-    path.join(HERE, '..', 'renderer', 'src', 'lib', 'exportDefaults.svelte.ts'),
+    path.join(HERE, '..', 'renderer', 'src', 'lib', 'exportActions.svelte.ts'),
     'utf8',
   );
   const code = source.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
   for (const forbidden of ['editExportUi', 'checkpoint', 'setExportOutDir', 'setExportLang', 'setExportTrack']) {
-    assert.equal(code.includes(forbidden), false, `exportDefaults 里出现了 ${forbidden}——会把默认回填写进撤销栈`);
+    assert.equal(code.includes(forbidden), false, `exportActions 里出现了 ${forbidden}——会把默认回填写进撤销栈`);
   }
 });
 

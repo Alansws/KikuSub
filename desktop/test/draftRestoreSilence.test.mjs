@@ -5,7 +5,7 @@ import test from 'node:test';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const storeSrc = fs.readFileSync(
-  path.join(ROOT, 'renderer/src/lib/store.svelte.ts'),
+  path.join(ROOT, 'renderer/src/lib/projectLifecycle.svelte.ts'),
   'utf8',
 );
 const syncSrc = fs.readFileSync(

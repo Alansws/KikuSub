@@ -23,7 +23,8 @@ import {
   type SubtitleStylePayload,
 } from './api';
 import { clipCaption, isFullClip, normalizeClip, type ClipScope } from './clipRange';
-import { invalidateEstimate } from './estimateState.svelte';
+import { uiPatchFromConfig } from './exportPresetConfig';
+import type { ExportPreset as UserExportPreset } from './exportPresetsApi';
 import {
   buildExportJobPayload,
   describeStyleChange,
@@ -34,9 +35,14 @@ import {
 } from './exportHelpers';
 import {
   exportAspectLabel,
+  exportCodecLabel,
   exportColorSpaceLabel,
+  exportEncoderEngineLabel,
   exportFitModeLabel,
   exportModeLabel,
+  exportPerformanceLabel,
+  exportQualityLabel,
+  exportRateControlLabel,
   exportResolutionLabel,
   exportTrackLabel,
   shortPath,
@@ -53,26 +59,18 @@ import {
   type ExportPhase,
   type ExportPhaseEvent,
 } from './exportPhase';
-import { emptyTelemetry, type ExportTelemetry } from './exportProgress';
+import {
+  applyProgressEvent,
+  emptyTelemetry,
+  telemetryOf,
+  terminalPatch,
+  type ExportTelemetry,
+} from './exportProgress';
+import { aiBridge } from './aiBridge';
+import { watchJob } from './jobWatcher.svelte';
+import { app, applyHistoryMeta, toast } from './state/kernel.svelte';
 
-export interface ExportBridge {
-  app: any;
-  aiBridge: { currentDraft: () => Record<string, any> | undefined };
-  applyHistoryMeta: (data: any) => void;
-  watchJob: (job: any, kind: 'transcribe' | 'proxy' | 'export') => void;
-  toast: (...args: any[]) => void;
-}
-
-let bridge: ExportBridge | null = null;
-
-export function registerExportBridge(next: ExportBridge): void {
-  bridge = next;
-}
-
-function deps(): ExportBridge {
-  if (!bridge) throw new Error('export bridge 尚未注册（应由 store.svelte.ts 初始化）');
-  return bridge;
-}
+const deps = () => ({ app, aiBridge, applyHistoryMeta, watchJob, toast });
 export const initialExportStyle = readSavedExportStyle();
 
 export const exporter = $state({
@@ -510,12 +508,13 @@ export function scheduleExportPlan(delay = 220) {
 }
 
 export async function refreshExportPlan() {
-  if (!deps().app.connected || !deps().app.media) return;
+  const media = app.media;
+  if (!app.connected || !media) return;
   const seq = ++exportPlanSeq;
   applyExportPhase({ type: 'PLAN_START' });
   exporter.planError = '';
   try {
-    const res = await api.exportPlan(buildExportJobPayload(deps().app.media.id, currentExportUiState()));
+    const res = await api.exportPlan(buildExportJobPayload(media.id, currentExportUiState()));
     if (seq !== exportPlanSeq) return;
     exporter.plan = res.plan;
     if (!exporter.outDir) exporter.outDir = res.out_dir;
@@ -563,18 +562,19 @@ export function resetExportPanel(options: { record?: boolean; keepOutDir?: boole
 }
 
 export async function startExport() {
-  if (!deps().app.media) {
-    deps().toast('请先导入媒体', 'warn');
+  const media = app.media;
+  if (!media) {
+    toast('请先导入媒体', 'warn');
     return;
   }
   if (exporter.running) return;
   if (exporter.track !== 'none') {
-    if (!deps().app.cues.length) {
-      deps().toast('当前没有字幕可导出', 'warn');
+    if (!app.cues.length) {
+      toast('当前没有字幕可导出', 'warn');
       return;
     }
-    if (exporter.track !== 'source' && !deps().app.translations[exporter.lang]?.texts.length) {
-      deps().toast(`还没有 ${exporter.lang} 译文；先在翻译页生成并应用`, 'warn');
+    if (exporter.track !== 'source' && !app.translations[exporter.lang]?.texts.length) {
+      toast(`还没有 ${exporter.lang} 译文；先在翻译页生成并应用`, 'warn');
       return;
     }
   }
@@ -583,9 +583,39 @@ export async function startExport() {
   resetExportProgress();
   exporter.stage = '正在创建导出任务…';
   try {
-    const job = await api.createExport(buildExportJobPayload(deps().app.media.id, currentExportUiState()));
+    const job = await api.createExport(buildExportJobPayload(media.id, currentExportUiState()));
     exporter.jobId = job.id;
-    deps().watchJob(job, 'export');
+    watchJob(job, 'export', {
+      shouldAccept: (id) => id === exporter.jobId,
+      onProgress: (ev) => {
+        const { progress, stage, outS, speed, run } = exporter;
+        const prev = { percent: progress, stage, outS, speed, run, telemetry: telemetryOf(exporter) };
+        const { percent, ...rest } = applyProgressEvent(prev, ev);
+        Object.assign(exporter, { progress: percent, ...rest }, terminalPatch(ev, prev) ?? {});
+      },
+      onDone: (doneJob) => {
+        applyExportPhase({ type: 'EXPORT_DONE' });
+        Object.assign(exporter, {
+          running: false,
+          progress: 100,
+          stage: '成片已导出',
+          result: (doneJob.result ?? null) as ExportResult | null,
+          error: '',
+          jobId: '',
+        });
+        toast(
+          `成片已导出：${exporter.result?.name ?? ''}${exporter.result?.srt_path ? '（含 SRT）' : ''}`,
+        );
+      },
+      onError: (ev) => {
+        applyExportPhase({ type: 'EXPORT_ERROR', error: ev.message || '导出失败' });
+        exporter.jobId = '';
+      },
+      onCancelled: () => {
+        applyExportPhase({ type: 'EXPORT_CANCELLED' });
+        exporter.jobId = '';
+      },
+    });
   } catch (err) {
     const msg = (err as Error).message;
     exporter.error = msg;
@@ -604,4 +634,212 @@ export async function cancelExport() {
   } catch (err) {
     deps().toast((err as Error).message, 'error');
   }
+}
+
+export function markExportDisconnected(): void {
+  if (exporter.running) {
+    exporter.error = '内核已重启，导出已中断';
+    exporter.stage = '导出已中断';
+    applyExportPhase({ type: 'EXPORT_ERROR', error: exporter.error });
+  }
+  exporter.jobId = '';
+}
+
+export function applyExportOutDirSilent(dir: string): void {
+  exporter.outDir = dir;
+}
+
+// ---------------------------------------------------------------- 体积试算瞬时状态（并入自 estimateState.svelte.ts）
+export const estimateState = $state({
+  bytes: 0,
+  method: '' as '' | 'sample' | 'bitrate' | 'failed',
+  seconds: 0,
+  busy: false,
+});
+
+export function invalidateEstimate() {
+  if (estimateState.bytes || estimateState.method) {
+    estimateState.bytes = 0;
+    estimateState.method = '';
+    estimateState.seconds = 0;
+  }
+}
+
+// ---------------------------------------------------------------- 码控 / 编码 / 预设 / 文件名 setter（并入自 3 个卫星）
+export function setExportQualityPreset(preset: ExportUiState['preset']) {
+  editExportUi(
+    'quality',
+    (from, to) =>
+      `${exportQualityLabel(from.preset, exporter.options?.presets)} → ${exportQualityLabel(to.preset, exporter.options?.presets)}`,
+    () => {
+      exporter.preset = preset;
+      exporter.rateControl = 'quality';
+      const target = exporter.options?.presets?.find((item) => item.key === preset)?.quality;
+      if (typeof target === 'number') exporter.quality = target;
+      invalidateEstimate();
+    },
+  );
+}
+
+export function setExportQuality(quality: number) {
+  const next = Math.min(100, Math.max(1, Math.round(quality)));
+  editExportUi(
+    'quality.value',
+    (from, to) => `导出画质 ${from.quality} → ${to.quality}`,
+    () => {
+      exporter.quality = next;
+      exporter.rateControl = 'quality';
+      invalidateEstimate();
+    },
+  );
+}
+
+export function setExportRateControl(rateControl: ExportUiState['rateControl']) {
+  editExportUi(
+    'rateControl',
+    (from, to) =>
+      `码控 ${exportRateControlLabel(from.rateControl)} → ${exportRateControlLabel(to.rateControl)}`,
+    () => {
+      exporter.rateControl = rateControl;
+    },
+  );
+}
+
+export function setExportBitrateRatio(ratio: number, sourceBitrate: number) {
+  if (!sourceBitrate || sourceBitrate <= 0) return;
+  setExportBitrate(Math.round((sourceBitrate * ratio) / 1000));
+}
+
+export function setExportBitrate(kbps: number) {
+  const next = Math.min(100_000, Math.max(0, Math.round(kbps)));
+  editExportUi(
+    'bitrate',
+    (from, to) => `平均码率 ${from.bitrateKbps || '自动'} → ${to.bitrateKbps || '自动'} kbps`,
+    () => {
+      exporter.bitrateKbps = next;
+      exporter.rateControl = 'bitrate';
+      invalidateEstimate();
+    },
+  );
+}
+
+export function setExportCodec(codec: ExportCodec) {
+  editExportUi(
+    'codec',
+    (from, to) => `视频编码 ${exportCodecLabel(from.codec)} → ${exportCodecLabel(to.codec)}`,
+    () => {
+      exporter.codec = codec;
+      invalidateEstimate();
+    },
+  );
+}
+
+export function setExportPerformance(performance: ExportPerformance) {
+  editExportUi(
+    'performance',
+    (from, to) =>
+      `CPU 占用 ${exportPerformanceLabel(from.performance)} → ${exportPerformanceLabel(to.performance)}`,
+    () => {
+      exporter.performance = performance;
+    },
+  );
+}
+
+export function setExportEngine(engine: ExportEncoderEngine) {
+  editExportUi(
+    'engine',
+    (from, to) =>
+      `编码引擎 ${exportEncoderEngineLabel(from.engine)} → ${exportEncoderEngineLabel(to.engine)}`,
+    () => {
+      exporter.engine = engine;
+      invalidateEstimate();
+    },
+  );
+}
+
+export function setExportFpsMode(mode: string) {
+  editExportUi(
+    'fps',
+    (from: ExportUiState, to: ExportUiState) => `帧率 ${from.fpsMode} → ${to.fpsMode}`,
+    () => {
+      exporter.fpsMode = String(mode || 'source');
+      invalidateEstimate();
+    },
+  );
+}
+
+export function setExportCfr(enabled: boolean) {
+  editExportUi(
+    'cfr',
+    (from: ExportUiState, to: ExportUiState) => `固定帧率 ${from.cfr ? '开' : '关'} → ${to.cfr ? '开' : '关'}`,
+    () => {
+      exporter.cfr = Boolean(enabled);
+    },
+  );
+}
+
+export function setExportContainer(container: string) {
+  editExportUi(
+    'container',
+    (from: ExportUiState, to: ExportUiState) => `容器 ${from.container} → ${to.container}`,
+    () => {
+      exporter.container = String(container || 'auto');
+    },
+  );
+}
+
+export function setExportAudioTrack(track: string) {
+  editExportUi(
+    'audioTrack',
+    (from: ExportUiState, to: ExportUiState) => `音轨 ${from.audioTrack} → ${to.audioTrack}`,
+    () => {
+      exporter.audioTrack = String(track || 'auto');
+    },
+  );
+}
+
+export function setExportAudioCodec(codec: string) {
+  editExportUi(
+    'audioCodec',
+    (from: ExportUiState, to: ExportUiState) => `音频 ${from.audioCodec} → ${to.audioCodec}`,
+    () => {
+      exporter.audioCodec = String(codec || 'auto');
+    },
+  );
+}
+
+export function applyExportPreset(preset: UserExportPreset): void {
+  const patch = uiPatchFromConfig(preset.config);
+  if (Object.keys(patch).length === 0) return;
+  editExportUi(
+    'preset',
+    () => `套用导出预设「${preset.name}」`,
+    () => {
+      Object.assign(exporter, patch);
+      invalidateEstimate();
+    },
+  );
+}
+
+export function sanitizeOutputName(raw: string): string {
+  return String(raw || '')
+    .replace(/[/\\:*?"<>|\u0000-\u001f]/g, '')
+    .trim()
+    .slice(0, 180);
+}
+
+export function setExportOutputName(raw: string): void {
+  const next = sanitizeOutputName(raw);
+  editExportUi(
+    'outputName',
+    (from: ExportUiState, to: ExportUiState) =>
+      `输出文件名 ${from.outputName || '（默认）'} → ${to.outputName || '（默认）'}`,
+    () => {
+      exporter.outputName = next;
+    },
+  );
+}
+
+export function resetExportOutputName(): void {
+  if (exporter.outputName) setExportOutputName('');
 }

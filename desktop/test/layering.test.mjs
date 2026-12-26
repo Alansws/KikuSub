@@ -39,20 +39,11 @@ const BASELINE_PATH = path.join(HERE, 'layering-baseline.json');
  * 新增一条要在这里写清理由。
  */
 const EXPORT_WRITERS = new Set([
-  'lib/store.svelte.ts',
-  'lib/exportRateControl.svelte.ts',
-  // 进导出页时的默认值回填（目录 / 语种 / 字幕轨）：**刻意不进历史**，
-  // 否则每进一次导出页就往 50 步撤销栈里塞 2–3 条假记录（D-1 §7 纠偏 1）。
-  'lib/exportDefaults.svelte.ts',
-  // 套用导出预设（2026-12-13 E4）：整包写入必须在**一次** `editExportUi` 里完成，
-  // 否则点一次预设会往 50 步撤销栈压 6–8 条记录。写入只发生在回调内，与
-  // `exportRateControl.svelte.ts` 同构。
-  'lib/exportPresetState.svelte.ts',
-  // 输出文件名 setter（2026-12-13 E5）：同样只在 `editExportUi` 回调里写
-  // `exporter.outputName`，连续打字由合并窗口压成一条历史。
-  'lib/exportFilenameState.svelte.ts',
-  // 导出状态与 `setExport*` 动作宿主（2026-12-14 T6 从 store.svelte.ts 抽出）。
+  // 导出状态与 `setExport*` 动作宿主（含并入的码控/预设/文件名 setter，全部走 editExportUi）。
   'lib/exportStore.svelte.ts',
+  // 进导出页时的默认值回填、体积试算与暂停恢复：仅 `syncExport*` 刻意不进历史，
+  // 由 `export-view-sync.test.mjs` 静态断言不碰 `editExportUi` / `checkpoint`。
+  'lib/exportActions.svelte.ts',
 ]);
 
 const SOURCE_RE = /\.(ts|svelte|js)$/;
@@ -338,4 +329,15 @@ test('T6 lib 里只有 store 与已声明的 setter 模块能写 exporter.*（�
   const bad = libWritersOutsideAllowlist(loadGraph());
   assert.deepEqual(bad, [], `lib 里出现了未声明的 exporter 写入方：\n  ${bad.join('\n  ')}\n`
     + '如果确实是合法 setter，把模块加进本文件的 EXPORT_WRITERS 并写清理由。');
+});
+
+test('T7 lib 不得再引入 register*Bridge 运行时注入（零容忍）', () => {
+  const hits = [];
+  for (const file of walk(path.join(RENDERER, 'lib'))) {
+    const src = stripComments(fs.readFileSync(file, 'utf8'));
+    for (const m of src.matchAll(/\bregister[A-Z][A-Za-z0-9]*Bridge\b/g)) {
+      hits.push(`${rel(file)}: ${m[0]}`);
+    }
+  }
+  assert.deepEqual(hits, [], `lib 里出现了被禁止的 register*Bridge：\n  ${hits.join('\n  ')}`);
 });
