@@ -7,6 +7,7 @@
   import Icon from './Icon.svelte';
   import { IconButton } from './ui';
   import { commandPalette } from '../lib/commandPalette.svelte';
+  import { condensed, toggleAutoPause, toggleSkipSilence } from '../lib/condensedState.svelte';
   import { filterCommands, type CommandItem } from '../lib/commands';
   import { setAppearance } from '../lib/appearanceState.svelte';
   import { lexicon, openLexiconLookup, redoLexicon, undoLexicon } from '../lib/lexicon.svelte';
@@ -116,6 +117,8 @@
       { id: 'tool.shortcuts', label: '打开键盘快捷键面板', group: '工具', icon: 'keyboard', keywords: ['shortcuts', 'keymap', 'kuaijiejian'], shortcutText: sc('shortcuts.open'), run: () => { shortcuts.open = true; } },
       { id: 'tool.toggleSidebar', label: '折叠 / 展开侧栏', group: '工具', icon: 'sidebar', keywords: ['sidebar', 'celan'], shortcutText: sc('global.toggleSidebar'), run: () => toggleSidebar() },
       { id: 'tool.toggleInspector', label: '显示 / 隐藏检查器', group: '工具', icon: 'sliders', keywords: ['inspector', 'jianchaqi'], run: () => { app.inspectorOpen = !app.inspectorOpen; } },
+      { id: 'tool.toggleCondensed', label: condensed.skipSilence ? '关闭浓缩播放' : '开启浓缩播放', group: '工具', icon: 'sliders', keywords: ['condensed', 'nongsuo', '浓缩', '跳过静音'], shortcutText: sc('review.toggleCondensed'), run: () => toggleSkipSilence() },
+      { id: 'tool.toggleAutoPause', label: condensed.autoPauseAfterCue ? '关闭单句末停顿' : '开启单句末停顿', group: '工具', icon: 'sliders', keywords: ['autopause', 'juting', '句停', '单句末停顿'], shortcutText: sc('review.toggleAutoPause'), run: () => toggleAutoPause() },
       // 外观
       { id: 'theme.auto', label: '外观：跟随系统', group: '外观', icon: 'appearance-auto', keywords: ['appearance', 'system', 'auto'], run: () => setAppearance('auto') },
       { id: 'theme.light', label: '外观：浅色模式', group: '外观', icon: 'sun', keywords: ['appearance', 'light', 'qianse'], run: () => setAppearance('light') },

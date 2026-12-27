@@ -348,6 +348,24 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
     scope: 'review',
     def: 'shift+z',
   },
+  {
+    id: 'review.toggleCondensed',
+    label: '浓缩播放开关',
+    group: '播放与走带',
+    scope: 'review',
+    def: 'c',
+    allowOnControls: true,
+    note: '跳过长静音段；可在快捷键面板自由改键',
+  },
+  {
+    id: 'review.toggleAutoPause',
+    label: '单句末停顿开关',
+    group: '播放与走带',
+    scope: 'review',
+    def: '',
+    allowOnControls: true,
+    note: '播完当前句自动暂停；默认未绑定，可按需自定义',
+  },
 
   // ---------------------------------------------------------------- 字幕与时间轴编辑
   {

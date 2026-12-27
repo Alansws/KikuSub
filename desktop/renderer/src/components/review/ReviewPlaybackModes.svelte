@@ -5,6 +5,7 @@
   import Icon from '../Icon.svelte';
   import { MacButton, PopoverControl, ToggleSwitch } from '../ui';
   import { condensed, toggleAutoPause, toggleSkipSilence } from '../../lib/condensedState.svelte';
+  import { comboOf, formatCombo } from '../../lib/shortcuts.svelte';
   import { snapPrefs, toggleSnap } from '../../lib/snapPrefs.svelte';
 
   const activeModes = $derived(
@@ -14,6 +15,9 @@
   );
   const isActive = $derived(activeModes.length > 0);
   const triggerLabel = $derived(activeModes.length ? activeModes.join('·') : '精听');
+  const condensedKey = $derived(formatCombo(comboOf('review.toggleCondensed')));
+  const autoPauseKey = $derived(formatCombo(comboOf('review.toggleAutoPause')));
+  const snapKey = $derived(formatCombo(comboOf('review.toggleSnap')));
 </script>
 
 <div class="playback-modes">
@@ -37,7 +41,7 @@
         <div class="mode-row" data-condensed-skip>
           <div class="mode-copy">
             <span class="mode-title">浓缩播放</span>
-            <span class="mode-sub">跳过长静音段</span>
+            <span class="mode-sub">跳过长静音段{condensedKey !== '—' ? `（${condensedKey}）` : ''}</span>
           </div>
           <ToggleSwitch
             size="sm"
@@ -49,7 +53,7 @@
         <div class="mode-row" data-condensed-autopause>
           <div class="mode-copy">
             <span class="mode-title">单句末停顿</span>
-            <span class="mode-sub">播完当前句自动暂停</span>
+            <span class="mode-sub">播完当前句自动暂停{autoPauseKey !== '—' ? `（${autoPauseKey}）` : ''}</span>
           </div>
           <ToggleSwitch
             size="sm"
@@ -62,7 +66,7 @@
         <div class="mode-row" data-snap-toggle>
           <div class="mode-copy">
             <span class="mode-title">磁吸吸附</span>
-            <span class="mode-sub">拖字幕边缘自动对齐（N）</span>
+            <span class="mode-sub">拖字幕边缘自动对齐{snapKey !== '—' ? `（${snapKey}）` : ''}</span>
           </div>
           <ToggleSwitch
             size="sm"
