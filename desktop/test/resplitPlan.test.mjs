@@ -28,6 +28,23 @@ test('segmentJaWords & segmentTranslationTokens：切分日文与译文', () => 
   const tr = segmentTranslationTokens('今天是晴天，一起出门吧');
   assert.ok(tr.length >= 2);
   assert.equal(tr.join(''), '今天是晴天，一起出门吧');
+
+  // 句末单标点不退化成单块
+  const trPunct = segmentTranslationTokens('真拿你没办法好吧。');
+  assert.ok(trPunct.length >= 2);
+  assert.equal(trPunct.join(''), '真拿你没办法好吧。');
+
+  // 空格分块保留 2 块
+  const trSpace = segmentTranslationTokens('真拿你没办法 好吧');
+  assert.equal(trSpace.length, 2);
+
+  // 短词单块逐字回退
+  const trShort = segmentTranslationTokens('晴天');
+  assert.deepEqual(trShort, ['晴', '天']);
+
+  const jaShort = segmentJaWords('テスト');
+  assert.deepEqual(jaShort, ['テ', 'ス', 'ト']);
+  assert.equal(jaShort.join(''), 'テスト');
 });
 
 test('defaultChunkSplitIndex：处理 0 / 1 / 多块边界', () => {
@@ -70,9 +87,55 @@ test('planResplit：gap 快路径、mid-cue、边界拒绝、4-5 句与不连续
   assert.equal(planResplit(cues, [0, 1], 0.02).ok, false);
   assert.equal(planResplit(cues, [0, 1], 1.98).ok, false);
 
-  // 不连续拒绝
+  // 不连续或空选区拒绝
   assert.equal(planResplit(cues, [0, 2], 1.5).ok, false);
-  assert.equal(planResplit(cues, [0], 0.5).ok, false);
+  assert.equal(planResplit(cues, [], 0.5).ok, false);
+});
+
+test('planResplit & buildResplitTexts：单句 1 → 2 与同区间多行拒绝', () => {
+  const cues = [cue(0, 1, 'しょうがないないいよ')];
+  const single = planResplit(cues, [0], 0.5);
+  assert.equal(single.ok, true);
+  if (single.ok) {
+    assert.equal(single.kind, 'mid-cue');
+    assert.equal(single.first, 0);
+    assert.equal(single.last, 0);
+    assert.equal(single.splitIndex, 0);
+    assert.deepEqual(single.beforeIndices, []);
+    assert.deepEqual(single.afterIndices, []);
+    assert.ok(Math.abs(single.ratio - 0.5) < 0.01);
+
+    const out = buildResplitTexts(
+      cues,
+      single,
+      ['しょうがないな', 'いいよ'],
+      1,
+      ['真拿你没办法 好吧'],
+      ['真拿你没办法', ' 好吧'],
+      1,
+    );
+    assert.equal(out.leftText, 'しょうがないな');
+    assert.equal(out.rightText, 'いいよ');
+    assert.equal(out.leftTr, '真拿你没办法');
+    assert.equal(out.rightTr, '好吧');
+  }
+
+  // 单句贴边 < 50ms 拒绝且文案含「当前字幕」
+  const edgeStart = planResplit(cues, [0], 0.02);
+  assert.equal(edgeStart.ok, false);
+  if (!edgeStart.ok) assert.ok(edgeStart.reason.includes('当前字幕'));
+  const edgeEnd = planResplit(cues, [0], 0.98);
+  assert.equal(edgeEnd.ok, false);
+  if (!edgeEnd.ok) assert.ok(edgeEnd.reason.includes('当前字幕'));
+
+  // 同区间多行（双语同区间块）：整块与单行均拒绝
+  const sameRange = [cue(1, 2, '日本語'), cue(1, 2, '中文'), cue(3, 4, '次')];
+  const blockRes = planResplit(sameRange, [0, 1], 1.5);
+  assert.equal(blockRes.ok, false);
+  if (!blockRes.ok) assert.ok(blockRes.reason.includes('同一时间区间'));
+  const singleRes = planResplit(sameRange, [1], 1.5);
+  assert.equal(singleRes.ok, false);
+  if (!singleRes.ok) assert.ok(singleRes.reason.includes('同一时间区间'));
 });
 
 test('buildResplitTexts：含译文、无译文及 splitPos=0 / chunks.length 端点', () => {
