@@ -42,6 +42,14 @@
   /* 明朝字体栈单独一个与当前偏好无关的别名：设置页缩略图要在「当前是黑体」时
      也能渲染出明朝那一张，不能读当前的 --font-cue */
   --font-cue-mincho: 'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif JP', 'Songti SC', serif;
+  /* 中文译文字幕字体角色：与日文 `--font-cue` 分离，避免明朝模式下
+     日文字体截胡中日共用汉字（如「舒」「服」）而简体特有字（如「吗」）回退到
+     `Songti SC` 引起同一行基线上下错位。 */
+  --font-cue-zh-sans: 'PingFang SC', 'Hiragino Sans GB', 'SF Pro Text',
+    'Hiragino Sans', sans-serif;
+  --font-cue-zh-mincho: 'Songti SC', 'STSong', 'Noto Serif SC',
+    'Hiragino Mincho ProN', serif;
+  --font-cue-zh: var(--font-cue-zh-sans);
 
   /* ---------- 字阶（DESIGN.md §3.2） ---------- */
   --fs-display: 20px;
@@ -565,6 +573,7 @@ html[data-palette='cinema-amber'][data-theme='dark'] {
    ============================================================ */
 html[data-cue-font='mincho'] {
   --font-cue: var(--font-cue-mincho);
+  --font-cue-zh: var(--font-cue-zh-mincho);
 }
 
 * {

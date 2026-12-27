@@ -1016,6 +1016,7 @@
     color: var(--ink-2);
   }
   .right {
+    font-family: var(--font-cue-zh);
     background: transparent;
     border-radius: var(--rad-control);
     padding: 2px 6px;
