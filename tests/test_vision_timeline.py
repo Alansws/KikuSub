@@ -91,6 +91,153 @@ def test_filter_watermark_blocks_keeps_one_off_tiny_corner_text():
     assert any(b.text == "広告" for b in cleaned[0].blocks)
 
 
+def test_filter_watermark_blocks_drops_tall_top_corner_logo_keeps_bottom_subtitle():
+    """顶部左右两角高字水印剔除；顶部居中短标题、底部短字幕及 contrast 字段必须保留。"""
+    frames = []
+    for i in range(20):
+        ts = round(i * 0.5, 3)
+        blocks = [
+            _blk("本文", y=0.40, h=0.10),
+        ]
+        if i < 10:
+            blocks.extend(
+                [
+                    # 右上角 IPPA 水印（h=0.06 >= PROTECT_BLOCK_H，旧逻辑漏过滤）
+                    _blk("IPPA", y=0.93, h=0.06, x=0.91, w=0.09, conf=0.7),
+                    # 顶部居中短标题（必须保留）
+                    _blk("第1章", y=0.85, h=0.07, x=0.42, w=0.16, conf=0.9),
+                    # 底部居中短字幕（必须保留）
+                    _blk("はい", y=0.05, h=0.06, x=0.44, w=0.12, conf=0.9),
+                ]
+            )
+        frames.append(vt.VisionFrame(timestamp=ts, blocks=tuple(blocks), contrast=float(100 + i)))
+    cleaned = vt.filter_watermark_blocks(frames)
+    assert len(cleaned) == 20
+    assert [f.contrast for f in cleaned] == [float(100 + i) for i in range(20)]
+    texts = {b.text for f in cleaned for b in f.blocks}
+    assert "IPPA" not in texts
+    assert "第1章" in texts
+    assert "はい" in texts
+    assert "本文" in texts
+
+
+# --------------------------------------------------------------------------- 渐显入点校准 & 行拼接
+
+
+def test_adjust_fade_in_start_delays_gradual_fade_in_to_near_full_visibility():
+    frames = [
+        vt.VisionFrame(timestamp=t, blocks=(_blk("報幕", y=0.4, h=0.1),), contrast=c)
+        for t, c in zip([10.0, 10.5, 11.0, 11.5, 12.0], [16.0, 40.0, 67.0, 90.0, 100.0])
+    ]
+    res = vt.adjust_fade_in_start(frames, list(range(len(frames))), 9.75, 12.25)
+    assert res == pytest.approx(11.239, abs=0.002)
+    runs = vt.cluster_vision_text_runs(frames, window_start=9.75, window_end=12.25)
+    assert len(runs) == 1
+    assert runs[0].start == pytest.approx(11.239, abs=0.002)
+    assert runs[0].end == pytest.approx(12.25, abs=0.001)
+    assert runs[0].start <= runs[0].sample_at <= runs[0].end
+
+
+def test_adjust_fade_in_start_uses_max_plateau_not_interior_median():
+    frames4 = [
+        vt.VisionFrame(timestamp=t, blocks=(_blk("報幕", y=0.4, h=0.1),), contrast=c)
+        for t, c in zip([10.0, 10.5, 11.0, 11.5], [20.0, 50.0, 80.0, 100.0])
+    ]
+    # plateau=100, target=78 -> between 10.5(50) and 11.0(80) -> 10.967
+    res4 = vt.adjust_fade_in_start(frames4, [0, 1, 2, 3], 9.75, 12.0)
+    assert res4 == pytest.approx(10.5 + (78.0 - 50.0) / (80.0 - 50.0) * 0.5, abs=0.002)
+
+    # R11 回归：3 帧短淡入经 cluster_vision_text_runs 后 sample_at >= start
+    frames3 = [
+        vt.VisionFrame(timestamp=t, blocks=(_blk("短淡入", y=0.4, h=0.1),), contrast=c)
+        for t, c in zip([10.0, 10.5, 11.0], [20.0, 50.0, 100.0])
+    ]
+    runs3 = vt.cluster_vision_text_runs(frames3, window_start=9.75, window_end=11.5)
+    assert len(runs3) == 1
+    assert runs3[0].start == pytest.approx(10.75, abs=0.002)
+    assert runs3[0].start <= runs3[0].sample_at <= runs3[0].end
+
+
+def test_adjust_fade_in_start_keeps_hard_cut_unchanged():
+    frames = [
+        vt.VisionFrame(timestamp=t, blocks=(_blk("硬切", y=0.4, h=0.1),), contrast=c)
+        for t, c in zip([10.0, 10.5, 11.0, 11.5], [95.0, 100.0, 100.0, 100.0])
+    ]
+    assert vt.adjust_fade_in_start(frames, [0, 1, 2, 3], 9.75, 11.75) == 9.75
+
+
+def test_adjust_fade_in_start_ignores_late_contrast_spike_on_hard_cut():
+    timestamps = [10.0, 10.5, 11.0, 11.5, 12.0, 12.5, 13.0]
+    contrasts = [120.0, 120.0, 120.0, 120.0, 120.0, 200.0, 200.0]
+    frames = [
+        vt.VisionFrame(timestamp=t, blocks=(_blk("硬切背景闪亮", y=0.4, h=0.1),), contrast=c)
+        for t, c in zip(timestamps, contrasts)
+    ]
+    assert vt.adjust_fade_in_start(frames, list(range(len(frames))), 9.75, 13.25) == 9.75
+
+
+def test_adjust_fade_in_start_respects_short_run_and_min_duration():
+    frames2 = [
+        vt.VisionFrame(timestamp=10.0, blocks=(_blk("短", y=0.4, h=0.1),), contrast=20.0),
+        vt.VisionFrame(timestamp=10.5, blocks=(_blk("短", y=0.4, h=0.1),), contrast=100.0),
+    ]
+    assert vt.adjust_fade_in_start(frames2, [0, 1], 9.75, 10.75) == 9.75
+
+    frames3_clamp = [
+        vt.VisionFrame(timestamp=t, blocks=(_blk("钳位", y=0.4, h=0.1),), contrast=c)
+        for t, c in zip([10.0, 10.5, 11.0], [10.0, 20.0, 100.0])
+    ]
+    assert vt.adjust_fade_in_start(frames3_clamp, [0, 1, 2], 9.75, 11.2, min_duration_s=0.5) == pytest.approx(10.7, abs=0.001)
+
+    frames_none = [
+        vt.VisionFrame(timestamp=t, blocks=(_blk("无对比", y=0.4, h=0.1),), contrast=c)
+        for t, c in zip([10.0, 10.5, 11.0], [None, 50.0, 100.0])
+    ]
+    assert vt.adjust_fade_in_start(frames_none, [0, 1, 2], 9.75, 11.25) == 9.75
+
+
+def test_blocks_to_lines_and_join_rules():
+    cjk_blocks = (
+        _blk("下の行", y=0.30, h=0.08, x=0.10, w=0.5),
+        _blk("上の行", y=0.50, h=0.08, x=0.10, w=0.5),
+        _blk("右", y=0.50, h=0.08, x=0.70, w=0.1),
+    )
+    assert vt.blocks_to_lines(cjk_blocks) == ("上の行右", "下の行")
+    assert vt.blocks_to_text(cjk_blocks) == "上の行右下の行"
+
+    latin_blocks = (
+        _blk("Hello", y=0.50, h=0.08, x=0.10, w=0.4),
+        _blk("World", y=0.30, h=0.08, x=0.10, w=0.4),
+    )
+    assert vt.blocks_to_lines(latin_blocks) == ("Hello", "World")
+    assert vt.blocks_to_text(latin_blocks) == "Hello World"
+
+
+def test_cluster_vision_text_runs_consensus_lines_from_stable_medoid():
+    specs = [
+        (10.0, [_blk("一行目誤", y=0.55, h=0.08, conf=0.4), _blk("二行目誤", y=0.35, h=0.08, conf=0.4)]),
+        (10.5, [_blk("一行目正", y=0.55, h=0.08, conf=0.9), _blk("二行目正", y=0.35, h=0.08, conf=0.9)]),
+        (11.0, [_blk("一行目正", y=0.55, h=0.08, conf=0.95), _blk("二行目正", y=0.35, h=0.08, conf=0.95)]),
+        (11.5, [_blk("一行目正", y=0.55, h=0.08, conf=0.92), _blk("二行目正", y=0.35, h=0.08, conf=0.92)]),
+        (12.0, [_blk("一行目正", y=0.55, h=0.08, conf=0.91), _blk("二行目正", y=0.35, h=0.08, conf=0.91)]),
+        (12.5, [_blk("一行目末", y=0.55, h=0.08, conf=0.3), _blk("二行目末", y=0.35, h=0.08, conf=0.3)]),
+    ]
+    runs = vt.cluster_vision_text_runs(_frames(specs), window_start=10.0, window_end=12.5)
+    assert len(runs) == 1
+    assert runs[0].consensus_text == "一行目正二行目正"
+    assert runs[0].consensus_lines == ("一行目正", "二行目正")
+
+    specs3 = [
+        (10.0, [_blk("三フレーム一致", y=0.5, h=0.08, conf=0.9)]),
+        (10.5, [_blk("三フレーム一敵", y=0.5, h=0.08, conf=0.5)]),
+        (11.0, [_blk("三フレーム一致", y=0.5, h=0.08, conf=0.9)]),
+    ]
+    runs3 = vt.cluster_vision_text_runs(_frames(specs3), window_start=10.0, window_end=11.0)
+    assert len(runs3) == 1
+    assert runs3[0].consensus_text == "三フレーム一致"
+    assert runs3[0].consensus_lines == ("三フレーム一致",)
+
+
 # --------------------------------------------------------------------------- 时序聚类
 
 

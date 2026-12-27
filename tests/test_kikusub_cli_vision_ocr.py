@@ -276,3 +276,82 @@ def test_cli_vision_ocr_standard_and_sensitive_zero_leak(mock_runtime: Path, cap
         ]
     )
     assert rc_bad != 0
+
+
+def test_cli_vision_ocr_default_fast_vs_vlm_flag_and_messages(mock_runtime: Path, capsys):
+    captured: list[dict] = []
+
+    def handle_ocr(headers, body):
+        req = json.loads(body)
+        captured.append(req)
+        if req.get("use_vlm"):
+            return (
+                200,
+                {
+                    "start": req["start"],
+                    "end": req["end"],
+                    "range_tc": "00:00–00:10",
+                    "mode": "vision_timeline",
+                    "found": 1,
+                    "inserted": 0,
+                    "applied": False,
+                    "vlm_calls": 2,
+                    "vlm_verified": False,
+                    "sensitive": False,
+                    "redacted": False,
+                    "elapsed_ms": 1200,
+                    "segments": [],
+                },
+            )
+        return (
+            200,
+            {
+                "start": req["start"],
+                "end": req["end"],
+                "range_tc": "00:00–00:10",
+                "mode": "vision_timeline",
+                "found": 1,
+                "inserted": 0,
+                "applied": False,
+                "vlm_calls": 0,
+                "vlm_verified": False,
+                "sensitive": False,
+                "redacted": False,
+                "elapsed_ms": 900,
+                "segments": [],
+            },
+        )
+
+    _MockHandler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("POST", "/api/ai/local-vision/ocr"): handle_ocr,
+    }
+
+    # 默认极速直出：use_vlm=False，输出提示不含告警图标
+    rc1 = kikusub.main(
+        ["local-llm", "vision-ocr", "--from", "0", "--to", "10", "--runtime", str(mock_runtime)]
+    )
+    assert rc1 == 0
+    out1 = capsys.readouterr().out
+    assert captured[-1]["use_vlm"] is False
+    assert "Apple Vision 极速直出" in out1
+    assert "⚠" not in out1
+
+    # 显式 --vlm 且降级：use_vlm=True，仍输出 ⚠ 告警（R13）
+    rc2 = kikusub.main(
+        [
+            "local-llm",
+            "vision-ocr",
+            "--from",
+            "0",
+            "--to",
+            "10",
+            "--vlm",
+            "--runtime",
+            str(mock_runtime),
+        ]
+    )
+    assert rc2 == 0
+    out2 = capsys.readouterr().out
+    assert captured[-1]["use_vlm"] is True
+    assert "⚠" in out2

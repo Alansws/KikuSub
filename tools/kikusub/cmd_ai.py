@@ -1173,6 +1173,7 @@ def cmd_local_llm(client: Client, args) -> dict:
             "max_vlm_calls": int(getattr(args, "max_vlm_calls", 0)),
             "replace_empty_cues": not bool(getattr(args, "no_replace_empty", False)),
             "allow_vision_only_fallback": not bool(getattr(args, "no_vision_fallback", False)),
+            "use_vlm": bool(getattr(args, "vlm", False)),
             "max_edge": int(getattr(args, "max_edge", 1280)),
             "step_s": float(getattr(args, "step_s", 0.5)),
             "resolve_handoff": not bool(getattr(args, "no_resolve_handoff", False)),
@@ -1210,7 +1211,10 @@ def cmd_local_llm(client: Client, args) -> dict:
         if payload.get("truncated_by_budget"):
             print("  ⚠ 已达单次 VLM 调用上限，后半段文字卡未精校（缩小区间可补提）")
         if payload.get("vlm_verified") is False:
-            print("  ⚠ 未经本机多模态模型精校（Apple Vision 多帧共识直接出条）")
+            if not bool(getattr(args, "vlm", False)) and payload.get("vlm_calls", 0) == 0:
+                print("  Apple Vision 极速直出（未调用本机 VLM，需精校可加 --vlm）")
+            else:
+                print("  ⚠ 本机 VLM 不可用，已降级为 Apple Vision 多帧共识直接出条")
         if payload.get("handoff_resolved"):
             print(f"  已自动消化人耳交接：{payload.get('handoff_resolved')} 项")
         for seg in payload.get("segments") or []:

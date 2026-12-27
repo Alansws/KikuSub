@@ -38,6 +38,9 @@ PROTECT_BLOCK_H = 0.055
 PROTECT_BAR_W = 0.25
 LINE_TOL = 0.03
 
+_CJK_CHAR_RE = re.compile(
+    r"[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]"
+)
 _PUNCT_SPACE_RE = re.compile(r"[\s\u3000・･\-—–_「」『』【】（）()\[\]<>《》\"'‘’“”.,!?;:。、！？；：]+")
 _WATERMARK_TEXT_RE = re.compile(
     r"(?:^|[^a-z])(ippa|javplayer|jav\s*player|fc2|fanza|dmm)(?:[^a-z]|$)"
@@ -73,6 +76,7 @@ class VisionFrame:
 
     timestamp: float
     blocks: tuple[VisionBlock, ...] = ()
+    contrast: float | None = None
 
     def is_empty(self) -> bool:
         return not any(b.text.strip() for b in self.blocks)
@@ -89,6 +93,7 @@ class TextRun:
     frame_count: int
     avg_confidence: float
     source: str = "apple_vision"
+    consensus_lines: tuple[str, ...] = ()
 
 
 # --------------------------------------------------------------------------- 文本归一化与相似度
@@ -125,11 +130,11 @@ def text_similarity(a: str, b: str) -> float:
     return max(SequenceMatcher(None, na, nb).ratio(), bigram_jaccard(na, nb))
 
 
-def blocks_to_text(blocks: Sequence[VisionBlock]) -> str:
-    """按阅读顺序（``y`` 降序分行、行内 ``x`` 升序）拼成一整句。"""
+def blocks_to_lines(blocks: Sequence[VisionBlock]) -> tuple[str, ...]:
+    """按阅读顺序（``y`` 降序分行、行内 ``x`` 升序）拆成视觉行元组。"""
     usable = [b for b in blocks if b.text.strip()]
     if not usable:
-        return ""
+        return ()
     ordered = sorted(usable, key=lambda b: (-b.cy, b.cx))
     lines: list[list[VisionBlock]] = []
     for block in ordered:
@@ -137,7 +142,28 @@ def blocks_to_text(blocks: Sequence[VisionBlock]) -> str:
             lines[-1].append(block)
         else:
             lines.append([block])
-    return "".join("".join(b.text.strip() for b in sorted(line, key=lambda b: b.cx)) for line in lines)
+    out = ["".join(b.text.strip() for b in sorted(line, key=lambda b: b.cx)) for line in lines]
+    return tuple(line for line in out if line)
+
+
+def _join_block_lines(lines: Sequence[str]) -> str:
+    """按相邻行边界字符拼接多行：任一侧为 CJK 不补空格，否则补单个空格。"""
+    if not lines:
+        return ""
+    parts = [lines[0]]
+    for nxt in lines[1:]:
+        prev = parts[-1]
+        if not nxt:
+            continue
+        if prev and not (_CJK_CHAR_RE.match(prev[-1]) or _CJK_CHAR_RE.match(nxt[0])):
+            parts.append(" ")
+        parts.append(nxt)
+    return "".join(parts)
+
+
+def blocks_to_text(blocks: Sequence[VisionBlock]) -> str:
+    """按阅读顺序（``y`` 降序分行、行内 ``x`` 升序）拼成一整句。"""
+    return _join_block_lines(blocks_to_lines(blocks))
 
 
 def frame_text(frame: VisionFrame) -> str:
@@ -156,11 +182,18 @@ def _is_corner_block(block: VisionBlock) -> bool:
     return block.y >= CORNER_TOP_Y or (block.y + block.h) <= CORNER_BOTTOM_Y
 
 
+def _is_top_corner(block: VisionBlock) -> bool:
+    """仅命中顶部左右两角（台标 / 角标），不含顶部居中短标题。"""
+    return block.y >= CORNER_TOP_Y and (block.x < 0.25 or block.x + block.w > 0.75)
+
+
 def _is_protected(block: VisionBlock) -> bool:
-    """正文硬字幕保护：够高、或居中宽条，一律不因「位置靠边」被误杀。"""
-    if block.h >= PROTECT_BLOCK_H:
+    """正文硬字幕保护：居中宽条永远保护；非顶部左右两角维持字高保护。"""
+    if block.w >= PROTECT_BAR_W and 0.10 <= block.cx <= 0.90:
         return True
-    return block.w >= PROTECT_BAR_W and 0.10 <= block.cx <= 0.90
+    if _is_top_corner(block):
+        return False
+    return block.h >= PROTECT_BLOCK_H
 
 
 def _bucket_key(block: VisionBlock) -> tuple[int, int]:
@@ -206,8 +239,9 @@ def filter_watermark_blocks(
         frame_ids = {i for i, _b in items}
         if not all(_is_corner_block(b) for b in block_list):
             continue
-        if statistics.median(b.h for b in block_list) >= SMALL_BLOCK_H:
-            continue
+        if not all(_is_top_corner(b) for b in block_list):
+            if statistics.median(b.h for b in block_list) >= SMALL_BLOCK_H:
+                continue
         # 至少 2 帧才算「反复出现」：单帧的角落小字可能是真实的一闪而过标识，
         # 而且极短选区（2–3 帧）下 ratio 会天然接近 1，只靠比例会误杀。
         if len(frame_ids) < 2:
@@ -234,7 +268,7 @@ def filter_watermark_blocks(
             ):
                 continue
             kept.append(block)
-        out.append(VisionFrame(timestamp=frame.timestamp, blocks=tuple(kept)))
+        out.append(VisionFrame(timestamp=frame.timestamp, blocks=tuple(kept), contrast=frame.contrast))
     return out
 
 
@@ -268,13 +302,18 @@ def pick_representative_timestamp(
     return round(float(best_ts), 3)
 
 
-def _consensus(samples: Sequence[tuple[float, str, float]]) -> str:
-    """取段内「最像其它所有帧」的那一版文本（medoid），避免个别抖动字被选中。"""
+def _consensus_with_lines(
+    samples: Sequence[tuple[float, str, float, tuple[str, ...]]],
+) -> tuple[str, tuple[str, ...]]:
+    """取段内「最像其它所有帧」的那一版文本及其视觉行（medoid），剔除淡入/淡出首尾帧。"""
     if not samples:
-        return ""
+        return "", ()
     if len(samples) == 1:
-        return samples[0][1]
-    texts = [t for _ts, t, _c in samples]
+        return samples[0][1], samples[0][3]
+    pool = list(samples[1:-1]) if len(samples) >= 4 else list(samples)
+    if not pool:
+        pool = list(samples)
+    texts = [t for _ts, t, _c, _lines in pool]
     best_idx = 0
     best_score = -1.0
     for i, text in enumerate(texts):
@@ -285,7 +324,82 @@ def _consensus(samples: Sequence[tuple[float, str, float]]) -> str:
         if score > best_score:
             best_score = score
             best_idx = i
-    return texts[best_idx]
+    return pool[best_idx][1], pool[best_idx][3]
+
+
+def _consensus(samples: Sequence[tuple[float, str, float]]) -> str:
+    """取段内「最像其它所有帧」的那一版文本（medoid），避免个别抖动字被选中。"""
+    return _consensus_with_lines([(ts, t, c, ()) for ts, t, c in samples])[0]
+
+
+def adjust_fade_in_start(
+    ordered: Sequence[VisionFrame],
+    group: Sequence[int],
+    raw_start: float,
+    end: float,
+    *,
+    fade_in_ratio: float = 0.78,
+    fade_detect_ratio: float = 0.70,
+    max_shift_s: float = 2.0,
+    min_duration_s: float = 0.5,
+) -> float:
+    """将渐显卡入点校准到前期窗口稳态对比度的 ``fade_in_ratio``（线性插值）。
+
+    硬切（首帧已达 ``fade_detect_ratio * plateau``）、短段或缺乏对比度数据时保持
+    ``raw_start`` 不变。
+    """
+    if len(group) < 3:
+        return raw_start
+    all_valid = [
+        ordered[i].contrast
+        for i in group
+        if ordered[i].contrast is not None and ordered[i].contrast > 0
+    ]
+    if len(all_valid) < 3:
+        return raw_start
+    window_end = ordered[group[0]].timestamp + max_shift_s
+    early_valid = [
+        ordered[i].contrast
+        for i in group
+        if ordered[i].timestamp <= window_end
+        and ordered[i].contrast is not None
+        and ordered[i].contrast > 0
+    ]
+    plateau = max(early_valid) if len(early_valid) >= 3 else max(all_valid)
+    if plateau <= 0:
+        return raw_start
+    first_c = ordered[group[0]].contrast
+    if first_c is None or first_c >= fade_detect_ratio * plateau:
+        return raw_start
+    target = fade_in_ratio * plateau
+    k = next(
+        (
+            j
+            for j in range(1, len(group))
+            if ordered[group[j]].contrast is not None and ordered[group[j]].contrast >= target
+        ),
+        None,
+    )
+    if k is None:
+        return raw_start
+    c1 = ordered[group[k]].contrast
+    assert c1 is not None
+    j_prev = next(
+        (j for j in range(k - 1, -1, -1) if ordered[group[j]].contrast is not None),
+        None,
+    )
+    if j_prev is None:
+        return raw_start
+    c0 = ordered[group[j_prev]].contrast
+    assert c0 is not None
+    t1 = ordered[group[k]].timestamp
+    t0 = ordered[group[j_prev]].timestamp
+    if c1 <= c0:
+        t_fade = t1
+    else:
+        t_fade = t0 + (target - c0) / (c1 - c0) * (t1 - t0)
+    new_start = max(raw_start, min(t_fade, raw_start + max_shift_s, end - min_duration_s))
+    return round(new_start, 3)
 
 
 def cluster_vision_text_runs(
@@ -311,7 +425,8 @@ def cluster_vision_text_runs(
     n = len(ordered)
     if n == 0:
         return []
-    texts = [frame_text(f) for f in ordered]
+    lines_by_idx = [blocks_to_lines(f.blocks) for f in ordered]
+    texts = [_join_block_lines(lines) for lines in lines_by_idx]
 
     groups: list[list[int]] = []
     current: list[int] = []
@@ -352,18 +467,25 @@ def cluster_vision_text_runs(
         if end - start < min_duration_s:
             continue
         samples = [
-            (ordered[i].timestamp, texts[i], avg_confidence(ordered[i].blocks))
+            (ordered[i].timestamp, texts[i], avg_confidence(ordered[i].blocks), lines_by_idx[i])
             for i in group
         ]
-        confs = [c for _ts, _t, c in samples if c > 0]
+        confs = [c for _ts, _t, c, _lines in samples if c > 0]
+        consensus_text, consensus_lines = _consensus_with_lines(samples)
+        start = adjust_fade_in_start(ordered, group, start, end, min_duration_s=min_duration_s)
+        rep_samples = [
+            (ts, t, c) for ts, t, c, _lines in samples if ts >= start
+        ] or [(ts, t, c) for ts, t, c, _lines in samples]
+        sample_at = round(max(start, min(end, pick_representative_timestamp(rep_samples))), 3)
         runs.append(
             TextRun(
                 start=start,
                 end=end,
-                sample_at=pick_representative_timestamp(samples),
-                consensus_text=_consensus(samples),
+                sample_at=sample_at,
+                consensus_text=consensus_text,
                 frame_count=len(group),
                 avg_confidence=round(sum(confs) / len(confs), 3) if confs else 0.0,
+                consensus_lines=consensus_lines,
             )
         )
     return runs

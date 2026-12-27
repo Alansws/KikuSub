@@ -152,7 +152,7 @@
             size="sm"
             onclick={extractSelectionOcr}
             disabled={rangeBusy || (handoff.ocrBusy && !ocrBusyHere)}
-            title={ocrBusyHere ? '取消画面文字识别' : '提取选区内的画面文字'}
+            title={ocrBusyHere ? '取消画面文字识别' : '使用 Apple Vision 极速提取选区内的画面文字'}
           >
             {#if ocrBusyHere}
               <span class="spin"></span>取消
