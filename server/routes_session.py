@@ -136,7 +136,7 @@ def _latest_trace_html(request: Request, session: Session) -> str:
 def workspace_status(
     request: Request,
     session: Session = Depends(get_session),
-    timeline_limit: int = Query(default=30, ge=1, le=80),
+    timeline_limit: int = Query(default=30, ge=1, le=500),
     timeline_since: int | None = Query(default=None, ge=0),
 ) -> dict:
     """极轻量工作区同步状态：返回版本号、活跃任务、时间线、安全模式与最近一次 Agent 动态。"""

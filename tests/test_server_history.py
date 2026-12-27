@@ -1,11 +1,11 @@
-"""可回溯历史（200 步）与撤销/重做标签的回归。
+"""可回溯历史（500 步）与撤销/重做标签的回归。
 
 用户要的是「历史列表能看出每一步做了什么，并能点任意一步跳回去」，不是只有
 can_undo/can_redo 两个布尔值。这里守住时间线的语义：
 
 - 每次编辑记一条带说明的状态，撤销返回被撤回的说明；
 - 从历史中间点回去后，后面步骤仍可重做；
-- 最多保留 200 步操作（外加「起始状态」）；
+- 最多保留 500 步操作（外加「起始状态」）；
 - 没有实际变化的 PATCH 不压历史。
 """
 
@@ -84,26 +84,69 @@ def test_history_labels_undo_redo_and_jump(client: TestClient) -> None:
     assert after["items"][-1]["state"] == "undone"
 
 
-def test_history_caps_at_200_operations(client: TestClient) -> None:
+def test_history_caps_at_500_operations(client: TestClient) -> None:
     client.post("/api/cues", headers=auth(), json={"cues": BASE_CUES})
     first_seq = client.get("/api/cues/history", headers=auth()).json()["items"][0]["seq"]
-    for i in range(205):
+    for i in range(505):
         idx = i % 2
         client.patch(f"/api/cues/{idx}", headers=auth(), json={"text": f"v{i}"})
 
     history = client.get("/api/cues/history", headers=auth()).json()
-    assert history["limit"] == 200
-    assert len(history["items"]) == 201, "最多 200 步操作 + 一条起始状态"
-    assert history["cursor"] == 200
+    assert history["limit"] == 500
+    assert len(history["items"]) == 501, "最多 500 步操作 + 一条起始状态"
+    assert history["cursor"] == 500
     # seq 单调递增，且被挤出窗口的旧 seq 跳转返回 409
     seqs = [item["seq"] for item in history["items"]]
     assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs)
     assert client.post("/api/cues/history/jump", headers=auth(), json={"seq": first_seq}).status_code == 409
 
-    # 仍可连续撤回 200 步
-    for _ in range(200):
+    # 仍可连续撤回 500 步
+    for _ in range(500):
         assert client.post("/api/cues/undo", headers=auth()).status_code == 200
     assert client.post("/api/cues/undo", headers=auth()).status_code == 409
+
+
+def test_cli_checkpoint_is_pinned_and_survives_overflow(client: TestClient) -> None:
+    from server.sessions import HISTORY_LIMIT, Session
+    from server.session_history import record_history_state
+
+    client.post("/api/cues", headers=auth(), json={"cues": BASE_CUES, "label": "导入"})
+    r_cp = client.post(
+        "/api/history/checkpoint",
+        headers={**auth(), "X-Kikusub-Actor": "cli"},
+        json={"label": "并行前基线", "record": True},
+    )
+    assert r_cp.status_code == 200, r_cp.text
+    for i in range(HISTORY_LIMIT + 20):
+        client.patch(f"/api/cues/{i % 2}", headers=auth(), json={"text": f"e{i}"})
+
+    hist = client.get("/api/cues/history", headers=auth()).json()
+    labels = [it["label"] for it in hist["items"]]
+    assert "并行前基线" in labels
+    assert hist["cursor"] == len(hist["items"]) - 1
+    assert hist["items"][-1]["state"] == "current"
+
+    # 极端兜底：全栈都是 pinned 时仍严格受限于 HISTORY_LIMIT + 1 且不抛异常
+    sess = Session(id="pin-all")
+    for i in range(HISTORY_LIMIT + 10):
+        record_history_state(sess, f"p{i}", pinned=True, history_limit=HISTORY_LIMIT)
+    assert len(sess.history) == HISTORY_LIMIT + 1
+    assert sess.history_cursor == HISTORY_LIMIT
+
+
+def test_save_persisted_history_tail_is_idempotent(tmp_path: Path) -> None:
+    from core.workspace_history import HISTORY_PERSIST_TAIL
+    from server.session_history import record_history_state, save_persisted_history
+    from server.sessions import Session
+
+    media = tmp_path / "ep.mp4"
+    media.write_bytes(b"")
+    sess = Session(id="tail-idemp", media_path=str(media), media_key="mk1")
+    for i in range(HISTORY_PERSIST_TAIL + 20):
+        record_history_state(sess, f"s{i}", history_limit=500)
+    assert len(sess.history) > HISTORY_PERSIST_TAIL
+    assert save_persisted_history(sess, tmp_path) is True
+    assert save_persisted_history(sess, tmp_path) is False
 
 
 def test_noop_patch_does_not_push_history(client: TestClient) -> None:

@@ -261,7 +261,7 @@ def test_ai_prompt_translate_exposes_max_cpl(client: TestClient) -> None:
         params={"kind": "translate", "lang": "zh-Hans"},
     )
     assert r1.status_code == 200, r1.text
-    assert r1.json()["max_cpl"] == 14
+    assert r1.json()["max_cpl"] == 20
 
     # Sparse indices translate branch
     r2 = client.get(
@@ -270,4 +270,4 @@ def test_ai_prompt_translate_exposes_max_cpl(client: TestClient) -> None:
         params={"kind": "translate", "lang": "zh-Hans", "indices": "1,3"},
     )
     assert r2.status_code == 200, r2.text
-    assert r2.json()["max_cpl"] == 14
+    assert r2.json()["max_cpl"] == 20

@@ -244,10 +244,10 @@ def test_build_project_report_pending_qa_blocker_and_sensitive_redaction():
     assert blk_by_id["pending_qa"]["count"] == 2
     # 敏感模式零明文泄露
     assert "どう" not in json.dumps(rep, ensure_ascii=False)
-    # advisories 中仅保留低优空档，不重复计数
+    # 低优空档已在上游 build_triage_report 剔除，不再作为 advisory 重复出现
     adv_by_id = {g["id"]: g for g in rep["advisories"]}
     assert "ensemble_clean" not in adv_by_id
-    assert adv_by_id["acoustic_gaps"]["count"] == 1
+    assert "acoustic_gaps" not in adv_by_id
 
 
 def test_sensitive_mode_redacts_all_texts():

@@ -267,6 +267,7 @@ def test_qa_v2_pending_qa_priority_ensemble_and_final_gate():
     )
     assert rep["advisories"]["high_priority_gaps_count"] == 3
     assert rep["advisories"]["counts"]["high_priority_gaps"] == 3
+    assert rep["advisories"]["acoustic_gaps_total"] == 3
     assert len(rep["advisories"]["acoustic_gaps"]) == 3
     assert all(g["priority"] == "high" for g in rep["advisories"]["acoustic_gaps"])
     assert [it["id"] for it in rep["advisories"]["ensemble_pending"]] == ["ens-weak"]

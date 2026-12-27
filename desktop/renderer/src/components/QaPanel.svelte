@@ -211,27 +211,6 @@
   const timelineCount = $derived(timelineActiveAll.length);
   const listenPendingTotal = $derived(detached ? 0 : Number(counts.pending ?? 0));
 
-  const sourceOptions = $derived<{ value: QaSource; label: string; count: number; title: string }[]>([
-    {
-      value: 'handoff',
-      label: '人耳交接',
-      count: handoff.pending,
-      title: '人耳交接：Agent 多轮重识仍未收敛，留给人耳兜底确认的时间段',
-    },
-    {
-      value: 'timeline',
-      label: '时间轴',
-      count: timelineCount + garble.errors.length,
-      title: '时间轴体检：阅读速度（含译文）、单条超时、闪轴、碰撞、句内硬换行与客观乱码（实时计算）',
-    },
-    {
-      value: 'listen',
-      label: '听写补漏',
-      count: listenPendingTotal,
-      title: '听写补漏：未覆盖空白与双引擎补漏队列（服务端落盘）',
-    },
-  ]);
-
   const byGroup = $derived<Record<string, number>>(counts.by_group ?? {});
 
   const chapterRanges = $derived(
@@ -288,6 +267,40 @@
   const scopedListenItems = $derived(
     activeChapter ? items.filter((it) => spanInChapter(Number(it.start), Number(it.end), activeChapter)) : items,
   );
+  const listenPendingScoped = $derived(
+    activeChapter
+      ? scopedListenItems.filter((it) => listenStatusOf(statuses, it.id) === 'pending').length
+      : listenPendingTotal,
+  );
+  const garbleErrorsScoped = $derived(
+    activeChapter
+      ? garble.errors.filter((it) =>
+          spanInChapter(Number(it.start ?? 0), Number(it.end ?? it.start ?? 0), activeChapter),
+        ).length
+      : garble.errors.length,
+  );
+  const sourceOptions = $derived<{ value: QaSource; label: string; count: number; title: string }[]>([
+    {
+      value: 'handoff',
+      label: '人耳交接',
+      count: activeChapter ? handoffPendingScoped : handoff.pending,
+      title: '人耳交接：Agent 多轮重识仍未收敛，留给人耳兜底确认的时间段',
+    },
+    {
+      value: 'timeline',
+      label: '时间轴',
+      count: activeChapter
+        ? timelineActiveScoped.length + garbleErrorsScoped
+        : timelineCount + garble.errors.length,
+      title: '时间轴体检：阅读速度（含译文）、单条超时、闪轴、碰撞、句内硬换行与客观乱码（实时计算）',
+    },
+    {
+      value: 'listen',
+      label: '听写补漏',
+      count: activeChapter ? listenPendingScoped : listenPendingTotal,
+      title: '听写补漏：未覆盖空白与双引擎补漏队列（服务端落盘）',
+    },
+  ]);
   const rawMissCount = $derived(
     activeChapter
       ? scopedListenItems.filter((item) => listenGroupOf(item) === 'miss').length

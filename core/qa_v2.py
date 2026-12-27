@@ -395,7 +395,10 @@ def build_triage_report(
                     continue
                 if _range_covered_by(start, end, rescued) or _range_covered_by(start, end, handoff):
                     continue
-                gap_candidates.append(_make_gap_candidate(raw, kind, start, end, dur))
+                cand = _make_gap_candidate(raw, kind, start, end, dur)
+                if cand["priority"] != "high":
+                    continue
+                gap_candidates.append(cand)
         deduped_gaps = _dedupe_acoustic_gaps(gap_candidates)
         deduped_gaps.sort(
             key=lambda x: (

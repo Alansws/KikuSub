@@ -2,7 +2,7 @@
 
 管理按媒体指纹隔离的两个轻量 JSON 边车文件（与 `.workspace.json` 同目录）：
 1. ``{stem}.{media_key}.milestones.json``：命名里程碑存档（手动最多 50 条，自动最多 30 条）。
-2. ``{stem}.{media_key}.history.json``：跨重启近期历史尾段（最多 30 步 + ``next_seq`` / ``cursor``）。
+2. ``{stem}.{media_key}.history.json``：跨重启近期历史尾段（最多 100 步 + ``next_seq`` / ``cursor``）。
 
 全部使用紧凑 JSON 原子写 + ``.bak`` 备份；读取损坏时静默回退 ``.bak`` 或空结构并记 warning。
 """
@@ -27,7 +27,7 @@ SCHEMA_VERSION = 1
 AUTO_MILESTONE_LIMIT = 30
 MANUAL_MILESTONE_LIMIT = 50
 HISTORY_PERSIST_TAIL = 100
-AGENT_TIMELINE_PERSIST_LIMIT = 80
+AGENT_TIMELINE_PERSIST_LIMIT = 500
 
 
 def _media_stem(media_path: str | Path) -> str:

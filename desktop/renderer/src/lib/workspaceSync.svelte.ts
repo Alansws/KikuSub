@@ -3,7 +3,7 @@
  *
  * 附着模式下，外部 CLI / Agent 直接修改后端 Session（字幕、译文、QA、章节、词表、
  * 第二版或安全模式）或发起转写 / 本地批处理任务时，前端以 1.5 秒轻量轮询
- * `/api/workspace/status` 感知版本号推进、任务遥测与 80 条环形活动时间线。
+ * `/api/workspace/status` 感知版本号推进、任务遥测与 500 条环形活动时间线。
  *
  * 三条交互底线：
  * 1. 窗口不可见时自动暂停轮询，回到前台或获焦时立刻拉一次；
@@ -66,7 +66,7 @@ import {
 const FALLBACK_POLL_MS = 8000;
 /** 窗口不可见但仍有外部 CLI / 本地批处理任务时的低频保活间隔（省电，同时让 Dock 持续刷新）。 */
 const BACKGROUND_POLL_MS = 8000;
-const TIMELINE_CAP = 80;
+const TIMELINE_CAP = 500;
 
 function loadSavedDrawerScope(): 'current' | 'all' {
   try {
@@ -101,7 +101,7 @@ export const workspaceSync = $state({
   lastSyncedAt: 0,
   historyCursor: -1,
   historySeq: 0,
-  historyLimit: 200,
+  historyLimit: 500,
   milestoneCount: 0,
 });
 
@@ -525,7 +525,7 @@ export async function pollWorkspaceOnce(): Promise<void> {
   polling = true;
   const epoch = pollEpoch;
   try {
-    const status = await api.workspaceStatus({ timelineLimit: 80 });
+    const status = await api.workspaceStatus({ timelineLimit: 500 });
     if (epoch !== pollEpoch) return;
     await applyStatus(status);
   } catch {

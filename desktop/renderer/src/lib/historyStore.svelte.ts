@@ -47,7 +47,7 @@ export const cueHistory = $state({
   items: [] as CueHistoryItem[],
   cursor: -1,
   cursorSeq: 0,
-  limit: 200,
+  limit: 500,
   loading: false,
   error: '',
   milestones: [] as MilestoneItem[],
@@ -84,7 +84,7 @@ export async function loadCueHistory(): Promise<void> {
     cueHistory.items = data.items;
     cueHistory.cursor = data.cursor;
     cueHistory.cursorSeq = data.cursor_seq ?? 0;
-    cueHistory.limit = data.limit ?? 200;
+    cueHistory.limit = data.limit ?? 500;
     app.canUndo = data.can_undo;
     app.canRedo = data.can_redo;
     app.undoLabel = data.undo_label;

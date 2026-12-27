@@ -45,9 +45,9 @@
    - **并行期 QA 销项边界**：`qa adopt` 在并行期仍被 409 拦截（补漏统一走 `cues-patch --chapter "<章名>" --lease <lease_id>`），但 **`qa mark` / `qa skip` / `qa sync` 已按租约章放行**（并行 `mark`/`skip` 必带 `--ids`，仅改本章 `.qa.json` 状态）。
 
 3. **临时文件与听音目录必须按章名隔离（严禁 `/tmp/` 撞车）**：
-   - 无独立 `$GEMINI_WORKSPACE_DIR` 时，并行窗口所有临时 JSON 与音频目录**一律带章名前缀或独立子目录**：
+   - 无独立 `$GEMINI_WORKSPACE_DIR` 时，并行窗口所有临时 JSON 与音频目录**一律收口进 `/tmp/kikusub_<章名>/` 单一目录**：
      - 听音目录：`--out /tmp/kikusub_<章名>`（如 `/tmp/kikusub_P1`）；
-     - 提案与补丁文件：`/tmp/<章名>_patch.json`、`/tmp/<章名>_polish_001_050.json`、`/tmp/<章名>_zh_001_050.json`。
+     - 提案与补丁文件：`/tmp/kikusub_<章名>/patch.json`、`/tmp/kikusub_<章名>/polish_001_050.json`、`/tmp/kikusub_<章名>/zh_001_050.json`（另含 `gap.json`、`handoff.json` 等，均同目录）。
    - **严禁裸用** `/tmp/patch.json`、`/tmp/polish_001_150.json`、`/tmp/zh_001_060.json` 或共享 `/tmp/kikusub`；清理临时音频时只删本章子目录内的文件，避免误删隔壁章正在试听的切片。
 
 4. **章内命令显式携带 `--chapter "<章名>" --lease <lease_id>`；`export-windows` 按精确时间窗锚定（不传 `--chapter`）**：
@@ -67,7 +67,8 @@
    - `glossary add` 已升级为并发幂等 upsert；若返回 `status="conflict"` 与 `warning`，**必须沿用已有译名**（新译名已记录进 `conflict_candidates`），待收尾统一裁决；并行期禁跑 `glossary apply`。
    - 每次 `prompts render` 与 `propose translate` 显式透传派单词指定的 `--style-profile`（如 `--style-profile default`），禁止修改全局 `active_profile`。
 
-7. **完工立即释放租约并停步**：
+7. **完工立即清理临时目录、释放租约并停步**：
+   - 释放租约前清理本章临时目录：仅当本章使用 `/tmp` 路径时执行 **`rm -rf "/tmp/kikusub_<章名>"`**（先确认目录名就是本章，禁止对空变量或含通配符的路径执行；若使用 `$GEMINI_WORKSPACE_DIR`，仅删本章自己的子目录，勿删整个 workspace）。
    - 本章校译完成即执行 `kikusub chapters release --lease <lease_id> --json` 停步，并简明汇报：完成时间窗与条数、新增专名、以及本章已落盘的 `handoff` 条数。
    - 若某个会话异常卡死需要紧急解锁，可用 `kikusub chapters release --all --json`。
 
@@ -77,11 +78,11 @@
 
 ### 常用写回 JSON 最小速查（`--chapter` 模式下条号均为本章 `1..N`）
 
-- **`cues-patch --file /tmp/<章名>_patch.json`**：
+- **`cues-patch --file /tmp/kikusub_<章名>/patch.json`**：
   ```json
   {"ops":[{"op":"merge","indices":[1,2],"text":"..."},{"op":"delete","indices":[3]},{"op":"insert","start":12.3,"end":14.5,"text":"..."}]}
   ```
-- **`propose polish/translate --auto-digest --file /tmp/<章名>_prop.json`**（顶层键名是 `items`，**非 `edits`**）：
+- **`propose polish/translate --auto-digest --file /tmp/kikusub_<章名>/prop.json`**（顶层键名是 `items`，**非 `edits`**）：
   ```json
   {"items":[{"i":1,"after":"..."}]}
   ```
@@ -92,7 +93,8 @@
 - **Dispatcher 派发差异要点**：
   - 派单词须显式声明「你是通道 C 纯文本 Worker，无多模态听音能力，先读 `references/text-triage-fallback.md` 的「并行分章模式」小节」；
   - **跳过 `export-windows`**，改用 `cues --chapter --lease --with-b --no-metrics`（每页 50 条，跨章 `coverage` 缺口已自动夹取）+ `probe` + 只读 `rescue` / 只读 `retry`（按需 `--separate to_asr` / `--whole-clip` / `--threshold`，禁 `--adopt`/`--apply`）+ `cues-patch` + `translate-gap --chapter --lease`（修补 `style_warnings`）+ `handoff add --skip-ear` 闭环；
-  - 认领租约、临时文件 `/tmp/<章名>_*.json` 隔离、词表对齐与释放租约流程与通道 A 完全一致。
+  - 若未收到显式通道 C 声明，但首次读取 `.mp3` 即报 `binary file` / `FS_NOT_TEXT`，严禁拷贝或转 `.wav` 重试，立刻转入本节通道 C 流程；
+  - 认领租约、临时文件统一写入 `/tmp/kikusub_<章名>/`、词表对齐与释放租约流程与通道 A 完全一致。
 
 ## 三、全部租约释放后的收尾清单（单会话执行）
 

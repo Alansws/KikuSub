@@ -2,7 +2,7 @@
 name: kikusub-subtitle
 description: >
   全流程托管 KikuSub（本地日语字幕转录工作台）的字幕生产与校对任务。通过 `kikusub` CLI
-  附着直连正在运行的 App（实时同步 GUI，批操作自动前置 Checkpoint 并入 200 步统一撤销栈），
+  附着直连正在运行的 App（实时同步 GUI，批操作自动前置 Checkpoint 并入 500 步统一撤销栈），
   核心覆盖全片亲耳听音精校（通道 A，支持边听边译）与人工黄旗疑难句专场复核（通道 B），
   并按需支持 Sensitive 零泄露模式、50 条分片急救与个人词库/风格库资产管理。
   用户要求转录、全片精校、疑难句复核、润色/翻译、敏感片处理或 KikuSub 全托管时使用。
@@ -12,7 +12,7 @@ updated: 2026-12-26 17:40
 
 # KikuSub Agent SOP（Attach-First）
 
-通过 `kikusub` CLI 操控正在运行的 KikuSub（`<output_dir>/runtime.json` 直连，GUI 实时刷新，200 步统一 `⌘Z` 撤销栈）。命令参数、提案结构与摘要校验以 [references/cli-reference.md](references/cli-reference.md)、[references/digest.md](references/digest.md)、[references/proposal.schema.json](references/proposal.schema.json) 为准，**严禁读 KikuSub 源码**。
+通过 `kikusub` CLI 操控正在运行的 KikuSub（`<output_dir>/runtime.json` 直连，GUI 实时刷新，500 步统一 `⌘Z` 撤销栈）。命令参数、提案结构与摘要校验以 [references/cli-reference.md](references/cli-reference.md)、[references/digest.md](references/digest.md)、[references/proposal.schema.json](references/proposal.schema.json) 为准，**严禁读 KikuSub 源码**。
 
 ## 0. 全局硬约束（MUST / NEVER）
 
@@ -21,7 +21,7 @@ updated: 2026-12-26 17:40
    - **Standard Mode（默认）**：只要用户未显式要求敏感模式（未提及「敏感模式 / 零泄露 / 防封号 / 本地模型」），无论题材如何，一律直接走本文 **Standard SOP**，禁私自切入 `sensitive` 或反复停步询问。
    - **Sensitive Zero-Leak Mode（仅显式触发）**：仅当用户明确要求敏感隔离/本地模型时，先执行 `kikusub mode sensitive --json`，**立即读取 [references/sensitive-mode.md](references/sensitive-mode.md) 并严格按该手册执行**。
 3. **Standard 模型路由红线**：❌ **Standard 模式严禁调用 `kikusub local-llm polish` / `local-llm translate`**；默认不调 `kikusub ai run`。润色与翻译仅走 **Agent 本体**（`prompts render` → `propose polish/translate --apply`）；若遇内容策略限制无法继续，**立即停下如实汇报进度**，绝不降级本地模型；仅在用户明确要求自行翻译时走 `kikusub relay export --kind translate` 外带中转。
-4. **撤销栈与条号防漂移铁律**：大段润色/翻译必须走 `propose` 原子批提交（禁循环单条 `edit`/`translate edit` 冲爆 200 步撤销栈）。任何改条数操作（`delete`/`insert`/`merge`/`split`/`qa adopt`）后，**必须重新执行 `kikusub cues --json` 刷新条号**再提交后续编辑或译文。
+4. **撤销栈与条号防漂移铁律**：大段润色/翻译必须走 `propose` 原子批提交（禁循环单条 `edit`/`translate edit` 冲爆 500 步撤销栈）。任何改条数操作（`delete`/`insert`/`merge`/`split`/`qa adopt`）后，**必须重新执行 `kikusub cues --json` 刷新条号**再提交后续编辑或译文。
 5. **范围、导出与时间码纪律**：
    - **章节锁与缺章停步**：单章作业先 `kikusub chapters list --json`；**若目标章节不存在或 `chapters` 为空，严禁自行新建覆盖全片的假章节或擅自改做全片，必须立刻停下来向用户确认目标章节/起止时间后再继续**；确认存在后 `kikusub scope set --chapter "<章名>" --json`，后续显式带 `--chapter`，转写用 `--apply replace_range`。
    - **并行分章模式（多 Agent 同片并发）**：先读 [references/parallel-chapters.md](references/parallel-chapters.md)；开工先 `chapters claim "<章名>" --json`，后续所有命令显式带 `--chapter "<章名>" --lease <lease_id>`（章内 `1..N` 寻址），禁调 `scope set`，完工即 `chapters release --lease <lease_id> --json` 停步。
@@ -30,7 +30,7 @@ updated: 2026-12-26 17:40
 
 ## 1. 共享 · 多模态原生听觉铁律（Standard 模式）
 
-- **落盘与试听通道**：切片优先落盘 `$GEMINI_WORKSPACE_DIR`（先 `client:list_dir("$GEMINI_WORKSPACE_DIR")` 取 `<ws>`；未设置该变量的客户端落盘当前会话临时目录）；默认导出 24kHz 48kbps 单声道 **MP3**（需无损传 `--format wav`；`export-windows` 与 `uncertain export-clips` 均已内置弱音动态增益，无需外调 ffmpeg），一律通过当前客户端支持原生音频的读文件工具试听（如 `client:view_file` / `read_file`；**严禁使用 `local-code-mcp:view_file`**，不支持 `.mp3`/`.wav`；勿硬编码 `clip.mp3` 防误听旧文件）。
+- **落盘与试听通道**：切片优先落盘 `$GEMINI_WORKSPACE_DIR`（先 `client:list_dir("$GEMINI_WORKSPACE_DIR")` 取 `<ws>`；未设置该变量的客户端落盘当前会话临时目录）；默认导出 24kHz 48kbps 单声道 **MP3**（需无损传 `--format wav`；`export-windows` 与 `uncertain export-clips` 均已内置弱音动态增益，无需外调 ffmpeg），一律通过当前客户端支持原生音频的读文件工具试听（如 `client:view_file` / `read_file`；**严禁使用 `local-code-mcp:view_file`**，不支持 `.mp3`/`.wav`；勿硬编码 `clip.mp3` 防误听旧文件）。若当前读文件工具返回 `binary file` / `FS_NOT_TEXT` 或明确不支持音频格式，**严禁重复拷贝或改转 `.wav` 重试，立即切换通道 C（`references/text-triage-fallback.md`）**。
 - **并发与清理**：并行试听上限 **≤ 3 窗**且单批总音频 ≤ 120s，听完立即删除临时切片；读切片超时先重试 1 次，仍失败必须 `handoff add` 闭环，禁静默跳过或仅口头备注。
 - **按需升级听音阶梯**（平时默认最省资源：`export-windows` 用 `--channels mono`，`uncertain export-clips` 用 `--channels auto`；仅对局部疑难窗重切，命中缓存秒返）：
   1. 常规对白 → `--channels mono`；

@@ -90,7 +90,7 @@ def test_milestones_and_history_persist_across_restart_with_bak_fallback(tmp_pat
     listed = c2.get("/api/cues/milestones", headers=AUTH).json()
     assert any(item["id"] == ms_id for item in listed["items"])
     hist = c2.get("/api/cues/history", headers=AUTH).json()
-    assert hist["limit"] == 200
+    assert hist["limit"] == 500
     assert len(hist["items"]) >= 3
     assert c2.post("/api/cues/undo", headers=AUTH).status_code == 200
     assert c2.get("/api/cues", headers=AUTH).json()["cues"][0]["text"] == "第二版"

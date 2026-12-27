@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
-  import { IconButton, PopoverControl, SelectControl } from '../ui';
+  import { IconButton, MacButton, PopoverControl, SelectControl } from '../ui';
   import { app, refreshQa, setQaFloating } from '../../lib/store.svelte';
   import { refreshHandoff } from '../../lib/handoff.svelte';
   import {
@@ -56,6 +56,9 @@
   } = $props();
 
   let chapterPopOpen = $state(false);
+  const currentChapterTitle = $derived(
+    chapterRanges.find((c) => c.id === qaView.chapterId)?.title || '已选章节',
+  );
 </script>
 
 <div class="qa-bar" class:floating-bar={mode === 'floating'}>
@@ -156,17 +159,30 @@
       ariaLabel="按章节筛选"
     >
       {#snippet trigger({ open: isOpen, toggle })}
-        <IconButton
-          class="qa-chapter-btn"
-          label="按章节筛选"
-          hint={qaView.chapterId === 'all'
-            ? '全部章节'
-            : (chapterRanges.find((c) => c.id === qaView.chapterId)?.title || '已选章节')}
-          active={isOpen || qaView.chapterId !== 'all'}
-          onclick={toggle}
-        >
-          <Icon name="filter" size={13} />
-        </IconButton>
+        {#if qaView.chapterId === 'all'}
+          <IconButton
+            class="qa-chapter-btn"
+            label="按章节筛选"
+            hint="全部章节"
+            active={isOpen}
+            onclick={toggle}
+          >
+            <Icon name="filter" size={13} />
+          </IconButton>
+        {:else}
+          <MacButton
+            variant="ghost"
+            size="sm"
+            class="qa-chapter-btn"
+            active
+            ariaLabel={`当前按章节筛选：${currentChapterTitle}，点击切换`}
+            title={`当前按章节筛选：${currentChapterTitle}，点击切换`}
+            onclick={toggle}
+          >
+            <Icon name="filter" size={13} />
+            <span class="qa-chapter-name">{currentChapterTitle}</span>
+          </MacButton>
+        {/if}
       {/snippet}
       {#snippet children({ close })}
         <div class="chapter-pills" role="group" aria-label="按章节筛选">
@@ -336,6 +352,14 @@
   .qa-bar :global(.qa-chapter-btn),
   .qa-bar :global(.qa-tool) {
     flex: 0 0 auto;
+  }
+  .qa-chapter-name {
+    display: inline-block;
+    max-width: 56px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-label);
   }
   .qa-tools {
     display: inline-flex;
