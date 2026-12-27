@@ -173,6 +173,18 @@ test('SOP 里有个人词库这一步，且与 glossary 分得清', () => {
   assert.ok(cliRef.includes('audio'), 'cli-reference 缺少 audio 子命令');
   assert.ok(cliRef.includes('--note'), 'cli-reference 缺少 --note 参数');
   assert.ok(cliRef.includes('--file'), 'cli-reference 缺少 --file 参数');
+
+  // 风格校准库全能力对齐契约（2026-12-27）
+  assert.ok(cliRef.includes('style audit') || cliRef.includes('audit [--profile P]'), 'cli-reference 缺少 style audit');
+  assert.ok(cliRef.includes('batch-delete --ids'), 'cli-reference 缺少 style batch-delete');
+  assert.ok(cliRef.includes('lint [--file F'), 'cli-reference 缺少 style lint');
+  assert.ok(cliRef.includes('film-metrics --total-cues'), 'cli-reference 缺少 style film-metrics');
+  assert.ok(cliRef.includes('--banned-zh-file'), 'cli-reference 缺少 --banned-zh-file');
+  assert.ok(cliRef.includes('--resolved'), 'cli-reference 缺少 --resolved');
+  assert.ok(assetDoc.includes('kikusub style audit'), 'asset-workflows 缺少 style audit');
+  assert.ok(assetDoc.includes('kikusub style lint'), 'asset-workflows 缺少 style lint');
+  assert.ok(assetDoc.includes('kikusub style film-metrics'), 'asset-workflows 缺少 style film-metrics');
+  assert.ok(assetDoc.includes('--banned-zh-file'), 'asset-workflows 缺少 --banned-zh-file');
 });
 
 /**

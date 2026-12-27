@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core import prompts as prompts_store
@@ -28,6 +28,7 @@ from core import translation_style_mine as style_mine
 from core import sensitive as sensitive_mode
 from core import settings as settings_store
 from core import translation_style as style_store
+from core import translation_style_audit as style_audit
 from core.paths import OUTPUT_DIR
 from core.textio import write_text_atomic
 
@@ -85,10 +86,20 @@ class ProfileRequest(BaseModel):
     activate: bool = False
 
 
+class ExampleBatchPatchRequest(BaseModel):
+    items: list[dict] = Field(min_length=1, max_length=500)
+    dry_run: bool = False
+    label: str = Field(default="", max_length=120)
+
+
 class LintItemsRequest(BaseModel):
     items: list[dict] = Field(default_factory=list)
     profile: str = Field(default="auto", max_length=40)
     max_cpl: int = Field(default=style_store.DEFAULT_MAX_CPL, ge=0, le=80)
+    source: Literal["items", "track"] = "items"
+    lang: str = Field(default="", max_length=20)
+    from_index: int = Field(default=0, ge=0)
+    to_index: int = Field(default=0, ge=0)
 
 
 class ActiveProfileRequest(BaseModel):
@@ -213,6 +224,83 @@ def _derive(store: dict) -> dict:
     }
 
 
+def _redact_stats(stats: dict) -> dict:
+    """脱敏聚合统计：剥离 recent_pass_rates[].media_name。"""
+    out = dict(stats or {})
+    out["recent_pass_rates"] = [
+        {"pass_rate": r.get("pass_rate"), "recorded_at": r.get("recorded_at")}
+        for r in (out.get("recent_pass_rates") or [])
+        if isinstance(r, dict)
+    ]
+    return out
+
+
+def _redact_audit_report(report: dict) -> dict:
+    """逐字段重建脱敏版风格体检报告（敏感模式零明文）。"""
+    effective = report.get("effective_view")
+    redacted_effective = None
+    if isinstance(effective, dict):
+        redacted_effective = {
+            "profile": effective.get("profile", ""),
+            "inherit_default": bool(effective.get("inherit_default", False)),
+            "effective_forbid_mid_ellipsis": bool(
+                effective.get("effective_forbid_mid_ellipsis", False)
+            ),
+            "counts": dict(effective.get("counts") or {}),
+            "effective_term_pref_count": len(effective.get("effective_term_prefs") or []),
+            "effective_banned_zh_count": len(effective.get("effective_banned_zh") or []),
+        }
+    return {
+        "profile": report.get("profile", "all"),
+        "summary": dict(report.get("summary") or {}),
+        "integrity": dict(report.get("integrity") or {}),
+        "orphan_examples": dict(report.get("orphan_examples") or {}),
+        "low_info_examples": dict(report.get("low_info_examples") or {}),
+        "pinned_quota": dict(report.get("pinned_quota") or {}),
+        "dangling_profile_term_prefs": list(
+            report.get("dangling_profile_term_prefs") or []
+        ),
+        "duplicate_clusters": [
+            {
+                "profile": c.get("profile", ""),
+                "keep_id": c.get("keep_id", ""),
+                "remove_ids": list(c.get("remove_ids") or []),
+                "similarity": c.get("similarity", 0.0),
+            }
+            for c in (report.get("duplicate_clusters") or [])
+            if isinstance(c, dict)
+        ],
+        "banned_pref_conflicts": [
+            {
+                "profile": c.get("profile", ""),
+                "pref_id": c.get("pref_id", ""),
+            }
+            for c in (report.get("banned_pref_conflicts") or [])
+            if isinstance(c, dict)
+        ],
+        "duplicate_term_pref_groups": [
+            {
+                "profile": g.get("profile", ""),
+                "effective_pref_id": g.get("effective_pref_id", ""),
+                "shadowed_ids": list(g.get("shadowed_ids") or []),
+            }
+            for g in (report.get("duplicate_term_pref_groups") or [])
+            if isinstance(g, dict)
+        ],
+        "cross_profile_term_overrides": [
+            {
+                "profile": o.get("profile", ""),
+                "pref_id": o.get("pref_id", ""),
+                "default_pref_id": o.get("default_pref_id", ""),
+                "inherit_default": bool(o.get("inherit_default", False)),
+            }
+            for o in (report.get("cross_profile_term_overrides") or [])
+            if isinstance(o, dict)
+        ],
+        "effective_view": redacted_effective,
+    }
+
+
 def _current_track(session: Session, lang: str):
     code = str(lang or "").strip()
     if code:
@@ -300,6 +388,90 @@ def save_example(
         "action": action,
         "example": saved or None,
         "stats": _derive(store),
+        "history": _history(),
+    }
+
+
+@router.get("/api/style-memory/audit")
+def get_style_audit(
+    profile: str = Query(default="", max_length=40),
+    session: Session = Depends(get_session),
+) -> dict:
+    """只读风格库体检报告与分组生效视图。"""
+    try:
+        report = style_audit.audit_style_store(style_store.load_store(), profile=profile)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if _is_sensitive(session):
+        return {
+            "ok": True,
+            **_redact_audit_report(report),
+            "sensitive": True,
+            "redacted": True,
+        }
+    return {
+        "ok": True,
+        **report,
+        "sensitive": False,
+        "redacted": False,
+    }
+
+
+@router.post("/api/style-memory/examples/batch-patch")
+def batch_patch_examples(
+    payload: ExampleBatchPatchRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """批量原子更新风格样本（支持 dry_run 预检）。"""
+    try:
+        result = style_audit.patch_examples_batch(
+            payload.items,
+            dry_run=payload.dry_run,
+            label=payload.label,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"未找到风格样本：{exc.args[0]}") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    store = result.pop("store", None) or style_store.load_store()
+    updated = int(result.get("updated") or 0)
+    if not payload.dry_run and updated > 0:
+        note_actor_activity(
+            request,
+            session,
+            f"翻译风格库：批量更新 {updated} 条对照",
+            category="edit",
+        )
+    stats = _derive(store)
+    if _is_sensitive(session):
+        return {
+            "ok": True,
+            "dry_run": bool(result.get("dry_run")),
+            "updated": updated,
+            "unchanged": int(result.get("unchanged") or 0),
+            "ids": list(result.get("ids") or []),
+            "results": [
+                {
+                    "id": r.get("id", ""),
+                    "changed_fields": list(r.get("changed_fields") or []),
+                    "updated": bool(r.get("updated")),
+                }
+                for r in (result.get("results") or [])
+            ],
+            "stats": _redact_stats(stats),
+            "history": _history(),
+            "mode": sensitive_mode.MODE_SENSITIVE,
+            "redacted": True,
+        }
+    return {
+        "ok": True,
+        "dry_run": bool(result.get("dry_run")),
+        "updated": updated,
+        "unchanged": int(result.get("unchanged") or 0),
+        "ids": list(result.get("ids") or []),
+        "results": list(result.get("results") or []),
+        "stats": stats,
         "history": _history(),
     }
 
@@ -415,14 +587,58 @@ def lint_style_items(
     request: Request,
     session: Session = Depends(get_session),
 ) -> dict:
+    extra: dict = {}
+    if payload.source == "items":
+        if payload.lang.strip() or payload.from_index or payload.to_index:
+            raise HTTPException(
+                status_code=422,
+                detail="source=items 模式下不支持 lang / from_index / to_index",
+            )
+        items = payload.items
+    else:
+        if payload.items:
+            raise HTTPException(
+                status_code=422,
+                detail="source=track 模式下请勿同时传入 items",
+            )
+        if (payload.from_index == 0) != (payload.to_index == 0):
+            raise HTTPException(
+                status_code=422,
+                detail="from_index 与 to_index 必须同时提供（1-based 闭区间）",
+            )
+        track, code = _current_track(session, payload.lang)
+        if track is None or not session.review_cues:
+            raise HTTPException(status_code=409, detail="当前工程没有可体检的译文轨")
+        total = len(session.review_cues)
+        if payload.from_index or payload.to_index:
+            if not (1 <= payload.from_index <= payload.to_index <= total):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"区间越界：要求 1 <= from_index <= to_index <= {total}",
+                )
+            lo, hi = payload.from_index, payload.to_index
+        else:
+            lo, hi = 1, total
+        items = [
+            {
+                "i": idx + 1,
+                "before": session.review_cues[idx].text,
+                "after": track.texts[idx] if idx < len(track.texts) else "",
+            }
+            for idx in range(lo - 1, hi)
+        ]
+        extra = {"lang": code, "cue_count": len(items)}
+
     effective_profile = resolve_effective_style_profile(
         request, session, payload.profile, empty_means_off=False
     )
     result = style_store.lint_translation_items(
-        payload.items,
+        items,
         profile=effective_profile or "off",
         max_cpl=payload.max_cpl,
     )
+    if extra:
+        result.update(extra)
     if _is_sensitive(session):
         result["warnings"] = [
             {"i": w.get("i"), "kind": w.get("kind")}

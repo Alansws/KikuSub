@@ -39,6 +39,7 @@ core/style_distill_local.py	pytest	tests/test_server_style_memory.py tests/test_
 core/subtitles.py	pytest	tests/test_ass.py tests/test_fonts.py tests/test_bilingual_import.py tests/test_reshape.py tests/test_subtitle_spacing.py tests/test_nonverbal_filter.py tests/test_short_clip.py tests/test_export_pro.py tests/test_export_still.py tests/test_export_container.py
 core/thumbnails.py	pytest	tests/test_thumbnails.py
 core/translation_style_history.py	pytest	tests/test_translation_style.py
+core/translation_style_audit.py	pytest	tests/test_translation_style_audit.py tests/test_server_style_memory.py
 core/translation_style_mine.py	pytest	tests/test_translation_style_mine.py
 core/vision_ocr_mac.py	pytest	tests/test_vision_timeline.py
 core/vision_timeline.py	pytest	tests/test_vision_timeline.py

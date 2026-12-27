@@ -937,3 +937,419 @@ def test_style_status_no_examples_and_search(server, tmp_path, capsys):
     assert "examples" not in sr_sens
 
 
+
+
+def test_style_dedupe_batch_delete_film_metrics_and_mine_preview_counts(server, tmp_path, capsys):
+    mode_state = {"mode": "standard", "sensitive": False}
+    captured = {}
+
+    def _rec(name):
+        def _fn(h, b):
+            captured[name] = b
+            if name == "dedupe":
+                return (
+                    200,
+                    {
+                        "ok": True,
+                        "deleted": len(b.get("remove_ids") or []),
+                        "stats": {"examples": 1, "recent_pass_rates": [{"media_name": "secret.mp4", "pass_rate": 0.9, "recorded_at": 1.0}]},
+                        "history": {"can_undo": True},
+                    },
+                )
+            if name == "batch-delete":
+                return (
+                    200,
+                    {
+                        "ok": True,
+                        "deleted": len(b.get("ids") or []),
+                        "stats": {"examples": 0, "recent_pass_rates": [{"media_name": "secret.mp4", "pass_rate": 0.9, "recorded_at": 1.0}]},
+                        "history": {"can_undo": True},
+                    },
+                )
+            if name == "film-metrics":
+                return (
+                    200,
+                    {
+                        "ok": True,
+                        "stats": {"films": 1, "recent_pass_rates": [{"media_name": "secret.mp4", "pass_rate": 0.8, "recorded_at": 2.0}]},
+                    },
+                )
+            if name == "preview":
+                return (
+                    200,
+                    {
+                        "preview": {"profile": b.get("profile") or "default", "count": 3, "term_prefs": 2},
+                        "block": "STYLE BLOCK SECRET",
+                    },
+                )
+            if name == "mine":
+                return (
+                    200,
+                    {
+                        "term_prefs": [{"jp": "秘1"}],
+                        "duplicates": [{"keep_id": "sty_1"}, {"keep_id": "sty_2"}],
+                        "suggested_pins": [{"id": "sty_3"}],
+                    },
+                )
+            return (200, {"ok": True})
+
+        return _fn
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, dict(mode_state)),
+        ("POST", "/api/style-memory/dedupe"): _rec("dedupe"),
+        ("POST", "/api/style-memory/batch-delete"): _rec("batch-delete"),
+        ("POST", "/api/style-memory/film-metrics"): _rec("film-metrics"),
+        ("POST", "/api/style-memory/preview-match"): _rec("preview"),
+        ("POST", "/api/style-memory/mine"): _rec("mine"),
+    }
+    rt = _runtime(tmp_path, server)
+
+    # dedupe empty --remove-ids -> exit 2
+    assert kikusub.main(["style", "dedupe", "--runtime", str(rt)]) == 2
+    capsys.readouterr()
+
+    # dedupe standard text output
+    assert kikusub.main(["style", "dedupe", "--remove-ids", "sty_1", "sty_2", "--runtime", str(rt)]) == 0
+    assert "已删除 2 条重复样本" in capsys.readouterr().out
+
+    # preview --indices (1-based -> 0-based) & mutex
+    assert (
+        kikusub.main(
+            [
+                "style",
+                "preview",
+                "--indices",
+                "1,3-5",
+                "--max-total",
+                "4",
+                "--max-chars",
+                "800",
+                "--json",
+                "--runtime",
+                str(rt),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert captured["preview"]["indices"] == [0, 2, 3, 4]
+    assert captured["preview"]["max_total"] == 4
+    assert captured["preview"]["max_chars"] == 800
+    assert (
+        kikusub.main(["style", "preview", "--indices", "1", "--from", "1", "--runtime", str(rt)]) == 2
+    )
+    capsys.readouterr()
+
+    # film-metrics maps --accepted -> ai_accepted_as_is
+    assert (
+        kikusub.main(
+            ["style", "film-metrics", "--total-cues", "10", "--accepted", "7", "--json", "--runtime", str(rt)]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert captured["film-metrics"]["ai_accepted_as_is"] == 7
+
+    # sensitive mode checks
+    mode_state.update({"mode": "sensitive", "sensitive": True})
+    assert kikusub.main(["style", "dedupe", "--remove-ids", "sty_1", "--json", "--runtime", str(rt)]) == 0
+    dd_raw = capsys.readouterr().out
+    dd = json.loads(dd_raw)
+    assert dd["deleted"] == 1
+    assert dd["redacted"] is True
+    assert "secret.mp4" not in dd_raw
+
+    assert kikusub.main(["style", "batch-delete", "--ids", "sty_1", "sty_2", "--json", "--runtime", str(rt)]) == 0
+    bd_raw = capsys.readouterr().out
+    assert json.loads(bd_raw)["deleted"] == 2
+    assert "secret.mp4" not in bd_raw
+
+    assert kikusub.main(["style", "preview", "--json", "--runtime", str(rt)]) == 0
+    pv_raw = capsys.readouterr().out
+    pv = json.loads(pv_raw)
+    assert pv["count"] == 3
+    assert pv["term_prefs"] == 2
+    assert "STYLE BLOCK SECRET" not in pv_raw
+
+    assert kikusub.main(["style", "mine", "--json", "--runtime", str(rt)]) == 0
+    mn_raw = capsys.readouterr().out
+    mn = json.loads(mn_raw)
+    assert mn["counts"] == {"term_prefs": 1, "duplicates": 2, "suggested_pins": 1}
+    assert "秘1" not in mn_raw
+
+    assert kikusub.main(["style", "film-metrics", "--total-cues", "10", "--accepted", "8", "--json", "--runtime", str(rt)]) == 0
+    fm_raw = capsys.readouterr().out
+    assert "secret.mp4" not in fm_raw
+
+
+def test_style_profiles_banned_file_delta_max_pinned_and_sensitive(server, tmp_path, capsys):
+    mode_state = {"mode": "standard", "sensitive": False}
+    store = {
+        "active_profile": "pf_1",
+        "profiles": [
+            {"id": "default", "name": "通用默认", "banned_zh": ["旧默认"], "max_pinned": 5},
+            {"id": "pf_1", "name": "专案组", "banned_zh": ["旧禁词", "保留词"], "max_pinned": 3},
+        ],
+        "examples": [],
+        "term_prefs": [],
+        "stats": {"examples": 0, "recent_pass_rates": [{"media_name": "leak.mp4", "pass_rate": 0.5, "recorded_at": 1.0}]},
+        "history": {"can_undo": False},
+    }
+    captured = {}
+
+    def _post_prof(h, b):
+        captured["profile_body"] = b
+        return (
+            200,
+            {
+                "ok": True,
+                "profile": {**store["profiles"][1], **b},
+                "profiles": store["profiles"],
+                "active_profile": "pf_1",
+                "stats": store["stats"],
+                "history": {"can_undo": True},
+            },
+        )
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, dict(mode_state)),
+        ("GET", "/api/style-memory"): lambda h, b: (200, dict(store)),
+        ("POST", "/api/style-memory/profiles"): _post_prof,
+    }
+    rt = _runtime(tmp_path, server)
+
+    # create with same folded name and delta file preserves existing banned_zh & passes id
+    delta_file = tmp_path / "banned_delta.json"
+    delta_file.write_text(json.dumps({"remove": ["旧禁词"], "add": ["新禁词"]}, ensure_ascii=False), encoding="utf-8")
+    assert (
+        kikusub.main(
+            [
+                "style",
+                "profiles",
+                "create",
+                "--name",
+                "专案组",
+                "--max-pinned",
+                "0",
+                "--banned-zh-file",
+                str(delta_file),
+                "--json",
+                "--runtime",
+                str(rt),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert captured["profile_body"]["id"] == "pf_1"
+    assert captured["profile_body"]["max_pinned"] == 0
+    assert captured["profile_body"]["banned_zh"] == ["保留词", "新禁词"]
+
+    # sensitive mode: blocks --add-banned-zh, allows --banned-zh-file without leaking words
+    mode_state.update({"mode": "sensitive", "sensitive": True})
+    assert (
+        kikusub.main(
+            ["style", "profiles", "update", "--id", "pf_1", "--add-banned-zh", "明文禁词", "--runtime", str(rt)]
+        )
+        == 2
+    )
+    capsys.readouterr()
+
+    assert (
+        kikusub.main(
+            ["style", "profiles", "update", "--id", "pf_1", "--banned-zh-file", str(delta_file), "--json", "--runtime", str(rt)]
+        )
+        == 0
+    )
+    out_raw = capsys.readouterr().out
+    out = json.loads(out_raw)
+    assert out["profile"]["banned_zh_count"] == 2
+    for sentinel in ("保留词", "新禁词", "旧禁词", "leak.mp4"):
+        assert sentinel not in out_raw
+
+
+def test_style_audit_status_resolved_batch_update_lint_distill_and_batch_move_sen(server, tmp_path, capsys):
+    mode_state = {"mode": "standard", "sensitive": False}
+    store = {
+        "active_profile": "pf_1",
+        "profiles": [
+            {"id": "default", "name": "通用默认", "max_pinned": 5},
+            {"id": "pf_1", "name": "专案组", "max_pinned": 2, "inherit_default": True},
+        ],
+        "examples": [{"id": "sty_1", "profile": "pf_1", "jp": "秘密原", "good_zh": "秘密译"}],
+        "term_prefs": [],
+        "stats": {"examples": 1, "recent_pass_rates": [{"media_name": "secret.mp4", "pass_rate": 0.9, "recorded_at": 1.0}]},
+        "history": {"can_undo": False},
+    }
+    audit_report = {
+        "ok": True,
+        "profile": "pf_1",
+        "summary": {"total_examples": 1, "scoped_examples": 1, "orphan_examples": 0, "duplicate_cluster_count": 0, "banned_pref_conflict_count": 0, "over_pinned_profile_count": 0},
+        "integrity": {"healthy": True, "reasons": []},
+        "orphan_examples": {"missing_terms_ids": [], "missing_reason_ids": [], "orphan_ids": []},
+        "low_info_examples": {"missing_bad_zh_ids": [], "same_bad_good_ids": []},
+        "pinned_quota": {"profiles": [], "over_pinned_profiles": []},
+        "duplicate_clusters": [],
+        "banned_pref_conflicts": [],
+        "dangling_profile_term_prefs": [],
+        "duplicate_term_pref_groups": [],
+        "cross_profile_term_overrides": [],
+        "effective_view": {
+            "profile": "pf_1",
+            "inherit_default": True,
+            "effective_forbid_mid_ellipsis": False,
+            "effective_term_prefs": [{"id": "tp_1", "jp": "秘密词", "prefer": "秘密偏好"}],
+            "effective_banned_zh": ["秘密禁词"],
+            "counts": {"own_term_prefs": 1, "inherited_term_prefs": 0, "overridden_default_term_prefs": 0, "own_banned_zh": 1, "inherited_banned_zh": 0, "effective_banned_zh": 1, "banned_zh_overflow": 0},
+        },
+        "sensitive": False,
+        "redacted": False,
+    }
+    captured = {}
+
+    def _audit(h, b):
+        return (200, dict(audit_report))
+
+    def _batch_patch(h, b):
+        captured["batch_patch"] = b
+        return (
+            200,
+            {
+                "ok": True,
+                "dry_run": bool(b.get("dry_run")),
+                "updated": 1,
+                "unchanged": 0,
+                "ids": ["sty_1"],
+                "results": [{"id": "sty_1", "changed_fields": ["reason"], "updated": True}],
+                "stats": store["stats"],
+                "history": {"can_undo": not bool(b.get("dry_run"))},
+            },
+        )
+
+    def _lint(h, b):
+        captured["lint"] = b
+        return (
+            200,
+            {
+                "profile": b.get("profile", "default"),
+                "warning_count": 1,
+                "warnings": [{"i": 1, "kind": "banned_word", "detail": "命中秘密", "matched": "秘密"}],
+                "counts": {"banned_word": 1},
+                **({"lang": "zh-Hans", "cue_count": 2} if b.get("source") == "track" else {}),
+            },
+        )
+
+    def _distill(h, b):
+        captured["distill"] = b
+        return (200, {"prompt": "SECRET DISTILL PROMPT", "count": 1})
+
+    def _batch_move(h, b):
+        return (
+            200,
+            {
+                "ok": True,
+                "mode": "copy",
+                "moved": 0,
+                "copied": 1,
+                "skipped": 0,
+                "moved_examples": 0,
+                "moved_term_prefs": 0,
+                "copied_examples": 1,
+                "copied_term_prefs": 0,
+                "skipped_examples": 0,
+                "skipped_term_prefs": 0,
+                "profile": "pf_1",
+                "stats": store["stats"],
+                "history": {"can_undo": True},
+            },
+        )
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, dict(mode_state)),
+        ("GET", "/api/style-memory"): lambda h, b: (200, dict(store)),
+        ("GET", "/api/style-memory/audit"): _audit,
+        ("POST", "/api/style-memory/examples/batch-patch"): _batch_patch,
+        ("POST", "/api/style-memory/lint"): _lint,
+        ("POST", "/api/style-memory/distill-prompt"): _distill,
+        ("POST", "/api/style-memory/batch-move"): _batch_move,
+    }
+    rt = _runtime(tmp_path, server)
+
+    # lint --file maps jp/zh and allows empty after
+    lint_file = tmp_path / "lint_items.json"
+    lint_file.write_text(json.dumps([{"jp": "原文", "zh": ""}], ensure_ascii=False), encoding="utf-8")
+    assert kikusub.main(["style", "lint", "--file", str(lint_file), "--profile", "专案组", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert captured["lint"]["items"] == [{"i": 1, "before": "原文", "after": ""}]
+    assert captured["lint"]["profile"] == "pf_1"
+
+    # lint track mode
+    assert kikusub.main(["style", "lint", "--from", "1", "--to", "2", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert captured["lint"]["source"] == "track"
+    assert captured["lint"]["from_index"] == 1
+    assert captured["lint"]["to_index"] == 2
+
+    # batch update dry-run & real
+    patch_file = tmp_path / "patch.json"
+    patch_file.write_text(json.dumps([{"id": "sty_1", "reason": "ok"}], ensure_ascii=False), encoding="utf-8")
+    assert kikusub.main(["style", "update", "--file", str(patch_file), "--dry-run", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert captured["batch_patch"]["dry_run"] is True
+    # single-item rejects --dry-run
+    assert kikusub.main(["style", "update", "sty_1", "--file", str(patch_file), "--dry-run", "--runtime", str(rt)]) == 2
+    capsys.readouterr()
+
+    # distill flags
+    distill_out = tmp_path / "distill.txt"
+    mode_state.update({"mode": "sensitive", "sensitive": True})
+    assert (
+        kikusub.main(
+            [
+                "style",
+                "distill",
+                "--include-default",
+                "--no-base-prompt",
+                "--out",
+                str(distill_out),
+                "--json",
+                "--runtime",
+                str(rt),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert captured["distill"]["include_default"] is True
+    assert captured["distill"]["include_base_prompt"] is False
+    assert (distill_out.stat().st_mode & 0o777) == 0o600
+
+    # audit --out 0600 + sensitive defensive redaction
+    audit_out = tmp_path / "audit.json"
+    assert kikusub.main(["style", "audit", "--profile", "专案组", "--out", str(audit_out), "--json", "--runtime", str(rt)]) == 0
+    aud_raw = capsys.readouterr().out
+    assert (audit_out.stat().st_mode & 0o777) == 0o600
+    for sentinel in ("秘密词", "秘密偏好", "秘密禁词"):
+        assert sentinel not in aud_raw
+        assert sentinel not in audit_out.read_text(encoding="utf-8")
+
+    # status --resolved sensitive
+    assert kikusub.main(["style", "status", "--resolved", "--no-examples", "--json", "--runtime", str(rt)]) == 0
+    st_raw = capsys.readouterr().out
+    st = json.loads(st_raw)
+    assert "effective_term_prefs" not in st["resolved_view"]
+    assert "effective_banned_zh" not in st["resolved_view"]
+    assert "secret.mp4" not in st_raw
+
+    # batch-move sensitive keeps operation + mode="sensitive"
+    assert kikusub.main(["style", "batch-move", "--ids", "sty_1", "--to", "pf_1", "--copy", "--json", "--runtime", str(rt)]) == 0
+    bm_raw = capsys.readouterr().out
+    bm = json.loads(bm_raw)
+    assert bm["operation"] == "copy"
+    assert bm["mode"] == "sensitive"
+    assert bm["copied"] == 1
+    assert "secret.mp4" not in bm_raw

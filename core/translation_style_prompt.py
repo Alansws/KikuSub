@@ -344,7 +344,7 @@ def select_for_batch(
     *,
     profile: str = "",
     max_total: int = DEFAULT_MAX_TOTAL,
-    max_pinned: int = DEFAULT_MAX_PINNED,
+    max_pinned: int | None = None,
     max_chars: int = DEFAULT_MAX_CHARS,
     path: str | Path | None = None,
 ) -> dict:
@@ -361,7 +361,8 @@ def select_for_batch(
         (row for row in store["profiles"] if row["id"] == pid), store["profiles"][0]
     )
     total_cap = max(1, int(max_total or profile_row.get("max_inject") or DEFAULT_MAX_TOTAL))
-    pinned_cap = max(0, min(total_cap, int(max_pinned if max_pinned is not None else profile_row.get("max_pinned") or DEFAULT_MAX_PINNED)))
+    raw_cap = max_pinned if max_pinned is not None else profile_row.get("max_pinned")
+    pinned_cap = max(0, min(total_cap, int(raw_cap if raw_cap is not None else DEFAULT_MAX_PINNED)))
     char_cap = max(200, int(max_chars or DEFAULT_MAX_CHARS))
 
     batch = [str(item or "") for item in (batch_jp or ())]

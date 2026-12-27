@@ -1318,3 +1318,29 @@ def test_term_prefs_split_multi_triggers_for_select_and_lint(tmp_path: Path, sep
 
 
 
+
+
+def test_max_pinned_zero_roundtrip_and_select_for_batch_respects_profile_cap(store: Path):
+    from core import translation_style_prompt as style_prompt
+
+    saved = style.upsert_profile({"name": "零置顶组", "max_pinned": 0})
+    zero_pid = saved["profiles"][-1]["id"]
+    assert saved["profiles"][-1]["max_pinned"] == 0
+
+    reloaded = style.load_store(store)
+    zero_row = next(p for p in reloaded["profiles"] if p["id"] == zero_pid)
+    assert zero_row["max_pinned"] == 0
+
+    two = style.upsert_profile({"name": "双置顶组", "max_pinned": 2})
+    two_pid = two["profiles"][-1]["id"]
+    for i in range(3):
+        style.upsert_example(
+            {
+                "profile": two_pid,
+                "jp": f"置顶テスト{i}",
+                "good_zh": f"置顶译文{i}",
+                "pinned": True,
+            }
+        )
+    selection = style_prompt.select_for_batch(["まったく別のセリフ"], profile=two_pid, path=store)
+    assert len([e for e in selection["examples"] if e.get("pinned")]) == 2

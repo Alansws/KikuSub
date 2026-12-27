@@ -1301,3 +1301,204 @@ def test_distill_prompt_dedupes_overridden_term_prefs(client: TestClient) -> Non
 
 
 
+
+
+# --------------------------------------------------------------------------- audit / batch-patch / lint
+
+
+def test_style_audit_route_standard_and_sensitive_redaction(client: TestClient):
+    pf_res = client.post(
+        "/api/style-memory/profiles",
+        headers=AUTH,
+        json={
+            "name": "隐私组",
+            "inherit_default": True,
+            "banned_zh": ["敏感禁词XYZ"],
+            "max_pinned": 0,
+        },
+    )
+    assert pf_res.status_code == 200
+    pid = pf_res.json()["profile"]["id"]
+
+    client.post(
+        "/api/style-memory/term-prefs",
+        headers=AUTH,
+        json={"profile": "default", "jp": "秘密词源JP", "prefer": "含敏感禁词XYZ"},
+    )
+    client.post(
+        "/api/style-memory/term-prefs",
+        headers=AUTH,
+        json={"profile": pid, "jp": "秘密词源JP", "prefer": "隐私覆写偏好"},
+    )
+    client.post(
+        "/api/style-memory/examples",
+        headers=AUTH,
+        json={
+            "card": {
+                "profile": pid,
+                "jp": "秘密例句甲",
+                "good_zh": "秘密译文甲",
+                "terms": [],
+                "reason": "",
+            }
+        },
+    )
+    client.post(
+        "/api/style-memory/examples",
+        headers=AUTH,
+        json={
+            "card": {
+                "profile": pid,
+                "jp": "秘密例句甲。",
+                "good_zh": "秘密译文甲",
+                "terms": [],
+                "reason": "",
+            }
+        },
+    )
+
+    std = client.get(f"/api/style-memory/audit?profile={pid}", headers=AUTH)
+    assert std.status_code == 200
+    body = std.json()
+    assert body["ok"] is True
+    assert body["sensitive"] is False
+    assert body["redacted"] is False
+    assert body["effective_view"]["effective_banned_zh"] == ["敏感禁词XYZ"]
+    assert body["summary"]["duplicate_cluster_count"] == 1
+
+    # 未知分组 -> 422
+    bad = client.get("/api/style-memory/audit?profile=pf_nonexistent", headers=AUTH)
+    assert bad.status_code == 422
+
+    # 敏感模式 -> 全文不得泄露任何明文哨兵
+    assert client.post("/api/session/mode", headers=AUTH, json={"mode": "sensitive"}).status_code == 200
+    sen = client.get(f"/api/style-memory/audit?profile={pid}", headers=AUTH)
+    assert sen.status_code == 200
+    sen_text = sen.text
+    sen_json = sen.json()
+    assert sen_json["sensitive"] is True
+    assert sen_json["redacted"] is True
+    assert "effective_term_prefs" not in (sen_json["effective_view"] or {})
+    assert "effective_banned_zh" not in (sen_json["effective_view"] or {})
+    assert sen_json["effective_view"]["effective_term_pref_count"] == 1
+    assert sen_json["effective_view"]["effective_banned_zh_count"] == 1
+    for sentinel in ("秘密词源JP", "含敏感禁词XYZ", "隐私覆写偏好", "敏感禁词XYZ", "秘密例句甲", "秘密译文甲"):
+        assert sentinel not in sen_text
+
+
+def test_style_batch_patch_route_dry_run_apply_errors_and_sensitive(client: TestClient):
+    seeded = _seed(client)
+    eid = seeded["examples"][0]["id"]
+
+    # dry_run 不崩溃（store=None 回退 load_store）、不记活动、不压撤销栈
+    dry = client.post(
+        "/api/style-memory/examples/batch-patch",
+        headers=AUTH,
+        json={"items": [{"id": eid, "reason": "补写原因"}], "dry_run": True},
+    )
+    assert dry.status_code == 200, dry.text
+    assert dry.json()["dry_run"] is True
+    assert dry.json()["updated"] == 1
+    assert dry.json()["stats"]["examples"] == 1
+
+    # 缺失 ID -> 404
+    miss = client.post(
+        "/api/style-memory/examples/batch-patch",
+        headers=AUTH,
+        json={"items": [{"id": "sty_nope", "reason": "x"}]},
+    )
+    assert miss.status_code == 404
+
+    # 非法字段 -> 422
+    bad = client.post(
+        "/api/style-memory/examples/batch-patch",
+        headers=AUTH,
+        json={"items": [{"id": eid, "unknown_key": "x"}]},
+    )
+    assert bad.status_code == 422
+
+    # 敏感模式：实写不泄露 media_name 或正文
+    assert client.post("/api/session/mode", headers=AUTH, json={"mode": "sensitive"}).status_code == 200
+    assert (
+        client.post(
+            "/api/style-memory/film-metrics",
+            headers=AUTH,
+            json={"total_cues": 10, "ai_accepted_as_is": 8, "media_name": "secret_video.mp4"},
+        ).status_code
+        == 200
+    )
+    real = client.post(
+        "/api/style-memory/examples/batch-patch",
+        headers=AUTH,
+        json={"items": [{"id": eid, "reason": "敏感新原因"}]},
+    )
+    assert real.status_code == 200, real.text
+    assert real.json()["mode"] == "sensitive"
+    assert real.json()["redacted"] is True
+    assert "secret_video.mp4" not in real.text
+    assert "敏感新原因" not in real.text
+
+
+def test_style_lint_items_compat_and_track_mode(client: TestClient):
+    # 旧语义：source=items 且 items=[] 返回零告警
+    empty = client.post(
+        "/api/style-memory/lint",
+        headers=AUTH,
+        json={"items": [], "profile": "default"},
+    )
+    assert empty.status_code == 200
+    assert empty.json()["warning_count"] == 0
+
+    # 设置禁词后体检当前工程译文轨
+    client.post(
+        "/api/style-memory/profiles",
+        headers=AUTH,
+        json={"id": "default", "name": "通用默认", "banned_zh": ["先走汁"]},
+    )
+
+    # 缺轨 -> 409
+    no_track = client.post(
+        "/api/style-memory/lint",
+        headers=AUTH,
+        json={"items": [], "source": "track", "profile": "default"},
+    )
+    assert no_track.status_code == 409
+
+    # 写入译文轨后按区间体检
+    _apply_ai(client, AI_TEXTS)
+    half = client.post(
+        "/api/style-memory/lint",
+        headers=AUTH,
+        json={"items": [], "source": "track", "profile": "default", "from_index": 2},
+    )
+    assert half.status_code == 422
+
+    track = client.post(
+        "/api/style-memory/lint",
+        headers=AUTH,
+        json={
+            "items": [],
+            "source": "track",
+            "profile": "default",
+            "from_index": 2,
+            "to_index": 2,
+        },
+    )
+    assert track.status_code == 200, track.text
+    body = track.json()
+    assert body["lang"] == "zh-Hans"
+    assert body["cue_count"] == 1
+    assert any(w["i"] == 2 and w["kind"] == "banned_word" for w in body["warnings"])
+
+    # 敏感模式仅保留 i/kind
+    assert client.post("/api/session/mode", headers=AUTH, json={"mode": "sensitive"}).status_code == 200
+    sen = client.post(
+        "/api/style-memory/lint",
+        headers=AUTH,
+        json={"items": [], "source": "track", "profile": "default"},
+    )
+    assert sen.status_code == 200
+    assert sen.json()["redacted"] is True
+    assert "先走汁" not in sen.text
+    for w in sen.json()["warnings"]:
+        assert set(w.keys()) == {"i", "kind"}
