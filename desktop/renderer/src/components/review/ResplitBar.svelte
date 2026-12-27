@@ -6,6 +6,7 @@
    * 完全不遮挡下方 `SelectionBar` 与 `ReviewWaveTrack` 波形，且与 `AudioRescueBar` 互斥。
    */
   import { FloatingPill, MacButton } from '../ui';
+  import { rescueBar } from '../../lib/audioRescue.svelte';
   import { tc } from '../../lib/time';
   import { app } from '../../lib/store.svelte';
   import {
@@ -26,7 +27,8 @@
       resplitUi.open &&
       (app.cuesRevision !== resplitUi.openedRevision ||
         (app.media?.path ?? '') !== resplitUi.openedMediaPath ||
-        app.view !== 'review')
+        app.view !== 'review' ||
+        rescueBar.open)
     ) {
       closeResplitBar();
     }
@@ -39,9 +41,15 @@
       <div class="resplit-inner" role="group" data-resplit-bar>
         <div class="resplit-head">
           <span class="resplit-title">
-            重断 #{plan.first + 1}–#{plan.last + 1} 为 2 句 · 播放头 {tc(plan.at)}
+            {plan.first === plan.last
+              ? `重断 #${plan.first + 1} 为 2 句 · 播放头 ${tc(plan.at)}`
+              : `重断 #${plan.first + 1}–#${plan.last + 1} 为 2 句 · 播放头 ${tc(plan.at)}`}
           </span>
-          <span class="resplit-kbd-hint">←/→ 调词块 · Space 复听</span>
+          <span class="resplit-kbd-hint">
+            {resplitUi.trLang && resplitUi.trChunks.length > 0
+              ? '←/→ 调原文 · ⇧←/→ 调译文 · Space 复听'
+              : '←/→ 调词块 · Space 复听'}
+          </span>
           <MacButton
             variant="primary"
             size="sm"

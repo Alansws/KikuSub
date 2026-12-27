@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import time
 from typing import TYPE_CHECKING
 
@@ -35,7 +36,7 @@ def resplit_session_cues(
 
         assert_session_writable(session, "resplit")
         ordered = sorted({int(i) for i in indices})
-        if len(ordered) < 2:
+        if len(ordered) < 1:
             return -1
         first, last = ordered[0], ordered[-1]
         if ordered != list(range(first, last + 1)):
@@ -46,6 +47,9 @@ def resplit_session_cues(
             return -1
 
         span = session.review_cues[first : last + 1]
+        range_counts = Counter((c.start, c.end) for c in session.review_cues)
+        if any(range_counts[(c.start, c.end)] > 1 for c in span):
+            return -1
         span_start = min(c.start for c in span)
         span_end = max(c.end for c in span)
         point = round(float(at), 3)
@@ -130,7 +134,16 @@ def resplit_session_cues(
             track.ai_initial_base[first : last + 1] = ["", ""]
 
         session._drop_translation_undo()
-        session._record(f"重断 {len(span)} 条字幕为 2 条")
+        label = (
+            f"重断第 {first + 1} 条字幕为 2 条"
+            if len(span) == 1
+            else f"重断 {len(span)} 条字幕为 2 条"
+        )
+        session._record(
+            label,
+            focus_index=first,
+            focus_time=round(float(span_start), 3),
+        )
         if session.translations:
             session.bump("cues", "translations")
         else:

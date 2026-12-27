@@ -1,5 +1,5 @@
 /**
- * 多句选区按播放头重断为两句（N → 2）的纯逻辑模块（零 runes）。
+ * 单句或连续多句选区按播放头重断为两句（1..N → 2）的纯逻辑模块（零 runes）。
  *
  * 供 `cueResplit.svelte.ts` 与 `node --test` 共用。
  */
@@ -55,7 +55,11 @@ export function segmentJaWords(text: string): string[] {
   if (!text) return [];
   if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
     const seg = new Intl.Segmenter('ja', { granularity: 'word' });
-    return Array.from(seg.segment(text), (s) => s.segment).filter((s) => s.length > 0);
+    const chunks = Array.from(seg.segment(text), (s) => s.segment).filter((s) => s.length > 0);
+    if (chunks.length === 1 && Array.from(text).length >= 2) {
+      return Array.from(text);
+    }
+    return chunks;
   }
   return Array.from(text);
 }
@@ -67,11 +71,15 @@ export function segmentTranslationTokens(text: string): string[] {
     const matches = text.match(
       /[^\s，。、！？；：…—,.!?;:]+[\s，。、！？；：…—,.!?;:]*|[\s，。、！？；：…—,.!?;:]+/g,
     );
-    if (matches && matches.length > 0) return matches;
+    if (matches && matches.length >= 2) return matches;
   }
   if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
     const seg = new Intl.Segmenter('zh', { granularity: 'word' });
-    return Array.from(seg.segment(text), (s) => s.segment).filter((s) => s.length > 0);
+    const chunks = Array.from(seg.segment(text), (s) => s.segment).filter((s) => s.length > 0);
+    if (chunks.length === 1 && Array.from(text).length >= 2) {
+      return Array.from(text);
+    }
+    return chunks;
   }
   return Array.from(text);
 }
@@ -98,7 +106,7 @@ export function defaultChunkSplitIndex(chunks: readonly string[], ratio: number)
   return bestIdx;
 }
 
-/** 规划 N → 2 重断方案（空隙直切 `gap` 或句中切分 `mid-cue`）。 */
+/** 规划 1..N → 2 重断方案（空隙直切 `gap` 或句中切分 `mid-cue`）。 */
 export function planResplit(
   cues: readonly Cue[],
   indices: readonly number[],
@@ -106,8 +114,8 @@ export function planResplit(
   minGap = 0.05,
 ): ResplitPlan {
   const ordered = [...new Set(indices.map((i) => Math.trunc(i)))].sort((a, b) => a - b);
-  if (ordered.length < 2) {
-    return { ok: false, reason: '至少选中 2 条连续字幕' };
+  if (ordered.length < 1) {
+    return { ok: false, reason: '请先选中至少 1 条连续字幕' };
   }
   const first = ordered[0];
   const last = ordered[ordered.length - 1];
@@ -128,7 +136,25 @@ export function planResplit(
   }
   const at = Math.round(playTime * 1000) / 1000;
   if (at - spanStart < minGap || spanEnd - at < minGap) {
-    return { ok: false, reason: `播放头需落在选区内部（距两端至少 ${minGap}s）` };
+    return {
+      ok: false,
+      reason:
+        ordered.length === 1
+          ? `播放头需落在当前字幕内部（距两端至少 ${minGap}s）`
+          : `播放头需落在选区内部（距两端至少 ${minGap}s）`,
+    };
+  }
+
+  const selectedRanges = new Set(ordered.map((i) => `${cues[i].start}:${cues[i].end}`));
+  if (selectedRanges.size !== ordered.length) {
+    return { ok: false, reason: '同一时间区间有多条字幕，无法重断为两句' };
+  }
+  for (let j = 0; j < cues.length; j += 1) {
+    if (j >= first && j <= last) continue;
+    const c = cues[j];
+    if (c.start >= spanStart && c.end <= spanEnd && selectedRanges.has(`${c.start}:${c.end}`)) {
+      return { ok: false, reason: '同一时间区间有多条字幕，无法重断为两句' };
+    }
   }
 
   const inside = ordered.filter((i) => cues[i].start < at && at < cues[i].end);

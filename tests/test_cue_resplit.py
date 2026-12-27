@@ -295,6 +295,23 @@ def test_resplit_validation_errors_422(client: TestClient) -> None:
         ],
     )
 
+    # Empty indices
+    r0 = client.post(
+        "/api/cues/resplit",
+        headers=AUTH,
+        json={"indices": [], "at": 0.5, "left_text": "a", "right_text": "b"},
+    )
+    assert r0.status_code == 422
+    assert "至少选中 1 条" in r0.json()["detail"]
+
+    # Single cue playhead too close to edge (< 50ms)
+    r0_edge = client.post(
+        "/api/cues/resplit",
+        headers=AUTH,
+        json={"indices": [0], "at": 0.02, "left_text": "a", "right_text": "b"},
+    )
+    assert r0_edge.status_code == 422
+
     # Non-contiguous indices
     r1 = client.post(
         "/api/cues/resplit",
@@ -302,6 +319,7 @@ def test_resplit_validation_errors_422(client: TestClient) -> None:
         json={"indices": [0, 2], "at": 1.5, "left_text": "a", "right_text": "b"},
     )
     assert r1.status_code == 422
+    assert "不连续" in r1.json()["detail"]
 
     # Playhead outside or < 50ms from edge
     r2 = client.post(
@@ -333,3 +351,118 @@ def test_resplit_validation_errors_422(client: TestClient) -> None:
         json={"indices": [0, 1], "at": 1.0, "left_text": "一二", "right_text": ""},
     )
     assert r5.status_code == 200
+
+
+def test_resplit_rejects_same_range_block(client: TestClient) -> None:
+    _seed(
+        client,
+        [
+            {"start": 0.0, "end": 1.0, "text": "日本語"},
+            {"start": 0.0, "end": 1.0, "text": "中文"},
+        ],
+    )
+    r_block = client.post(
+        "/api/cues/resplit",
+        headers=AUTH,
+        json={"indices": [0, 1], "at": 0.5, "left_text": "a", "right_text": "b"},
+    )
+    assert r_block.status_code == 422
+    assert "同一时间区间" in r_block.json()["detail"]
+
+    r_single = client.post(
+        "/api/cues/resplit",
+        headers=AUTH,
+        json={"indices": [1], "at": 0.5, "left_text": "a", "right_text": "b"},
+    )
+    assert r_single.status_code == 422
+    assert "同一时间区间" in r_single.json()["detail"]
+
+
+def test_resplit_single_cue_1_to_2_translations_flags_and_undo(client: TestClient) -> None:
+    seeded = _seed(
+        client,
+        [{"start": 685.0, "end": 689.65, "text": "しょうがないないいよ"}],
+    )
+    orig = seeded[0]
+
+    r_zh = client.post(
+        "/api/translations",
+        headers=AUTH,
+        json={"lang": "zh-Hans", "texts": ["真拿你没办法 好吧"]},
+    )
+    assert r_zh.status_code == 201, r_zh.text
+    r_en = client.post(
+        "/api/translations",
+        headers=AUTH,
+        json={"lang": "en", "texts": ["Can't help it, fine"]},
+    )
+    assert r_en.status_code == 201, r_en.text
+    r_flag = client.post(
+        "/api/cues/uncertain",
+        headers=AUTH,
+        json={"cue_id": orig["id"], "on": True},
+    )
+    assert r_flag.status_code == 200, r_flag.text
+
+    res = client.post(
+        "/api/cues/resplit",
+        headers=AUTH,
+        json={
+            "indices": [0],
+            "at": 686.739,
+            "left_text": "しょうがないな",
+            "right_text": "いいよ",
+            "translations": {"zh-Hans": ["真拿你没办法", "好吧"]},
+        },
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["index"] == 0
+
+    cues = _cues(client)
+    assert len(cues) == 2
+    assert (cues[0]["start"], cues[0]["end"], cues[0]["text"]) == (
+        685.0,
+        686.739,
+        "しょうがないな",
+    )
+    assert (cues[1]["start"], cues[1]["end"], cues[1]["text"]) == (
+        686.739,
+        689.65,
+        "いいよ",
+    )
+    assert cues[0]["id"] == orig["id"]
+    assert cues[1]["id"] != orig["id"]
+
+    zh = _track(client, "zh-Hans")
+    assert zh["texts"] == ["真拿你没办法", "好吧"]
+    assert zh["base"] == ["しょうがないな", "いいよ"]
+    assert zh["stale"] == []
+    assert zh["ai_initial"] == ["", ""]
+
+    en = _track(client, "en")
+    assert en["texts"] == ["Can't help it, fine", ""]
+    assert en["base"] == ["しょうがないないいよ", ""]
+    assert 0 in en["stale"]
+
+    assert {f["id"] for f in body["uncertain"]} == {cues[0]["id"], cues[1]["id"]}
+    assert body["undo_label"] == "重断第 1 条字幕为 2 条"
+
+    hist = client.get("/api/cues/history", headers=AUTH).json()["items"]
+    assert hist[-1]["label"] == "重断第 1 条字幕为 2 条"
+    assert hist[-1]["focus_index"] == 0
+    assert hist[-1]["focus_time"] == 685.0
+
+    undo_res = client.post("/api/cues/undo", headers=AUTH)
+    assert undo_res.status_code == 200, undo_res.text
+    restored = _cues(client)
+    assert len(restored) == 1
+    assert restored[0]["id"] == orig["id"]
+    assert restored[0]["text"] == "しょうがないないいよ"
+    assert _track(client, "zh-Hans")["texts"] == ["真拿你没办法 好吧"]
+    assert _track(client, "en")["texts"] == ["Can't help it, fine"]
+    assert len(undo_res.json()["uncertain"]) == 1
+
+    redo_res = client.post("/api/cues/redo", headers=AUTH)
+    assert redo_res.status_code == 200, redo_res.text
+    assert len(_cues(client)) == 2

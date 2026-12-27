@@ -18,7 +18,7 @@
   import { insertCueAt } from '../lib/cueInsert.svelte';
   import { addRangeChapter } from '../lib/chapters.svelte';
   import { extractVisualTextRange, cancelVisualTextExtract, handoff } from '../lib/handoff.svelte';
-  import { resplitPlanFor, triggerResplitAtPlayhead } from '../lib/cueResplit.svelte';
+  import { resplitPlanForSelection, triggerResplitAtPlayhead } from '../lib/cueResplit.svelte';
 
   let {
     selection = null,
@@ -45,7 +45,7 @@
   } = $props();
 
   const laneCount = $derived(laneSelection.length);
-  const resplitPlan = $derived(resplitPlanFor(laneSelection, selection));
+  const resplitPlan = $derived(resplitPlanForSelection(laneSelection, selection));
   let moreOpen = $state(false);
 
   $effect(() => {
@@ -111,7 +111,15 @@
           <MacButton
             variant="ghost"
             size="sm"
-            onclick={() => void triggerResplitAtPlayhead(laneSelection, selection, clearAll)}
+            onclick={() =>
+              void triggerResplitAtPlayhead(
+                laneSelection,
+                selection,
+                clearAll,
+                resplitPlan.ok && resplitPlan.first === resplitPlan.last
+                  ? resplitPlan.first
+                  : undefined,
+              )}
             title="在播放头重断为两句（⇧W）"
           >
             <Icon name="split" size={11} />重断为两句

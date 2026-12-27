@@ -418,11 +418,11 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   },
   {
     id: 'review.resplitAtPlayhead',
-    label: '在播放头重断选区为两句',
+    label: '在播放头重断为两句',
     group: '字幕与时间轴编辑',
     scope: 'review',
     def: 'shift+w',
-    note: '选中 ≥2 条连续字幕且播放头在选区内时可用；⌘Z 可撤回',
+    note: '单句（播放头在句内）或 ≥2 条连续字幕（播放头在选区内）可用；⌘Z 可撤回',
   },
   {
     id: 'review.chapterStart',
