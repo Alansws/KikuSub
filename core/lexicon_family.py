@@ -360,6 +360,77 @@ def discover_family_suggestions(
     return {"clusters": rows, "pairs": flat, "count": len(flat)}
 
 
+def _related_entries(card: Any, index: dict[str, Any]) -> list[dict]:
+    notes = getattr(card, "relation_notes", None) or {}
+    out: list[dict] = []
+    for rid in getattr(card, "related_ids", None) or ():
+        rel = index.get(rid)
+        if rel is not None and rel.id != card.id:
+            out.append(
+                {
+                    "id": rel.id,
+                    "term": rel.term,
+                    "romaji": getattr(rel, "romaji", ""),
+                    "note": str(notes.get(rel.id, "") or ""),
+                }
+            )
+    return out
+
+
+def apply_family_batch(cards: list[Any], ops: Iterable[dict[str, Any]]) -> dict:
+    """单事务批量应用词族关系（任一条校验失败抛 FamilyError 触发整体回滚）。"""
+    counts: dict[str, int] = {
+        "parent": 0,
+        "unparent": 0,
+        "related": 0,
+        "unrelate": 0,
+        "batch": 0,
+    }
+    results: list[dict[str, Any]] = []
+    for idx, op in enumerate(ops or (), start=1):
+        action = str((op or {}).get("action") or "").strip().lower()
+        try:
+            if action == "parent":
+                child_id = str(op.get("child_id") or op.get("a_id") or "").strip()
+                parent_id = str(op.get("parent_id") or op.get("b_id") or "").strip()
+                if not child_id or not parent_id:
+                    raise FamilyError("parent 操作必须同时提供 child_id 与 parent_id")
+                res = link_parent(cards, child_id, parent_id)
+            elif action == "unparent":
+                child_id = str(op.get("child_id") or op.get("a_id") or "").strip()
+                if not child_id:
+                    raise FamilyError("unparent 操作必须提供 child_id")
+                res = link_parent(cards, child_id, "")
+            elif action == "related":
+                a_id = str(op.get("a_id") or op.get("child_id") or "").strip()
+                b_id = str(op.get("b_id") or op.get("parent_id") or "").strip()
+                if not a_id or not b_id:
+                    raise FamilyError("related 操作必须同时提供 a_id 与 b_id")
+                note = op.get("note", None)
+                res = link_related(cards, a_id, b_id, remove=False, note=note)
+            elif action == "unrelate":
+                a_id = str(op.get("a_id") or op.get("child_id") or "").strip()
+                b_id = str(op.get("b_id") or op.get("parent_id") or "").strip()
+                if not a_id or not b_id:
+                    raise FamilyError("unrelate 操作必须同时提供 a_id 与 b_id")
+                res = link_related(cards, a_id, b_id, remove=True)
+            elif action == "batch":
+                parent_id = str(op.get("parent_id") or op.get("b_id") or "").strip()
+                child_ids = list(op.get("child_ids") or ())
+                if not parent_id:
+                    raise FamilyError("batch 操作必须提供 parent_id")
+                if not child_ids:
+                    raise FamilyError("batch 操作的 child_ids 不能为空")
+                res = batch_group_family(cards, parent_id, child_ids)
+            else:
+                raise FamilyError(f"不支持的关系操作：{action}")
+        except FamilyError as exc:
+            raise FamilyError(f"第 {idx} 条操作失败（{action}）：{exc}") from exc
+        counts[action] += 1
+        results.append({"index": idx, "action": action, **res})
+    return {"applied": len(results), "counts": counts, "results": results}
+
+
 def family_tree(cards: Iterable[Any]) -> dict:
     """母卡 → 子卡列表（跳过自指 / 缺失母卡，depth≤1 防脏数据成环）。"""
     pool = list(cards or ())
@@ -376,7 +447,6 @@ def family_tree(cards: Iterable[Any]) -> dict:
     out = []
     for root in roots:
         kids = children.get(root.id, [])
-        related = [index[x] for x in (root.related_ids or []) if x in index and x != root.id]
         out.append(
             {
                 "id": root.id,
@@ -391,13 +461,11 @@ def family_tree(cards: Iterable[Any]) -> dict:
                         "romaji": getattr(kid, "romaji", ""),
                         "meaning": getattr(kid, "meaning", ""),
                         "encounters": max(1, int(getattr(kid, "encounters", 1) or 1)),
+                        "related": _related_entries(kid, index),
                     }
                     for kid in kids
                 ],
-                "related": [
-                    {"id": rel.id, "term": rel.term, "romaji": getattr(rel, "romaji", "")}
-                    for rel in related
-                ],
+                "related": _related_entries(root, index),
             }
         )
     return {"roots": out, "ungrouped": [card.id for card in pool if not card.parent_id]}
@@ -406,6 +474,6 @@ def family_tree(cards: Iterable[Any]) -> dict:
 __all__ = [
     "FamilyError", "MAX_RELATED", "MAX_RELATION_NOTE", "normalize_relation_notes",
     "pair_key", "find_cycle", "link_parent", "link_related",
-    "batch_group_family", "ignore_pair", "discover_family_suggestions",
-    "family_tree", "existing_relations",
+    "batch_group_family", "apply_family_batch", "ignore_pair",
+    "discover_family_suggestions", "family_tree", "existing_relations",
 ]

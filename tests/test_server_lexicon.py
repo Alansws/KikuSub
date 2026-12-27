@@ -1002,3 +1002,107 @@ def test_import_cards_route_forwards_added_ids(tmp_path: Path, monkeypatch: pyte
     assert len(body["added"]) == 1
     assert body["added"][0]["term"] == "手応え"
     assert body["added"][0]["id"]
+
+
+def test_family_link_batch_dry_run_undo_and_atomic_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _make_client(tmp_path, monkeypatch)
+    p = _add(client, term="耳元で", romaji="mimimoto de")
+    c1 = _add(client, term="耳元で囁く", romaji="mimimoto de sasayaku")
+    c2 = _add(client, term="耳元で話す", romaji="mimimoto de hanasu")
+    r1 = _add(client, term="囁く", romaji="sasayaku")
+
+    # dry_run 不落盘不入历史
+    dry = client.post(
+        "/api/lexicon/family-link/batch",
+        headers=AUTH,
+        json={
+            "dry_run": True,
+            "ops": [
+                {"action": "parent", "child_id": c1["id"], "parent_id": p["id"]},
+                {"action": "related", "a_id": c1["id"], "b_id": r1["id"], "note": "搭配原形"},
+            ],
+        },
+    )
+    assert dry.status_code == 200, dry.text
+    assert dry.json()["dry_run"] is True and dry.json()["applied"] == 2
+    assert "cards" not in dry.json()
+    assert client.get(f"/api/lexicon/cards/{c1['id']}", headers=AUTH).json()["card"]["parent_id"] == ""
+
+    # 实写单步原子进撤销栈
+    res = client.post(
+        "/api/lexicon/family-link/batch",
+        headers=AUTH,
+        json={
+            "label": "整理耳元词族",
+            "ops": [
+                {"action": "batch", "parent_id": p["id"], "child_ids": [c1["id"], c2["id"]]},
+                {"action": "related", "a_id": c1["id"], "b_id": r1["id"], "note": "搭配原形"},
+            ],
+        },
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["applied"] == 2
+    assert "cards" not in res.json()
+
+    detail = client.get(f"/api/lexicon/cards/{c1['id']}", headers=AUTH).json()
+    assert detail["relations"]["parent"]["id"] == p["id"]
+    assert detail["relations"]["related"][0]["id"] == r1["id"]
+    assert detail["relations"]["related"][0]["note"] == "搭配原形"
+
+    # 任一条失败整批回滚（all-or-nothing）
+    bad = client.post(
+        "/api/lexicon/family-link/batch",
+        headers=AUTH,
+        json={
+            "ops": [
+                {"action": "related", "a_id": c2["id"], "b_id": r1["id"], "note": "不该落盘"},
+                {"action": "parent", "child_id": p["id"], "parent_id": c1["id"]},
+            ]
+        },
+    )
+    assert bad.status_code == 422
+    assert "第 2 条操作失败" in bad.json()["detail"]
+    c2_after = client.get(f"/api/lexicon/cards/{c2['id']}", headers=AUTH).json()
+    assert c2_after["card"]["related_ids"] == []
+
+    # 单步撤销同时撤回 parent 与 related
+    assert client.post("/api/lexicon/undo", headers=AUTH).json()["ok"] is True
+    c1_undone = client.get(f"/api/lexicon/cards/{c1['id']}", headers=AUTH).json()
+    assert c1_undone["card"]["parent_id"] == ""
+    assert c1_undone["card"]["related_ids"] == []
+
+
+def test_audit_and_get_card_routes_and_sensitive_redaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _make_client(tmp_path, monkeypatch)
+    c1 = _add(client, term="我慢", romaji="gaman", meaning="【动词】忍耐", tags=["日常"])
+    _add(client, term="我慢する", romaji="gaman suru", meaning="忍耐", tags=["动词"])
+
+    audit = client.get("/api/lexicon/audit", headers=AUTH).json()
+    assert audit["ok"] is True
+    assert audit["redacted"] is False
+    assert audit["summary"]["total"] == 2
+    assert audit["summary"]["bracket_tag_cards"] == 1
+    assert audit["integrity"]["healthy"] is True
+    assert audit["tags"] and audit["top_sources"]
+
+    fast = client.get(
+        "/api/lexicon/audit?near_form_limit=0&include_suggestions=false", headers=AUTH
+    ).json()
+    assert fast["issues"]["near_form_count"] == 0
+    assert fast["issues"]["family_suggestion_count"] == 0
+
+    assert client.get("/api/lexicon/cards/lex_missing", headers=AUTH).status_code == 404
+    card_res = client.get(f"/api/lexicon/cards/{c1['id']}", headers=AUTH).json()
+    assert card_res["ok"] is True and card_res["card"]["id"] == c1["id"]
+
+    # 切到敏感模式：audit 剥离明文 tags / top_sources / near_forms
+    client.post("/api/session/mode", headers=AUTH, json={"mode": "sensitive"})
+    sens = client.get("/api/lexicon/audit", headers=AUTH).json()
+    assert sens["sensitive"] is True and sens["redacted"] is True
+    assert sens["tags"] == [] and sens["tag_count"] == 2
+    assert sens["top_sources"] == []
+    assert sens["issues"]["near_forms"] == []
