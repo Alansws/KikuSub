@@ -59,6 +59,7 @@ def cmd_style(client: Client, args) -> dict:
     if action == "status":
         data = client.get("/api/style-memory")
         profile_filter = str(getattr(args, "profile", "") or "").strip()
+        no_examples = bool(getattr(args, "no_examples", False))
         resolved_id = _resolve_profile_id(data, profile_filter) if profile_filter else ""
         if sensitive or data.get("sensitive"):
             payload = _redact_style_store(data)
@@ -71,22 +72,120 @@ def cmd_style(client: Client, args) -> dict:
                     1 for t in (data.get("term_prefs") or []) if t.get("profile") == resolved_id
                 )
         else:
-            payload = data
+            payload = dict(data)
             if resolved_id:
-                payload = {
-                    **data,
-                    "filtered_profile": resolved_id,
-                    "examples": [e for e in (data.get("examples") or []) if e.get("profile") == resolved_id],
-                    "term_prefs": [t for t in (data.get("term_prefs") or []) if t.get("profile") == resolved_id],
-                }
+                payload["filtered_profile"] = resolved_id
+                payload["examples"] = [
+                    e for e in (data.get("examples") or []) if e.get("profile") == resolved_id
+                ]
+                payload["term_prefs"] = [
+                    t for t in (data.get("term_prefs") or []) if t.get("profile") == resolved_id
+                ]
+            if no_examples:
+                examples_list = payload.pop("examples", None) or []
+                payload["example_count"] = len(examples_list)
+                payload["examples_omitted"] = True
         if args.json:
             _json_out(payload)
             return payload
         stats = payload.get("stats") or {}
         print(
             f"风格记忆库  激活分组 {payload.get('active_profile') or '—'}  ·  "
-            f"样本 {payload.get('example_count', len(payload.get('examples') or [])) if resolved_id else stats.get('total', payload.get('example_count', len(payload.get('examples') or [])))} 条"
+            f"样本 {payload.get('example_count', len(payload.get('examples') or [])) if (resolved_id or no_examples) else stats.get('total', payload.get('example_count', len(payload.get('examples') or [])))} 条"
             + ("  ·  [敏感脱敏]" if payload.get("redacted") else "")
+        )
+        return payload
+
+    if action == "search":
+        query = str(getattr(args, "query", "") or "").strip()
+        if not query:
+            raise CliError("style search 需要提供非空查询关键词")
+        data = client.get("/api/style-memory")
+        profile_filter = str(getattr(args, "profile", "") or "").strip()
+        resolved_id = _resolve_profile_id(data, profile_filter) if profile_filter else ""
+        limit = max(1, int(getattr(args, "limit", 20) or 20))
+        needle = query.casefold()
+
+        profiles = [p for p in (data.get("profiles") or []) if isinstance(p, dict)]
+        if resolved_id:
+            profiles = [p for p in profiles if str(p.get("id") or "") == resolved_id]
+        banned_hits = []
+        for p in profiles:
+            pid = str(p.get("id") or "")
+            pname = str(p.get("name") or pid)
+            for word in (p.get("banned_zh") or []):
+                w = str(word or "").strip()
+                if w and needle in w.casefold():
+                    banned_hits.append({"profile": pid, "profile_name": pname, "term": w})
+
+        term_prefs_src = [t for t in (data.get("term_prefs") or []) if isinstance(t, dict)]
+        if resolved_id:
+            term_prefs_src = [t for t in term_prefs_src if str(t.get("profile") or "") == resolved_id]
+        matched_terms = []
+        for t in term_prefs_src:
+            haystack = [
+                str(t.get("jp") or ""),
+                str(t.get("prefer") or ""),
+                *[str(a or "") for a in (t.get("avoid") or [])],
+            ]
+            if any(needle in h.casefold() for h in haystack if h):
+                matched_terms.append(t)
+
+        examples_src = [e for e in (data.get("examples") or []) if isinstance(e, dict)]
+        if resolved_id:
+            examples_src = [e for e in examples_src if str(e.get("profile") or "") == resolved_id]
+        matched_examples = []
+        for e in examples_src:
+            haystack = [
+                str(e.get("jp") or ""),
+                str(e.get("bad_zh") or ""),
+                str(e.get("good_zh") or ""),
+                str(e.get("reason") or ""),
+                *[str(tm or "") for tm in (e.get("terms") or [])],
+            ]
+            if any(needle in h.casefold() for h in haystack if h):
+                matched_examples.append(e)
+
+        if sensitive or data.get("sensitive"):
+            payload = {
+                "query_len": len(query),
+                "active_profile": data.get("active_profile"),
+                "counts": {
+                    "banned_zh": len(banned_hits),
+                    "term_prefs": len(matched_terms),
+                    "examples": len(matched_examples),
+                    "total": len(banned_hits) + len(matched_terms) + len(matched_examples),
+                },
+                "mode": "sensitive",
+                "redacted": True,
+            }
+            if resolved_id:
+                payload["filtered_profile"] = resolved_id
+        else:
+            shown_examples = matched_examples[:limit]
+            payload = {
+                "query": query,
+                "active_profile": data.get("active_profile"),
+                "banned_zh_hits": banned_hits,
+                "term_prefs": matched_terms,
+                "examples": shown_examples,
+                "counts": {
+                    "banned_zh": len(banned_hits),
+                    "term_prefs": len(matched_terms),
+                    "examples": len(matched_examples),
+                    "examples_shown": len(shown_examples),
+                    "total": len(banned_hits) + len(matched_terms) + len(matched_examples),
+                },
+            }
+            if resolved_id:
+                payload["filtered_profile"] = resolved_id
+        if args.json:
+            _json_out(payload)
+            return payload
+        c = payload["counts"]
+        print(
+            f"风格库搜索命中 {c['total']} 条（禁词 {c['banned_zh']} · 词偏好 {c['term_prefs']} · 样本 {c['examples']}）"
+            + (" · [敏感脱敏]" if payload.get("redacted") else "")
         )
         return payload
 
@@ -622,7 +721,14 @@ def register_style_parser(sub, child: argparse.ArgumentParser, cmds: dict) -> No
 
     st_p = ssub.add_parser("status", parents=[child], help="查看风格记忆库状态与分组")
     st_p.add_argument("--profile", default="", help="按分组 ID、名称或 active 筛选")
+    st_p.add_argument("--no-examples", dest="no_examples", action="store_true", help="省略大样本数组，仅看分组/禁词与术语偏好")
     st_p.set_defaults(func=cmds["cmd_style"])
+
+    sr_p = ssub.add_parser("search", parents=[child], help="跨分组轻量检索禁词、术语偏好与风格样本")
+    sr_p.add_argument("query", help="查询关键词（不区分大小写子串匹配）")
+    sr_p.add_argument("--profile", default="", help="可选：限定分组 ID、名称或 active（默认跨全部分组）")
+    sr_p.add_argument("--limit", type=int, default=20, help="最多返回的样本条数（默认 20）")
+    sr_p.set_defaults(func=cmds["cmd_style"])
 
     prof_p = ssub.add_parser("profiles", parents=[child], help="管理风格分组")
     psub = prof_p.add_subparsers(dest="profiles_action", required=True)

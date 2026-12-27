@@ -817,3 +817,123 @@ def test_style_term_pref_add_file_standard_and_sensitive(server, tmp_path, capsy
     assert "先輩" not in raw_sens
     assert "前辈" not in raw_sens
 
+
+def test_style_status_no_examples_and_search(server, tmp_path, capsys):
+    mode_state = {"mode": "standard", "sensitive": False}
+    store = {
+        "version": 1,
+        "active_profile": "pf_work",
+        "profiles": [
+            {
+                "id": "default",
+                "name": "通用默认",
+                "inherit_default": True,
+                "banned_zh": ["晾着", "浓精"],
+            },
+            {
+                "id": "pf_work",
+                "name": "dksb-060",
+                "inherit_default": False,
+                "banned_zh": [],
+            },
+        ],
+        "term_prefs": [
+            {
+                "id": "tp_1",
+                "profile": "default",
+                "jp": "ぐちょぐちょ / グチョグチョ",
+                "prefer": "噗嗤噗嗤",
+                "avoid": ["咕啾咕啾"],
+            },
+            {
+                "id": "tp_2",
+                "profile": "pf_work",
+                "jp": "指示",
+                "prefer": "要求",
+                "avoid": ["吩咐"],
+            },
+        ],
+        "examples": [
+            {
+                "id": "sty_1",
+                "profile": "default",
+                "jp": "ぐちょぐちょ言ってる",
+                "bad_zh": "咕啾咕啾响",
+                "good_zh": "噗嗤噗嗤响",
+                "reason": "拟声词自然化",
+                "terms": ["ぐちょぐちょ"],
+            },
+            {
+                "id": "sty_2",
+                "profile": "pf_work",
+                "jp": "先生のこと待たせて",
+                "bad_zh": "晾着老师",
+                "good_zh": "让老师等这么久",
+                "reason": "避开全局禁词晾着",
+                "terms": ["待たせて"],
+            },
+        ],
+        "stats": {"examples": 2, "term_prefs": 2},
+        "history": {"can_undo": False},
+    }
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, dict(mode_state)),
+        ("GET", "/api/style-memory"): lambda h, b: (200, dict(store)),
+    }
+    rt = _runtime(tmp_path, server)
+
+    # 1. style status --no-examples omits examples array but keeps profiles & term_prefs
+    assert kikusub.main(["style", "status", "--no-examples", "--json", "--runtime", str(rt)]) == 0
+    st = json.loads(capsys.readouterr().out)
+    assert "examples" not in st
+    assert st["examples_omitted"] is True
+    assert st["example_count"] == 2
+    assert len(st["term_prefs"]) == 2
+    assert len(st["profiles"]) == 2
+
+    # 2. style status --profile default --no-examples filters term_prefs & example_count
+    assert (
+        kikusub.main(["style", "status", "--profile", "default", "--no-examples", "--json", "--runtime", str(rt)])
+        == 0
+    )
+    st_def = json.loads(capsys.readouterr().out)
+    assert st_def["filtered_profile"] == "default"
+    assert st_def["example_count"] == 1
+    assert [t["id"] for t in st_def["term_prefs"]] == ["tp_1"]
+
+    # 3. style search crosses profiles (finds default banned_zh & pf_work example)
+    assert kikusub.main(["style", "search", "晾着", "--json", "--runtime", str(rt)]) == 0
+    sr1 = json.loads(capsys.readouterr().out)
+    assert sr1["counts"]["banned_zh"] == 1
+    assert sr1["banned_zh_hits"][0]["profile"] == "default"
+    assert sr1["counts"]["examples"] == 1
+    assert sr1["examples"][0]["id"] == "sty_2"
+
+    # 4. style search matches term_prefs & examples and respects --limit and --profile
+    assert kikusub.main(["style", "search", "ぐちょ", "--limit", "1", "--json", "--runtime", str(rt)]) == 0
+    sr2 = json.loads(capsys.readouterr().out)
+    assert [t["id"] for t in sr2["term_prefs"]] == ["tp_1"]
+    assert [e["id"] for e in sr2["examples"]] == ["sty_1"]
+
+    assert (
+        kikusub.main(["style", "search", "ぐちょ", "--profile", "dksb-060", "--json", "--runtime", str(rt)])
+        == 0
+    )
+    sr3 = json.loads(capsys.readouterr().out)
+    assert sr3["filtered_profile"] == "pf_work"
+    assert sr3["counts"]["total"] == 0
+
+    # 5. Sensitive mode: style search returns redacted counts only, zero plaintext leak
+    mode_state.update({"mode": "sensitive", "sensitive": True})
+    assert kikusub.main(["style", "search", "晾着", "--json", "--runtime", str(rt)]) == 0
+    raw_sens = capsys.readouterr().out
+    sr_sens = json.loads(raw_sens)
+    assert sr_sens["redacted"] is True
+    assert sr_sens["counts"]["banned_zh"] == 1
+    assert sr_sens["counts"]["examples"] == 1
+    assert "晾着" not in raw_sens
+    assert "banned_zh_hits" not in sr_sens
+    assert "examples" not in sr_sens
+
+

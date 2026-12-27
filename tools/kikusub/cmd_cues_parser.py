@@ -62,8 +62,8 @@ def register_cues_extra_parser(
     u_ec.add_argument(
         "--channels",
         choices=["auto", "lr", "mono", "side"],
-        default="auto",
-        help="声道导出模式（auto=居中单轨/偏耳拆L,R，mono=混单声道，lr=拆左右，side=消中央声道提取侧声道）",
+        default="mono",
+        help="声道导出模式（默认 mono 混单声道省读；双耳同时说不同内容切 lr，auto=按偏耳自动判，side=消中央声道提取侧声道）",
     )
     u_ec.add_argument(
         "--format",
