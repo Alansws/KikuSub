@@ -179,3 +179,73 @@ def test_short_kana_and_auxiliary_tail_noise_filtered() -> None:
     good_pairs = {frozenset((row["parent_id"], row["child_id"])) for row in good_rows}
     assert frozenset(("g1", "g2")) in good_pairs
     assert frozenset(("g3", "g4")) in good_pairs
+
+
+def test_family_tree_includes_notes_and_child_related() -> None:
+    cards = [
+        _card("p", "耳元で", romaji="mimimoto de"),
+        _card("c", "耳元で囁く", romaji="mimimoto de sasayaku", parent_id="p"),
+        _card("x", "囁く", romaji="sasayaku"),
+    ]
+    lexicon_family.link_related(cards, "p", "x", note="母词核心动词")
+    lexicon_family.link_related(cards, "c", "x", note="搭配原形")
+    tree = lexicon_family.family_tree(cards)
+    root_p = next(r for r in tree["roots"] if r["id"] == "p")
+    assert root_p["related"] == [
+        {"id": "x", "term": "囁く", "romaji": "sasayaku", "note": "母词核心动词"}
+    ]
+    assert root_p["children"][0]["related"] == [
+        {"id": "x", "term": "囁く", "romaji": "sasayaku", "note": "搭配原形"}
+    ]
+
+
+def test_apply_family_batch_all_actions_and_rollback_error() -> None:
+    cards = [
+        _card("p", "耳元で"),
+        _card("c1", "耳元で囁く"),
+        _card("c2", "耳元で息をする"),
+        _card("c3", "耳元で話す"),
+        _card("r1", "囁く"),
+    ]
+    res = lexicon_family.apply_family_batch(
+        cards,
+        [
+            {"action": "parent", "child_id": "c1", "parent_id": "p"},
+            {"action": "batch", "parent_id": "p", "child_ids": ["c2", "c3", "p"]},
+            {"action": "related", "a_id": "c1", "b_id": "r1", "note": "语块→动词"},
+            {"action": "related", "a_id": "c1", "b_id": "r1", "note": None},
+            {"action": "unparent", "child_id": "c3"},
+            {"action": "unrelate", "a_id": "c1", "b_id": "r1"},
+        ],
+    )
+    assert res["applied"] == 6
+    assert res["counts"] == {"parent": 1, "unparent": 1, "related": 2, "unrelate": 1, "batch": 1}
+    assert cards[1].parent_id == "p"
+    assert cards[2].parent_id == "p"
+    assert cards[3].parent_id == ""
+    assert cards[1].related_ids == []
+
+    # 保留备注 vs 清空备注
+    lexicon_family.apply_family_batch(
+        cards,
+        [
+            {"action": "related", "a_id": "c1", "b_id": "r1", "note": "初稿"},
+            {"action": "related", "a_id": "c1", "b_id": "r1"},
+        ],
+    )
+    assert cards[1].relation_notes["r1"] == "初稿"
+    lexicon_family.apply_family_batch(
+        cards,
+        [{"action": "related", "a_id": "c1", "b_id": "r1", "note": ""}],
+    )
+    assert "r1" not in cards[1].relation_notes
+
+    # 任一条失败抛 FamilyError 且带 1-based 索引
+    with pytest.raises(lexicon_family.FamilyError, match="第 2 条操作失败（parent）"):
+        lexicon_family.apply_family_batch(
+            cards,
+            [
+                {"action": "related", "a_id": "c1", "b_id": "r1", "note": "会被事务回滚"},
+                {"action": "parent", "child_id": "p", "parent_id": "c1"},
+            ],
+        )

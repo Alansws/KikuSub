@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import urllib.parse
 from pathlib import Path
@@ -95,6 +96,36 @@ def _norm_term(term: str) -> str:
     return " ".join(str(term or "").split()).casefold()
 
 
+_FORBIDDEN_UPDATE_REL_KEYS = ("parent_id", "related_ids", "relation_notes")
+_GRADE_MAP = {"again": 1, "hard": 2, "good": 3, "easy": 4, "1": 1, "2": 2, "3": 3, "4": 4}
+_MAX_RELATED = 12
+
+
+def _write_secure_json(out_arg: str, data: dict) -> str:
+    out_path = Path(out_arg).expanduser().resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        os.chmod(out_path, 0o600)
+    except OSError:
+        pass
+    return str(out_path)
+
+
+def _load_ops_file(file_arg: str) -> tuple[Path, list[dict]]:
+    src = Path(file_arg).expanduser()
+    if not src.exists():
+        raise CliError(f"批量关系 JSON 文件不存在：{src}")
+    try:
+        raw = json.loads(src.read_text(encoding="utf-8-sig"))
+    except ValueError as exc:
+        raise CliError(f"不是合法的批量关系 JSON：{src}（{exc}）") from exc
+    ops = raw.get("ops") if isinstance(raw, dict) else raw
+    if not isinstance(ops, list) or not ops:
+        raise CliError('批量关系 JSON 需为非空数组或包含非空 "ops" 数组的对象')
+    return src, ops
+
+
 def _redact_payload(payload: dict, *, sensitive: bool) -> dict:
     if not sensitive:
         return payload
@@ -114,33 +145,126 @@ def cmd_lexicon(client: Client, args) -> dict:
     action = str(getattr(args, "lexicon_action", "") or "").strip()
     sensitive = client.is_sensitive()
 
+    if action == "stats":
+        data = client.get("/api/lexicon/audit?near_form_limit=0&include_suggestions=false", timeout=30)
+        summary = data.get("summary") or {}
+        integ = data.get("integrity") or {}
+        payload = _redact_payload(
+            {
+                "ok": bool(data.get("ok", True)),
+                "summary": summary,
+                "integrity": {"healthy": bool(integ.get("healthy", True))},
+                "audio": data.get("audio") or {},
+                "history": data.get("history") or {},
+            },
+            sensitive=sensitive,
+        )
+        msg = (
+            f"个人词库统计  共 {summary.get('total', 0)} 张 · "
+            f"缺释义 {summary.get('missing_meaning', 0)} · "
+            f"缺罗马音 {summary.get('missing_romaji', 0)} · "
+            f"关系健康 {'是' if integ.get('healthy', True) else '否'}"
+        )
+        return _emit(payload, args, msg)
+
+    if action == "audit":
+        limit = max(0, min(200, int(getattr(args, "near_form_limit", 50))))
+        qs = urllib.parse.urlencode({"near_form_limit": limit, "include_suggestions": "true"})
+        data = client.get(f"/api/lexicon/audit?{qs}", timeout=60)
+        out_arg = str(getattr(args, "out", "") or "").strip()
+        out_file = _write_secure_json(out_arg, data) if out_arg else ""
+        if sensitive:
+            issues = dict(data.get("issues") or {})
+            issues["near_forms"] = []
+            payload = {
+                **data,
+                "tags": [],
+                "tag_count": data.get("tag_count", len(data.get("tags") or [])),
+                "top_sources": [],
+                "issues": issues,
+                "mode": "sensitive",
+                "redacted": True,
+            }
+        else:
+            payload = dict(data)
+        if out_file:
+            payload["out_file"] = out_file
+        summary = payload.get("summary") or {}
+        integ = payload.get("integrity") or {}
+        msg = (
+            f"词库体检  共 {summary.get('total', 0)} 张 · "
+            f"缺释义 {summary.get('missing_meaning', 0)} · "
+            f"缺罗马音 {summary.get('missing_romaji', 0)} · "
+            f"括号标签 {summary.get('bracket_tag_cards', 0)} · "
+            f"健康 {'是' if integ.get('healthy', True) else '否'}"
+        )
+        if out_file:
+            msg += f"\n已写入    {out_file}"
+        return _emit(payload, args, msg)
+
+    if action == "get":
+        card_id = str(args.card_id).strip()
+        data = client.get(f"/api/lexicon/cards/{card_id}", timeout=30)
+        out_arg = str(getattr(args, "out", "") or "").strip()
+        out_file = _write_secure_json(out_arg, data) if out_arg else ""
+        card = data.get("card") or {}
+        rels = data.get("relations") or {}
+        if sensitive:
+            payload = {
+                "id": str(card.get("id") or card_id),
+                "kind": str(card.get("kind") or ""),
+                "tags_count": len(card.get("tags") or []),
+                "examples_count": len(card.get("examples") or []),
+                "parent_id": str((rels.get("parent") or {}).get("id") or card.get("parent_id") or ""),
+                "children_ids": [str(c.get("id") or "") for c in (rels.get("children") or [])],
+                "related_ids": [str(r.get("id") or "") for r in (rels.get("related") or [])],
+                "relation_notes_count": len(card.get("relation_notes") or {}),
+                "mode": "sensitive",
+                "redacted": True,
+            }
+            if out_file:
+                payload["out_file"] = out_file
+            msg = f"词卡 {payload['id']}（[敏感脱敏]）"
+            if out_file:
+                msg += f" · 已写入 {out_file}"
+            else:
+                msg += " · 如需本地查看请传 --out <file>"
+            return _emit(payload, args, msg)
+        payload = dict(data)
+        if out_file:
+            payload["out_file"] = out_file
+        msg = f"{card.get('term', card_id)}（{card.get('romaji', '')}）：{card.get('meaning', '')}"
+        if out_file:
+            msg += f"\n已写入    {out_file}"
+        return _emit(payload, args, msg)
+
     if action == "search":
         query = str(getattr(args, "query", "") or "").strip()
-        rows = client.post(
-            "/api/lexicon/search",
-            {
-                "query": query,
-                "kind": str(getattr(args, "kind", "") or "").strip(),
-                "limit": int(getattr(args, "limit", 0) or 0),
-            },
-            timeout=30,
-        )
+        raw_tags = str(getattr(args, "tags", "") or "").strip()
+        if sensitive and raw_tags:
+            raise CliError("敏感隔离模式下禁止在命令行明文传入 --tags")
+        tags = [t.strip() for t in raw_tags.split(",") if t.strip()]
+        sort = str(getattr(args, "sort", "updated_desc") or "updated_desc").strip()
+        body: dict = {
+            "query": query,
+            "kind": str(getattr(args, "kind", "") or "").strip(),
+            "limit": int(getattr(args, "limit", 0) or 0),
+        }
+        if tags:
+            body["tags"] = tags
+        if sort != "updated_desc":
+            body["sort"] = sort
+        rows = client.post("/api/lexicon/search", body, timeout=30)
         items = list(rows.get("items") or [])
         out_arg = str(getattr(args, "out", "") or "").strip()
-        out_file = ""
-        if out_arg:
-            out_path = Path(out_arg).expanduser().resolve()
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(
-                json.dumps(
-                    {"query": query, "items": items, "total": rows.get("total", len(items))},
-                    ensure_ascii=False,
-                    indent=2,
-                )
-                + "\n",
-                encoding="utf-8",
+        out_file = (
+            _write_secure_json(
+                out_arg,
+                {"query": query, "items": items, "total": rows.get("total", len(items))},
             )
-            out_file = str(out_path)
+            if out_arg
+            else ""
+        )
 
         if sensitive:
             payload: dict = {
@@ -329,6 +453,12 @@ def cmd_lexicon(client: Client, args) -> dict:
             cid = str(item.get("id") or "").strip()
             if not cid:
                 raise CliError(f"第 {idx} 项缺少非空 id")
+            forbidden = [k for k in _FORBIDDEN_UPDATE_REL_KEYS if k in item]
+            if forbidden:
+                raise CliError(
+                    "lexicon update 不允许直接修改 parent_id / related_ids / relation_notes，"
+                    "请改用 kikusub lexicon family link --file 以保证双向对称与 12 条上限校验"
+                )
             orig = by_id.get(cid)
             if orig is None:
                 raise CliError(f"第 {idx} 项的卡片 id 不存在：{cid}")
@@ -383,8 +513,23 @@ def cmd_lexicon(client: Client, args) -> dict:
         out_arg = str(getattr(args, "out", "") or "").strip()
         if not out_arg:
             raise CliError("export 必须传 --out <file>：这是唯一的读出口（响应里不回正文）")
-        params = {"format": fmt, "out": str(Path(out_arg).expanduser().resolve())}
-        data = client.get("/api/lexicon/export?" + urllib.parse.urlencode(params), timeout=60)
+        resolved_out = str(Path(out_arg).expanduser().resolve())
+        ids = [str(x).strip() for x in (getattr(args, "ids", None) or []) if str(x).strip()]
+        theme = str(getattr(args, "theme", "washi") or "washi").strip()
+        no_embed_audio = bool(getattr(args, "no_embed_audio", False))
+        if not ids and fmt in ("json", "csv") and theme == "washi" and not no_embed_audio:
+            params = {"format": fmt, "out": resolved_out}
+            data = client.get("/api/lexicon/export?" + urllib.parse.urlencode(params), timeout=60)
+        else:
+            req_body: dict = {
+                "format": fmt,
+                "out": resolved_out,
+                "html_theme": theme,
+                "embed_audio": not no_embed_audio,
+            }
+            if ids:
+                req_body["card_ids"] = ids
+            data = client.post("/api/lexicon/export", req_body, timeout=60)
         payload = {
             "path": data.get("path", ""),
             "format": data.get("format", fmt),
@@ -485,12 +630,97 @@ def cmd_lexicon(client: Client, args) -> dict:
         data = client.post("/api/lexicon/autofill", {"term": str(args.term)})
         return _emit(data, args, f"词条自动补全：{data}")
 
+    if action == "romaji":
+        if sensitive:
+            raise CliError("敏感隔离模式下禁止明文传入词条")
+        data = client.post("/api/lexicon/romaji", {"term": str(args.term)})
+        return _emit(data, args, f"{args.term} → {data.get('romaji', '')}")
+
+    if action == "audio":
+        sub_act = str(getattr(args, "audio_action", "") or "").strip()
+        if sub_act == "stats":
+            data = _redact_payload(client.get("/api/lexicon/audio-stats"), sensitive=sensitive)
+            return _emit(
+                data,
+                args,
+                f"原声切片：共 {data.get('clips', 0)} 段 · 引用 {data.get('referenced', 0)} · 孤儿 {data.get('orphans', 0)}",
+            )
+        if sub_act == "sweep":
+            data = _redact_payload(client.post("/api/lexicon/audio-sweep", {}), sensitive=sensitive)
+            return _emit(
+                data,
+                args,
+                f"孤儿切片回收：标记 {data.get('marked', 0)} · 删除 {data.get('removed', 0)} · 保留 {data.get('kept', 0)}",
+            )
+        raise CliError(f"未知的 lexicon audio 子命令：{sub_act}")
+
     if action == "merge":
-        keep_id = str(args.keep_id)
+        keep_id = str(args.keep_id).strip()
+        drop_ids: list[str] = []
+        for raw_drop in list(args.drop_ids):
+            did = str(raw_drop).strip()
+            if did and did not in drop_ids:
+                drop_ids.append(did)
+        if bool(getattr(args, "dry_run", False)):
+            existing_cards = list((client.get("/api/lexicon") or {}).get("cards") or [])
+            by_id = {str(c.get("id") or ""): c for c in existing_cards if isinstance(c, dict) and c.get("id")}
+            if keep_id not in by_id:
+                raise CliError(f"keep_id 不存在：{keep_id}")
+            for did in drop_ids:
+                if did == keep_id:
+                    raise CliError(f"drop_id 不能与 keep_id 相同：{did}")
+                if did not in by_id:
+                    raise CliError(f"drop_id 不存在：{did}")
+            keep_card = by_id[keep_id]
+            drop_set = set(drop_ids)
+            ex_keys: set[str] = set()
+            tags_set: set[str] = set()
+            merged_related: list[str] = []
+            for card in [keep_card, *(by_id[did] for did in drop_ids)]:
+                for ex in card.get("examples") or []:
+                    if isinstance(ex, dict):
+                        ex_keys.add(f"{ex.get('jp', '')}|{ex.get('source', '')}")
+                for t in card.get("tags") or []:
+                    if str(t).strip():
+                        tags_set.add(str(t).strip())
+                for rid in card.get("related_ids") or []:
+                    rid_s = str(rid).strip()
+                    if rid_s and rid_s != keep_id and rid_s not in drop_set and rid_s not in merged_related:
+                        merged_related.append(rid_s)
+            # 对齐 merge_cards_in_place：把反向单边指向任一 drop_id 的卡也计入候选关联
+            for cid, card in by_id.items():
+                if cid == keep_id or cid in drop_set:
+                    continue
+                if any(did in (card.get("related_ids") or []) for did in drop_set):
+                    if cid not in merged_related:
+                        merged_related.append(cid)
+            overflow = merged_related[_MAX_RELATED:]
+            payload = _redact_payload(
+                {
+                    "dry_run": True,
+                    "keep_id": keep_id,
+                    "drop_ids": drop_ids,
+                    "examples_count": len(ex_keys),
+                    "tags_count": len(tags_set),
+                    "related_union_count": len(merged_related),
+                    "related_overflow_count": len(overflow),
+                    "related_overflow_ids": overflow,
+                },
+                sensitive=sensitive,
+            )
+            warn = f" · 警告：超出 12 条上限将截断 {len(overflow)} 条" if overflow else ""
+            return _emit(payload, args, f"[dry-run] 合并预览 {keep_id} ← {','.join(drop_ids)}：关联并集 {len(merged_related)}{warn}")
+
         results = []
-        for drop_id in list(args.drop_ids):
-            results.append(client.post("/api/lexicon/merge", {"keep_id": keep_id, "drop_id": str(drop_id)}))
-        payload = {"keep_id": keep_id, "merged": len(results), "results": results}
+        for drop_id in drop_ids:
+            results.append(client.post("/api/lexicon/merge", {"keep_id": keep_id, "drop_id": drop_id}))
+        if sensitive:
+            payload = _redact_payload(
+                {"ok": True, "keep_id": keep_id, "merged": len(results), "count": len(results)},
+                sensitive=True,
+            )
+        else:
+            payload = {"keep_id": keep_id, "merged": len(results), "results": results}
         return _emit(payload, args, f"已合并 {len(results)} 张重复卡到 {keep_id}")
 
     if action == "batch-tag":
@@ -532,37 +762,115 @@ def cmd_lexicon(client: Client, args) -> dict:
         sub_act = str(getattr(args, "family_action", "") or "").strip()
         if sub_act == "tree":
             data = client.get("/api/lexicon/family-tree")
+            roots = list(data.get("roots") or [])
+            ungrouped = list(data.get("ungrouped") or [])
             if sensitive:
                 payload = _redact_payload(
-                    {"count": len(data.get("families") or data.get("nodes") or data.get("tree") or [])},
+                    {"roots_count": len(roots), "ungrouped_count": len(ungrouped)},
                     sensitive=True,
                 )
             else:
                 payload = data
-            return _emit(payload, args, "已读取词族树")
+            return _emit(payload, args, f"已读取词族树：根卡 {len(roots)} · 未归组 {len(ungrouped)}")
         if sub_act == "suggest":
             data = client.post("/api/lexicon/family-suggestions", {})
+            count = int(data.get("count", len(data.get("pairs") or [])))
+            clusters_count = len(data.get("clusters") or [])
             if sensitive:
-                items = list(data.get("items") or data.get("suggestions") or [])
-                payload = _redact_payload({"count": len(items)}, sensitive=True)
+                payload = _redact_payload(
+                    {"count": count, "clusters_count": clusters_count},
+                    sensitive=True,
+                )
             else:
                 payload = data
-            return _emit(payload, args, f"词族候选：{len(data.get('items') or data.get('suggestions') or [])} 条")
+            return _emit(payload, args, f"词族候选：{count} 条（{clusters_count} 簇）")
         if sub_act == "link":
+            file_arg = str(getattr(args, "file", "") or "").strip()
+            dry_run = bool(getattr(args, "dry_run", False))
+            label = str(getattr(args, "label", "") or "").strip()
             link_action = str(getattr(args, "link_action", "parent") or "parent").strip()
-            parent_id = str(getattr(args, "parent", "") or "").strip()
-            child_id = str(getattr(args, "child", "") or "").strip()
-            if not parent_id or not child_id:
-                raise CliError("family link 需要同时传 --parent 与 --child")
-            # 注意顺序：后端 link_parent(cards, child_id, parent_id) 对应 a_id=child_id, b_id=parent_id
+            parent_arg = str(getattr(args, "parent", "") or "").strip()
+            child_arg = str(getattr(args, "child", "") or "").strip()
+            a_arg = str(getattr(args, "a_id", "") or "").strip()
+            b_arg = str(getattr(args, "b_id", "") or "").strip()
+            children_arg = list(getattr(args, "children", None) or [])
+            note_arg = getattr(args, "note", None)
+            clear_note = bool(getattr(args, "clear_note", False))
+
+            if note_arg is not None and clear_note:
+                raise CliError("--note 与 --clear-note 互斥，请只传其中一个")
+            if sensitive and note_arg is not None:
+                raise CliError(
+                    "敏感隔离模式下禁止在命令行明文传入 --note，"
+                    "请改用 `kikusub lexicon family link --file <json>`"
+                )
+            if file_arg:
+                has_single = any(
+                    [parent_arg, child_arg, a_arg, b_arg, children_arg, note_arg is not None, clear_note]
+                )
+                if has_single:
+                    raise CliError("--file 不可与 --parent/--child/--a/--b/--children/--note/--clear-note 混用")
+                src, ops = _load_ops_file(file_arg)
+                res = client.post(
+                    "/api/lexicon/family-link/batch",
+                    {"ops": ops, "dry_run": dry_run, "label": label},
+                    timeout=60,
+                )
+                summary_payload: dict = {
+                    "ok": bool(res.get("ok", True)),
+                    "dry_run": bool(res.get("dry_run", dry_run)),
+                    "applied": int(res.get("applied", 0)),
+                    "counts": res.get("counts") or {},
+                    "history": res.get("history") or {},
+                    "source": str(src),
+                }
+                if sensitive:
+                    payload = _redact_payload(summary_payload, sensitive=True)
+                else:
+                    summary_payload["results"] = res.get("results") or []
+                    payload = summary_payload
+                prefix = "[dry-run] " if dry_run else ""
+                return _emit(payload, args, f"{prefix}批量词族关系完成：共 {payload['applied']} 条")
+
+            if dry_run or label:
+                raise CliError("--dry-run 与 --label 仅限与 --file 联用（单条模式会直接落盘）")
+
+            parent_id = parent_arg or b_arg
+            child_id = child_arg or a_arg
+            req_body: dict = {"action": link_action}
+            if link_action == "batch":
+                if not parent_id or not children_arg:
+                    raise CliError("family link --action batch 需要同时传 --parent 与 --children")
+                req_body["parent_id"] = parent_id
+                req_body["child_ids"] = [str(c).strip() for c in children_arg if str(c).strip()]
+            elif link_action == "unparent":
+                if not child_id:
+                    raise CliError("family link --action unparent 需要传 --child（或 --a）")
+                req_body["a_id"] = child_id
+                req_body["b_id"] = ""
+            else:
+                if not parent_id or not child_id:
+                    raise CliError(f"family link --action {link_action} 需要同时传 --parent/--child（或 --a/--b）")
+                # 注意顺序：后端 link_parent(cards, child_id, parent_id) 对应 a_id=child_id, b_id=parent_id
+                req_body["a_id"] = child_id
+                req_body["b_id"] = parent_id
+            if clear_note:
+                req_body["note"] = ""
+            elif note_arg is not None:
+                req_body["note"] = str(note_arg)
+
+            res = client.post("/api/lexicon/family-link", req_body)
+            count = len(res.get("cards") or []) if isinstance(res.get("cards"), list) else int(res.get("count", 0))
             payload = _redact_payload(
-                client.post(
-                    "/api/lexicon/family-link",
-                    {"action": link_action, "a_id": child_id, "b_id": parent_id},
-                ),
+                {
+                    "ok": bool(res.get("ok", True)),
+                    "action": link_action,
+                    "count": count,
+                    "history": res.get("history") or {},
+                },
                 sensitive=sensitive,
             )
-            return _emit(payload, args, f"已更新词族关系（{link_action}）：child={child_id} parent={parent_id}")
+            return _emit(payload, args, f"已更新词族关系（{link_action}）")
         if sub_act == "ignore":
             left_id = str(args.a_id).strip()
             right_id = str(args.b_id).strip()
@@ -598,7 +906,20 @@ def cmd_lexicon(client: Client, args) -> dict:
         return _cmd_capture_clip(client, args, sensitive=sensitive)
 
     if action == "review-queue":
-        data = client.post("/api/lexicon/review/queue", {"limit": int(getattr(args, "limit", 20))})
+        scope = str(getattr(args, "scope", "due") or "due").strip()
+        tag = str(getattr(args, "tag", "") or "").strip()
+        source = str(getattr(args, "source", "") or "").strip()
+        family_id = str(getattr(args, "family_id", "") or "").strip()
+        if sensitive and (tag or source):
+            raise CliError("敏感隔离模式下禁止在命令行明文传入 --tag 或 --source")
+        req_body: dict = {"scope": scope, "limit": int(getattr(args, "limit", 20))}
+        if tag:
+            req_body["tag"] = tag
+        if source:
+            req_body["source"] = source
+        if family_id:
+            req_body["family_id"] = family_id
+        data = client.post("/api/lexicon/review/queue", req_body)
         if sensitive:
             payload = {"count": len(data.get("cards") or data.get("items") or []), "mode": "sensitive", "redacted": True}
         else:
@@ -606,8 +927,22 @@ def cmd_lexicon(client: Client, args) -> dict:
         return _emit(payload, args, f"词库复习队列：{len(data.get('cards') or data.get('items') or [])} 张")
 
     if action == "review-grade":
-        payload = client.post("/api/lexicon/review/grade", {"card_id": str(args.card_id), "grade": str(args.grade)})
-        return _emit(payload, args, f"已记录复习评分 {args.card_id} → {args.grade}")
+        raw_grade = str(args.grade).strip().lower()
+        grade_int = _GRADE_MAP[raw_grade]
+        res = client.post("/api/lexicon/review/grade", {"card_id": str(args.card_id), "grade": grade_int})
+        if sensitive:
+            payload = _redact_payload(
+                {
+                    "ok": bool(res.get("ok", True)),
+                    "card_id": str(args.card_id),
+                    "grade": grade_int,
+                    "history": res.get("history") or {},
+                },
+                sensitive=True,
+            )
+        else:
+            payload = res
+        return _emit(payload, args, f"已记录复习评分 {args.card_id} → {grade_int}")
 
     if action in ("undo", "redo"):
         payload = client.post(f"/api/lexicon/{action}", {})

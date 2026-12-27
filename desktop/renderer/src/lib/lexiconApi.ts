@@ -477,8 +477,15 @@ export interface LexiconFamilyRoot {
   romaji: string;
   meaning: string;
   encounters: number;
-  children: { id: string; term: string; romaji: string; meaning: string; encounters: number }[];
-  related: { id: string; term: string; romaji: string }[];
+  children: {
+    id: string;
+    term: string;
+    romaji: string;
+    meaning: string;
+    encounters: number;
+    related?: { id: string; term: string; romaji: string; note?: string }[];
+  }[];
+  related: { id: string; term: string; romaji: string; note?: string }[];
 }
 
 /** 词族新建类型：按需要扩展（P2）。 */

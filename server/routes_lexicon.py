@@ -28,12 +28,13 @@ import logging
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from core import ja_romaji
 from core import lexicon as lexicon_store
+from core import lexicon_audit
 from core import lexicon_ops
 from core import lexicon_autofill
 from core import lexicon_family
@@ -182,6 +183,26 @@ class FamilyLinkRequest(BaseModel):
     parent_id: str = Field(default="", max_length=64)
     child_ids: list[str] = Field(default_factory=list, max_length=500)
     note: str | None = Field(default=None, max_length=80)
+
+
+class FamilyLinkOp(BaseModel):
+    """单条批量词族关系操作（parent / unparent / related / unrelate / batch）。"""
+
+    action: str = Field(min_length=1, max_length=16)
+    a_id: str = Field(default="", max_length=64)
+    b_id: str = Field(default="", max_length=64)
+    parent_id: str = Field(default="", max_length=64)
+    child_id: str = Field(default="", max_length=64)
+    child_ids: list[str] = Field(default_factory=list, max_length=500)
+    note: str | None = Field(default=None, max_length=80)
+
+
+class FamilyLinkBatchRequest(BaseModel):
+    """单事务批量更新词族关系（all-or-nothing，单步进撤销栈）。"""
+
+    ops: list[FamilyLinkOp] = Field(min_length=1, max_length=1000)
+    dry_run: bool = False
+    label: str = Field(default="", max_length=80)
 
 
 class FamilyIgnoreRequest(BaseModel):
@@ -645,6 +666,111 @@ def family_link(payload: FamilyLinkRequest, session: Session = Depends(get_sessi
     except lexicon_family.FamilyError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _with_history({"ok": True, "cards": _card_payload(lexicon_store.load_cards())})
+
+
+@router.post("/api/lexicon/family-link/batch")
+def family_link_batch(
+    payload: FamilyLinkBatchRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """单事务批量更新词族关系（all-or-nothing，单步进词库 50 步撤销栈）。"""
+
+    def apply(cards, fillers, ignored, data):
+        result = lexicon_family.apply_family_batch(
+            cards, [op.model_dump() for op in payload.ops]
+        )
+        return result, (not payload.dry_run and result["applied"] > 0)
+
+    label = payload.label.strip() or f"批量更新词族关系（{len(payload.ops)} 项）"
+    try:
+        result = lexicon_ops.mutate_store(
+            apply,
+            label=label,
+            record_history=not payload.dry_run,
+        )
+    except lexicon_family.FamilyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not payload.dry_run and result["applied"] > 0:
+        note_actor_activity(request, session, label, category="edit")
+    return _with_history({"ok": True, "dry_run": payload.dry_run, **result})
+
+
+@router.get("/api/lexicon/audit")
+def audit_lexicon_route(
+    near_form_limit: int = Query(default=50, ge=0, le=200),
+    include_suggestions: bool = True,
+    session: Session = Depends(get_session),
+) -> dict:
+    """全库体检报告（敏感模式下保留计数与 ID，剥离明文字段）。"""
+
+    def read(cards, fillers, ignored, data):
+        a_stats = lexicon_audio.audio_stats(cards)
+        return (
+            lexicon_audit.audit_lexicon(
+                cards,
+                ignored,
+                audio_stats=a_stats,
+                near_form_limit=near_form_limit,
+                include_suggestions=include_suggestions,
+            ),
+            False,
+        )
+
+    report = lexicon_ops.mutate_store(read, label="词库体检", record_history=False)
+    is_sensitive = _is_sensitive(session)
+    if is_sensitive:
+        raw_tags = report.get("tags") or []
+        report["tag_count"] = len(raw_tags)
+        report["tags"] = []
+        report["top_sources"] = []
+        issues = dict(report.get("issues") or {})
+        issues["near_forms"] = []
+        report["issues"] = issues
+    return _with_history({"ok": True, **report, "sensitive": is_sensitive, "redacted": is_sensitive})
+
+
+@router.get("/api/lexicon/cards/{card_id}")
+def get_lexicon_card(card_id: str, session: Session = Depends(get_session)) -> dict:
+    """单卡精查（附带解析后的 parent / children / related 含自由备注）。"""
+    cards = lexicon_store.load_cards()
+    index = {card.id: card for card in cards}
+    card = index.get(card_id)
+    if card is None:
+        raise HTTPException(status_code=404, detail=f"找不到词卡：{card_id}")
+
+    parent = None
+    pid = str(getattr(card, "parent_id", "") or "").strip()
+    if pid and pid in index and pid != card.id:
+        p = index[pid]
+        parent = {"id": p.id, "term": p.term, "romaji": p.romaji, "meaning": p.meaning}
+
+    children = [
+        {"id": c.id, "term": c.term, "romaji": c.romaji, "meaning": c.meaning}
+        for c in cards
+        if str(getattr(c, "parent_id", "") or "").strip() == card.id and c.id != card.id
+    ]
+
+    notes = getattr(card, "relation_notes", None) or {}
+    related = []
+    for rid in getattr(card, "related_ids", None) or ():
+        r = index.get(rid)
+        if r is not None and r.id != card.id:
+            related.append(
+                {
+                    "id": r.id,
+                    "term": r.term,
+                    "romaji": r.romaji,
+                    "meaning": r.meaning,
+                    "note": str(notes.get(r.id, "") or ""),
+                }
+            )
+
+    return {
+        "ok": True,
+        "card": card.to_dict(),
+        "relations": {"parent": parent, "children": children, "related": related},
+    }
 
 
 @router.post("/api/lexicon/family-ignore-all")

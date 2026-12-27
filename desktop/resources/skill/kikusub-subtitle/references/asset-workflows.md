@@ -10,29 +10,46 @@
 
 ---
 
-## 1. 个人词库深度整理
+## 1. 个人词库深度整理（6 步标准治理闭环）
 
-```bash
-# 1) 导出全库做离线分析（唯一读出口，不回显正文到终端）
-kikusub lexicon export --out /tmp/lexicon.json --json
+1. **写前快照**：记录 `snapshot_id` 供一键回滚：
+   ```bash
+   kikusub backup create --domain lexicon --label "<原因>" --json
+   ```
+2. **全库体检与导出**：一步看齐缺释义 / 缺罗马音 / 残余 `【标签】` / 单边脏关联 / 悬空备注 / 不对称备注 / 满 12 条上限 / 近形重复 / 孤儿音频：
+   ```bash
+   kikusub lexicon audit --json
+   kikusub lexicon export --out /tmp/lexicon.json --json
+   ```
+3. **内容纠错与补全**：先 `--dry-run` 预览 `changed_fields` 后再实写；`updates.json` 只放 `id` 和本次要改的内容字段，**严禁**包含 `parent_id` / `related_ids` / `relation_notes`（CLI 会硬拦截）：
+   ```bash
+   kikusub lexicon update --file /tmp/updates.json --dry-run --json
+   kikusub lexicon update --file /tmp/updates.json --json
+   kikusub lexicon backfill-romaji --json
+   kikusub lexicon tags migrate-brackets --json
+   kikusub lexicon tags rename --from "<旧>" --to "<新>" --json
+   ```
+4. **重复卡合并**：先 `--dry-run` 检查合并后是否超过 12 条关联上限并预警截断，再实写合并：
+   ```bash
+   kikusub lexicon merge <keep_id> <drop_id...> --dry-run --json
+   kikusub lexicon merge <keep_id> <drop_id...> --json
+   ```
+5. **原子建立词族与自由关联**：构造 `/tmp/relations.json`（数组或 `{"ops": [...]}`），先 `--dry-run` 校验无环与上限，再单次落盘 + 单步进撤销栈：
+   ```bash
+   kikusub lexicon family link --file /tmp/relations.json --dry-run --json
+   kikusub lexicon family link --file /tmp/relations.json --label "<撤销标签>" --json
+   ```
+   - **`parent`**：严格用于词根/母词 → 衍生语块的树状派生（如 `耳元で` → `耳元で囁く`）；
+   - **`related` + 可选自由 `note`（≤80 字，无固定分类模板）**：双向横向关联（近义、反义、语境对比、易混辨析、搭配组合等均用自然中文短句直接写进 `note`）；省略 `note` 保留旧说明，传 `""` 清空说明；
+   - **硬上限**：每张卡最多 **12 条** `related_ids`，优先建立高价值、学习辨析意义强的直接关联，避免无节制全连接。
+6. **收尾复检与音频卫生**：有孤儿切片时按需回收，复跑体检确认 `integrity.healthy == true`，交付汇报附 `snapshot_id` 与回滚命令：
+   ```bash
+   kikusub lexicon audio stats --json
+   kikusub lexicon audio sweep --json
+   kikusub lexicon audit --json
+   ```
 
-# 2) 分析词族建议、近形重复与历史标签
-kikusub lexicon family suggest --json
-kikusub lexicon near-forms --limit 50 --json
-
-# 3) 预览按 id 原地更新（先 dry-run，确认 changed_fields 后再实写）
-kikusub lexicon update --file /tmp/updates.json --dry-run --json
-kikusub lexicon update --file /tmp/updates.json --json
-
-# 4) 按需合并、批量删除、标签重构与罗马音回填
-kikusub lexicon merge <keep_id> <drop_id...> --json
-kikusub lexicon batch-delete --ids <id...> --json
-kikusub lexicon tags migrate-brackets --json
-kikusub lexicon tags rename --from "<旧>" --to "<新>" --json
-kikusub lexicon backfill-romaji --json
-```
-
-> 说明：`lexicon batch-tag` 仅支持 `--mode add|remove`；若要整组覆盖 `tags`，请改用 `kikusub lexicon update --file <json>`。
+> 说明：`lexicon batch-tag` 仅支持 `--mode add|remove`；若要整组覆盖 `tags`，请改用 `kikusub lexicon update --file <json>`；修改关系一律走 `kikusub lexicon family link --file <json>`。
 
 ---
 
