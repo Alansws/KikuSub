@@ -136,7 +136,13 @@ kikusub style candidates --profile "<id>" --json
 - 日语原文发生实质修改，或经历了 `split` / `merge` 的句子，会被自动跳过并计入 `skipped_source_changed`（不污染 `with_ai` / `pass_rate`）。
 - 仅修改标点 / 空白的句子仍保留有效初译候选。
 - **纪律**：不要强行把被跳过的旧 AI 初译手工塞进译文风格的 `bad_zh`。
-- **孤岛条目全量回填（硬规则）**：每次整理或扩充某风格分组（profile）时，必须先全量扫描该 profile 下用户手动添加的历史条目，检查是否存在 `terms`（词锚）为空或 `reason` 为空的「孤岛条目」；发现后先执行 `kikusub backup create --domain style --label "<按本次整理对象与目的自拟原因>" --json`，再逐条通过 `kikusub style update <sty_id> --terms "词1,词2" --reason "<改写原因>" --json` 回填，确保历史手动范例都能被翻译检索召回。
+- **孤岛条目全量回填（4 步硬规则）**：每次整理或扩充某风格分组（profile）时，按顺序执行：
+  1. `kikusub backup create --domain style --label "<按本次整理对象与目的自拟原因>" --json`
+  2. `kikusub style audit --profile "<id>" --json`（检出 `orphan_examples` / `duplicate_clusters` / `banned_pref_conflicts` / `duplicate_term_pref_groups` / `pinned_quota`）
+  3. `kikusub style update --file /tmp/style_patch.json --dry-run --json`（预检变更字段与唯一键冲突）
+  4. `kikusub style update --file /tmp/style_patch.json --label "<原因>" --json`（原子批量回填，仅占 1 步历史）
+- **质检与复利闭环**：译后可运行 `kikusub style lint --profile "<id>" --json`（或 `--file F`）体检违禁词/避用词/句中省略号/长行；结算收尾时用 `kikusub style film-metrics --total-cues N --accepted M --profile "<id>" --json` 记录初译通过率。
+- **敏感模式禁词增量**：通过 `kikusub style profiles update --id "<id>" --banned-zh-file /tmp/banned.json --json`（文件内容为 `{"add": [...], "remove": [...]}`）做增量增删，不在命令行与输出中泄露任何明文禁词。
 - **写入前必先展示清单并确认（硬门禁）**：完成候选筛选与风格提炼后、执行任何写盘命令（`style import` / `style add` / `style term-pref add`）前，**必须先停下来向用户展示拟新增的样本与译法偏好清单并确认目标分组**（即使对方已提前指定分组名，仍须先过目清单确认取舍，除非用户明确授权「直接写入无需过目」）；用户确认后再执行 `kikusub backup create --domain style` 并落盘。
 
 ---
