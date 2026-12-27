@@ -247,12 +247,11 @@ def test_big_files_do_not_grow():
     assert offenders == [], (
         "这些文件已经太大，不允许继续变长：\n"
         + "\n".join(offenders)
-        + "\n\n做法：先把**这次功能要用到的**纯逻辑抽出去（单独一个 commit，行为不变），"
-        "再在原文件里接线。前端抽到 `desktop/renderer/src/lib/`（`npm run check` 与 "
-        "`check:svelte` 数字不涨）；Python 抽到同层的纯函数模块（`core/` 内按域，"
-        "`server/` 内走 `payloads.py` 一类），CLI 按命令族拆。\n"
-        "抽完把 tests/test_big_file_budget.py 里的 BUDGET 下调。\n"
-        "确实没有可抽的纯逻辑时，才调大 BUDGET，并在提交信息里写清理由。"
+        + "\n\n正确做法（三选一）：\n"
+        "1. 新功能单开独立模块（前端放 `desktop/renderer/src/lib/` 无环纯模块，Python 放同层按域模块）；\n"
+        "2. 需改旧逻辑时，整块抽离完整职责（单独 commit，行为不变）再接线，并同步下调 BUDGET；\n"
+        "3. 确属少量纯接线、无可整块抽离的逻辑时，直接合理上调 BUDGET 并在提交信息里写清理由。\n"
+        "严禁通过删注释、压单行、删空行或拆零碎碎片来凑行数过测试。"
     )
 
 
