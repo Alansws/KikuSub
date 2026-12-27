@@ -65,6 +65,7 @@
   import { flagForCue, flagStatusOf, flagTitle } from '../../lib/reviewFlags';
   import { flagBannerMeta } from '../../lib/inspectorDensity';
   import { rememberSelection } from '../../lib/lexicon.svelte';
+  import { resplitPlanFor, triggerResplitAtPlayhead } from '../../lib/cueResplit.svelte';
 
   function noteSelection(el: HTMLTextAreaElement | null) {
     if (!el) return;
@@ -91,6 +92,9 @@
   );
   const hasTrack = $derived(Boolean(app.translations[app.trackLang]));
   let moreOpen = $state(false);
+  const canResplitHere = $derived(
+    moreOpen && play.selected >= 0 && resplitPlanFor([], null, play.selected).ok,
+  );
   let moreBtnEl = $state<HTMLButtonElement | null>(null);
   let moreMenuEl = $state<HTMLDivElement | null>(null);
   let extractModalOpen = $state(false);
@@ -517,6 +521,20 @@
                   <span class="cm-key">{formatCombo(comboOf('review.pasteCue'))}</span>
                 </button>
               {/if}
+              <button
+                type="button"
+                class="cm-item"
+                role="menuitem"
+                data-resplit-cue
+                disabled={!canResplitHere}
+                title={canResplitHere ? '在播放头位置把本句拆成两句' : '把播放头移到本句内部后可用'}
+                onclick={() =>
+                  runMoreAction(() => void triggerResplitAtPlayhead([], null, undefined, play.selected))}
+              >
+                <Icon name="split" size={12} />
+                <span class="cm-label">在播放头重断为两句</span>
+                <span class="cm-key">{formatCombo(comboOf('review.resplitAtPlayhead'))}</span>
+              </button>
               <button
                 type="button"
                 class="cm-item"

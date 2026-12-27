@@ -1,5 +1,5 @@
 /**
- * 多句选区按播放头重断为两句（N → 2）的状态与动作层。
+ * 单句或连续多句选区按播放头重断为两句（1..N → 2）的状态与动作层。
  *
  * 形态与 `audioRescue.svelte.ts` / `cueInsert.svelte.ts` 一致：
  * 直接对接 `app` / `play` / `applyCueSnapshot` / `loadTranslations` / `scheduleDraftSave`，
@@ -17,7 +17,12 @@ import {
   segmentTranslationTokens,
   type ResplitPlan,
 } from './resplitPlan';
-import { indicesForLaneKeys, isContiguous, keysInRangeTolerant } from './selection';
+import {
+  cueIndexAtTime,
+  indicesForLaneKeys,
+  isContiguous,
+  keysInRangeTolerant,
+} from './selection';
 import {
   app,
   applyCueSnapshot,
@@ -47,18 +52,69 @@ export const resplitUi = $state({
 export function resplitPlanFor(
   laneSelection: readonly string[],
   selection: { start: number; end: number } | null,
+  fallbackIndex?: number,
 ): ResplitPlan {
-  const keys =
-    laneSelection.length > 0
-      ? laneSelection
-      : selection
-        ? keysInRangeTolerant(app.cues, selection.start, selection.end)
-        : [];
-  const indices = indicesForLaneKeys(app.cues, keys);
-  if (indices.length < 2 || !isContiguous(indices)) {
-    return { ok: false, reason: '至少选中 2 条连续字幕' };
+  const laneIndices = indicesForLaneKeys(app.cues, laneSelection);
+  if (laneIndices.length >= 2) {
+    if (!isContiguous(laneIndices)) {
+      return { ok: false, reason: '选中的字幕不连续，无法重断为两句' };
+    }
+    return planResplit(app.cues, laneIndices, play.time);
   }
-  return planResplit(app.cues, indices, play.time);
+  const rangeIndices = selection
+    ? indicesForLaneKeys(app.cues, keysInRangeTolerant(app.cues, selection.start, selection.end))
+    : [];
+  if (rangeIndices.length >= 2) {
+    if (!isContiguous(rangeIndices)) {
+      return { ok: false, reason: '选中的字幕不连续，无法重断为两句' };
+    }
+    return planResplit(app.cues, rangeIndices, play.time);
+  }
+  if (fallbackIndex !== undefined && fallbackIndex >= 0 && fallbackIndex < app.cues.length) {
+    return planResplit(app.cues, [fallbackIndex], play.time);
+  }
+  if (play.selected >= 0 && play.selected < app.cues.length) {
+    const selCue = app.cues[play.selected];
+    if (selCue.start < play.time && play.time < selCue.end) {
+      return planResplit(app.cues, [play.selected], play.time);
+    }
+  }
+  const strictHit = app.cues.findIndex((c) => c.start < play.time && play.time < c.end);
+  if (strictHit >= 0) {
+    return planResplit(app.cues, [strictHit], play.time);
+  }
+  const timeHit = cueIndexAtTime(app.cues, play.time);
+  const candidate =
+    play.selected >= 0 && play.selected < app.cues.length
+      ? play.selected
+      : timeHit >= 0
+        ? timeHit
+        : rangeIndices.length === 1
+          ? rangeIndices[0]
+          : laneIndices.length === 1
+            ? laneIndices[0]
+            : -1;
+  if (candidate < 0) {
+    return { ok: false, reason: '请先选中一条字幕' };
+  }
+  return planResplit(app.cues, [candidate], play.time);
+}
+
+export function resplitPlanForSelection(
+  laneSelection: readonly string[],
+  selection: { start: number; end: number } | null,
+): ResplitPlan {
+  const laneIndices = indicesForLaneKeys(app.cues, laneSelection);
+  const rangeIndices = selection
+    ? indicesForLaneKeys(app.cues, keysInRangeTolerant(app.cues, selection.start, selection.end))
+    : [];
+  const single =
+    rangeIndices.length === 1
+      ? rangeIndices[0]
+      : laneIndices.length === 1
+        ? laneIndices[0]
+        : undefined;
+  return resplitPlanFor(laneSelection, selection, single);
 }
 
 export async function resplitCuesAt(body: ResplitCuesBody): Promise<number> {
@@ -114,7 +170,6 @@ export function closeResplitBar() {
   resplitUi.trLang = '';
   resplitUi.trChunks = [];
   resplitUi.trPos = 0;
-  resplitUi.busy = false;
   resplitUi.onCommitted = null;
 }
 
@@ -161,9 +216,9 @@ export async function commitResplitBar(): Promise<boolean> {
     if (resplitUi.trLang && preview.leftTr !== undefined && preview.rightTr !== undefined) {
       body.translations = { [resplitUi.trLang]: [preview.leftTr, preview.rightTr] };
     }
+    const cb = resplitUi.onCommitted;
     const idx = await resplitCuesAt(body);
     if (idx < 0) return false;
-    const cb = resplitUi.onCommitted;
     closeResplitBar();
     cb?.();
     toast('已按播放头重断为 2 句（⌘Z 可撤销）');
@@ -177,8 +232,10 @@ export async function triggerResplitAtPlayhead(
   laneSelection: readonly string[],
   selection: { start: number; end: number } | null,
   onDone?: () => void,
+  fallbackIndex?: number,
 ): Promise<void> {
-  const plan = resplitPlanFor(laneSelection, selection);
+  if (resplitUi.open || resplitUi.busy) return;
+  const plan = resplitPlanFor(laneSelection, selection, fallbackIndex);
   if (!plan.ok) {
     toast(plan.reason, 'warn');
     return;
@@ -191,15 +248,20 @@ export async function triggerResplitAtPlayhead(
       toast('两侧字幕不能同时为空', 'warn');
       return;
     }
-    const idx = await resplitCuesAt({
-      indices,
-      at: plan.at,
-      left_text: leftText,
-      right_text: rightText,
-    });
-    if (idx >= 0) {
-      onDone?.();
-      toast('已按播放头重断为 2 句（⌘Z 可撤销）');
+    resplitUi.busy = true;
+    try {
+      const idx = await resplitCuesAt({
+        indices,
+        at: plan.at,
+        left_text: leftText,
+        right_text: rightText,
+      });
+      if (idx >= 0) {
+        onDone?.();
+        toast('已按播放头重断为 2 句（⌘Z 可撤销）');
+      }
+    } finally {
+      resplitUi.busy = false;
     }
     return;
   }

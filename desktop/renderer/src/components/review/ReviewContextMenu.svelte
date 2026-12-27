@@ -102,9 +102,31 @@
     showBatchFlag && selectedIndices.every((idx) => isCueFlagged(app.cues[idx], app.uncertain)),
   );
   const clipRunning = $derived(clipBusy.index >= 0);
-  const resplitPlan = $derived(menu ? resplitPlanFor(laneSelection, selection) : { ok: false as const, reason: '' });
+  const resplitPlan = $derived.by(() => {
+    if (!menu || menu.merge.length < 2) return { ok: false as const, reason: '' };
+    const plan = resplitPlanFor(laneSelection, selection);
+    return plan.ok && plan.last > plan.first ? plan : { ok: false as const, reason: '' };
+  });
+  const singleResplitPlan = $derived(
+    menu && menu.merge.length < 2 && menu.index >= 0
+      ? resplitPlanFor([], null, menu.index)
+      : { ok: false as const, reason: '' },
+  );
 
-  function resplitHere() {
+  function resplitHere(targetIndex?: number) {
+    if (targetIndex !== undefined) {
+      menu = null;
+      void triggerResplitAtPlayhead(
+        [],
+        null,
+        () => {
+          laneSelection = [];
+          selection = null;
+        },
+        targetIndex,
+      );
+      return;
+    }
     const lane = [...laneSelection];
     const sel = selection ? { ...selection } : null;
     menu = null;
@@ -303,7 +325,7 @@
         <span class="ctx-label">合并这 {menu.merge.length} 句字幕</span>
       </button>
       {#if resplitPlan.ok}
-        <button class="ctx-item" onclick={resplitHere} role="menuitem">
+        <button class="ctx-item" role="menuitem" onclick={() => resplitHere()}>
           <Icon name="split" size={12} />
           <span class="ctx-label">在播放头重断为两句</span>
           <span class="ctx-hint">⇧W</span>
@@ -326,6 +348,18 @@
         <button class="ctx-item" onclick={splitHere} role="menuitem">
           <Icon name="split" size={12} />
           <span class="ctx-label">切割字幕</span>
+        </button>
+      {/if}
+      {#if singleResplitPlan.ok}
+        <button
+          class="ctx-item"
+          role="menuitem"
+          data-ctx-resplit-single
+          onclick={() => resplitHere(menu!.index)}
+        >
+          <Icon name="split" size={12} />
+          <span class="ctx-label">在播放头重断为两句</span>
+          <span class="ctx-hint">⇧W</span>
         </button>
       {/if}
       {#if showBatchFlag}
