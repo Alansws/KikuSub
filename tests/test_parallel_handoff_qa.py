@@ -599,3 +599,33 @@ def test_cross_chapter_qa_strict_start_ownership_across_endpoints(tmp_path):
     assert r_sync_p2.json()["counts"]["pending"] == 2
 
 
+def test_claim_and_release_record_labeled_edit_timeline_activity(tmp_path):
+    client, headers, session, _, _, _ = _build_env(tmp_path)
+
+    # 无 actor 头调用不产生活动条目
+    r_claim_no_actor = client.post("/api/chapters/claim", headers=headers, json={"chapter": "P1"})
+    assert r_claim_no_actor.status_code == 200, r_claim_no_actor.text
+    lease_no_actor = r_claim_no_actor.json()["lease_id"]
+    r_rel_no_actor = client.post("/api/chapters/release", headers=headers, json={"lease_id": lease_no_actor})
+    assert r_rel_no_actor.status_code == 200, r_rel_no_actor.text
+    assert len(session.agent_timeline) == 0
+
+    # 带 X-Kikusub-Actor: cli 调用时写入带章名标签的 edit 活动（非 checkpoint，确保抽屉可见）
+    cli_headers = {**headers, "X-Kikusub-Actor": "cli"}
+    r_claim = client.post("/api/chapters/claim", headers=cli_headers, json={"chapter": "P1"})
+    assert r_claim.status_code == 200, r_claim.text
+    lease_p1 = r_claim.json()["lease_id"]
+    claim_entry = session.agent_timeline[-1]
+    assert "[P1] 认领章节租约" in claim_entry["label"]
+    assert claim_entry["category"] == "edit"
+    assert claim_entry["stage"] == ""
+
+    r_rel = client.post("/api/chapters/release", headers=cli_headers, json={"lease_id": lease_p1})
+    assert r_rel.status_code == 200, r_rel.text
+    rel_entry = session.agent_timeline[-1]
+    assert "[P1] 释放章节租约" in rel_entry["label"]
+    assert rel_entry["category"] == "edit"
+    assert rel_entry["stage"] == ""
+    assert all(e.get("label") != "chapters.release" for e in session.agent_timeline)
+
+

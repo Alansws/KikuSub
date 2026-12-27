@@ -994,6 +994,23 @@ def test_banned_zh_partial_update_and_lint_rules(store: Path):
     assert lint["warning_count"] == 4
 
 
+def test_default_max_cpl_is_20(tmp_path: Path):
+    store = tmp_path / "style.json"
+    style.upsert_profile({"id": "default", "name": "默认"}, path=store)
+    assert style.DEFAULT_MAX_CPL == 20
+    lint = style.lint_translation_items(
+        [
+            {"i": 1, "before": "短い", "after": "一二三四五六七八九十一二三四五六七八"},  # 18 chars
+            {"i": 2, "before": "長い", "after": "一二三四五六七八九十一二三四五六七八九十一"},  # 21 chars
+        ],
+        profile="default",
+        path=store,
+    )
+    kinds = {(w["i"], w["kind"]) for w in lint["warnings"]}
+    assert (1, "long_line") not in kinds
+    assert (2, "long_line") in kinds
+
+
 def test_move_and_copy_items_with_stats_supports_term_prefs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     store = tmp_path / "style.json"
     style.upsert_profile({"id": "p1", "name": "组1"}, path=store)
