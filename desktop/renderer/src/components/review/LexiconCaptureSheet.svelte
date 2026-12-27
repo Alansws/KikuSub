@@ -45,6 +45,7 @@
     lexiconParentCandidates,
   } from '../../lib/lexicon.svelte';
   import { syncDuplicateMeaning } from '../../lib/lexiconDraft';
+  import { clearDeriveLink, deriveLink } from '../../lib/lexiconDerive.svelte';
   import { app } from '../../lib/store.svelte';
   import { audioPref, clipActive, playExampleClip, setCaptureAudio } from '../../lib/lexiconAudio.svelte';
   import { extractBracketTags, stripBracketTags } from '../../lib/lexiconReview';
@@ -59,7 +60,20 @@
   const mode = $derived(lexicon.mode);
   const isEdit = $derived(mode === 'edit');
   const isCue = $derived(mode === 'cue');
-  const title = $derived(isEdit ? '编辑词条' : isCue ? '收入个人词库' : '新建词条');
+  const deriveSourceCard = $derived(
+    deriveLink.sourceCardId
+      ? (lexicon.cards.find((c) => c.id === deriveLink.sourceCardId) ?? null)
+      : null,
+  );
+  const title = $derived(
+    deriveSourceCard
+      ? `从「${deriveSourceCard.term}」引申新卡`
+      : isEdit
+        ? '编辑词条'
+        : isCue
+          ? '收入个人词库'
+          : '新建词条',
+  );
 
   /** 弹窗自己记下的那一句（右键哪句就记哪句，绝不跟着播放头漂）。 */
   const captureIndex = $derived(lexicon.captureIndex);
@@ -277,6 +291,30 @@
             <span class="lx-picked lx-mono">{picked}</span>
           {/if}
         </div>
+      </div>
+    {/if}
+
+    {#if deriveSourceCard}
+      <div class="lx-derive-bar" data-lex-derive-bar>
+        <div class="lx-derive-head">
+          <span class="lx-derive-src">
+            引申自 <strong>{deriveSourceCard.term}</strong>
+            {#if deriveSourceCard.meaning?.trim()}
+              <span class="lx-derive-meaning">· {deriveSourceCard.meaning.trim()}</span>
+            {/if}
+          </span>
+          <MacButton size="sm" variant="ghost" onclick={() => clearDeriveLink()}>
+            取消引申
+          </MacButton>
+        </div>
+        <input
+          class="lx-input"
+          maxlength="80"
+          data-lex-derive-note
+          placeholder={`自由填写与「${deriveSourceCard.term}」的关系（选填，可留空）`}
+          autocomplete="off"
+          bind:value={deriveLink.relationNote}
+        />
       </div>
     {/if}
 
@@ -961,6 +999,34 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .lx-derive-bar {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--rad-control);
+    background: var(--accent-soft);
+    border: 0.5px solid var(--line-2);
+  }
+  .lx-derive-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  .lx-derive-src {
+    font-size: var(--fs-label);
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .lx-derive-meaning {
+    color: var(--ink-2);
   }
 
   /* 重词预警条：柔和横幅，不用警示红——「又遇见一次」是好事，不是错误。 */

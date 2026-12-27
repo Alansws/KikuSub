@@ -29,6 +29,7 @@ import { filmName, filmNames } from './filmName.ts';
 import { isKanaOnly, kanaToRomaji } from './lexiconKana';
 import { isDue } from './lexiconSrs';
 import { audioPref, captureClipForCue } from './lexiconAudio.svelte';
+import { clearDeriveLink, deriveLink, setDeriveLink } from './lexiconDerive.svelte';
 import {
   exportSavePlan,
   type ExportFormat,
@@ -353,8 +354,9 @@ export function openLexiconCapture(opts: { term?: string; index?: number; parent
   lexicon.editing = null;
   lexicon.captureIndex = index;
   lexicon.parentId = String(opts.parentId || '');
-  // 弹窗生命周期入口统一重置顺手关联目标，防止连续收词串台。
+  // 弹窗生命周期入口统一重置顺手关联目标与引申态，防止连续收词串台。
   lexicon.pendingRelatedId = '';
+  clearDeriveLink();
   lexicon.exampleLocked = Boolean(cue);
   lexicon.romaji = createRomajiState();
   lexicon.duplicate = null;
@@ -372,6 +374,7 @@ export function openLexiconNew() {
   lexicon.editing = null;
   lexicon.parentId = '';
   lexicon.pendingRelatedId = '';
+  clearDeriveLink();
   lexicon.captureIndex = -1;
   lexicon.exampleLocked = false;
   lexicon.romaji = createRomajiState();
@@ -410,6 +413,7 @@ export function openLexiconEdit(card: LexiconCard | null | undefined) {
   lexicon.captureIndex = -1;
   lexicon.parentId = String(card.parent_id || '');
   lexicon.pendingRelatedId = '';
+  clearDeriveLink();
   lexicon.exampleLocked = false;
   // 编辑时把「现有罗马音」登记成自动值：用户改词条仍会重算，但不等于他手写过。
   lexicon.romaji = createRomajiState();
@@ -454,6 +458,7 @@ export function closeLexiconCapture() {
   lexicon.captureIndex = -1;
   lexicon.parentId = '';
   lexicon.pendingRelatedId = '';
+  clearDeriveLink();
   lexicon.duplicate = null;
 }
 
@@ -714,6 +719,7 @@ export async function saveLexiconDraft(keepOpen = false): Promise<LexiconCard | 
     const data = await api.saveLexiconCard(card);
     applyLexiconHistory((data as { history?: any }).history);
     const saved = data.card as LexiconCard;
+    let linkTail = '';
     if (saved) {
       patchCard(saved);
       // 冷启动后只存了一条时，内存里可能只有这一条：悄悄拉回全量（2026-12-11 报障）。
@@ -727,19 +733,39 @@ export async function saveLexiconDraft(keepOpen = false): Promise<LexiconCard | 
           // 顺手关联失败不影响已保存词条
         }
       }
+      const deriveSourceId = deriveLink.sourceCardId;
+      if (deriveSourceId) {
+        if (deriveSourceId === saved.id) {
+          if (keepOpen) deriveLink.relationNote = '';
+          else clearDeriveLink();
+        } else {
+          const deriveNote = deriveLink.relationNote.trim().slice(0, 80);
+          if (keepOpen) deriveLink.relationNote = '';
+          else clearDeriveLink();
+          // 备注留空传 undefined（不传 ""），防止命中已有且已关联词条时误清旧备注；silent=true 避免双 toast
+          const linked = await linkLexiconRelated(
+            deriveSourceId,
+            saved.id,
+            false,
+            deriveNote || undefined,
+            true,
+          );
+          linkTail = linked ? ' · 已关联引申来源' : ' · 关联引申来源失败，可在词卡详情手动关联';
+        }
+      }
     }
     const action = saved?.action ?? (wasEdit ? 'updated' : 'created');
     const label = saved?.term ?? card.term;
     if (keepOpen && !wasEdit) {
       prepareNextCapture();
-      toast(`${saveBanner(action, label, saved?.encounters, saved?.added_examples)} · 接着说下一个词`);
+      toast(`${saveBanner(action, label, saved?.encounters, saved?.added_examples)}${linkTail} · 接着说下一个词`);
     } else {
       lexicon.captureOpen = false;
       lexicon.editing = null;
       toast(
         wasEdit
-          ? `已更新「${label}」`
-          : `${saveBanner(action, label, saved?.encounters, saved?.added_examples)}（⌘Z 可撤回）`,
+          ? `已更新「${label}」${linkTail}`
+          : `${saveBanner(action, label, saved?.encounters, saved?.added_examples)}${linkTail}（⌘Z 可撤回）`,
       );
     }
     return saved;
@@ -1030,68 +1056,19 @@ export async function speakCard(card: LexiconCard | null | undefined): Promise<v
 
 /* ---------------------------------------------------------------- 词族（衍生词块） */
 
-/** `parent_id → 子卡 id 列表`（按 `updated_at` 降序），给「衍生 N」角标用。 */
-export function familyIndex(cards: LexiconCard[] = lexicon.cards): Record<string, string[]> {
-  const index: Record<string, { stamp: number; id: string }[]> = {};
-  for (const card of cards) {
-    const parent = String(card.parent_id ?? '').trim();
-    if (!parent) continue;
-    (index[parent] ??= []).push({ stamp: Number(card.updated_at || 0), id: card.id });
-  }
-  const out: Record<string, string[]> = {};
-  for (const [key, rows] of Object.entries(index)) {
-    out[key] = rows.sort((a, b) => b.stamp - a.stamp).map((row) => row.id);
-  }
-  return out;
-}
-
-/**
- * 按词族归组后的行序列（`byFamily` 视图用）：母卡在前、衍生卡紧随其后。
- *
- * 没有 `parent_id` 的卡按原顺序单独成行；`parent_id` 指向的母卡不在当前
- * 视图里（被筛掉了）时，衍生卡也自己成行——绝不会因为筛选而"消失"。
- */
-export function segmentFamily(
-  rows: LexiconCard[],
-  byFamily: boolean,
-): { card: LexiconCard; depth: number; parentTerm: string }[] {
-  if (!byFamily) return rows.map((card) => ({ card, depth: 0, parentTerm: '' }));
-  const byId = new Map(rows.map((card) => [card.id, card]));
-  const children: Record<string, LexiconCard[]> = {};
-  const roots: LexiconCard[] = [];
-  for (const card of rows) {
-    const parent = String(card.parent_id ?? '').trim();
-    if (parent && byId.has(parent) && parent !== card.id) {
-      (children[parent] ??= []).push(card);
-    } else {
-      roots.push(card);
-    }
-  }
-  const out: { card: LexiconCard; depth: number; parentTerm: string }[] = [];
-  const walk = (card: LexiconCard, depth: number, parentTerm: string) => {
-    // 深度上限 4：防「A 衍生自 B、B 又衍生自 A」的脏数据把渲染拖成环。
-    if (depth > 4) return;
-    out.push({ card, depth, parentTerm });
-    for (const child of children[card.id] ?? []) walk(child, depth + 1, card.term);
-  };
-  for (const card of roots) walk(card, 0, '');
-  return out;
-}
-
-/** 一张卡有没有衍生子卡（角标 `衍生 N`）。 */
-export function hasFamily(card: LexiconCard, index: Record<string, string[]>): boolean {
-  return Boolean(index[card.id]?.length);
-}
-
-/** 打开「+ 添衍生词块」：预填母卡关系，例句不继承（衍生语块通常来自另一句）。 */
-export function captureDerivedFrom(card: LexiconCard): void {
+/** 从 A 卡打开「引申新卡」：有合法句下标则带当前句原文，否则开空白新建；随后挂上引申源卡。 */
+export function openLexiconDeriveFrom(
+  card: LexiconCard,
+  opts: { cueIndex?: number; term?: string } = {},
+): void {
   if (!card?.id) return;
-  openLexiconCapture({ parentId: card.id, term: '' });
-  lexicon.draft.exampleJp = '';
-  lexicon.draft.exampleZh = '';
-  lexicon.draft.source = '';
-  lexicon.exampleLocked = false;
-  lexicon.examplesOpen = false;
+  const idx = opts.cueIndex;
+  if (idx !== undefined && idx >= 0 && idx < app.cues.length) {
+    openLexiconCapture({ index: idx, term: opts.term ?? '' });
+  } else {
+    openLexiconNew();
+  }
+  setDeriveLink(card.id, '');
 }
 
 /** 新建 / 编辑弹窗里选择「所属母卡（词族）」；空串 = 不归属 / 解绑。 */
@@ -1370,16 +1347,35 @@ export async function linkLexiconParent(childId: string, parentId: string): Prom
   }
 }
 
-/** 横向关联词：双向维护 related_ids，remove=true 解绑。 */
-export async function linkLexiconRelated(aId: string, bId: string, remove = false): Promise<boolean> {
+/** 横向关联词：双向维护 related_ids 与可选自由关系说明，remove=true 解绑。 */
+export async function linkLexiconRelated(
+  aId: string,
+  bId: string,
+  remove = false,
+  note?: string,
+  silent = false,
+): Promise<boolean> {
   try {
-    const data = await api.lexiconFamilyLink({ action: remove ? 'unrelate' : 'related', a_id: aId, b_id: bId });
+    const data = await api.lexiconFamilyLink({
+      action: remove ? 'unrelate' : 'related',
+      a_id: aId,
+      b_id: bId,
+      ...(!remove && note !== undefined ? { note } : {}),
+    });
     applyLexiconHistory(data.history);
     await loadLexicon(true);
-    toast(remove ? '已移除横向关联（⌘Z 可撤回）' : '已建立横向关联（⌘Z 可撤回）');
+    if (!silent) {
+      if (remove) {
+        toast('已移除横向关联（⌘Z 可撤回）');
+      } else if (note !== undefined) {
+        toast(note.trim() ? '已保存关系说明（⌘Z 可撤回）' : '已清空关系说明（⌘Z 可撤回）');
+      } else {
+        toast('已建立横向关联（⌘Z 可撤回）');
+      }
+    }
     return true;
   } catch (err) {
-    toast((err as Error).message, 'error');
+    if (!silent) toast((err as Error).message, 'error');
     return false;
   }
 }
