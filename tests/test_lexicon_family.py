@@ -66,6 +66,53 @@ def test_link_related_is_bidirectional_and_removable() -> None:
     assert cards[0].related_ids == [] and cards[1].related_ids == []
 
 
+def test_link_related_notes_lifecycle_and_limit() -> None:
+    cards = [lexicon.Card(id=f"c{i}", term=f"T{i}") for i in range(15)]
+    # 写入自由关系备注（双向同步并返回 note）
+    res = lexicon_family.link_related(cards, "c0", "c1", note="  后面接です表说明  ")
+    assert res["linked"] is True and res["note"] == "后面接です表说明"
+    assert cards[0].relation_notes == {"c1": "后面接です表说明"}
+    assert cards[1].relation_notes == {"c0": "后面接です表说明"}
+    # note=None 不改已有备注
+    res_keep = lexicon_family.link_related(cards, "c0", "c1", note=None)
+    assert "note" not in res_keep
+    assert cards[0].relation_notes == {"c1": "后面接です表说明"}
+    # 再次传入新文本更新备注
+    lexicon_family.link_related(cards, "c1", "c0", note="改写后的关系")
+    assert cards[0].relation_notes == {"c1": "改写后的关系"}
+    assert cards[1].relation_notes == {"c0": "改写后的关系"}
+    # 满 12 条上限校验：新增第 13 条抛 FamilyError，但更新已有配对备注仍成功
+    for i in range(2, 13):
+        lexicon_family.link_related(cards, "c0", f"c{i}")
+    assert len(cards[0].related_ids) == 12
+    with pytest.raises(lexicon_family.FamilyError):
+        lexicon_family.link_related(cards, "c0", "c13")
+    lexicon_family.link_related(cards, "c0", "c1", note="满员仍可改备注")
+    assert cards[0].relation_notes["c1"] == "满员仍可改备注"
+    # note="" 清空备注但保留关联
+    lexicon_family.link_related(cards, "c0", "c1", note="")
+    assert "c1" in cards[0].related_ids
+    assert "c1" not in cards[0].relation_notes and "c0" not in cards[1].relation_notes
+    # remove=True 双边清关联与备注
+    lexicon_family.link_related(cards, "c0", "c2", note="待删除")
+    lexicon_family.link_related(cards, "c0", "c2", remove=True)
+    assert "c2" not in cards[0].related_ids and "c0" not in cards[2].related_ids
+    assert "c2" not in cards[0].relation_notes and "c0" not in cards[2].relation_notes
+
+
+def test_normalize_relation_notes_filters_and_caps() -> None:
+    assert lexicon_family.normalize_relation_notes(None) == {}
+    assert lexicon_family.normalize_relation_notes(["bad"]) == {}
+    raw: dict = {"": "empty-key", "k_empty": "   ", 123: "bad-key", "k_int": 99}
+    raw["  " + "a" * 80] = "  " + "x" * 100
+    for i in range(15):
+        raw[f"r{i}"] = f"note-{i}"
+    norm = lexicon_family.normalize_relation_notes(raw)
+    assert len(norm) == 12
+    assert "a" * 64 in norm and len(norm["a" * 64]) == 80
+    assert "" not in norm and "k_empty" not in norm and "k_int" not in norm
+
+
 def test_batch_group_skips_parent_and_illegal() -> None:
     cards = [_card("p", "P"), _card("c1", "C1"), _card("c2", "C2")]
     result = lexicon_family.batch_group_family(cards, "p", ["p", "c1", "ghost"])
