@@ -276,7 +276,7 @@ export function hasActivePipelineStage(
 export function mergeAgentTimeline(
   current: AgentTimelineEntry[],
   incoming: readonly AgentTimelineEntry[] | undefined,
-  cap = 80,
+  cap = 500,
 ): AgentTimelineEntry[] {
   if (!Array.isArray(incoming) || incoming.length === 0) return current;
   const byId = new Map<number, AgentTimelineEntry>();

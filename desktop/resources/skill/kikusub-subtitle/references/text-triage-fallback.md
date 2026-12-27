@@ -57,15 +57,15 @@ kikusub cues --with-b --from 1 --to 50 --json        # 硬卡 50 条分片，同
        （或调低 `--threshold`）。
 
 3. **章内落盘修改（严禁单会话全局命令）**：
-   - 文本修改/补漏/删噪声：`kikusub cues-patch --chapter "<章名>" --lease <lease_id> --file /tmp/<章名>_patch.json --apply --json`
+   - 文本修改/补漏/删噪声：`kikusub cues-patch --chapter "<章名>" --lease <lease_id> --file /tmp/kikusub_<章名>/patch.json --json`
    - 去句首气声：`kikusub clean-fillers --chapter "<章名>" --lease <lease_id> --apply --json`
    - 润色与翻译：`prompts render` → `propose polish/translate --chapter "<章名>" --lease <lease_id> --from <lo> --to <hi> --auto-digest --apply --json`
-   - 仅修补 `style_warnings` 告警条：`kikusub translate-gap --chapter "<章名>" --lease <lease_id> --lang zh-Hans --file /tmp/<章名>_gap.json --apply --json`
+   - 仅修补 `style_warnings` 告警条：`kikusub translate-gap --chapter "<章名>" --lease <lease_id> --lang zh-Hans --file /tmp/kikusub_<章名>/gap.json --apply --json`
 
 4. **无法收敛项登记人耳交接**：
    ```bash
    kikusub handoff add --chapter "<章名>" --lease <lease_id> --skip-ear --from <s0> --to <s1> --reason "无音频纯文本降级：..." --json
-   # 批量：kikusub handoff add --file /tmp/<章名>_handoff.json --chapter "<章名>" --lease <lease_id> --skip-ear --json
+   # 批量：kikusub handoff add --file /tmp/kikusub_<章名>/handoff.json --chapter "<章名>" --lease <lease_id> --skip-ear --json
    ```
 
-5. **并行期禁令与清理**：`qa triage --auto-adopt`、`rescue --adopt`、`retry --apply`、`edit`、`insert`、`delete`、`merge`、`split` 均会被拦截；临时 JSON 一律写 `/tmp/<章名>_*.json` 并在释放租约前清理。
+5. **并行期禁令与清理**：`qa triage --auto-adopt`、`rescue --adopt`、`retry --apply`、`edit`、`insert`、`delete`、`merge`、`split` 均会被拦截；临时 JSON 一律写 `/tmp/kikusub_<章名>/`，完工释放租约前执行 `rm -rf "/tmp/kikusub_<章名>"`。
