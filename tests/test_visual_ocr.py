@@ -90,9 +90,9 @@ def test_detect_static_segments_single_notice_card_with_fades():
     )
     assert len(segs) == 1
     seg = segs[0]
-    # 应捕获到淡入/淡出边界，误差 <= 0.5s（参考 32.5 - 46.4）
-    assert abs(seg.start - 32.25) <= 0.5
-    assert abs(seg.end - 46.25) <= 0.5
+    # 左侧淡入帧 110/230 = 47.8% < 75%，停在 t=33.0 → 中点 32.75；右侧淡出帧仍吸收到 46.25
+    assert seg.start == pytest.approx(32.75, abs=0.01)
+    assert seg.end == pytest.approx(46.25, abs=0.01)
     # 采样点必须落在稳定平台中点
     assert 37.0 <= seg.sample_at <= 41.0
 
@@ -495,6 +495,146 @@ def test_extract_onscreen_text_segments_static_and_dynamic_paths(monkeypatch):
     # 4) 超长区间保护（>180s 拒绝）
     with pytest.raises(ValueError):
         visual_ocr.extract_onscreen_text_segments(cfg, "dummy.mp4", start=0.0, end=200.0)
+
+
+def test_extract_onscreen_text_segments_vision_only_skips_vlm_completely(monkeypatch, tmp_path):
+    from contextlib import contextmanager
+    from PIL import Image, ImageDraw
+    from core.vision_timeline import VisionBlock
+
+    cfg = ai_client.AiConfig(
+        base_url="http://127.0.0.1:1234/v1",
+        model="unused",
+        allow_no_key=True,
+    )
+    levels = [50, 128, 230, 255]  # ~20%, 50%, 90%, 100%
+    timestamps = [10.0, 10.5, 11.0, 11.5]
+    jpg_paths: list[Path] = []
+    for i, lv in enumerate(levels):
+        p = tmp_path / f"f_{i + 1:04d}.jpg"
+        img = Image.new("L", (200, 100), color=0)
+        draw = ImageDraw.Draw(img)
+        # 在两行 block 内部画亮条（留出黑色背景，模拟真实文字边缘的 p99-p5 对比度）
+        draw.rectangle([40, 30, 160, 40], fill=lv)
+        draw.rectangle([40, 60, 160, 70], fill=lv)
+        img.save(p, format="JPEG", quality=98)
+        jpg_paths.append(p)
+
+    @contextmanager
+    def _fake_extract_scan(*a, **kw):
+        yield timestamps, jpg_paths
+
+    monkeypatch.setattr(visual_ocr.vision_ocr_mac, "is_available", lambda: True)
+    monkeypatch.setattr(evidence_frames, "extract_scan_jpegs", _fake_extract_scan)
+    monkeypatch.setattr(
+        visual_ocr.vision_ocr_mac,
+        "scan_frames_dir",
+        lambda *a, **kw: {
+            p.name: [
+                VisionBlock(text="一行目", confidence=0.95, x=0.1, y=0.55, w=0.8, h=0.2),
+                VisionBlock(text="二行目", confidence=0.92, x=0.1, y=0.25, w=0.8, h=0.2),
+            ]
+            for p in jpg_paths
+        },
+    )
+
+    def _forbid(*a, **kw):
+        raise AssertionError("use_vlm=False 绝不允许调用 VLM")
+
+    monkeypatch.setattr(ai_vision, "extract_frame_text", _forbid)
+    monkeypatch.setattr(ai_vision, "analyze_frames", _forbid)
+
+    out = visual_ocr.extract_onscreen_text_segments(
+        cfg, "dummy.mp4", start=9.75, end=12.0, use_vlm=False
+    )
+    assert out["mode"] == "vision_timeline"
+    assert out["vlm_calls"] == 0
+    assert out["vlm_verified"] is False
+    assert out["candidates_checked"] == 0
+    assert len(out["segments"]) == 1
+    seg = out["segments"][0]
+    assert seg["source"] == "apple_vision_only"
+    assert seg["lines"] == ["一行目", "二行目"]
+    # 78% 位于 10.5 (~50%) 与 11.0 (~90%) 之间，应明显晚于 9.75
+    assert 10.75 <= seg["start"] <= 10.95
+
+
+def test_extract_onscreen_text_segments_vision_only_empty_runs_never_calls_grid(monkeypatch):
+    from contextlib import contextmanager
+
+    cfg = ai_client.AiConfig(base_url="http://127.0.0.1:1234/v1", model="unused", allow_no_key=True)
+
+    @contextmanager
+    def _fake_extract_scan(*a, **kw):
+        yield [10.0, 10.5], [Path("/tmp/f1.jpg"), Path("/tmp/f2.jpg")]
+
+    monkeypatch.setattr(visual_ocr.vision_ocr_mac, "is_available", lambda: True)
+    monkeypatch.setattr(evidence_frames, "extract_scan_jpegs", _fake_extract_scan)
+    monkeypatch.setattr(visual_ocr.vision_ocr_mac, "scan_frames_dir", lambda *a, **kw: {"f1.jpg": [], "f2.jpg": []})
+
+    def _forbid(*a, **kw):
+        raise AssertionError("runs 为空也不允许落入 dynamic_grid")
+
+    monkeypatch.setattr(ai_vision, "analyze_frames", _forbid)
+    monkeypatch.setattr(ai_vision, "extract_frame_text", _forbid)
+
+    out = visual_ocr.extract_onscreen_text_segments(
+        cfg, "dummy.mp4", start=10.0, end=11.0, use_vlm=False
+    )
+    assert out["mode"] == "vision_timeline"
+    assert out["vlm_calls"] == 0
+    assert out["vlm_verified"] is False
+    assert out["segments"] == []
+
+
+def test_extract_onscreen_text_segments_use_vlm_false_requires_apple_vision(monkeypatch):
+    cfg = ai_client.AiConfig(base_url="http://127.0.0.1:1234/v1", model="unused", allow_no_key=True)
+    monkeypatch.setattr(visual_ocr.vision_ocr_mac, "is_available", lambda: False)
+    with pytest.raises(ValueError, match="Apple Vision"):
+        visual_ocr.extract_onscreen_text_segments(
+            cfg, "dummy.mp4", start=0.0, end=5.0, use_vlm=False
+        )
+
+
+def test_extract_onscreen_text_segments_use_vlm_fallback_passes_consensus_lines(monkeypatch):
+    from contextlib import contextmanager
+    from core.vision_timeline import VisionBlock
+
+    cfg = ai_client.AiConfig(base_url="http://127.0.0.1:1234/v1", model="qwen3-vl", allow_no_key=True)
+    ts = [10.0, 10.5, 11.0, 11.5]
+    paths = [Path(f"/tmp/fb_{i}.jpg") for i in range(4)]
+
+    @contextmanager
+    def _fake_extract_scan(*a, **kw):
+        yield ts, paths
+
+    monkeypatch.setattr(visual_ocr.vision_ocr_mac, "is_available", lambda: True)
+    monkeypatch.setattr(evidence_frames, "sample_thumbnails", lambda *a, **kw: (ts, [_moving_pgm(i) for i in range(4)]))
+    monkeypatch.setattr(evidence_frames, "extract_scan_jpegs", _fake_extract_scan)
+    monkeypatch.setattr(evidence_frames, "extract_single_frame_jpeg", lambda *a, **kw: b"\xff\xd8\xff\xd9")
+    monkeypatch.setattr(
+        visual_ocr.vision_ocr_mac,
+        "scan_frames_dir",
+        lambda *a, **kw: {
+            p.name: [
+                VisionBlock(text="第一行", confidence=0.9, x=0.1, y=0.55, w=0.8, h=0.15),
+                VisionBlock(text="第二行", confidence=0.9, x=0.1, y=0.30, w=0.8, h=0.15),
+            ]
+            for p in paths
+        },
+    )
+
+    def _boom(*a, **kw):
+        raise ai_client.AiError("offline")
+
+    monkeypatch.setattr(ai_vision, "extract_frame_text", _boom)
+
+    out = visual_ocr.extract_onscreen_text_segments(
+        cfg, "dummy.mp4", start=9.75, end=12.0, use_vlm=True, allow_vision_only_fallback=True
+    )
+    assert out["vlm_verified"] is False
+    assert len(out["segments"]) == 1
+    assert out["segments"][0]["lines"] == ["第一行", "第二行"]
 
 
 def test_visual_ocr_core_boundary_clean_import():

@@ -231,7 +231,7 @@
                 class="act"
                 disabled={itemBusy || handoff.ocrBusy}
                 onclick={() => void extractOcr(item)}
-                title="用本机多模态模型识别画面文字并插入字幕"
+                title="使用 Apple Vision 极速识别画面文字并插入字幕"
               >
                 {#if ocrRunning}
                   <span class="mini-spin" aria-hidden="true"></span>提取中…

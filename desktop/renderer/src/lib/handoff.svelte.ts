@@ -249,7 +249,7 @@ export function describeVisualTextResult(res: LocalVisionOcrResponse): string {
     const bits: string[] = [];
     if (res.replaced_empty_cues) bits.push(`替换 ${res.replaced_empty_cues} 个空块`);
     if (res.skipped_collisions) bits.push(`跳过 ${res.skipped_collisions} 条与非空字幕重叠`);
-    if (res.vlm_verified === false) bits.push('未经本机模型精校');
+    if (res.vlm_verified === false) bits.push('Apple Vision 极速识别');
     if (res.truncated_by_budget) bits.push('已达单次上限，缩小区间可补提');
     const tail = bits.length ? `（${bits.join('，')}）` : '';
     return `已提取 ${res.inserted} 条画面文字${tail}，可 ⌘Z 撤回`;
@@ -264,7 +264,8 @@ export function describeVisualTextResult(res: LocalVisionOcrResponse): string {
 }
 
 /**
- * 调用本机 LM Studio 对指定时间区间执行「多段定位 + 高清单帧 OCR」并安全入轨。
+ * 调用本机 Apple Vision（默认极速直出）对指定时间区间执行多段定位与文字识别并安全入轨；
+ * `--vlm`/`use_vlm=true` 时才走本机 LM Studio 精校。
  *
  * 成功后同步刷新字幕轨、译文轨与人耳交接队列；全流程支持 ⌘Z 单步撤回。
  * 长选区（动态实拍连续多卡）请留足时间，必要时用 :func:`cancelVisualTextExtract` 取消。
@@ -310,7 +311,8 @@ export async function extractVisualTextRange(
         replace_empty_cues: true,
         // 0 = 自动：按实际文字卡数分配 VLM 调用，不再 6 次硬截断
         max_vlm_calls: 0,
-        // 本机模型没起时用 Apple Vision 多帧共识兜底，不直接报错
+        // 默认仅用 Apple Vision 多帧共识直出，不调用本机模型
+        use_vlm: false,
         allow_vision_only_fallback: true,
       },
       controller.signal,
@@ -329,7 +331,7 @@ export async function extractVisualTextRange(
       toast(timedOut ? '画面文字识别超时（已等 180s），请缩小选区重试' : '已取消画面文字识别');
       return null;
     }
-    toast(err?.message || '提取画面文字失败，请确认本机 LM Studio 已就绪', 'error');
+    toast(err?.message || '提取画面文字失败', 'error');
     return null;
   } finally {
     clearTimeout(timer);

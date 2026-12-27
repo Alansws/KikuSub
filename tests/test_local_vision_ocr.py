@@ -443,3 +443,170 @@ def test_local_vision_ocr_can_opt_out_of_empty_replacement(placeholder_app, monk
     data = r.json()
     assert data["replaced_empty_cues"] == 0
     assert data["cue_count"] == 8  # 空占位块保留，5 条插在它前后
+
+
+# --------------------------------------------------------------------------- Apple Vision 默认极速路径 & use_vlm
+
+
+def test_local_vision_ocr_defaults_to_vision_fast_without_lm_studio(ocr_app, monkeypatch):
+    from core import ai_local_model
+    from server import routes_ai_local
+
+    monkeypatch.setattr(visual_ocr, "vision_fallback_available", lambda: True)
+    seen_kwargs: dict = {}
+
+    def fake_extract(*args, **kwargs):
+        seen_kwargs.update(kwargs)
+        return {
+            "mode": "vision_timeline",
+            "vision_runs": 1,
+            "thumbnails_sampled": 0,
+            "candidates_detected": 1,
+            "candidates_checked": 0,
+            "vlm_calls": 0,
+            "truncated_by_budget": False,
+            "vlm_verified": False,
+            "merged_count": 1,
+            "skipped_collisions": 0,
+            "segments": [
+                {
+                    "start": 32.5,
+                    "end": 36.0,
+                    "text": "テスト",
+                    "lines": ["テスト"],
+                    "text_kind": "notice",
+                    "language": "unknown",
+                    "confidence": 0.9,
+                    "sample_at": 34.0,
+                    "source": "apple_vision_only",
+                    "char_count": 3,
+                    "line_count": 1,
+                }
+            ],
+        }
+
+    def _forbid(*a, **kw):
+        raise AssertionError("vision_fast 快速路径绝不能探测 LM Studio")
+
+    monkeypatch.setattr(visual_ocr, "extract_onscreen_text_segments", fake_extract)
+    monkeypatch.setattr(ai_client.AiConfig, "ensure_ready", _forbid)
+    monkeypatch.setattr(ai_local_model, "status", _forbid)
+    monkeypatch.setattr(routes_ai_local, "release_idle_asr", _forbid)
+
+    r = ocr_app.post(
+        "/api/ai/local-vision/ocr",
+        headers=AUTH,
+        json={"start": 30.0, "end": 40.0, "apply": False},
+    )
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert seen_kwargs["use_vlm"] is False
+    assert d["model"] == "apple_vision"
+    assert d["vlm_verified"] is False
+    assert d["vlm_calls"] == 0
+
+
+def test_local_vision_ocr_maps_vision_ocr_error_to_422(ocr_app, monkeypatch):
+    monkeypatch.setattr(visual_ocr, "vision_fallback_available", lambda: True)
+
+    def _boom(*args, **kwargs):
+        raise visual_ocr.vision_ocr_mac.VisionOcrError("vision timeout")
+
+    monkeypatch.setattr(visual_ocr, "extract_onscreen_text_segments", _boom)
+    r = ocr_app.post(
+        "/api/ai/local-vision/ocr",
+        headers=AUTH,
+        json={"start": 30.0, "end": 40.0},
+    )
+    assert r.status_code == 422
+    assert "vision timeout" in r.json()["detail"]
+
+
+def test_local_vision_ocr_use_vlm_opt_in_checks_local_model(ocr_app, monkeypatch):
+    from core import ai_local_model
+    from server import routes_ai_local
+
+    monkeypatch.setattr(visual_ocr, "vision_fallback_available", lambda: True)
+    released: list[str] = []
+    seen_kwargs: dict = {}
+
+    monkeypatch.setattr(ai_local_model, "status", lambda *a, **kw: {"available": False})
+    monkeypatch.setattr(routes_ai_local, "release_idle_asr", lambda req, reason: released.append(reason))
+
+    def fake_extract(*args, **kwargs):
+        seen_kwargs.update(kwargs)
+        return {
+            "mode": "static_plateau",
+            "thumbnails_sampled": 10,
+            "candidates_detected": 1,
+            "candidates_checked": 1,
+            "vlm_calls": 1,
+            "vlm_verified": True,
+            "merged_count": 0,
+            "skipped_collisions": 0,
+            "segments": [],
+        }
+
+    monkeypatch.setattr(visual_ocr, "extract_onscreen_text_segments", fake_extract)
+    r = ocr_app.post(
+        "/api/ai/local-vision/ocr",
+        headers=AUTH,
+        json={"start": 30.0, "end": 40.0, "use_vlm": True},
+    )
+    assert r.status_code == 200, r.text
+    assert seen_kwargs["use_vlm"] is True
+    assert r.json()["model"] == "qwen3-vl-local"
+    assert len(released) == 1
+
+
+def test_local_vision_ocr_non_vision_host_falls_back_to_vlm_path(tmp_path: Path, monkeypatch):
+    from core import ai_local_model
+
+    monkeypatch.setattr(visual_ocr, "vision_fallback_available", lambda: False)
+    monkeypatch.setattr(ai_local_model, "status", lambda *a, **kw: {"available": False})
+    seen_kwargs: dict = {}
+
+    def fake_extract(*args, **kwargs):
+        seen_kwargs.update(kwargs)
+        return {
+            "mode": "dynamic_grid",
+            "thumbnails_sampled": 10,
+            "candidates_detected": 0,
+            "candidates_checked": 0,
+            "vlm_calls": 1,
+            "vlm_verified": True,
+            "merged_count": 0,
+            "skipped_collisions": 0,
+            "segments": [],
+        }
+
+    monkeypatch.setattr(visual_ocr, "extract_onscreen_text_segments", fake_extract)
+
+    # 1) 本机地址 → 走慢路径 use_vlm=True
+    settings_local = tmp_path / "settings_local.json"
+    settings_local.write_text(
+        json.dumps({"ai_arbitrate_base_url": "http://127.0.0.1:1234/v1", "ai_arbitrate_model": "qwen3-vl"}),
+        encoding="utf-8",
+    )
+    app_local = create_app(ServerConfig(token=TOKEN, output_dir=tmp_path, settings_path=settings_local))
+    c_local = TestClient(app_local)
+    media = tmp_path / "nv.mp4"
+    media.write_bytes(b"fake")
+    mid = c_local.post("/api/media", headers=AUTH, json={"path": str(media)}).json()["id"]
+    c_local.post("/api/session/bind", headers=AUTH, json={"media_id": mid})
+    r1 = c_local.post("/api/ai/local-vision/ocr", headers=AUTH, json={"start": 0.0, "end": 5.0})
+    assert r1.status_code == 200, r1.text
+    assert seen_kwargs["use_vlm"] is True
+
+    # 2) settings 默认远程地址且非 vision_fast → 必须 403（R5）
+    settings_remote = tmp_path / "settings_remote.json"
+    settings_remote.write_text(
+        json.dumps({"ai_arbitrate_base_url": "https://api.example.com/v1", "ai_arbitrate_model": "gpt-4o"}),
+        encoding="utf-8",
+    )
+    app_remote = create_app(ServerConfig(token=TOKEN, output_dir=tmp_path, settings_path=settings_remote))
+    c_remote = TestClient(app_remote)
+    mid2 = c_remote.post("/api/media", headers=AUTH, json={"path": str(media)}).json()["id"]
+    c_remote.post("/api/session/bind", headers=AUTH, json={"media_id": mid2})
+    r2 = c_remote.post("/api/ai/local-vision/ocr", headers=AUTH, json={"start": 0.0, "end": 5.0})
+    assert r2.status_code == 403

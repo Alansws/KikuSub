@@ -85,6 +85,7 @@ class LocalVisionOcrRequest(BaseModel):
     )
     replace_empty_cues: bool = True
     allow_vision_only_fallback: bool = True
+    use_vlm: bool = False
     max_edge: int = Field(
         default=ai_vision.OCR_DEFAULT_MAX_EDGE,
         ge=ai_vision.OCR_MIN_EDGE_LIMIT,
@@ -470,14 +471,10 @@ def local_vision_ocr(
     request: Request,
     session: Session = Depends(get_session),
 ) -> dict:
-    """本地视觉画面文字（On-Screen Text）定位、高清 OCR 与可选安全入轨。
+    """画面文字（On-Screen Text）定位、识别与可选安全入轨。
 
-    全程仅限本机 LM Studio（127.0.0.1 / localhost）闭环执行：
-    - Stage 1 帧差切出静态文字卡平台（动态画面自动回退单趟加密网格定位）；
-    - Stage 2 抽无水印 1280px 代表帧执行专职 OCR 并过滤台标/水印/背景杂字；
-    - ``apply=True`` 时以单步统一历史栈安全插入 ``session.review_cues``（不覆盖已有口语、
-      保持译文轨索引对齐），并联动将区间内待核视觉/静音人耳交接标为 ``resolved``；
-    - ``sensitive`` 模式下响应严格脱敏，零正文、零图片路径、零 base64 外泄。
+    默认优先走本机 Apple Vision 多帧共识极速直出（零 LM Studio 调用）；``use_vlm=True``
+    或非 macOS 回退本机 LM Studio（127.0.0.1），``sensitive`` 模式下响应严格脱敏。
     """
     start = float(payload.start)
     end = float(payload.end)
@@ -504,7 +501,8 @@ def local_vision_ocr(
     resolved_url, resolved_model = _local_lm_target(
         settings, base_url=payload.base_url, model=payload.model
     )
-    if not ai_client.is_loopback_url(resolved_url):
+    vision_fast = (not payload.use_vlm) and visual_ocr.vision_fallback_available()
+    if (not vision_fast or payload.base_url.strip()) and not ai_client.is_loopback_url(resolved_url):
         raise HTTPException(
             status_code=403,
             detail="本地视觉文字提取仅允许本机 LM Studio 地址（127.0.0.1 / localhost），已拦截远程调用",
@@ -516,33 +514,34 @@ def local_vision_ocr(
         timeout_s=120.0,
         allow_no_key=True,
     )
-    # 离线降级：本机模型没起 / 缺 mmproj 时，只要 Apple Vision 可用就**不再阻断**用户，
-    # 由内核用多帧共识直接出条（响应体标 vlm_verified=False，前端提示未精校）。
-    vision_only_ok = bool(payload.allow_vision_only_fallback) and visual_ocr.vision_fallback_available()
-    try:
-        config.ensure_ready()
-    except ai_client.AiError as exc:
-        if not vision_only_ok:
-            raise ApiError("AI_BAD_OUTPUT", message=exc.message, status=422) from exc
-
-    lm_status = ai_local_model.status(resolved_url, resolved_model)
-    if lm_status.get("available") and lm_status.get("vision") is False and not vision_only_ok:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"当前本地模型 {resolved_model} 不支持视觉输入（缺少 mmproj 视觉头）。"
-                "请换用带 mmproj 的多模态模型后再提取画面文字。"
-            ),
-        )
-
-    release_idle_asr(request, "本地视觉文字提取前让出显存")
-
-    if payload.ensure_context:
+    if not vision_fast:
+        # 离线降级：本机模型没起 / 缺 mmproj 时，只要 Apple Vision 可用就**不再阻断**用户，
+        # 由内核用多帧共识直接出条（响应体标 vlm_verified=False，前端提示未精校）。
+        vision_only_ok = bool(payload.allow_vision_only_fallback) and visual_ocr.vision_fallback_available()
         try:
-            if lm_status.get("available") and not lm_status.get("loaded"):
-                ai_local_model.load(resolved_url, resolved_model, ai_local_model.DEFAULT_CONTEXT)
-        except ai_local_model.LocalModelError as exc:
-            raise HTTPException(status_code=424, detail=exc.args[0]) from exc
+            config.ensure_ready()
+        except ai_client.AiError as exc:
+            if not vision_only_ok:
+                raise ApiError("AI_BAD_OUTPUT", message=exc.message, status=422) from exc
+
+        lm_status = ai_local_model.status(resolved_url, resolved_model)
+        if lm_status.get("available") and lm_status.get("vision") is False and not vision_only_ok:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"当前本地模型 {resolved_model} 不支持视觉输入（缺少 mmproj 视觉头）。"
+                    "请换用带 mmproj 的多模态模型后再提取画面文字。"
+                ),
+            )
+
+        release_idle_asr(request, "本地视觉文字提取前让出显存")
+
+        if payload.ensure_context:
+            try:
+                if lm_status.get("available") and not lm_status.get("loaded"):
+                    ai_local_model.load(resolved_url, resolved_model, ai_local_model.DEFAULT_CONTEXT)
+            except ai_local_model.LocalModelError as exc:
+                raise HTTPException(status_code=424, detail=exc.args[0]) from exc
 
     duration = _media_duration_hint(request, session)
     range_tc = f"{format_clock(start)}–{format_clock(end)}"
@@ -565,12 +564,13 @@ def local_vision_ocr(
             text_frames_hint=payload.text_frames_hint,
             hint_timestamps=payload.hint_timestamps,
             allow_vision_only_fallback=bool(payload.allow_vision_only_fallback),
+            use_vlm=not vision_fast,
             on_exchange=recorder.make_hook(
                 kind="vision_ocr",
                 extra={"range_tc": range_tc},
             ),
         )
-    except ValueError as exc:
+    except (ValueError, visual_ocr.vision_ocr_mac.VisionOcrError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except evidence_frames.FrameExtractTimeout as exc:
         raise ApiError("FFMPEG_TIMEOUT", message=str(exc)) from exc
@@ -663,7 +663,7 @@ def local_vision_ocr(
     request.state.diag_params = {
         "range_tc": range_tc,
         "apply": bool(payload.apply),
-        "max_vlm_calls": int(payload.max_vlm_calls),
+        "max_vlm_calls": int(payload.max_vlm_calls), "use_vlm": bool(payload.use_vlm),
     }
     request.state.diag_metrics = {
         "mode": ocr_out.get("mode"),
@@ -698,7 +698,7 @@ def local_vision_ocr(
         "segments": formatted_segments,
         "sensitive": is_sensitive,
         "redacted": is_sensitive,
-        "model": config.model,
+        "model": "apple_vision" if vision_fast else config.model,
         "trace_html": str(recorder.html_path),
         "elapsed_ms": int((time.perf_counter() - started) * 1000),
         "cue_count": len(session.review_cues),

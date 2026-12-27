@@ -21,6 +21,7 @@ from __future__ import annotations
 import io
 import math
 import re
+import statistics
 import unicodedata
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -30,6 +31,7 @@ from typing import Any, Callable, Sequence
 from . import ai_client, ai_vision, evidence_frames, vision_ocr_mac
 from .vision_timeline import (
     TextRun,
+    VisionBlock,
     VisionFrame,
     cluster_vision_text_runs,
     dedupe_overlapping_runs,
@@ -279,7 +281,7 @@ def detect_static_segments(
             else 0.0
         )
 
-        # 向左回溯淡入帧（最多 4 帧，仅接收非空、非其他平台且与平台相似的渐显帧）
+        # 向左回溯淡入帧（最多 4 帧，仅接收非空、非其他平台且亮度接近稳态的渐显帧）
         left = lo
         for _ in range(4):
             prev_idx = left - 1
@@ -288,7 +290,7 @@ def detect_static_segments(
             l1_to_plat, _ = _frame_pair_diff(decoded[prev_idx], decoded[lo])
             if l1_to_plat > 0.14 or stds[prev_idx] > plateau_std * 1.15:
                 break
-            if stds[prev_idx] < plateau_std * 0.12 and contrasts[prev_idx] < plateau_contrast * 0.2:
+            if stds[prev_idx] < plateau_std * 0.75 or contrasts[prev_idx] < plateau_contrast * 0.75:
                 break
             left = prev_idx
 
@@ -695,7 +697,7 @@ def _static_candidates(
     segments: Sequence[StaticSegment],
     timestamps: Sequence[float],
     thumbs: Sequence[bytes],
-) -> list[tuple[float, float, float, str, bytes | None, str | None]]:
+) -> list[tuple[float, float, float, str, bytes | None, str | None, tuple[str, ...] | None]]:
     """把静态平台段转成候选，并挂上最靠近 ``sample_at`` 的缩略图做像素级去重。"""
     decoded: list[bytes] = []
     for raw in thumbs:
@@ -703,14 +705,50 @@ def _static_candidates(
             decoded.append(_decode_luma(raw)[2])
         except Exception:
             decoded.append(b"")
-    out: list[tuple[float, float, float, str, bytes | None, str | None]] = []
+    out: list[tuple[float, float, float, str, bytes | None, str | None, tuple[str, ...] | None]] = []
     for seg in segments:
         rep_luma: bytes | None = None
         if timestamps and decoded:
             nearest = min(range(len(timestamps)), key=lambda i: abs(timestamps[i] - seg.sample_at))
             rep_luma = decoded[nearest] or None
-        out.append((seg.start, seg.end, seg.sample_at, "static_plateau", rep_luma, None))
+        out.append((seg.start, seg.end, seg.sample_at, "static_plateau", rep_luma, None, None))
     return out
+
+
+def _measure_frame_text_contrast(
+    jpeg_path: Path, blocks: Sequence[VisionBlock]
+) -> float | None:
+    """逐块测量文字区域局部亮度对比度（``p99 - p5``）并取中位数；失败静默返回 None。"""
+    if not blocks:
+        return None
+    try:
+        import numpy as np  # type: ignore
+        from PIL import Image
+
+        with Image.open(jpeg_path) as raw:
+            arr = np.asarray(raw.convert("L"), dtype=np.uint8)
+        H, W = arr.shape
+        if H == 0 or W == 0:
+            return None
+        pad_x = max(2, int(0.02 * W))
+        pad_y = max(2, int(0.02 * H))
+        vals: list[float] = []
+        for b in blocks:
+            top = max(0, min(H, int((1.0 - (b.y + b.h)) * H) - pad_y))
+            bottom = max(0, min(H, int((1.0 - b.y) * H) + pad_y))
+            left = max(0, min(W, int(b.x * W) - pad_x))
+            right = max(0, min(W, int((b.x + b.w) * W) + pad_x))
+            if bottom <= top or right <= left:
+                continue
+            sub = arr[top:bottom, left:right]
+            if sub.size == 0:
+                continue
+            vals.append(float(np.percentile(sub, 99) - np.percentile(sub, 5)))
+        if not vals:
+            return None
+        return float(statistics.median(vals))
+    except Exception:
+        return None
 
 
 def _probe_vision_frames(
@@ -763,9 +801,13 @@ def _vision_timeline_runs(
             return []
         scan = vision_ocr_mac.scan_frames_dir(paths[0].parent, cancel_event=cancel)
         frames = frames_from_scan(timestamps, scan, [p.name for p in paths])
-    clean = filter_watermark_blocks(frames)
+        clean = filter_watermark_blocks(frames)
+        measured: list[VisionFrame] = []
+        for frame, path in zip(clean, paths):
+            c = _measure_frame_text_contrast(path, frame.blocks) if frame.blocks else None
+            measured.append(VisionFrame(timestamp=frame.timestamp, blocks=frame.blocks, contrast=c))
     runs = cluster_vision_text_runs(
-        clean,
+        measured,
         window_start=s0,
         window_end=s1,
         step_s=eff_step,
@@ -854,12 +896,14 @@ def extract_onscreen_text_segments(
     refine_boundaries: bool = False,
     cancel=None,
     on_exchange: Callable[[dict[str, Any]], None] | None = None,
+    use_vlm: bool = True,
 ) -> dict[str, Any]:
     """在 ``[start, end]`` 内执行完整的「定位 → 高清单帧 OCR → 合并 → 防碰撞」纯内核流程。
 
     ``max_vlm_calls=0``（默认）表示**自动**：按实际候选段数分配，上限
     :data:`HARD_MAX_VLM_CALLS`；显式传 ``1..24`` 时按调用方上限执行，超出时
     ``truncated_by_budget=True``（前端提示缩小区间补提）。
+    ``use_vlm=False`` 时仅走 Apple Vision 多帧共识极速直出（零 VLM 调用，需要本机 Apple Vision 可用）。
 
     注意：返回结果中包含完整 ``text`` / ``lines``，仅供本机 Sidecar 入轨与本机留痕使用；
     服务端在 ``sensitive=True`` 模式下外返前必须经过 :func:`ai_vision.redact_ocr_segment` 脱敏。
@@ -875,6 +919,51 @@ def extract_onscreen_text_segments(
         raise ValueError(
             f"单次视觉文字提取区间过长（{span:.1f}s > {HARD_MAX_RANGE_S:.0f}s），请分段执行"
         )
+
+    if not use_vlm:
+        if not vision_ocr_mac.is_available():
+            raise ValueError("use_vlm=False 需要本机 Apple Vision（kikusub-vision-ocr 不可用）")
+        runs = _vision_timeline_runs(
+            media,
+            s0,
+            s1,
+            step_s=step_s,
+            duration=duration,
+            cancel=cancel,
+            refine_boundaries=refine_boundaries,
+        )
+        raw_ocr = [
+            OcrSegment(
+                start=r.start,
+                end=r.end,
+                text=r.consensus_text,
+                lines=r.consensus_lines or (r.consensus_text,),
+                text_kind="notice",
+                language="unknown",
+                confidence=r.avg_confidence,
+                sample_at=r.sample_at,
+                source="apple_vision_only",
+            )
+            for r in runs
+            if r.consensus_text.strip()
+        ]
+        merged = merge_adjacent_ocr_segments(raw_ocr)
+        cues, skipped_collisions = build_non_overlapping_cues(
+            merged, existing_cues, prefix=prefix
+        )
+        return {
+            "mode": "vision_timeline",
+            "vision_runs": len(runs),
+            "thumbnails_sampled": 0,
+            "candidates_detected": len(runs),
+            "candidates_checked": 0,
+            "vlm_calls": 0,
+            "truncated_by_budget": False,
+            "vlm_verified": False,
+            "merged_count": len(merged),
+            "skipped_collisions": skipped_collisions,
+            "segments": cues,
+        }
 
     auto_budget = int(max_vlm_calls) <= 0
     budget = (
@@ -901,7 +990,7 @@ def extract_onscreen_text_segments(
         window_end=s1,
     )
 
-    candidates: list[tuple[float, float, float, str, bytes | None, str | None]] = []
+    candidates: list[tuple[float, float, float, str, bytes | None, str | None, tuple[str, ...] | None]] = []
     mode = "static_plateau"
     vision_run_count = 0
     static_candidates = _static_candidates(static_segs, timestamps, thumbs)
@@ -924,7 +1013,7 @@ def extract_onscreen_text_segments(
                 mode = "vision_timeline"
                 vision_run_count = len(runs)
                 candidates = [
-                    (r.start, r.end, r.sample_at, "vision_timeline", None, r.consensus_text)
+                    (r.start, r.end, r.sample_at, "vision_timeline", None, r.consensus_text, r.consensus_lines)
                     for r in runs
                 ]
         if not candidates and static_candidates:
@@ -947,7 +1036,7 @@ def extract_onscreen_text_segments(
             vlm_calls += grid_calls
             for b0, b1 in bounds:
                 candidates.append(
-                    (b0, b1, round(0.5 * (b0 + b1), 3), "dynamic_grid", None, None)
+                    (b0, b1, round(0.5 * (b0 + b1), 3), "dynamic_grid", None, None, None)
                 )
 
     # Stage 2：对每个候选段抽无水印高清单帧执行专职 OCR（同次内对像素等价候选复用结果）
@@ -957,7 +1046,7 @@ def extract_onscreen_text_segments(
     truncated = False
     vision_only_used = False
     seen_luma_cache: list[tuple[bytes, dict[str, Any]]] = []
-    for c_start, c_end, sample_at, src, rep_luma, fallback_text in candidates:
+    for c_start, c_end, sample_at, src, rep_luma, fallback_text, fallback_lines in candidates:
         res: dict[str, Any] | None = None
         if rep_luma:
             for cached_luma, cached_res in seen_luma_cache:
@@ -1011,7 +1100,7 @@ def extract_onscreen_text_segments(
                         start=c_start,
                         end=c_end,
                         text=fallback_text,
-                        lines=(fallback_text,),
+                        lines=fallback_lines or (fallback_text,),
                         text_kind="notice",
                         language="unknown",
                         confidence=0.0,
