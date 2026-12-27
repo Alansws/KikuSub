@@ -874,6 +874,9 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .caption > .cap-line.target {
+    font-family: var(--font-cue-zh);
+  }
   .caption.preset-bilingual {
     gap: 3px;
   }

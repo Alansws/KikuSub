@@ -198,10 +198,20 @@ test('外观只有 light / dark 两个解析值，明朝只改字体', () => {
   const cueBlock = tokensOf(blockOf("html[data-cue-font='mincho']"));
   assert.deepEqual(
     [...cueBlock.keys()],
-    ['--font-cue'],
-    '明朝字体块只允许声明 --font-cue：字号 / 行高 / 颜色都不该在这里改',
+    ['--font-cue', '--font-cue-zh'],
+    '明朝字体块只允许声明 --font-cue 与 --font-cue-zh：字号 / 行高 / 颜色都不该在这里改',
   );
   assert.match(cueBlock.get('--font-cue') ?? '', /font-cue-mincho/);
+  assert.match(cueBlock.get('--font-cue-zh') ?? '', /font-cue-zh-mincho/);
+
+  const rootTokens = tokensOf(blockOf(':root'));
+  const zhMincho = rootTokens.get('--font-cue-zh-mincho') ?? '';
+  assert.ok(
+    zhMincho.indexOf('Songti SC') !== -1 &&
+      zhMincho.indexOf('Hiragino Mincho ProN') !== -1 &&
+      zhMincho.indexOf('Songti SC') < zhMincho.indexOf('Hiragino Mincho ProN'),
+    '中文明朝字体栈必须把 Songti SC 排在 Hiragino Mincho ProN 之前，防止简体字回退引起基线错位',
+  );
 });
 
 test('外观与色板正交：主题块只管明暗，色板块只管基色', () => {

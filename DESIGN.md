@@ -124,6 +124,7 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 - `--font-sans`: `-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', sans-serif`
 - `--font-cue-sans`: `'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'SF Pro Text', 'PingFang SC', sans-serif`
 - `--font-cue-mincho`: `'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif JP', 'Songti SC', serif`
+- `--font-cue-zh-sans` / `--font-cue-zh-mincho`：译文轨专用（`PingFang SC` / `Songti SC` 优先）
 - `--font-mono`: `'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace`
 
 ### 3.2 量化字阶
