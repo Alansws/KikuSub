@@ -6,6 +6,7 @@ import { rememberAiTab } from './aiTab.svelte';
 import { toggleAppearance } from './appearanceState.svelte';
 import { openMonitorPanel } from './monitorPanel.svelte';
 import { openPunctPanel } from './punctuationPanel.svelte';
+import { isTextEntryElement } from './reviewFocus';
 import { openRulesHub, rememberRulesTab } from './rulesTab.svelte';
 import { openSettings } from './settings/nav.svelte';
 import { shortcuts } from './shortcuts.svelte';
@@ -33,13 +34,22 @@ export interface AppMenuDeps {
 }
 
 export function attachAppMenuHandler(deps: AppMenuDeps): () => void {
+  function stepHistory(kind: 'undo' | 'redo') {
+    // 焦点在可编辑文本框里：⌘Z 应撤输入框自己的文本，而不是字幕历史。
+    if (isTextEntryElement(document.activeElement as HTMLElement | null)) {
+      document.execCommand(kind);
+      return;
+    }
+    deps.historyStep(kind);
+  }
+
   return window.kikusub.onMenu((ev) => {
     switch (ev.type) {
       case 'undo':
-        deps.historyStep('undo');
+        stepHistory('undo');
         break;
       case 'redo':
-        deps.historyStep('redo');
+        stepHistory('redo');
         break;
       case 'play':
         deps.getReview()?.api_play();

@@ -276,6 +276,7 @@
         value={find.query}
         oninput={(e) => find.onQuery(e.currentTarget.value)}
         onkeydown={(e) => {
+          if (e.isComposing || e.keyCode === 229) return;
           if (e.key === 'Enter') {
             e.preventDefault();
             find.onGo(e.shiftKey ? -1 : 1);
@@ -292,7 +293,7 @@
           {#if find.count}
             {find.total + 1} / {find.count}
           {:else if find.rawTotal}
-            已全部跳过
+            {find.skipped >= find.rawTotal ? '已全部跳过' : '无待处理'}
           {:else}
             无结果
           {/if}
@@ -347,6 +348,7 @@
         value={find.replacement}
         oninput={(e) => find.onReplacement(e.currentTarget.value)}
         onkeydown={(e) => {
+          if (e.isComposing || e.keyCode === 229) return;
           if (e.key === 'Enter') {
             e.preventDefault();
             find.onReplace();

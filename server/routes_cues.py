@@ -546,6 +546,32 @@ def restore_draft(request: Request, session: Session = Depends(get_session)) -> 
     }
 
 
+def _replace_all_changes(
+    session: Session,
+    new_cues: list[SubtitleCue] | None,
+    texts: list[str] | None,
+    track: TranslationTrack | None,
+) -> tuple[bool, bool]:
+    """replace-all 两侧是否真的会改变会话内容。"""
+    cues_changed = False
+    if new_cues is not None:
+        old = session.review_cues
+        if len(new_cues) != len(old):
+            cues_changed = True
+        else:
+            for prev, nxt in zip(old, new_cues):
+                if (prev.start, prev.end, prev.text) != (nxt.start, nxt.end, nxt.text):
+                    cues_changed = True
+                    break
+                if str(nxt.id or "").strip() and nxt.id != prev.id:
+                    cues_changed = True
+                    break
+    texts_changed = (
+        texts is not None and track is not None and texts != list(track.texts)
+    )
+    return cues_changed, texts_changed
+
+
 @router.post("/api/cues/replace-all")
 def replace_all(
     payload: ReplaceAllRequest,
@@ -596,13 +622,16 @@ def replace_all(
                 ),
             )
 
+    cues_changed, texts_changed = _replace_all_changes(session, new_cues, texts, track)
+    if not cues_changed and not texts_changed:
+        return _snapshot(session)
+
     session.ensure_baseline()
     rebased: dict[str, list[int]] = {}
-    if new_cues is not None:
+    if cues_changed and new_cues is not None:
         rebased = session.replace_review(new_cues, label=label, record=False)
-    if texts is not None and track is not None:
-        # 整轨替换的每一格都是最终值（允许清空），但 base 只对**真正改过**的条目
-        # 重设：批量清标点 / 查找替换不该顺手把整条轨的「原文已改」标记抹掉。
+    if texts_changed and texts is not None and track is not None:
+        # 整轨替换的每一格都是最终值（允许清空），但 base 只对真正改过的条目重设。
         merged_texts, merged_base, _changed, _kept = merge_translation_texts(
             [cue.text for cue in session.review_cues],
             track.texts,

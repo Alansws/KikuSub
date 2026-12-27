@@ -32,6 +32,7 @@ import { modulePrefs, setLexiconEnabled } from './modulePrefs.svelte';
 import { openPunctPanel } from './punctuationPanel.svelte';
 import { gotoBookmark, markBookmark } from './reviewBookmark.svelte';
 import { closeNotePopover, getNotePopover, stepFlag, toggleCurrentFlag } from './reviewFlags.svelte';
+import { isTextEntryElement } from './reviewFocus';
 import { openRulesHub, rememberRulesTab } from './rulesTab.svelte';
 import { closeSettings, openSettings, settingsNav } from './settings/nav.svelte';
 import { comboMatches, comboOf, resolveShortcut, shortcuts } from './shortcuts.svelte';
@@ -449,14 +450,7 @@ export function createAppShortcuts(deps: AppShortcutsDeps) {
     const typing =
       target &&
       (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
-    const textEntry =
-      target &&
-      (target.tagName === 'TEXTAREA' ||
-        target.isContentEditable ||
-        (target.tagName === 'INPUT' &&
-          ['text', 'search', 'email', 'number', 'password', 'url'].includes(
-            (target as HTMLInputElement).type,
-          )));
+    const textEntry = isTextEntryElement(target);
     if (mod && (e.key === 'z' || e.key === 'Z')) {
       if (!textEntry) {
         e.preventDefault();
