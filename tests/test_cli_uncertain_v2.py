@@ -209,7 +209,7 @@ def test_uncertain_sensitive_redaction_and_export_clips(tmp_path, monkeypatch, c
     empty_res = json.loads(capsys.readouterr().out)
     assert empty_res == {"clips": [], "count": 0, "window_count": 0}
 
-    # 打两条旗并 mock ffmpeg 导出 L/R WAV
+    # 打一条旗并 mock ffmpeg 默认导出单轨 MP3
     tc.post("/api/cues/uncertain", headers=AUTH, json={"index": 1, "on": True})
     monkeypatch.setattr(audio_clip, "probe_audio_stream", lambda _p: True)
     monkeypatch.setattr(audio_clip, "probe_audio_channels", lambda _p: 2)
@@ -222,7 +222,8 @@ def test_uncertain_sensitive_redaction_and_export_clips(tmp_path, monkeypatch, c
     assert _run_cli(monkeypatch, tc, ["uncertain", "export-clips", "--out", str(tmp_path / "clips"), "--json"]) == 0
     clip_res = json.loads(capsys.readouterr().out)
     assert clip_res["count"] == 1 and clip_res["window_count"] == 1
-    assert len(clip_res["clips"][0]["files"]) == 2
+    assert len(clip_res["clips"][0]["files"]) == 1
+    assert clip_res["clips"][0]["files"][0].endswith("_M.mp3")
     assert all(Path(p).is_file() for p in clip_res["clips"][0]["files"])
 
     # export audio-clip --split-lr --normalize
@@ -1033,7 +1034,26 @@ def test_uncertain_export_clips_smart_channels_auto_and_override(
 
     monkeypatch.setattr(audio_clip, "run_command", fake_run)
 
-    # 1. 居中 -> 默认 auto 仅导出 1 个 _M.wav 且 channel_mode == "mono"
+    def _must_not_probe(*_a, **_kw):
+        raise AssertionError("probe_clip_stereo_divergence should not be called on explicit override")
+
+    # 0. 默认（未传 --channels）走 mono 仅导出 1 个 _M.mp3 且不调用声道探针
+    monkeypatch.setattr(audio_clip, "probe_clip_stereo_divergence", _must_not_probe)
+    out0 = tmp_path / "clips_default_mono"
+    assert (
+        _run_cli(
+            monkeypatch,
+            tc,
+            ["uncertain", "export-clips", "--out", str(out0), "--json"],
+        )
+        == 0
+    )
+    res0 = json.loads(capsys.readouterr().out)
+    assert res0["clips"][0]["channel_mode"] == "mono"
+    assert len(res0["clips"][0]["files"]) == 1
+    assert res0["clips"][0]["files"][0].endswith("_M.mp3")
+
+    # 1. 居中 + 显式 --channels auto -> 仅导出 1 个 _M.mp3 且 channel_mode == "mono"
     monkeypatch.setattr(
         audio_clip,
         "probe_clip_stereo_divergence",
@@ -1046,7 +1066,7 @@ def test_uncertain_export_clips_smart_channels_auto_and_override(
         _run_cli(
             monkeypatch,
             tc,
-            ["uncertain", "export-clips", "--out", str(out1), "--json"],
+            ["uncertain", "export-clips", "--out", str(out1), "--channels", "auto", "--json"],
         )
         == 0
     )
@@ -1055,10 +1075,7 @@ def test_uncertain_export_clips_smart_channels_auto_and_override(
     assert len(res1["clips"][0]["files"]) == 1
     assert res1["clips"][0]["files"][0].endswith("_M.mp3")
 
-    # 2. --channels lr 强制导出 2 个 _L/_R.wav 且不调用探针
-    def _must_not_probe(*_a, **_kw):
-        raise AssertionError("probe_clip_stereo_divergence should not be called on explicit override")
-
+    # 2. --channels lr 强制导出 2 个 _L/_R.mp3 且不调用探针
     monkeypatch.setattr(audio_clip, "probe_clip_stereo_divergence", _must_not_probe)
     out2 = tmp_path / "clips_force_lr"
     assert (
@@ -1075,7 +1092,7 @@ def test_uncertain_export_clips_smart_channels_auto_and_override(
     assert res2["clips"][0]["files"][0].endswith("_L.mp3")
     assert res2["clips"][0]["files"][1].endswith("_R.mp3")
 
-    # 3. 偏耳 -> 默认 auto 导出 2 个 _L/_R.wav 且 channel_mode == "lr"
+    # 3. 偏耳 + 显式 --channels auto -> 导出 2 个 _L/_R.mp3 且 channel_mode == "lr"
     monkeypatch.setattr(
         audio_clip,
         "probe_clip_stereo_divergence",
@@ -1088,7 +1105,7 @@ def test_uncertain_export_clips_smart_channels_auto_and_override(
         _run_cli(
             monkeypatch,
             tc,
-            ["uncertain", "export-clips", "--out", str(out3), "--json"],
+            ["uncertain", "export-clips", "--out", str(out3), "--channels", "auto", "--json"],
         )
         == 0
     )
@@ -1096,7 +1113,7 @@ def test_uncertain_export_clips_smart_channels_auto_and_override(
     assert res3["clips"][0]["channel_mode"] == "lr"
     assert len(res3["clips"][0]["files"]) == 2
 
-    # 4. --channels mono 强制覆盖导出 1 个 _M.wav 且不调用探针
+    # 4. --channels mono 强制覆盖导出 1 个 _M.mp3 且不调用探针
     monkeypatch.setattr(audio_clip, "probe_clip_stereo_divergence", _must_not_probe)
     out4 = tmp_path / "clips_force_mono"
     assert (

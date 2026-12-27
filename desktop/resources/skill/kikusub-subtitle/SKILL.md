@@ -32,7 +32,7 @@ updated: 2026-12-26 17:40
 
 - **落盘与试听通道**：切片优先落盘 `$GEMINI_WORKSPACE_DIR`（先 `client:list_dir("$GEMINI_WORKSPACE_DIR")` 取 `<ws>`；未设置该变量的客户端落盘当前会话临时目录）；默认导出 24kHz 48kbps 单声道 **MP3**（需无损传 `--format wav`；`export-windows` 与 `uncertain export-clips` 均已内置弱音动态增益，无需外调 ffmpeg），一律通过当前客户端支持原生音频的读文件工具试听（如 `client:view_file` / `read_file`；**严禁使用 `local-code-mcp:view_file`**，不支持 `.mp3`/`.wav`；勿硬编码 `clip.mp3` 防误听旧文件）。若当前读文件工具返回 `binary file` / `FS_NOT_TEXT` 或明确不支持音频格式，**严禁重复拷贝或改转 `.wav` 重试，立即切换通道 C（`references/text-triage-fallback.md`）**。
 - **并发与清理**：并行试听上限 **≤ 3 窗**且单批总音频 ≤ 120s，听完立即删除临时切片；读切片超时先重试 1 次，仍失败必须 `handoff add` 闭环，禁静默跳过或仅口头备注。
-- **按需升级听音阶梯**（平时默认最省资源：`export-windows` 用 `--channels mono`，`uncertain export-clips` 用 `--channels auto`；仅对局部疑难窗重切，命中缓存秒返）：
+- **按需升级听音阶梯**（平时默认最省资源：`export-windows` 与 `uncertain export-clips` 均默认 `--channels mono`，仅对局部疑难窗重切，命中缓存秒返）：
   1. 常规对白 → `--channels mono`；
   2. 歌曲伴奏 / 强 BGM / 轰鸣盖人声 → 加 `--vocals`（纯人声分离，单次 ≤ 120s）；
   3. 偏耳 / 双声道左右各说各的 → 切 `--channels lr`；
@@ -53,7 +53,7 @@ kikusub transcribe --engine qwen --dual whisper --json
 ### 2.2 通道 A · 全片亲耳听音精校（支持边听边译；未打黄旗首选）
 ```bash
 kikusub checkpoint "<按本次实际任务与区间自拟简短说明>" --json
-kikusub style status --json && kikusub glossary list --json
+kikusub style status --no-examples --json && kikusub glossary list --json
 # 密集音声用 --window 25 --count 3；长片/含留白与 BGM 素材用 --window 50 --count 2（超 20 min 用 --to-time 分棒）
 kikusub export-windows --out <ws> --from-time 00:00 --to-time 15:00 --window 50 --overlap 0.5 --count 2 --channels mono --json
 ```
@@ -66,8 +66,8 @@ kikusub export-windows --out <ws> --from-time 00:00 --to-time 15:00 --window 50 
 4. **长片单棒接力**：单会话连续精听上限 **12–15 分钟（或约 150 条台词，先到为准）**；超 20 分钟用 `--to-time` 分棒。本棒全部写回并同步 `glossary` 后主动停步，汇报已校区间与待决项并给出下一棒起点，全片收尾再走 §3.3 质检。
 
 ### 2.3 通道 B · 人工疑难句专场复核（已有黄旗直奔此处）
-1. **拉齐上下文与规则**：`kikusub uncertain list --status open --with-context 10 --include-rules --json`（一步取回黄旗、`note`、`context_windows[]`、本片专名与 `style_rules`）。
-2. **全员必听原声校验原文**：无论备注写的是审译文、调风格还是重断句，一律跑 `kikusub uncertain export-clips --out <ws> --json`（默认 `--channels auto`，疑难段按 §1 阶梯叠加 `--vocals` / `--channels lr|side`；>15s 超长句用 `export-windows` 分窗精听），并行 `client:view_file` 试听 `clips[].files[]` 先确认原文 100% 准确再修译文/时间轴/断句。
+1. **拉齐上下文与规则**：`kikusub uncertain list --status open --with-context 10 --include-rules --json`（一步取回黄旗、`note`、`context_windows[]`、本片专名与 `style_rules`；需跨分组查全局禁词或已有术语规则时用 `kikusub style search "<关键词>" --json` 或 `kikusub style status --no-examples --json`，勿拉全量样本）。
+2. **全员必听原声校验原文**：无论备注写的是审译文、调风格还是重断句，一律跑 `kikusub uncertain export-clips --out <ws> --json`（默认 `--channels mono` 单轨省读，双耳同时说不同内容或疑难段按 §1 阶梯叠加 `--vocals` / `--channels lr|side`；>15s 超长句用 `export-windows` 分窗精听），并行 `client:view_file` 试听 `clips[].files[]` 先确认原文 100% 准确再修译文/时间轴/断句。
 3. **原子写回并清理**：`kikusub uncertain apply --file /tmp/uncertain_fixes.json --json`（优先稳定 `cue_id`，只认 `ja_after`/`zh_after`/`start`/`end`/`status`/`agent_note`/`splits`，禁传 `text`/`translation`，完整契约见 `cli-reference.md`；确定标 `reviewed` 🟢，拿不准标 `needs_human` 🔴），随后删临时音频。
 
 ## 3. 词表、独立润色翻译与收尾交付
