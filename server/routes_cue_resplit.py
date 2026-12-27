@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import Counter
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
@@ -29,10 +31,12 @@ def resplit_cues(
     request: Request,
     session: Session = Depends(get_session),
 ) -> dict:
-    """把连续选中的 N 条字幕在播放头处原子重断为 2 条（一次历史、全语种同步）。"""
+    """把连续选中的 N 条字幕（N ≥ 1；单句时即 1 → 2）在播放头处原子重断为 2 条（一次历史、全语种同步）。"""
     ordered = sorted({int(i) for i in payload.indices})
-    if len(ordered) < 2 or ordered != list(range(ordered[0], ordered[-1] + 1)):
-        raise HTTPException(status_code=422, detail="至少选中 2 条连续字幕")
+    if len(ordered) < 1:
+        raise HTTPException(status_code=422, detail="至少选中 1 条连续字幕")
+    if ordered != list(range(ordered[0], ordered[-1] + 1)):
+        raise HTTPException(status_code=422, detail="选中的字幕不连续")
     first, last = ordered[0], ordered[-1]
     if first < 0 or last >= len(session.review_cues):
         raise HTTPException(status_code=422, detail="选区字幕下标越界")
@@ -40,6 +44,9 @@ def resplit_cues(
         raise HTTPException(status_code=422, detail="两侧字幕不能同时为空")
 
     span = session.review_cues[first : last + 1]
+    range_counts = Counter((c.start, c.end) for c in session.review_cues)
+    if any(range_counts[(c.start, c.end)] > 1 for c in span):
+        raise HTTPException(status_code=422, detail="同一时间区间有多条字幕，无法重断为两句")
     span_start = min(c.start for c in span)
     span_end = max(c.end for c in span)
     point = round(float(payload.at), 3)
