@@ -151,6 +151,28 @@ test('SOP 里有个人词库这一步，且与 glossary 分得清', () => {
     cliRef.includes('只回条数与 id 摘要'),
     'cli-reference 没写清敏感模式下 lexicon 的脱敏口径',
   );
+
+  // 词库治理全能力对齐契约（2026-12-27）
+  const assetDoc = fs.readFileSync(path.join(SOURCE, 'references', 'asset-workflows.md'), 'utf8');
+  assert.ok(assetDoc.includes('kikusub lexicon audit'), 'asset-workflows 缺少 lexicon audit');
+  assert.ok(
+    assetDoc.includes('kikusub lexicon family link --file'),
+    'asset-workflows 缺少 lexicon family link --file',
+  );
+  assert.ok(
+    assetDoc.includes('relation_notes') || assetDoc.includes('note'),
+    'asset-workflows 缺少自由关系备注说明',
+  );
+  assert.ok(assetDoc.includes('12 条'), 'asset-workflows 缺少单卡 12 条关联上限提示');
+  assert.ok(
+    assetDoc.includes('parent_id') && assetDoc.includes('related_ids'),
+    'asset-workflows 没写清禁止用 lexicon update 直接改关系字段',
+  );
+  assert.ok(cliRef.includes('audit'), 'cli-reference 缺少 audit');
+  assert.ok(cliRef.includes('family link'), 'cli-reference 缺少 family link');
+  assert.ok(cliRef.includes('audio'), 'cli-reference 缺少 audio 子命令');
+  assert.ok(cliRef.includes('--note'), 'cli-reference 缺少 --note 参数');
+  assert.ok(cliRef.includes('--file'), 'cli-reference 缺少 --file 参数');
 });
 
 /**
