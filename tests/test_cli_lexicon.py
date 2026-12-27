@@ -264,3 +264,244 @@ def test_lexicon_add_file_returns_added_ids_and_redacts_in_sensitive(tmp_path: P
     assert "added" not in sens_out
     assert "手応え" not in json.dumps(sens_out, ensure_ascii=False)
     assert "我慢" not in json.dumps(sens_out, ensure_ascii=False)
+
+
+def test_lexicon_stats_audit_and_get_with_sensitive_redaction(tmp_path: Path):
+    audit_resp = {
+        "ok": True,
+        "summary": {"total": 2, "missing_meaning": 0, "missing_romaji": 0, "bracket_tag_cards": 1},
+        "integrity": {"healthy": True, "asymmetric_related": []},
+        "issues": {"near_form_count": 1, "near_forms": [{"left_id": "c1", "right_id": "c2", "left_term": "秘密"}]},
+        "tags": [{"tag": "日常", "count": 2}],
+        "top_sources": [{"source": "SECRET-001", "count": 2}],
+        "audio": {"clips": 1, "total_bytes": 100, "referenced": 1, "orphans": 0},
+        "history": {"can_undo": False},
+    }
+    client = _FakeClient(
+        routes={
+            ("GET", "/api/lexicon/audit?near_form_limit=0&include_suggestions=false"): audit_resp,
+            ("GET", "/api/lexicon/audit?near_form_limit=50&include_suggestions=true"): audit_resp,
+            ("GET", "/api/lexicon/cards/c1"): {
+                "ok": True,
+                "card": {
+                    "id": "c1",
+                    "term": "我慢汁",
+                    "romaji": "gamanjiru",
+                    "meaning": "秘密释义",
+                    "kind": "chunk",
+                    "tags": ["日常"],
+                    "examples": [{"jp": "例句"}],
+                    "parent_id": "",
+                    "relation_notes": {"c2": "秘密备注"},
+                },
+                "relations": {"parent": None, "children": [], "related": [{"id": "c2", "note": "秘密备注"}]},
+            },
+        }
+    )
+    stats = _run(["lexicon", "stats", "--json"], client)
+    assert stats["summary"]["total"] == 2
+    assert stats["integrity"] == {"healthy": True}
+
+    out_audit = tmp_path / "audit.json"
+    audit = _run(["lexicon", "audit", "--out", str(out_audit), "--json"], client)
+    assert audit["out_file"] == str(out_audit.resolve())
+    assert (out_audit.stat().st_mode & 0o777) == 0o600
+
+    sens = _FakeClient(
+        sensitive=True,
+        routes={
+            ("GET", "/api/lexicon/audit?near_form_limit=50&include_suggestions=true"): audit_resp,
+            ("GET", "/api/lexicon/cards/c1"): {
+                "ok": True,
+                "card": {
+                    "id": "c1",
+                    "term": "我慢汁",
+                    "meaning": "秘密释义",
+                    "kind": "chunk",
+                    "tags": ["日常"],
+                    "examples": [{"jp": "例句"}],
+                    "parent_id": "p0",
+                    "relation_notes": {"c2": "秘密备注"},
+                },
+                "relations": {"parent": {"id": "p0"}, "children": [{"id": "k1"}], "related": [{"id": "c2", "note": "秘密备注"}]},
+            },
+        },
+    )
+    s_audit = _run(["lexicon", "audit", "--json"], sens)
+    assert s_audit["redacted"] is True
+    assert s_audit["tags"] == [] and s_audit["tag_count"] == 1
+    assert s_audit["top_sources"] == []
+    assert s_audit["issues"]["near_forms"] == []
+
+    out_card = tmp_path / "card.json"
+    s_get = _run(["lexicon", "get", "c1", "--out", str(out_card), "--json"], sens)
+    dumped = json.dumps(s_get, ensure_ascii=False)
+    assert "我慢汁" not in dumped and "秘密" not in dumped
+    assert s_get["id"] == "c1"
+    assert s_get["parent_id"] == "p0"
+    assert s_get["children_ids"] == ["k1"]
+    assert s_get["related_ids"] == ["c2"]
+    assert s_get["relation_notes_count"] == 1
+    assert (out_card.stat().st_mode & 0o777) == 0o600
+
+
+def test_lexicon_search_romaji_audio_export_routing(tmp_path: Path):
+    client = _FakeClient(
+        routes={
+            ("POST", "/api/lexicon/search"): {"items": [], "total": 0},
+            ("POST", "/api/lexicon/romaji"): {"ok": True, "romaji": "gaman"},
+            ("GET", "/api/lexicon/audio-stats"): {"clips": 2, "referenced": 1, "orphans": 1},
+            ("POST", "/api/lexicon/audio-sweep"): {"marked": 1, "removed": 0, "kept": 1},
+            ("POST", "/api/lexicon/export"): {"path": str(tmp_path / "a.md"), "format": "md", "count": 2, "bytes": 10},
+        }
+    )
+    _run(["lexicon", "search", "我慢", "--tags", "t1,t2", "--sort", "romaji_asc", "--json"], client)
+    assert client.calls[-1] == (
+        "POST",
+        "/api/lexicon/search",
+        {"query": "我慢", "kind": "", "limit": 0, "tags": ["t1", "t2"], "sort": "romaji_asc"},
+    )
+
+    sens = _FakeClient(sensitive=True)
+    with pytest.raises(cli_common.CliError):
+        _run(["lexicon", "search", "--tags", "secret"], sens)
+    with pytest.raises(cli_common.CliError):
+        _run(["lexicon", "romaji", "我慢"], sens)
+
+    assert _run(["lexicon", "romaji", "我慢", "--json"], client)["romaji"] == "gaman"
+    assert _run(["lexicon", "audio", "stats", "--json"], client)["orphans"] == 1
+    assert _run(["lexicon", "audio", "sweep", "--json"], client)["marked"] == 1
+
+    # 默认 json/csv 保留走 GET /api/lexicon/export
+    _run(["lexicon", "export", "--out", str(tmp_path / "a.json"), "--json"], client)
+    assert client.calls[-1][0] == "GET"
+    assert client.calls[-1][1].startswith("/api/lexicon/export?")
+
+    # 扩展格式 / 子集 / theme / no-embed-audio 走 POST /api/lexicon/export
+    _run(
+        ["lexicon", "export", "--out", str(tmp_path / "a.md"), "--format", "md", "--ids", "c1", "c2", "--no-embed-audio", "--json"],
+        client,
+    )
+    assert client.calls[-1][0] == "POST"
+    assert client.calls[-1][1] == "/api/lexicon/export"
+    assert client.calls[-1][2]["card_ids"] == ["c1", "c2"]
+    assert client.calls[-1][2]["embed_audio"] is False
+
+
+def test_lexicon_update_blocks_relation_fields(tmp_path: Path):
+    for key in ("parent_id", "related_ids", "relation_notes"):
+        f = tmp_path / f"bad_{key}.json"
+        f.write_text(json.dumps([{"id": "c1", key: "x"}], ensure_ascii=False), encoding="utf-8")
+        client = _FakeClient()
+        with pytest.raises(cli_common.CliError, match="family link --file"):
+            _run(["lexicon", "update", "--file", str(f)], client)
+
+
+def test_lexicon_merge_dry_run_overflow_and_sensitive_redaction():
+    cards = [{"id": "keep", "term": "K", "tags": ["a"], "examples": [], "related_ids": [f"r{i}" for i in range(10)]}]
+    cards.append({"id": "drop", "term": "D", "tags": ["b"], "examples": [], "related_ids": ["r10", "r11", "r12"]})
+    for i in range(13):
+        cards.append({"id": f"r{i}", "term": f"R{i}", "related_ids": ["keep" if i < 10 else "drop"]})
+
+    client = _FakeClient(
+        routes={
+            ("GET", "/api/lexicon"): {"cards": cards},
+            ("POST", "/api/lexicon/merge"): {"ok": True, "card": {"id": "keep", "term": "机密词"}},
+        }
+    )
+    dry = _run(["lexicon", "merge", "keep", "drop", "--dry-run", "--json"], client)
+    assert dry["related_union_count"] == 13
+    assert dry["related_overflow_count"] == 1
+    assert dry["related_overflow_ids"] == ["r12"]
+
+    sens = _FakeClient(
+        sensitive=True,
+        routes={("POST", "/api/lexicon/merge"): {"ok": True, "card": {"id": "keep", "term": "机密词"}}},
+    )
+    merged = _run(["lexicon", "merge", "keep", "drop", "--json"], sens)
+    assert merged["redacted"] is True
+    assert "results" not in merged
+    assert "机密词" not in json.dumps(merged, ensure_ascii=False)
+
+
+def test_lexicon_family_tree_suggest_and_link_matrix(tmp_path: Path):
+    client = _FakeClient(
+        routes={
+            ("GET", "/api/lexicon/family-tree"): {"roots": [{"id": "p1"}], "ungrouped": ["u1", "u2"]},
+            ("POST", "/api/lexicon/family-suggestions"): {"clusters": [{"parent_id": "p1"}], "pairs": [{}, {}], "count": 2},
+            ("POST", "/api/lexicon/family-link"): {"ok": True, "cards": [{"id": "c1"}, {"id": "c2"}], "history": {}},
+            ("POST", "/api/lexicon/family-link/batch"): {
+                "ok": True,
+                "dry_run": False,
+                "applied": 2,
+                "counts": {"related": 2},
+                "results": [{"index": 1, "note": "秘密备注"}],
+                "history": {},
+            },
+        }
+    )
+    sens = _FakeClient(sensitive=True, routes=client._routes)
+    tree = _run(["lexicon", "family", "tree", "--json"], sens)
+    assert tree["roots_count"] == 1 and tree["ungrouped_count"] == 2
+    sug = _run(["lexicon", "family", "suggest", "--json"], sens)
+    assert sug["count"] == 2 and sug["clusters_count"] == 1
+
+    # 单条 link 不回整库 cards[]
+    lk = _run(["lexicon", "family", "link", "--a", "c1", "--b", "c2", "--action", "related", "--note", "搭配", "--json"], client)
+    assert "cards" not in lk and lk["count"] == 2
+    assert client.calls[-1][2] == {"action": "related", "a_id": "c1", "b_id": "c2", "note": "搭配"}
+
+    # --clear-note 显式传空串
+    _run(["lexicon", "family", "link", "--a", "c1", "--b", "c2", "--action", "related", "--clear-note", "--json"], client)
+    assert client.calls[-1][2]["note"] == ""
+
+    # unparent 只需 --child
+    _run(["lexicon", "family", "link", "--child", "c1", "--action", "unparent", "--json"], client)
+    assert client.calls[-1][2] == {"action": "unparent", "a_id": "c1", "b_id": ""}
+
+    # batch --parent --children
+    _run(["lexicon", "family", "link", "--parent", "p1", "--children", "c1", "c2", "--action", "batch", "--json"], client)
+    assert client.calls[-1][2] == {"action": "batch", "parent_id": "p1", "child_ids": ["c1", "c2"]}
+
+    # 互斥与安全守卫
+    with pytest.raises(cli_common.CliError):
+        _run(["lexicon", "family", "link", "--parent", "p1", "--child", "c1", "--dry-run"], client)
+    with pytest.raises(cli_common.CliError):
+        _run(["lexicon", "family", "link", "--a", "c1", "--b", "c2", "--note", "secret"], sens)
+
+    ops_file = tmp_path / "rels.json"
+    ops_file.write_text(json.dumps([{"action": "related", "a_id": "c1", "b_id": "c2", "note": "秘密备注"}]), encoding="utf-8")
+    with pytest.raises(cli_common.CliError):
+        _run(["lexicon", "family", "link", "--file", str(ops_file), "--parent", "p1"], client)
+
+    batch_sens = _run(["lexicon", "family", "link", "--file", str(ops_file), "--json"], sens)
+    assert batch_sens["redacted"] is True
+    assert batch_sens["applied"] == 2
+    assert "results" not in batch_sens
+    assert "秘密备注" not in json.dumps(batch_sens, ensure_ascii=False)
+
+
+def test_lexicon_review_queue_and_grade_int_mapping():
+    client = _FakeClient(
+        routes={
+            ("POST", "/api/lexicon/review/queue"): {"items": []},
+            ("POST", "/api/lexicon/review/grade"): {"ok": True, "card": {"id": "c1", "term": "秘密词"}, "history": {}},
+        }
+    )
+    _run(
+        ["lexicon", "review-queue", "--scope", "tag", "--tag", "日常", "--source", "EP1", "--family-id", "p1", "--limit", "10", "--json"],
+        client,
+    )
+    assert client.calls[-1][2] == {"scope": "tag", "limit": 10, "tag": "日常", "source": "EP1", "family_id": "p1"}
+
+    for raw, expected in [("again", 1), ("hard", 2), ("good", 3), ("easy", 4), ("3", 3)]:
+        _run(["lexicon", "review-grade", "c1", raw, "--json"], client)
+        assert client.calls[-1][2] == {"card_id": "c1", "grade": expected}
+
+    sens = _FakeClient(sensitive=True, routes=client._routes)
+    with pytest.raises(cli_common.CliError):
+        _run(["lexicon", "review-queue", "--tag", "secret"], sens)
+    graded = _run(["lexicon", "review-grade", "c1", "good", "--json"], sens)
+    assert graded["redacted"] is True and graded["grade"] == 3
+    assert "card" not in graded
+    assert "秘密词" not in json.dumps(graded, ensure_ascii=False)
