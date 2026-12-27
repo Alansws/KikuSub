@@ -228,9 +228,9 @@ def test_batch_patch_validation_errors_no_side_effect_no_leak(store_path: Path):
     e1 = style.upsert_example_with_item(
         {"jp": "秘密原文A", "bad_zh": "秘密坏A", "good_zh": "秘密好A", "terms": ["a"], "reason": "r"}
     )[1]
-    e2 = style.upsert_example_with_item(
+    style.upsert_example_with_item(
         {"jp": "秘密原文B", "bad_zh": "秘密坏B", "good_zh": "秘密好B", "terms": ["b"], "reason": "r"}
-    )[1]
+    )
     snapshot = copy.deepcopy(style.load_store(store_path))
 
     bad_cases = [
