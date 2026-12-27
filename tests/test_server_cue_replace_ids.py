@@ -221,3 +221,101 @@ def test_replace_all_is_one_history_step_and_undo_restores_flags(client: TestCli
     data = undo.json()
     assert data["cues"][0]["text"] == "あっ、すごい"
     assert len(data["uncertain"]) == 1
+
+
+# --------------------------------------------------------------------------- 无变化不记历史
+
+
+def _history_items(client: TestClient) -> list[dict]:
+    return client.get("/api/cues/history", headers=AUTH).json()["items"]
+
+
+def _seed_with_translation(client: TestClient) -> tuple[list[dict], list[str]]:
+    cues = _seed(client)
+    texts = ["译文一", "译文二"]
+    res = client.post(
+        "/api/translations",
+        headers=AUTH,
+        json={"lang": "zh-Hans", "texts": texts},
+    )
+    assert res.status_code == 201, res.text
+    return cues, texts
+
+
+def _replace_all_both(
+    client: TestClient,
+    cues: list[dict],
+    texts: list[str],
+    label: str = "查找替换（测试）",
+    *,
+    with_id: bool = True,
+) -> dict:
+    payload_cues = [
+        {
+            "start": c["start"],
+            "end": c["end"],
+            "text": c["text"],
+            **({"id": c["id"]} if with_id else {}),
+        }
+        for c in cues
+    ]
+    res = client.post(
+        "/api/cues/replace-all",
+        headers=AUTH,
+        json={"label": label, "cues": payload_cues, "lang": "zh-Hans", "texts": texts},
+    )
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def test_replace_all_noop_does_not_record_history(client: TestClient) -> None:
+    cues, texts = _seed_with_translation(client)
+    before = _history_items(client)
+
+    data = _replace_all_both(client, cues, texts, label="原样提交")
+
+    assert len(_history_items(client)) == len(before), "内容完全一致时不得压入幽灵历史步"
+    assert data["cues"] == cues
+    assert client.get("/api/translations", headers=AUTH).json()["items"][0]["texts"] == texts
+
+
+def test_replace_all_noop_without_ids_does_not_record_history(client: TestClient) -> None:
+    cues, texts = _seed_with_translation(client)
+    before = _history_items(client)
+
+    data = _replace_all_both(client, cues, texts, with_id=False)
+
+    assert len(_history_items(client)) == len(before)
+    assert [c["id"] for c in data["cues"]] == [c["id"] for c in cues], "空 id 视为未指定，不应改旧 id"
+
+
+def test_replace_all_only_cues_changed_records_one_step(client: TestClient) -> None:
+    cues, texts = _seed_with_translation(client)
+    before = _history_items(client)
+    changed = [dict(c) for c in cues]
+    changed[0]["text"] = "改过的原文"
+
+    data = _replace_all_both(client, changed, texts, label="只改原文")
+
+    after = _history_items(client)
+    assert len(after) == len(before) + 1
+    assert after[-1]["label"] == "只改原文"
+    assert [c["text"] for c in data["cues"]] == ["改过的原文", cues[1]["text"]]
+    assert client.get("/api/translations", headers=AUTH).json()["items"][0]["texts"] == texts
+
+
+def test_replace_all_only_texts_changed_records_one_step(client: TestClient) -> None:
+    cues, texts = _seed_with_translation(client)
+    before = _history_items(client)
+    changed_texts = ["译文一改", "译文二改"]
+
+    data = _replace_all_both(client, cues, changed_texts, label="只改译文")
+
+    after = _history_items(client)
+    assert len(after) == len(before) + 1
+    assert after[-1]["label"] == "只改译文"
+    assert [c["id"] for c in data["cues"]] == [c["id"] for c in cues]
+    assert (
+        client.get("/api/translations", headers=AUTH).json()["items"][0]["texts"]
+        == changed_texts
+    )
