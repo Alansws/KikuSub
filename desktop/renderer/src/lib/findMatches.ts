@@ -183,3 +183,156 @@ export function highlightSegments(
   if (last < text.length) parts.push(plainSegment(text.slice(last)));
   return parts.length ? parts : [plainSegment(text)];
 }
+
+const TRACK_ORDER: Record<FindTrack, number> = { source: 0, target: 1 };
+
+/**
+ * 单处替换后定位下一处「待处理」命中：严格跳到被替换区间 [start, start + inserted)
+ * 之后，再按 cue → track → start 顺序找；找不到就回绕到列表头。
+ *
+ * 调用方传入的 nextHits 必须已经排除 skipped 与 consumed（本轮因替换新产生的命中），
+ * 否则回绕会落回刚写入的替换文本，造成「棒 → 肉棒」越替越长。
+ */
+export function nextHitIndexAfterReplace(
+  nextHits: readonly FindHit[],
+  replaced: Pick<FindHit, 'cue' | 'track' | 'start'>,
+  insertedLength: number,
+): { pos: number; wrapped: boolean } {
+  if (!nextHits.length) return { pos: 0, wrapped: false };
+  const afterOffset = replaced.start + Math.max(0, insertedLength);
+  const repTrackOrder = TRACK_ORDER[replaced.track];
+  const idx = nextHits.findIndex((m) => {
+    if (m.cue !== replaced.cue) return m.cue > replaced.cue;
+    const mTrackOrder = TRACK_ORDER[m.track];
+    if (mTrackOrder !== repTrackOrder) return mTrackOrder > repTrackOrder;
+    return m.start >= afterOffset;
+  });
+  if (idx >= 0) return { pos: idx, wrapped: false };
+  return { pos: 0, wrapped: true };
+}
+
+/** 单处替换造成文本位移后，平移同一 cue/track 里位于替换点之后的锚点。 */
+export function shiftAnchorsAfterReplace(
+  anchors: FindSkipAnchor[],
+  cue: number,
+  track: FindTrack,
+  at: number,
+  removed: number,
+  inserted: number,
+): FindSkipAnchor[] {
+  if (!anchors.length) return anchors;
+  const delta = inserted - removed;
+  if (!delta) return anchors;
+  let changed = false;
+  const next = anchors.map((anchor) => {
+    if (anchor.cue !== cue || anchor.track !== track) return anchor;
+    if (anchor.start <= at) return anchor;
+    changed = true;
+    return { ...anchor, start: Math.max(at, anchor.start + delta) };
+  });
+  return changed ? next : anchors;
+}
+
+/** 整批替换后按替换前命中的累计位移重定位锚点（skipped 与 consumed 共用）。 */
+export function reseatAnchorsAfterReplaceAll(
+  anchors: FindSkipAnchor[],
+  hits: readonly FindHit[],
+  inserted: number,
+): FindSkipAnchor[] {
+  if (!anchors.length || !hits.length) return anchors;
+  const byTrack = new Map<string, FindHit[]>();
+  for (const hit of hits) {
+    const key = `${hit.cue}:${hit.track}`;
+    const list = byTrack.get(key);
+    if (list) list.push(hit);
+    else byTrack.set(key, [hit]);
+  }
+  let changed = false;
+  const next = anchors.map((anchor) => {
+    let shift = 0;
+    for (const hit of byTrack.get(`${anchor.cue}:${anchor.track}`) ?? []) {
+      if (hit.start < anchor.start) shift += inserted - (hit.end - hit.start);
+    }
+    if (!shift) return anchor;
+    changed = true;
+    return { ...anchor, start: Math.max(0, anchor.start + shift) };
+  });
+  return changed ? next : anchors;
+}
+
+/**
+ * 刚写入的替换区间 [replaced.start, replaced.start + insertedLength) 重叠的新命中。
+ * 用半开区间相交（hit.start < end && hit.end > replaced.start）而非仅判起点，
+ * 这样左跨界新拼出的命中（如 aab 里 ab → bb 得 abb，新 ab 在 [0,2) 与写入区间 [1,3) 重叠）
+ * 也会被标记为 consumed，而紧邻未受影响的旧命中（hit.end === replaced.start 或 hit.start === end）不会误伤。
+ */
+export function replacementHitAnchors(
+  rawHits: readonly FindHit[],
+  replaced: Pick<FindHit, 'cue' | 'track' | 'start'>,
+  insertedLength: number,
+): FindSkipAnchor[] {
+  if (insertedLength <= 0) return [];
+  const end = replaced.start + insertedLength;
+  const out: FindSkipAnchor[] = [];
+  for (const hit of rawHits) {
+    if (hit.cue !== replaced.cue || hit.track !== replaced.track) continue;
+    if (hit.start < end && hit.end > replaced.start) {
+      out.push({ cue: hit.cue, track: hit.track, start: hit.start });
+    }
+  }
+  return out;
+}
+
+/**
+ * 整批替换后，所有与新写入替换区间有重叠的新命中（同上，采用半开区间相交）。
+ * prevHits 是替换前实际替换掉的命中，必须按 (cue, track, start) 升序（matches 天然满足）。
+ */
+export function replacementHitAnchorsAfterReplaceAll(
+  prevHits: readonly FindHit[],
+  nextHits: readonly FindHit[],
+  insertedLength: number,
+): FindSkipAnchor[] {
+  if (insertedLength <= 0 || !prevHits.length) return [];
+  const deltaByTrack = new Map<string, number>();
+  const ranges: Array<{ cue: number; track: FindTrack; start: number; end: number }> = [];
+  for (const hit of prevHits) {
+    const key = `${hit.cue}:${hit.track}`;
+    const delta = deltaByTrack.get(key) ?? 0;
+    const start = hit.start + delta;
+    ranges.push({ cue: hit.cue, track: hit.track, start, end: start + insertedLength });
+    deltaByTrack.set(key, delta + insertedLength - (hit.end - hit.start));
+  }
+  const out: FindSkipAnchor[] = [];
+  for (const hit of nextHits) {
+    if (
+      ranges.some(
+        (r) =>
+          r.cue === hit.cue &&
+          r.track === hit.track &&
+          hit.start < r.end &&
+          hit.end > r.start,
+      )
+    ) {
+      out.push({ cue: hit.cue, track: hit.track, start: hit.start });
+    }
+  }
+  return out;
+}
+
+/** 合并锚点列表并按 findHitKey 去重（保持 a 的顺序在前）。 */
+export function mergeAnchors(
+  a: readonly FindSkipAnchor[],
+  b: readonly FindSkipAnchor[],
+): FindSkipAnchor[] {
+  if (!b.length) return a as FindSkipAnchor[];
+  if (!a.length) return [...b];
+  const seen = new Set(a.map(findHitKey));
+  const out = [...a];
+  for (const anchor of b) {
+    const key = findHitKey(anchor);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(anchor);
+  }
+  return out;
+}

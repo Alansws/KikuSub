@@ -10,6 +10,7 @@
  */
 
 import { tick } from 'svelte';
+import { confirmSheet } from './confirmSheet.svelte';
 import {
   app,
   findState,
@@ -27,7 +28,13 @@ import {
   filterSkippedHits,
   findHitKey,
   highlightSegments,
+  mergeAnchors,
+  nextHitIndexAfterReplace,
   ordinalOfHit,
+  replacementHitAnchors,
+  replacementHitAnchorsAfterReplaceAll,
+  reseatAnchorsAfterReplaceAll,
+  shiftAnchorsAfterReplace,
   skippedStartsByCueTrack,
   type FindHit,
   type FindSkipAnchor,
@@ -39,6 +46,8 @@ export function createReviewFind() {
   /** 正在提交单处替换：挡住连点，避免两个 patch 请求把 pos 抢乱。 */
   let busy = $state(false);
   let skipped = $state<FindSkipAnchor[]>([]);
+  /** 本轮因替换新产生、不再算待处理命中的锚点（与 skipped 同样平移/清空）。 */
+  let consumed = $state<FindSkipAnchor[]>([]);
 
   /**
    * 搜索范围跟随当前显示模式：原文只搜原文、译文只搜译文、双语两条都搜。
@@ -55,8 +64,11 @@ export function createReviewFind() {
   );
 
   const skippedKeys = $derived(new Set(skipped.map(findHitKey)));
-  /** 待处理命中：跳过的不再参与上一处/下一处/替换，本轮到它就直接略过。 */
-  const matches = $derived(filterSkippedHits(rawMatches, skippedKeys));
+  const consumedKeys = $derived(new Set(consumed.map(findHitKey)));
+  /** 跳过的与已消费的合集：matches 过滤与 replaceAllInTracks 的 skip 参数必须共用同一口径。 */
+  const excludedKeys = $derived(new Set([...skippedKeys, ...consumedKeys]));
+  /** 待处理命中：跳过的不再参与上一处/下一处/替换；替换新产生的命中也不再回绕命中。 */
+  const matches = $derived(filterSkippedHits(rawMatches, excludedKeys));
   const skippedCount = $derived(
     skipped.length ? countSkippedHits(rawMatches, skippedKeys) : 0,
   );
@@ -80,6 +92,7 @@ export function createReviewFind() {
 
   function resetSession() {
     skipped = [];
+    consumed = [];
     findState.pos = 0;
   }
 
@@ -116,7 +129,26 @@ export function createReviewFind() {
 
   // 关掉查找栏就结束「本轮」：下次重开时不记得上一轮跳过过谁。
   $effect(() => {
-    if (!findState.open && skipped.length) skipped = [];
+    if (!findState.open && (skipped.length || consumed.length)) {
+      skipped = [];
+      consumed = [];
+    }
+  });
+
+  let lastRevisionKey = '';
+  let ownRevisionKey = '';
+  const revisionKey = () => `${app.cuesRevision}:${app.translationsRevision}`;
+
+  // 外部编辑 / ⌘Z 撤回 / 重做会改变 revision：旧的跳过与已消费锚点已不对应同一段文本，清空。
+  // 自己替换产生的 revision 变化记录在 ownRevisionKey 里，必须保留锚点（它们已被平移）。
+  $effect(() => {
+    const key = revisionKey();
+    if (key === lastRevisionKey) return;
+    if (busy) return;
+    lastRevisionKey = key;
+    if (key === ownRevisionKey) return;
+    if (skipped.length) skipped = [];
+    if (consumed.length) consumed = [];
   });
 
   // 原文 / 译文 / 双语切换会改变搜索范围，旧的跳过锚点不再对应同一批命中。
@@ -150,17 +182,10 @@ export function createReviewFind() {
     removed: number,
     inserted: number,
   ) {
-    if (!skipped.length) return;
-    const delta = inserted - removed;
-    if (!delta) return;
-    let changed = false;
-    const next = skipped.map((anchor) => {
-      if (anchor.cue !== cue || anchor.track !== track) return anchor;
-      if (anchor.start <= at) return anchor;
-      changed = true;
-      return { ...anchor, start: Math.max(at, anchor.start + delta) };
-    });
-    if (changed) skipped = next;
+    const nextSkipped = shiftAnchorsAfterReplace(skipped, cue, track, at, removed, inserted);
+    if (nextSkipped !== skipped) skipped = nextSkipped;
+    const nextConsumed = shiftAnchorsAfterReplace(consumed, cue, track, at, removed, inserted);
+    if (nextConsumed !== consumed) consumed = nextConsumed;
   }
 
   function revealHit(hit: FindHit | undefined) {
@@ -168,29 +193,9 @@ export function createReviewFind() {
     jumpToCue(hit.cue);
   }
 
-  /**
-   * 整批替换未跳过的命中以后，同一轨里被跳过的字符会随前面的删/插整体平移。
-   * 按替换前的未跳过命中累计位移，把跳过锚点搬到新位置，删除线才不会消失。
-   */
   function reseatSkippedAfterReplaceAll(hits: FindHit[], inserted: number) {
-    if (!skipped.length) return;
-    const byTrack = new Map<string, FindHit[]>();
-    for (const hit of hits) {
-      const key = `${hit.cue}:${hit.track}`;
-      let list = byTrack.get(key);
-      if (!list) {
-        list = [];
-        byTrack.set(key, list);
-      }
-      list.push(hit);
-    }
-    skipped = skipped.map((anchor) => {
-      let shift = 0;
-      for (const hit of byTrack.get(`${anchor.cue}:${anchor.track}`) ?? []) {
-        if (hit.start < anchor.start) shift += inserted - (hit.end - hit.start);
-      }
-      return shift ? { ...anchor, start: Math.max(0, anchor.start + shift) } : anchor;
-    });
+    const nextSkipped = reseatAnchorsAfterReplaceAll(skipped, hits, inserted);
+    if (nextSkipped !== skipped) skipped = nextSkipped;
   }
 
   function go(delta: number) {
@@ -199,7 +204,9 @@ export function createReviewFind() {
     if (!total) {
       toast(
         rawMatches.length
-          ? '本轮匹配都已跳过，改一下查找词可以重新开始'
+          ? skippedCount
+            ? '本轮匹配都已跳过，改一下查找词可以重新开始'
+            : '当前匹配都已处理，改一下查找词可以重新开始'
           : '没有找到匹配的文本',
         'warn',
       );
@@ -215,7 +222,9 @@ export function createReviewFind() {
     if (!total) {
       toast(
         rawMatches.length
-          ? '本轮匹配都已跳过，改一下查找词可以重新开始'
+          ? skippedCount
+            ? '本轮匹配都已跳过，改一下查找词可以重新开始'
+            : '当前匹配都已处理，改一下查找词可以重新开始'
           : '没有可替换的匹配',
         'warn',
       );
@@ -223,51 +232,66 @@ export function createReviewFind() {
     }
     const hit = matches[Math.min(findState.pos, total - 1)];
     if (!hit) return;
-    const posBefore = findState.pos;
     const query = findState.query;
     const replacement = findState.replacement;
     const caseSensitive = findState.caseSensitive;
     const removed = hit.end - hit.start;
     busy = true;
     try {
-      const ok =
+      const result =
         hit.track === 'source'
           ? await replaceInCue(hit.cue, query, replacement, caseSensitive, hit.start)
           : await replaceInTranslation(hit.cue, query, replacement, caseSensitive, hit.start);
-      if (!ok) return;
+      if (result === 'failed') return;
+      if (result === 'replaced') ownRevisionKey = revisionKey();
       const where = hit.track === 'source' ? '原文' : '译文';
       // 请求期间用户把查找栏关了：替换照常生效，但不要再抢选中/滚动。
       if (!findState.open) {
-        toast(`已替换 1 处${where}`);
+        if (result === 'replaced') toast(`已替换 1 处${where}`);
         return;
       }
       // 请求期间用户改了查找条件：替换已经发生，但不要拿旧位置继续前进。
       if (findState.query !== query || findState.caseSensitive !== caseSensitive) {
-        toast(`已替换 1 处${where}`);
+        if (result === 'replaced') toast(`已替换 1 处${where}`);
         return;
       }
-      // 被替换的命中已经从数组消失，后面的跳过锚点要跟着平移。
+      if (result === 'noop') {
+        if (matches.length > 1) {
+          const { pos, wrapped } = nextHitIndexAfterReplace(matches, hit, replacement.length);
+          findState.pos = pos;
+          revealHit(matches[pos]);
+          toast(
+            `替换内容与当前文本相同，已跳到下一处${wrapped ? '（已回到第一处）' : ''}`,
+            'info',
+          );
+        } else {
+          toast('替换内容与当前文本相同，未做修改', 'info');
+        }
+        return;
+      }
+      // 被替换的命中已经从数组消失，后面的跳过/已消费锚点要跟着平移。
       shiftAnchors(hit.cue, hit.track, hit.start, removed, replacement.length);
+      consumed = mergeAnchors(
+        consumed,
+        replacementHitAnchors(rawMatches, hit, replacement.length),
+      );
       const left = matches.length;
       if (!left) {
         findState.pos = 0;
-        // 还有没被替换的命中，说明它们都已经标记跳过了，不能因为“没得替换”就清标记。
-        if (!rawMatches.length) skipped = [];
+        if (!rawMatches.length) {
+          skipped = [];
+          consumed = [];
+        }
         toast(
-          rawMatches.length
+          skippedCount
             ? '已替换完最后一处待处理匹配，其余都已跳过'
             : '已替换最后一处，本轮没有待处理匹配了',
         );
         return;
       }
-      let wrapped = false;
-      if (posBefore >= left) {
-        findState.pos = 0;
-        wrapped = true;
-      } else {
-        findState.pos = Math.min(posBefore, left - 1);
-      }
-      revealHit(matches[findState.pos]);
+      const { pos, wrapped } = nextHitIndexAfterReplace(matches, hit, replacement.length);
+      findState.pos = pos;
+      revealHit(matches[pos]);
       toast(`已替换 1 处${where}${wrapped ? '，已回到第一处' : ''}`);
     } finally {
       busy = false;
@@ -281,7 +305,9 @@ export function createReviewFind() {
     if (!total) {
       toast(
         rawMatches.length
-          ? '本轮匹配都已跳过，改一下查找词可以重新开始'
+          ? skippedCount
+            ? '本轮匹配都已跳过，改一下查找词可以重新开始'
+            : '当前匹配都已处理，改一下查找词可以重新开始'
           : '没有可跳过的匹配',
         'warn',
       );
@@ -315,29 +341,77 @@ export function createReviewFind() {
     const query = findState.query;
     const replacement = findState.replacement;
     const caseSensitive = findState.caseSensitive;
+    const tracksKey = tracks.join(',');
+    const revBefore = revisionKey();
     const activeBefore = matches.slice();
+    if (!activeBefore.length) {
+      toast(
+        rawMatches.length
+          ? skippedCount
+            ? '剩余命中都已跳过，没有可替换的'
+            : '当前匹配都已处理，没有可替换的'
+          : '没有找到匹配的文本',
+        'warn',
+      );
+      return;
+    }
     busy = true;
     try {
+      if (replacement === '') {
+        const ok = await confirmSheet({
+          title: '确认删除全部匹配文本？',
+          message: `「替换为」为空，将删除当前未跳过的 ${activeBefore.length} 处「${query}」（⌘Z 可一步撤回）。`,
+          confirmLabel: '全部删除',
+          destructive: true,
+        });
+        if (!ok) return;
+        // 弹窗期间若用户关了查找栏、改了条件、切了轨道或外部修订号已变化，中止提交
+        if (
+          !findState.open ||
+          findState.query !== query ||
+          findState.replacement !== replacement ||
+          findState.caseSensitive !== caseSensitive ||
+          tracks.join(',') !== tracksKey
+        ) {
+          return;
+        }
+        if (revisionKey() !== revBefore) {
+          toast('字幕内容已更新，请重新确认后再批量删除', 'warn');
+          return;
+        }
+      }
+      const targets = matches.slice();
+      if (!targets.length) {
+        toast('没有可替换的匹配', 'warn');
+        return;
+      }
       // 原文 + 译文一次提交：双语模式下只压一步历史，⌘Z 一次退干净。
+      // 必须传 excludedKeys（skipped ∪ consumed），避免二次膨胀及位移失配。
       const counts = await replaceAllInTracks(
         query,
         replacement,
         caseSensitive,
         tracks,
-        skippedKeys,
+        excludedKeys,
       );
+      if (counts.failed) return;
       const count = counts.source + counts.target;
       if (!count) {
-        toast(
-          skippedCount ? '剩余命中都已跳过，没有可替换的' : '没有找到匹配的文本',
-          'warn',
-        );
+        toast('替换内容与当前文本完全相同，未做修改', 'info');
         return;
       }
+      ownRevisionKey = revisionKey();
       findState.pos = 0;
-      // 请求期间用户改了查找条件：跳过集合已经被重置，不要再用旧位移去搬。
-      if (findState.query === query && findState.caseSensitive === caseSensitive) {
-        reseatSkippedAfterReplaceAll(activeBefore, replacement.length);
+      if (
+        findState.query === query &&
+        findState.caseSensitive === caseSensitive &&
+        tracks.join(',') === tracksKey
+      ) {
+        reseatSkippedAfterReplaceAll(targets, replacement.length);
+        consumed = mergeAnchors(
+          reseatAnchorsAfterReplaceAll(consumed, targets, replacement.length),
+          replacementHitAnchorsAfterReplaceAll(targets, rawMatches, replacement.length),
+        );
       }
       const kept = skippedCount;
       const detail =

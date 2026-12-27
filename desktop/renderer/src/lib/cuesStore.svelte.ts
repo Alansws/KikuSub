@@ -71,35 +71,38 @@ export function closeFind() {
   findState.pos = 0;
 }
 
+export type ReplaceOneResult = 'replaced' | 'noop' | 'failed';
+
 export async function replaceInCue(
   index: number,
   query: string,
   replacement: string,
   caseSensitive: boolean,
   at = -1,
-): Promise<boolean> {
+): Promise<ReplaceOneResult> {
   const cue = app.cues[index];
-  if (!cue || !query) return false;
+  if (!cue || !query) return 'failed';
   let text: string;
   if (at >= 0 && at + query.length <= cue.text.length) {
     const hitText = cue.text.slice(at, at + query.length);
     if (caseSensitive ? hitText !== query : hitText.toLowerCase() !== query.toLowerCase()) {
-      return false;
+      return 'failed';
     }
     text = cue.text.slice(0, at) + replacement + cue.text.slice(at + query.length);
   } else {
     const pattern = new RegExp(escapeRe(query), caseSensitive ? '' : 'i');
-    if (!pattern.test(cue.text)) return false;
+    if (!pattern.test(cue.text)) return 'failed';
     text = cue.text.replace(pattern, () => replacement);
   }
+  if (text === cue.text) return 'noop';
   try {
     const data = await api.patchCue(index, { text });
     applyCueSnapshot(data);
     scheduleDraftSave();
-    return true;
+    return 'replaced';
   } catch (err) {
     toast((err as Error).message, 'error');
-    return false;
+    return 'failed';
   }
 }
 
@@ -120,30 +123,31 @@ export async function replaceInTranslation(
   replacement: string,
   caseSensitive: boolean,
   at = -1,
-): Promise<boolean> {
+): Promise<ReplaceOneResult> {
   const lang = app.trackLang;
   const track = app.translations[lang];
   const text = track?.texts[index] ?? '';
-  if (!track || !query) return false;
+  if (!track || !query) return 'failed';
   let nextText: string;
   if (at >= 0 && at + query.length <= text.length) {
     const hitText = text.slice(at, at + query.length);
     if (caseSensitive ? hitText !== query : hitText.toLowerCase() !== query.toLowerCase()) {
-      return false;
+      return 'failed';
     }
     nextText = text.slice(0, at) + replacement + text.slice(at + query.length);
   } else {
     const pattern = new RegExp(escapeRe(query), caseSensitive ? '' : 'i');
-    if (!pattern.test(text)) return false;
+    if (!pattern.test(text)) return 'failed';
     nextText = text.replace(pattern, () => replacement);
   }
+  if (nextText === text) return 'noop';
   try {
     applyTranslationTrack(await api.patchTranslation(lang, index, nextText));
     scheduleDraftSave();
-    return true;
+    return 'replaced';
   } catch (err) {
     toast((err as Error).message, 'error');
-    return false;
+    return 'failed';
   }
 }
 
@@ -153,7 +157,7 @@ export async function replaceAllInTracks(
   caseSensitive: boolean,
   tracks: ('source' | 'target')[],
   skip?: Set<string>,
-): Promise<{ source: number; target: number }> {
+): Promise<{ source: number; target: number; failed?: boolean }> {
   const empty = { source: 0, target: 0 };
   if (!query) return empty;
   const pattern = () => new RegExp(escapeRe(query), caseSensitive ? 'g' : 'gi');
@@ -164,6 +168,7 @@ export async function replaceAllInTracks(
     const texts = app.cues.map((cue, index) =>
       cue.text.replace(pattern(), (match, ...args) => {
         if (skip?.has(`${index}:source:${matchStart(args)}`)) return match;
+        if (match === replacement) return match;
         sourceCount += 1;
         return replacement;
       }),
@@ -178,6 +183,7 @@ export async function replaceAllInTracks(
     nextTexts = track.texts.map((text, index) =>
       text.replace(pattern(), (match, ...args) => {
         if (skip?.has(`${index}:target:${matchStart(args)}`)) return match;
+        if (match === replacement) return match;
         targetCount += 1;
         return replacement;
       }),
@@ -200,7 +206,7 @@ export async function replaceAllInTracks(
     return { source: sourceCount, target: targetCount };
   } catch (err) {
     toast((err as Error).message, 'error');
-    return empty;
+    return { source: 0, target: 0, failed: true };
   }
 }
 
@@ -248,43 +254,55 @@ export async function updateTranslation(index: number, text: string) {
 let lastUndoInvoke = 0;
 let lastRedoInvoke = 0;
 const UNDO_DEDUPE_SECONDS = 0.06;
+/** 撤回/重做按调用顺序串行执行：连按不并发乱序，也不丢步。 */
+let historyChain: Promise<void> = Promise.resolve();
 
-export async function undo() {
-  const now = Date.now() / 1000;
-  if (now - lastUndoInvoke < UNDO_DEDUPE_SECONDS) return;
-  lastUndoInvoke = now;
-  resetExportCoalesce();
-  try {
-    const data = await api.undo();
-    applyCueSnapshot(data, { applyClientState: true });
-    await loadTranslations();
-    await refreshQa();
-    play.selected = clampSelectedIndex(play.selected, app.cues.length);
-    play.selectNonce += 1;
-    scheduleDraftSave();
-    toast(data.undone ? `已撤回：${data.undone}` : '已撤回');
-  } catch (err) {
-    toast((err as Error).message, 'warn');
-  }
+function enqueueHistory(task: () => Promise<void>): Promise<void> {
+  const run = historyChain.then(task, task);
+  historyChain = run.catch(() => {});
+  return run;
 }
 
-export async function redo() {
+export function undo(): Promise<void> {
   const now = Date.now() / 1000;
-  if (now - lastRedoInvoke < UNDO_DEDUPE_SECONDS) return;
+  if (now - lastUndoInvoke < UNDO_DEDUPE_SECONDS) return Promise.resolve();
+  lastUndoInvoke = now;
+  return enqueueHistory(async () => {
+    try {
+      resetExportCoalesce();
+      const data = await api.undo();
+      applyCueSnapshot(data, { applyClientState: true });
+      await loadTranslations();
+      await refreshQa();
+      play.selected = clampSelectedIndex(play.selected, app.cues.length);
+      play.selectNonce += 1;
+      scheduleDraftSave();
+      toast(data.undone ? `已撤回：${data.undone}` : '已撤回');
+    } catch (err) {
+      toast((err as Error).message, 'warn');
+    }
+  });
+}
+
+export function redo(): Promise<void> {
+  const now = Date.now() / 1000;
+  if (now - lastRedoInvoke < UNDO_DEDUPE_SECONDS) return Promise.resolve();
   lastRedoInvoke = now;
-  resetExportCoalesce();
-  try {
-    const data = await api.redo();
-    applyCueSnapshot(data, { applyClientState: true });
-    await loadTranslations();
-    await refreshQa();
-    play.selected = clampSelectedIndex(play.selected, app.cues.length);
-    play.selectNonce += 1;
-    scheduleDraftSave();
-    toast(data.redone ? `已重做：${data.redone}` : '已重做');
-  } catch (err) {
-    toast((err as Error).message, 'warn');
-  }
+  return enqueueHistory(async () => {
+    try {
+      resetExportCoalesce();
+      const data = await api.redo();
+      applyCueSnapshot(data, { applyClientState: true });
+      await loadTranslations();
+      await refreshQa();
+      play.selected = clampSelectedIndex(play.selected, app.cues.length);
+      play.selectNonce += 1;
+      scheduleDraftSave();
+      toast(data.redone ? `已重做：${data.redone}` : '已重做');
+    } catch (err) {
+      toast((err as Error).message, 'warn');
+    }
+  });
 }
 
 export async function updateCue(index: number, patch: Partial<Cue>, label = '') {
