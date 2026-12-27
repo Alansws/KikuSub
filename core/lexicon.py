@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Literal
 
-from . import lexicon_ops
+from . import lexicon_family, lexicon_ops
 from .ja_romaji import auto_romaji
 from .lexicon_ops import MAX_EXAMPLE, MAX_MEANING, MAX_NOTE, TermConflictError
 from .romaji_kana import fold_script, is_kana_only
@@ -155,6 +155,7 @@ class Card:
     last_seen_at: float = 0.0
     parent_id: str = ""
     related_ids: list[str] = field(default_factory=list)
+    relation_notes: dict[str, str] = field(default_factory=dict)
     mastery: int = 0
     review_count: int = 0
     next_review_at: float = 0.0
@@ -243,7 +244,7 @@ class Card:
             "created_at", "updated_at", "hits", "encounters", "last_seen_at",
             "parent_id", "related_ids", "mastery", "review_count", "next_review_at",
             "stability_days", "difficulty", "lapses", "last_review_at", "meaning_mode",
-            "srs_version",
+            "srs_version", "relation_notes",
         }
         return cls(
             id=_clip(data.get("id"), 64),
@@ -265,6 +266,7 @@ class Card:
             last_seen_at=float(data.get("last_seen_at") or updated),
             parent_id=_clip(data.get("parent_id"), 64),
             related_ids=_dedupe(related)[:12],
+            relation_notes=lexicon_family.normalize_relation_notes(data.get("relation_notes")),
             mastery=mastery,
             review_count=max(0, int(data.get("review_count") or 0)),
             next_review_at=float(data.get("next_review_at") or 0.0),
@@ -611,6 +613,7 @@ def _apply_upsert(index: _CardIndex, raw: dict | Card) -> tuple[Card, dict]:
                 (("kind",), "kind"),
                 (("parent_id",), "parent_id"),
                 (("related_ids",), "related_ids"),
+                (("relation_notes",), "relation_notes"),
                 (("mastery",), "mastery"),
                 (("review_count",), "review_count"),
                 (("next_review_at",), "next_review_at"),

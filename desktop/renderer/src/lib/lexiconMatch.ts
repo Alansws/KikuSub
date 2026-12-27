@@ -28,6 +28,7 @@ export interface ComposedRun {
   findCur: boolean;
   findSkipped: boolean;
   cardId: string | null;
+  lexAdj?: boolean;
 }
 
 interface TrieNode {
@@ -44,6 +45,82 @@ export interface LexiconMatcher {
 const RE_KANJI = /[\u4E00-\u9FFF]/;
 const RE_HIRAGANA = /[\u3041-\u3096]/;
 const RE_KANA_ONLY = /^[\u3041-\u3096\u30A1-\u30F6ー]+$/;
+
+const jaSegmenter =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter('ja', { granularity: 'word' })
+    : null;
+
+// 语法尾缀词表：只收高频粘附在同一 ICU token 内的平假名助动词/助词/接尾辞。
+// 严禁加入「も」(なんで→なんでも)、「り」(にわ→にわとり)、「し」(はな→はなし)、
+// 「ら/さ」(かわ→かわら / いま→いまさら)、「よ」(なか→なかよし)、「たり」(もの→ものがたり)。
+const GRAMMATICAL_TAIL_WORDS = [
+  'だ', 'です', 'ます', 'た', 'ね', 'な', 'の', 'か', 'は', 'が', 'に', 'で', 'と',
+  'ぞ', 'ぜ', 'して', 'した', 'する', 'いる', 'いて', 'いた',
+  'けど', 'けれど', 'たち', 'なさい', 'いう', 'いえば', 'いい',
+  'から', 'まで', 'だけ', 'ほど', 'など',
+];
+const TAIL_WORD_SET = new Set(GRAMMATICAL_TAIL_WORDS);
+const MAX_TAIL_WORD = Math.max(...GRAMMATICAL_TAIL_WORDS.map((w) => w.length));
+// 功能词：即使 token 后面只是语法尾缀，也不允许从功能词中间截出（防 から→からだ）。
+const FUNCTION_TERMS = new Set([
+  'から', 'まで', 'より', 'だけ', 'ほど', 'など', 'って', 'けど', 'けれど', 'ので', 'のに',
+  'ても', 'でも', 'しか', 'ばかり', 'くらい', 'ぐらい',
+  'は', 'が', 'を', 'に', 'で', 'と', 'も', 'の', 'へ', 'や', 'か', 'ね', 'よ', 'な', 'さ', 'わ', 'ぞ', 'ぜ',
+]);
+
+interface WordBoundaries {
+  starts: Set<number>;
+  ends: Set<number>;
+  tokenStart: Int32Array;
+  tokenEnd: Int32Array;
+}
+
+const boundaryCache = new Map<string, WordBoundaries>();
+const MAX_BOUNDARY_CACHE = 512;
+
+function computeBoundaries(text: string): WordBoundaries | null {
+  if (!jaSegmenter) return null;
+  const cached = boundaryCache.get(text);
+  if (cached) return cached;
+
+  const starts = new Set<number>();
+  const ends = new Set<number>();
+  const len = text.length;
+  const tokenStart = new Int32Array(len);
+  const tokenEnd = new Int32Array(len);
+
+  for (const seg of jaSegmenter.segment(text)) {
+    const a = seg.index;
+    const b = a + seg.segment.length;
+    starts.add(a);
+    ends.add(b);
+    for (let k = a; k < b && k < len; k += 1) {
+      tokenStart[k] = a;
+      tokenEnd[k] = b;
+    }
+  }
+
+  const out: WordBoundaries = { starts, ends, tokenStart, tokenEnd };
+  if (boundaryCache.size >= MAX_BOUNDARY_CACHE) boundaryCache.clear();
+  boundaryCache.set(text, out);
+  return out;
+}
+
+function isGrammaticalTailSequence(rem: string): boolean {
+  const n = rem.length;
+  if (n === 0) return false;
+  const dp = new Uint8Array(n + 1);
+  dp[0] = 1;
+  for (let i = 0; i < n; i += 1) {
+    if (!dp[i]) continue;
+    const limit = Math.min(n, i + MAX_TAIL_WORD);
+    for (let j = i + 1; j <= limit; j += 1) {
+      if (TAIL_WORD_SET.has(rem.slice(i, j))) dp[j] = 1;
+    }
+  }
+  return dp[n] === 1;
+}
 
 /**
  * 严格 1:1 UTF-16 等长折叠：
@@ -283,23 +360,38 @@ export function matchLexiconSpans(
 ): LexiconSpan[] {
   if (!matcher || !text) return [];
   const folded = foldForMatch(text);
+  const boundaries = computeBoundaries(text);
   const spans: LexiconSpan[] = [];
   const len = folded.length;
   let i = 0;
 
   while (i < len) {
+    if (boundaries && !boundaries.starts.has(i)) {
+      i += 1;
+      continue;
+    }
     let node: TrieNode | undefined = matcher.root;
     let best: LexiconSpan | null = null;
     for (let j = i; j < len; j += 1) {
       node = node.children.get(folded.charCodeAt(j));
       if (!node) break;
       if (node.cardId !== null) {
-        best = {
-          start: i,
-          end: j + 1,
-          cardId: node.cardId,
-          exact: node.exact,
-        };
+        const end = j + 1;
+        let ok = true;
+        if (boundaries && node.exact && !boundaries.ends.has(end)) {
+          ok =
+            boundaries.tokenStart[end] === i &&
+            !FUNCTION_TERMS.has(folded.slice(i, end)) &&
+            isGrammaticalTailSequence(text.slice(end, boundaries.tokenEnd[end]));
+        }
+        if (ok) {
+          best = {
+            start: i,
+            end,
+            cardId: node.cardId,
+            exact: node.exact,
+          };
+        }
       }
     }
     if (best) {
@@ -352,6 +444,7 @@ export function composeHighlightRuns(
   const runs: ComposedRun[] = [];
   let fi = 0;
   let li = 0;
+  let prevLexIdx: number | null = null;
 
   for (let k = 0; k < sorted.length - 1; k += 1) {
     const a = sorted[k];
@@ -366,6 +459,7 @@ export function composeHighlightRuns(
       li < lexSpans.length && lexSpans[li].start <= a && lexSpans[li].end >= b
         ? lexSpans[li]
         : null;
+    const lexAdj = lexSpan !== null && prevLexIdx !== null && li !== prevLexIdx;
 
     runs.push({
       text: text.slice(a, b),
@@ -373,7 +467,9 @@ export function composeHighlightRuns(
       findCur: findSeg?.cur ?? false,
       findSkipped: findSeg?.skipped ?? false,
       cardId: lexSpan?.cardId ?? null,
+      ...(lexAdj ? { lexAdj: true } : {}),
     });
+    prevLexIdx = lexSpan ? li : null;
   }
 
   return runs;

@@ -575,6 +575,12 @@ def detach_children(cards: list[Any], parent_id: str) -> int:
         if str(getattr(card, "parent_id", "") or "").strip() == target:
             card.parent_id = ""
             count += 1
+        rel = getattr(card, "related_ids", None)
+        if rel and target in rel:
+            card.related_ids = [rid for rid in rel if rid != target]
+        notes = getattr(card, "relation_notes", None)
+        if isinstance(notes, dict):
+            notes.pop(target, None)
     return count
 
 
@@ -869,17 +875,6 @@ def merge_cards_in_place(cards: list[Any], keep_id: str, drop_id: str):
     keep.updated_at = time.time()
     if keep.parent_id == drop_id:
         keep.parent_id = ""
-    for card in cards:
-        if card.id == drop_id or card.id == keep_id:
-            continue
-        if card.parent_id == drop_id:
-            card.parent_id = keep_id
-        related: list[str] = []
-        for rid in card.related_ids or []:
-            target = keep_id if rid == drop_id else rid
-            if target != card.id and target not in related:
-                related.append(target)
-        card.related_ids = related
     merged_related: list[str] = []
     for raw_rid in (*(keep.related_ids or ()), *(drop.related_ids or ())):
         rid = clip(str(raw_rid or "").strip(), 64)
@@ -887,7 +882,42 @@ def merge_cards_in_place(cards: list[Any], keep_id: str, drop_id: str):
             merged_related.append(rid)
             if len(merged_related) >= 12:
                 break
+    merged_set = set(merged_related)
+    for card in cards:
+        if card.id == drop_id or card.id == keep_id:
+            continue
+        if card.parent_id == drop_id:
+            card.parent_id = keep_id
+        notes = getattr(card, "relation_notes", None)
+        has_drop = bool(card.related_ids and drop_id in card.related_ids)
+        # 兼容历史单边关联：keep 未满 12 条时顺手把指向 drop 的卡也收入 merged_related。
+        if has_drop and card.id not in merged_set and len(merged_related) < 12:
+            merged_related.append(card.id)
+            merged_set.add(card.id)
+        if card.id in merged_set:
+            related: list[str] = []
+            for rid in card.related_ids or []:
+                target = keep_id if rid == drop_id else rid
+                if target != card.id and target not in related:
+                    related.append(target)
+            card.related_ids = related
+            if isinstance(notes, dict) and drop_id in notes:
+                dropped_note = notes.pop(drop_id)
+                if keep_id not in notes:
+                    notes[keep_id] = dropped_note
+        else:
+            if has_drop:
+                card.related_ids = [rid for rid in card.related_ids if rid != drop_id]
+            if isinstance(notes, dict):
+                notes.pop(drop_id, None)
     keep.related_ids = merged_related
+    keep_notes = dict(getattr(keep, "relation_notes", None) or {})
+    keep_notes.pop(drop_id, None)
+    keep_notes.pop(keep_id, None)
+    for rid, note in (getattr(drop, "relation_notes", None) or {}).items():
+        if rid in merged_set and rid not in keep_notes:
+            keep_notes[rid] = note
+    keep.relation_notes = {rid: note for rid, note in keep_notes.items() if rid in merged_set}
     cards[:] = [card for card in cards if card.id != drop_id]
     return keep, cards
 

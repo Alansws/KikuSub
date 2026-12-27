@@ -181,6 +181,7 @@ class FamilyLinkRequest(BaseModel):
     b_id: str = Field(default="", max_length=64)
     parent_id: str = Field(default="", max_length=64)
     child_ids: list[str] = Field(default_factory=list, max_length=500)
+    note: str | None = Field(default=None, max_length=80)
 
 
 class FamilyIgnoreRequest(BaseModel):
@@ -623,7 +624,7 @@ def family_link(payload: FamilyLinkRequest, session: Session = Depends(get_sessi
         elif action == "unparent":
             lexicon_family.link_parent(cards, payload.a_id, "")
         elif action == "related":
-            lexicon_family.link_related(cards, payload.a_id, payload.b_id)
+            lexicon_family.link_related(cards, payload.a_id, payload.b_id, note=payload.note)
         elif action == "unrelate":
             lexicon_family.link_related(cards, payload.a_id, payload.b_id, remove=True)
         elif action == "batch":

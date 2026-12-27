@@ -843,9 +843,48 @@ def test_family_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     related = client.post(
         "/api/lexicon/family-link",
         headers=AUTH,
-        json={"action": "related", "a_id": parent["id"], "b_id": child["id"]},
+        json={"action": "related", "a_id": parent["id"], "b_id": child["id"], "note": "从句引申"},
     )
     assert related.status_code == 200
+    cards_after = {c["id"]: c for c in related.json()["cards"]}
+    assert cards_after[parent["id"]]["relation_notes"][child["id"]] == "从句引申"
+    assert cards_after[child["id"]]["relation_notes"][parent["id"]] == "从句引申"
+    # 一步 ⌘Z 撤回带备注的关联
+    undone = client.post("/api/lexicon/undo", headers=AUTH)
+    assert undone.status_code == 200 and undone.json()["ok"]
+    cards_undone = {c["id"]: c for c in client.get("/api/lexicon", headers=AUTH).json()["cards"]}
+    assert child["id"] not in cards_undone[parent["id"]].get("related_ids", [])
+    assert child["id"] not in cards_undone[parent["id"]].get("relation_notes", {})
+    # 重新写入后用 note="" 清空备注（保留关联），再 unrelate 全清
+    client.post(
+        "/api/lexicon/family-link",
+        headers=AUTH,
+        json={"action": "related", "a_id": parent["id"], "b_id": child["id"], "note": "临时说明"},
+    )
+    cleared = client.post(
+        "/api/lexicon/family-link",
+        headers=AUTH,
+        json={"action": "related", "a_id": parent["id"], "b_id": child["id"], "note": ""},
+    )
+    assert cleared.status_code == 200
+    cards_cleared = {c["id"]: c for c in cleared.json()["cards"]}
+    assert child["id"] in cards_cleared[parent["id"]]["related_ids"]
+    assert child["id"] not in cards_cleared[parent["id"]].get("relation_notes", {})
+    unrel = client.post(
+        "/api/lexicon/family-link",
+        headers=AUTH,
+        json={"action": "unrelate", "a_id": parent["id"], "b_id": child["id"]},
+    )
+    assert unrel.status_code == 200
+    cards_unrel = {c["id"]: c for c in unrel.json()["cards"]}
+    assert child["id"] not in cards_unrel[parent["id"]].get("related_ids", [])
+    # note 超 80 字返回 422
+    too_long = client.post(
+        "/api/lexicon/family-link",
+        headers=AUTH,
+        json={"action": "related", "a_id": parent["id"], "b_id": child["id"], "note": "字" * 81},
+    )
+    assert too_long.status_code == 422
     tree = client.get("/api/lexicon/family-tree", headers=AUTH).json()
     assert tree["roots"]
 

@@ -2,7 +2,8 @@
   /**
    * 核对台高亮词条的轻量悬停释义浮卡（portal 到 body + 视口夹紧）。
    */
-  import { readingLabel } from '../../lib/lexicon.svelte';
+  import { MacButton } from '../ui';
+  import { openLexiconDeriveFrom, readingLabel } from '../../lib/lexicon.svelte';
   import {
     cancelLexiconHoverClose,
     clearLexiconHover,
@@ -12,7 +13,7 @@
   } from '../../lib/lexiconHover.svelte';
   import { jumpToLexiconCard } from '../../lib/lexiconJump.svelte';
   import { anchorPopover } from '../../lib/popoverAnchor';
-  import { stageFullscreen } from '../../lib/stageFullscreen.svelte';
+  import { exitStageFullscreen, stageFullscreen } from '../../lib/stageFullscreen.svelte';
   import { app } from '../../lib/store.svelte';
 
   let { scope }: { scope: LexiconHoverScope } = $props();
@@ -69,16 +70,33 @@
       {:else}
         <span></span>
       {/if}
-      <button
-        type="button"
-        class="lex-hc-jump"
-        onclick={(e) => {
-          e.stopPropagation();
-          void jumpToLexiconCard(card.id);
-        }}
-      >
-        查看词卡详情
-      </button>
+      <div class="lex-hc-acts">
+        <MacButton
+          size="sm"
+          variant="ghost"
+          onclick={async (e: MouseEvent) => {
+            e.stopPropagation();
+            const cue = lexiconHover.cueIndex;
+            clearLexiconHover();
+            if (stageFullscreen.active) {
+              await exitStageFullscreen();
+            }
+            openLexiconDeriveFrom(card, { cueIndex: cue });
+          }}
+        >
+          以此句引申新卡
+        </MacButton>
+        <button
+          type="button"
+          class="lex-hc-jump"
+          onclick={(e) => {
+            e.stopPropagation();
+            void jumpToLexiconCard(card.id);
+          }}
+        >
+          查看词卡详情
+        </button>
+      </div>
     </div>
   </div>
 {/if}
@@ -129,9 +147,10 @@
   }
   .lex-hc-foot {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: var(--sp-2);
+    gap: var(--sp-1) var(--sp-2);
     padding-top: 2px;
     border-top: 1px solid var(--line-2);
   }
@@ -139,6 +158,13 @@
     font-size: var(--fs-label, 11px);
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .lex-hc-acts {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    margin-left: auto;
   }
   .lex-hc-jump {
     appearance: none;
@@ -150,6 +176,7 @@
     font-weight: 500;
     color: var(--accent-text);
     cursor: pointer;
+    white-space: nowrap;
   }
   .lex-hc-jump:hover {
     background: var(--accent-soft);

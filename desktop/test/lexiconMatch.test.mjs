@@ -125,3 +125,159 @@ test('composeHighlightRuns：与 查找高亮 交叉合成不丢字不偏移', (
     ],
   );
 });
+
+test('词边界护栏：拦截用户反例、词内片段、片假名尾缀与平假名复合词误伤', () => {
+  const onlyNande = buildLexiconMatcher([{ id: 'nande', term: 'なんで' }]);
+  assert.deepEqual(matchLexiconSpans('それが おっぱいミルクなんですけど', onlyNande), []);
+  assert.deepEqual(matchLexiconSpans('なんでもないよ', onlyNande), []);
+  assert.deepEqual(
+    matchLexiconSpans('なんで泣いてるの？', onlyNande).map((s) => 'なんで泣いてるの？'.slice(s.start, s.end)),
+    ['なんで'],
+  );
+
+  const both = buildLexiconMatcher([
+    { id: 'nande', term: 'なんで' },
+    { id: 'nandeskedo', term: 'なんですけど' },
+  ]);
+  const bothText = 'それが おっぱいミルクなんですけど';
+  assert.deepEqual(
+    matchLexiconSpans(bothText, both).map((s) => ({ sub: bothText.slice(s.start, s.end), cardId: s.cardId })),
+    [{ sub: 'なんですけど', cardId: 'nandeskedo' }],
+  );
+
+  const negatives = [
+    ['みる', 'おっぱいミルク'],
+    ['から', 'からだの奥'],
+    ['ok', 'book'],
+    ['にわ', 'にわとり'],
+    ['なに', 'そんなに'],
+    ['てす', 'テスト'],
+    ['かめ', 'カメラ'],
+    ['ばな', 'バナナ'],
+    ['みる', 'ミルタ'],
+    ['はな', 'はなしを聞く'],
+    ['いま', 'いまさら'],
+    ['なか', 'なかよし'],
+    ['かわ', 'かわら'],
+    ['もの', 'ものがたり'],
+  ];
+  for (const [term, sentence] of negatives) {
+    const m = buildLexiconMatcher([{ id: 't', term }]);
+    assert.deepEqual(
+      matchLexiconSpans(sentence, m),
+      [],
+      `Expected no match for "${term}" in "${sentence}"`,
+    );
+  }
+});
+
+test('活用回归与常见表达：完整词形不截短且不误杀', () => {
+  const matcher = buildLexiconMatcher([
+    { id: 'eat', term: '食べる' },
+    { id: 'go', term: '行く' },
+    { id: 'come', term: '来る' },
+    { id: 'bring', term: '持ってくる' },
+    { id: 'good', term: '気持ちいい' },
+    { id: 'sou', term: 'そう' },
+    { id: 'hontou', term: '本当' },
+    { id: 'kimi', term: '君' },
+    { id: 'gomen', term: 'ごめん' },
+    { id: 'dou', term: 'どう' },
+    { id: 'dare', term: '誰' },
+    { id: 'kimochi', term: '気持ち' },
+  ]);
+
+  const cases = [
+    ['食べてたんだ', '食べてた', 'eat'],
+    ['行ったら', '行った', 'go'],
+    ['来たんだ', '来た', 'come'],
+    ['持ってきたんだ', '持ってきた', 'bring'],
+    ['気持ちよかったんだ', '気持ちよかった', 'good'],
+    ['そうだ', 'そう', 'sou'],
+    ['そうですね', 'そう', 'sou'],
+    ['そういう', 'そう', 'sou'],
+    ['そうして', 'そう', 'sou'],
+    ['本当に', '本当', 'hontou'],
+    ['本当は', '本当', 'hontou'],
+    ['君たち', '君', 'kimi'],
+    ['ごめんなさい', 'ごめん', 'gomen'],
+    ['どうぞ', 'どう', 'dou'],
+    ['誰か', '誰', 'dare'],
+  ];
+
+  for (const [sentence, expectedSub, expectedId] of cases) {
+    const spans = matchLexiconSpans(sentence, matcher);
+    assert.deepEqual(
+      spans.map((s) => ({ sub: sentence.slice(s.start, s.end), cardId: s.cardId })),
+      [{ sub: expectedSub, cardId: expectedId }],
+      `Mismatch for "${sentence}"`,
+    );
+  }
+
+  // 仅收录 気持ち（不含 気持ちいい）时，仍应在 気持ちいい / 気持ち悪い 中命中 気持ち
+  const kimochiOnly = buildLexiconMatcher([{ id: 'kimochi', term: '気持ち' }]);
+  for (const sentence of ['気持ちいい', '気持ち悪い']) {
+    const spans = matchLexiconSpans(sentence, kimochiOnly);
+    assert.deepEqual(
+      spans.map((s) => ({ sub: sentence.slice(s.start, s.end), cardId: s.cardId })),
+      [{ sub: '気持ち', cardId: 'kimochi' }],
+      `Mismatch for "${sentence}"`,
+    );
+  }
+});
+
+test('composeHighlightRuns：相邻不同词条标记 lexAdj，同词切分与间隔文本不标记', () => {
+  const matcher = buildLexiconMatcher([
+    { id: 'ippai', term: 'いっぱい' },
+    { id: 'pero', term: 'ぺろぺろ' },
+  ]);
+
+  const adjText = 'いっぱいぺろぺろして';
+  const adjSpans = matchLexiconSpans(adjText, matcher);
+  const adjRuns = composeHighlightRuns(
+    adjText,
+    [{ text: adjText, hit: false, cur: false, skipped: false }],
+    adjSpans,
+  );
+  assert.deepEqual(
+    adjRuns.map((r) => ({ text: r.text, cardId: r.cardId, lexAdj: Boolean(r.lexAdj) })),
+    [
+      { text: 'いっぱい', cardId: 'ippai', lexAdj: false },
+      { text: 'ぺろぺろ', cardId: 'pero', lexAdj: true },
+      { text: 'して', cardId: null, lexAdj: false },
+    ],
+  );
+
+  const splitText = 'いっぱい';
+  const splitSpans = matchLexiconSpans(splitText, matcher);
+  const splitFind = highlightSegments(splitText, 'source', 0, undefined, {
+    open: true,
+    query: 'ぱい',
+    caseSensitive: false,
+    tracks: ['source'],
+  });
+  const splitRuns = composeHighlightRuns(splitText, splitFind, splitSpans);
+  assert.deepEqual(
+    splitRuns.map((r) => ({ text: r.text, cardId: r.cardId, lexAdj: Boolean(r.lexAdj) })),
+    [
+      { text: 'いっ', cardId: 'ippai', lexAdj: false },
+      { text: 'ぱい', cardId: 'ippai', lexAdj: false },
+    ],
+  );
+
+  const gapText = 'いっぱいのぺろぺろ';
+  const gapSpans = matchLexiconSpans(gapText, matcher);
+  const gapRuns = composeHighlightRuns(
+    gapText,
+    [{ text: gapText, hit: false, cur: false, skipped: false }],
+    gapSpans,
+  );
+  assert.deepEqual(
+    gapRuns.map((r) => ({ text: r.text, cardId: r.cardId, lexAdj: Boolean(r.lexAdj) })),
+    [
+      { text: 'いっぱい', cardId: 'ippai', lexAdj: false },
+      { text: 'の', cardId: null, lexAdj: false },
+      { text: 'ぺろぺろ', cardId: 'pero', lexAdj: false },
+    ],
+  );
+});

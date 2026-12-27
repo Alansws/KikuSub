@@ -16,7 +16,7 @@
   import LexiconHoverCard from './LexiconHoverCard.svelte';
   import ReviewFullscreenHud from './ReviewFullscreenHud.svelte';
   import { app, play, translationAt } from '../../lib/store.svelte';
-  import { captionEntriesAt, type CaptionLineEntry } from '../../lib/reviewCues';
+  import { captionEntriesAt, cueIndexAtTimeExclusive, type CaptionLineEntry } from '../../lib/reviewCues';
   import {
     captionPrefs,
     setCaptionPreset,
@@ -136,6 +136,7 @@
   interface StageRun {
     text: string;
     cardId: string | null;
+    lexAdj?: boolean;
   }
 
   function stageRuns(entry: CaptionLineEntry): StageRun[] {
@@ -148,11 +149,17 @@
     }
     const runs: StageRun[] = [];
     let cursor = 0;
+    let prevSpanEnd = -1;
     for (const span of spans) {
       if (span.start > cursor) {
         runs.push({ text: entry.text.slice(cursor, span.start), cardId: null });
       }
-      runs.push({ text: entry.text.slice(span.start, span.end), cardId: span.cardId });
+      runs.push({
+        text: entry.text.slice(span.start, span.end),
+        cardId: span.cardId,
+        ...(span.start === prevSpanEnd ? { lexAdj: true } : {}),
+      });
+      prevSpanEnd = span.end;
       cursor = span.end;
     }
     if (cursor < entry.text.length) {
@@ -382,6 +389,7 @@
                 type="button"
                 tabindex="-1"
                 class="lex-hit"
+                class:lex-adj={run.lexAdj}
                 onpointerdown={(e) => {
                   e.stopPropagation();
                   e.preventDefault();
@@ -393,7 +401,9 @@
                 }}
                 onmouseenter={(e) => {
                   const card = cardById.get(cid);
-                  if (card) scheduleLexiconHover('stage', card, e.currentTarget);
+                  if (card) {
+                    scheduleLexiconHover('stage', card, e.currentTarget, cueIndexAtTimeExclusive(app.cues, play.time));
+                  }
                 }}
                 onmouseleave={scheduleLexiconHoverClose}
               >{run.text}</button>
@@ -910,6 +920,9 @@
     border-bottom: 1.5px solid rgba(255, 214, 102, 0.78);
     cursor: pointer;
     pointer-events: auto;
+  }
+  .caption .lex-hit.lex-adj {
+    margin-inline-start: 0.2em;
   }
   .caption.preset-outline .lex-hit {
     filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.85));

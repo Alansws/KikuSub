@@ -451,3 +451,64 @@ def test_merge_cards_preserves_next_review_at_updates_timestamp_and_keeps_long_r
     assert merged.updated_at > 200.0
     assert merged.related_ids == [long_rel_a, long_rel_b]
     assert all(len(rid) == 48 for rid in merged.related_ids)
+
+
+def test_detach_children_clears_dangling_related_and_notes_without_changing_return():
+    from core import lexicon
+
+    cards = [
+        lexicon.Card(id="c1", term="x", parent_id="parent", related_ids=["parent"], relation_notes={"parent": "来源"}),
+        lexicon.Card(id="c2", term="y", parent_id="other", related_ids=["parent", "c3"], relation_notes={"parent": "旧备注", "c3": "保留"}),
+    ]
+    assert lexicon_ops.detach_children(cards, "parent") == 1
+    assert cards[0].parent_id == "" and cards[0].related_ids == [] and cards[0].relation_notes == {}
+    assert cards[1].parent_id == "other" and cards[1].related_ids == ["c3"] and cards[1].relation_notes == {"c3": "保留"}
+
+
+def test_merge_cards_migrates_relation_notes_and_truncates_symmetrically():
+    from core import lexicon
+
+    # keep 已满 11 条，drop 有 2 条（o12 将被截断到第 13 条）
+    keep_rels = [f"k{i}" for i in range(11)]
+    keep = lexicon.Card(
+        id="keep",
+        term="A",
+        related_ids=keep_rels,
+        relation_notes={"k0": "keep优先"},
+    )
+    drop = lexicon.Card(
+        id="drop",
+        term="B",
+        related_ids=["k0", "k11", "k12", "keep"],
+        relation_notes={"k0": "drop次要", "k11": "迁入keep", "k12": "应截断"},
+    )
+    k0 = lexicon.Card(id="k0", term="K0", related_ids=["keep", "drop"], relation_notes={"keep": "keep优先", "drop": "drop次要"})
+    k11 = lexicon.Card(id="k11", term="K11", related_ids=["drop"], relation_notes={"drop": "迁入keep"})
+    k12 = lexicon.Card(id="k12", term="K12", related_ids=["drop"], relation_notes={"drop": "应截断"})
+
+    merged, remaining = lexicon_ops.merge_cards_in_place([keep, drop, k0, k11, k12], "keep", "drop")
+    by_id = {c.id: c for c in remaining}
+    assert len(merged.related_ids) == 12
+    assert "k11" in merged.related_ids and "k12" not in merged.related_ids
+    assert merged.relation_notes == {"k0": "keep优先", "k11": "迁入keep"}
+    # 第三张卡同步检查：k0 保留 keep 备注，k11 迁到 keep，k12 被截断不能留单边指向
+    assert by_id["k0"].related_ids == ["keep"] and by_id["k0"].relation_notes == {"keep": "keep优先"}
+    assert by_id["k11"].related_ids == ["keep"] and by_id["k11"].relation_notes == {"keep": "迁入keep"}
+    assert by_id["k12"].related_ids == [] and by_id["k12"].relation_notes == {}
+
+
+def test_card_relation_notes_backward_compat_and_partial_upsert():
+    from core import lexicon
+
+    old_card = lexicon.Card.from_mapping({"id": "old1", "term": "旧词"})
+    assert old_card.relation_notes == {}
+    assert "relation_notes" in old_card.to_dict()
+
+    index = lexicon._CardIndex([])
+    lexicon._apply_upsert(index, {"id": "a", "term": "なんで", "relation_notes": {"b": "原关系"}})
+    # 局部更新不带 relation_notes 时保留旧值
+    lexicon._apply_upsert(index, {"id": "a", "term": "なんで", "meaning": "为什么"})
+    assert index.cards[0].relation_notes == {"b": "原关系"}
+    # 显式传入 relation_notes 时覆盖
+    lexicon._apply_upsert(index, {"id": "a", "term": "なんで", "relation_notes": {"b": "新关系"}})
+    assert index.cards[0].relation_notes == {"b": "新关系"}

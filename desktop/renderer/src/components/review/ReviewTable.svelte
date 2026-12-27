@@ -242,6 +242,7 @@
           role="button"
           tabindex="-1"
           class="lex-hit"
+          class:lex-adj={run.lexAdj}
           class:text-hit={run.findHit}
           class:cur={run.findCur}
           class:skipped={run.findSkipped}
@@ -254,7 +255,7 @@
           ondblclick={(e) => e.stopPropagation()}
           onmouseenter={(e) => {
             const card = cardById.get(cid);
-            if (card) scheduleLexiconHover('table', card, e.currentTarget);
+            if (card) scheduleLexiconHover('table', card, e.currentTarget, index);
           }}
           onmouseleave={scheduleLexiconHoverClose}>{run.text}</span
         >
@@ -891,6 +892,9 @@
   .c-text .lex-hit {
     border-bottom: 1.5px solid color-mix(in srgb, var(--accent-ui) 52%, transparent);
     cursor: pointer;
+  }
+  .c-text .lex-hit.lex-adj {
+    margin-inline-start: 0.2em;
   }
   .c-acts {
     display: flex;

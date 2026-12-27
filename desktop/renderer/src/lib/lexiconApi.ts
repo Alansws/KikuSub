@@ -66,6 +66,8 @@ export interface LexiconCard {
   parent_id?: string;
   /** 横向近形关联（`ゆっくり ↔ ゆーっくり`）。 */
   related_ids?: string[];
+  /** 可选自由关系备注（对方 cardId → 自定义说明文本，最多 80 字）。 */
+  relation_notes?: Record<string, string>;
   /** 复习掌握度 0–3（0 = 没记过）。 */
   mastery?: number;
   review_count?: number;
@@ -350,6 +352,7 @@ export function lexiconApi(req: LexiconReq) {
       b_id?: string;
       parent_id?: string;
       child_ids?: string[];
+      note?: string;
     }) =>
       req<{ ok: boolean; cards?: LexiconCard[]; history?: LexiconHistory }>(
         '/api/lexicon/family-link',

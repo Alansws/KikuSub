@@ -15,6 +15,7 @@
     saveCardFields,
     saveCardExamples,
     linkLexiconRelated,
+    openLexiconDeriveFrom,
     speakCard,
     speakLexiconText,
     cardTtsTag,
@@ -46,6 +47,9 @@
   let relateOpen = $state(false);
   let relateQuery = $state('');
   let relateInputEl = $state<HTMLInputElement | null>(null);
+  let noteEditId = $state('');
+  let noteDraft = $state('');
+  let noteInputEl = $state<HTMLInputElement | null>(null);
 
   async function pushSingleToAnki() {
     if (!card || pushingAnki) return;
@@ -75,7 +79,7 @@
   const currentSource = $derived((app.media?.name ?? '').replace(/\.[^.]+$/, ''));
   const allCards = $derived(lexicon.cards);
   const manualRelatedSet = $derived(new Set(card?.related_ids ?? []));
-  const relatedCards = $derived(card ? autoRelatedForCard(card, allCards, 8) : []);
+  const relatedCards = $derived(card ? autoRelatedForCard(card, allCards, 12) : []);
   const relateCandidates = $derived.by(() => {
     if (!card || !relateOpen) return [];
     const q = relateQuery.trim().toLowerCase();
@@ -108,6 +112,8 @@
     editingExample = -1;
     relateOpen = false;
     relateQuery = '';
+    noteEditId = '';
+    noteDraft = '';
   });
 
   async function saveContent() {
@@ -214,6 +220,27 @@
     await linkLexiconRelated(card.id, targetId);
     relateQuery = '';
     relateOpen = false;
+  }
+
+  async function startNoteEdit(targetId: string, currentNote: string) {
+    noteEditId = targetId;
+    noteDraft = currentNote;
+    await tick();
+    noteInputEl?.focus();
+  }
+
+  function cancelNoteEdit() {
+    noteEditId = '';
+    noteDraft = '';
+  }
+
+  async function commitNote() {
+    if (!card || !noteEditId) return;
+    const targetId = noteEditId;
+    const draft = noteDraft.trim().slice(0, 80);
+    noteEditId = '';
+    noteDraft = '';
+    await linkLexiconRelated(card.id, targetId, false, draft);
   }
 
   function ttsHint(): string {
@@ -443,16 +470,36 @@
             <div class="chip-row">
               {#each relatedCards as item (item.id)}
                 {@const isManual = manualRelatedSet.has(item.id)}
+                {@const relNote = isManual ? (card.relation_notes?.[item.id]?.trim() ?? '') : ''}
                 <span class="chip-wrap" class:auto={!isManual}>
                   <button
                     type="button"
                     class="chip-jump"
-                    title={item.meaning?.trim() ? `${item.term} · ${item.meaning.trim()}` : item.term}
-                    onclick={() => (lexicon.drawerId = item.id)}
+                    title={relNote
+                      ? `${item.term} · ${relNote}`
+                      : item.meaning?.trim()
+                        ? `${item.term} · ${item.meaning.trim()}`
+                        : item.term}
+                    onclick={() => {
+                      noteEditId = '';
+                      lexicon.drawerId = item.id;
+                    }}
                   >
-                    {item.term}
+                    {item.term}{#if relNote}<span class="chip-note">· {relNote}</span>{/if}
                   </button>
                   {#if isManual}
+                    <IconButton
+                      class="chip-edit"
+                      size="sm"
+                      label="编辑关系说明"
+                      hint={relNote ? '编辑关系说明' : '添加关系说明'}
+                      onclick={(e: MouseEvent) => {
+                        e.stopPropagation();
+                        void startNoteEdit(item.id, relNote);
+                      }}
+                    >
+                      <Icon name="edit" size={9} />
+                    </IconButton>
                     <button
                       type="button"
                       class="chip-remove"
@@ -470,11 +517,45 @@
             <p class="muted">暂无相关词</p>
           {/if}
 
+          {#if noteEditId}
+            {@const targetCard = allCards.find((c) => c.id === noteEditId)}
+            <div class="note-edit-row" data-lex-rel-note-editor>
+              <span class="note-edit-target">{targetCard?.term ?? ''}</span>
+              <input
+                bind:this={noteInputEl}
+                class="relate-input note-edit-input"
+                maxlength="80"
+                value={noteDraft}
+                placeholder="自由填写关系说明（留空清空）"
+                autocomplete="off"
+                oninput={(e) => (noteDraft = e.currentTarget.value)}
+                onkeydown={(e) => {
+                  if (e.isComposing || e.keyCode === 229) return;
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    cancelNoteEdit();
+                  } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void commitNote();
+                  }
+                }}
+              />
+              <MacButton size="sm" variant="primary" onclick={() => void commitNote()}>保存</MacButton>
+              <MacButton size="sm" variant="ghost" onclick={cancelNoteEdit}>取消</MacButton>
+            </div>
+          {/if}
+
           {#if !relateOpen}
-            <MacButton size="sm" variant="ghost" data-lex-relate-open onclick={() => void openRelateSearch()}>
-              <Icon name="plus" size={11} />
-              <span>关联词条</span>
-            </MacButton>
+            <div class="related-acts">
+              <MacButton size="sm" variant="ghost" data-lex-derive-new onclick={() => openLexiconDeriveFrom(card)}>
+                <Icon name="plus" size={11} />
+                <span>引申新卡</span>
+              </MacButton>
+              <MacButton size="sm" variant="ghost" data-lex-relate-open onclick={() => void openRelateSearch()}>
+                <Icon name="link" size={11} />
+                <span>关联词条</span>
+              </MacButton>
+            </div>
           {:else}
             <div class="relate-search">
               <input
@@ -819,6 +900,23 @@
     font: inherit;
     font-size: var(--fs-label);
     cursor: default;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chip-note {
+    color: var(--ink-2);
+    font-weight: 400;
+    margin-inline-start: var(--sp-1);
+  }
+  .chip-wrap :global(.chip-edit) {
+    color: inherit;
+    opacity: 0.65;
+  }
+  .chip-wrap :global(.chip-edit:hover) {
+    opacity: 1;
+    color: var(--accent-text);
   }
   .chip-remove {
     appearance: none;
@@ -834,6 +932,30 @@
   .chip-remove:hover {
     opacity: 1;
     color: var(--danger);
+  }
+  .related-acts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .note-edit-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .note-edit-target {
+    font-size: var(--fs-label);
+    color: var(--ink-2);
+    max-width: 72px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+  .note-edit-input {
+    flex: 1 1 auto;
+    min-width: 0;
   }
   .relate-search {
     display: flex;

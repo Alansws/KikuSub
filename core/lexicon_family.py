@@ -14,6 +14,27 @@ from typing import Any, Iterable
 from . import lexicon_ops
 
 MIN_CONTAIN_LEN = 2
+MAX_RELATED = 12
+MAX_RELATION_NOTE = 80
+MAX_RELATION_NOTES = 12
+
+
+def normalize_relation_notes(raw: Any) -> dict[str, str]:
+    """归一化自由关系备注映射：只收非空字符串键值，裁剪 64/80，最多 12 条。"""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for raw_key, raw_value in raw.items():
+        if not isinstance(raw_key, str) or not isinstance(raw_value, str):
+            continue
+        key = raw_key.strip()[:64]
+        value = raw_value.strip()[:MAX_RELATION_NOTE]
+        if not key or not value:
+            continue
+        out[key] = value
+        if len(out) >= MAX_RELATION_NOTES:
+            break
+    return out
 
 
 def pair_key(left_id: str, right_id: str) -> str:
@@ -64,23 +85,55 @@ def link_parent(cards: list[Any], child_id: str, parent_id: str) -> dict:
     return {"child_id": child_id, "parent_id": parent}
 
 
-def link_related(cards: list[Any], a_id: str, b_id: str, remove: bool = False) -> dict:
-    """双向维护 related_ids；解绑时两边都去掉。"""
+def link_related(
+    cards: list[Any],
+    a_id: str,
+    b_id: str,
+    remove: bool = False,
+    note: str | None = None,
+) -> dict:
+    """双向维护 related_ids 与可选自由关系备注 relation_notes；解绑时两边都去掉。"""
     index = _by_id(cards)
     if a_id not in index or b_id not in index:
         raise FamilyError("找不到要关联的词条")
     if a_id == b_id:
         raise FamilyError("不能把词条关联到自己")
     a, b = index[a_id], index[b_id]
+    a_notes = getattr(a, "relation_notes", None)
+    if not isinstance(a_notes, dict):
+        a_notes = {}
+        a.relation_notes = a_notes
+    b_notes = getattr(b, "relation_notes", None)
+    if not isinstance(b_notes, dict):
+        b_notes = {}
+        b.relation_notes = b_notes
     if remove:
         a.related_ids = [x for x in (a.related_ids or []) if x != b_id]
         b.related_ids = [x for x in (b.related_ids or []) if x != a_id]
-    else:
-        if b_id not in (a.related_ids or []):
-            a.related_ids = [*(a.related_ids or []), b_id]
-        if a_id not in (b.related_ids or []):
-            b.related_ids = [*(b.related_ids or []), a_id]
-    return {"a_id": a_id, "b_id": b_id, "linked": not remove}
+        a_notes.pop(b_id, None)
+        b_notes.pop(a_id, None)
+        return {"a_id": a_id, "b_id": b_id, "linked": False}
+    a_rel = list(a.related_ids or [])
+    b_rel = list(b.related_ids or [])
+    if (b_id not in a_rel and len(a_rel) >= MAX_RELATED) or (
+        a_id not in b_rel and len(b_rel) >= MAX_RELATED
+    ):
+        raise FamilyError(f"每张词条最多关联 {MAX_RELATED} 个词条")
+    if b_id not in a_rel:
+        a.related_ids = [*a_rel, b_id]
+    if a_id not in b_rel:
+        b.related_ids = [*b_rel, a_id]
+    result: dict[str, Any] = {"a_id": a_id, "b_id": b_id, "linked": True}
+    if note is not None:
+        cleaned = str(note).strip()[:MAX_RELATION_NOTE]
+        if cleaned:
+            a_notes[b_id] = cleaned
+            b_notes[a_id] = cleaned
+        else:
+            a_notes.pop(b_id, None)
+            b_notes.pop(a_id, None)
+        result["note"] = cleaned
+    return result
 
 
 def batch_group_family(cards: list[Any], parent_id: str, child_ids: Iterable[str]) -> dict:
@@ -351,7 +404,8 @@ def family_tree(cards: Iterable[Any]) -> dict:
 
 
 __all__ = [
-    "FamilyError", "pair_key", "find_cycle", "link_parent", "link_related",
+    "FamilyError", "MAX_RELATED", "MAX_RELATION_NOTE", "normalize_relation_notes",
+    "pair_key", "find_cycle", "link_parent", "link_related",
     "batch_group_family", "ignore_pair", "discover_family_suggestions",
     "family_tree", "existing_relations",
 ]

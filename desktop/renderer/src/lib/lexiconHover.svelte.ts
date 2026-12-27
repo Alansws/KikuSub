@@ -10,12 +10,14 @@ export interface LexiconHoverState {
   scope: LexiconHoverScope | null;
   card: LexiconCard | null;
   anchorEl: HTMLElement | null;
+  cueIndex: number;
 }
 
 export const lexiconHover = $state<LexiconHoverState>({
   scope: null,
   card: null,
   anchorEl: null,
+  cueIndex: -1,
 });
 
 let openTimer: ReturnType<typeof setTimeout> | null = null;
@@ -37,6 +39,7 @@ export function clearLexiconHover(): void {
   lexiconHover.scope = null;
   lexiconHover.card = null;
   lexiconHover.anchorEl = null;
+  lexiconHover.cueIndex = -1;
 }
 
 export function cancelLexiconHoverClose(): void {
@@ -50,12 +53,14 @@ export function scheduleLexiconHover(
   scope: LexiconHoverScope,
   card: LexiconCard,
   anchorEl: HTMLElement,
+  cueIndex = -1,
 ): void {
   clearTimers();
   if (lexiconHover.card !== null) {
     lexiconHover.scope = scope;
     lexiconHover.card = card;
     lexiconHover.anchorEl = anchorEl;
+    lexiconHover.cueIndex = cueIndex;
     return;
   }
   openTimer = setTimeout(() => {
@@ -63,6 +68,7 @@ export function scheduleLexiconHover(
     lexiconHover.scope = scope;
     lexiconHover.card = card;
     lexiconHover.anchorEl = anchorEl;
+    lexiconHover.cueIndex = cueIndex;
   }, 140);
 }
 

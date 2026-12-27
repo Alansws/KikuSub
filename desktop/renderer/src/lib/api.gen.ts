@@ -630,6 +630,7 @@ export interface FamilyLinkRequest {
   b_id?: string;
   parent_id?: string;
   child_ids?: string[];
+  note?: string | null;
 }
 
 /** 整段替换句首词表（`extra` 一律归安全档，两个数组都没有 tier 字段）。 */
