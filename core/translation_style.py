@@ -356,7 +356,7 @@ def sanitize_store(data: dict) -> dict:
                 "name": _clip(item.get("name"), MAX_NAME) or pid,
                 "description": _clip(item.get("description"), 200),
                 "max_inject": max(1, min(30, int(item.get("max_inject") or DEFAULT_MAX_TOTAL))),
-                "max_pinned": max(0, min(10, int(item.get("max_pinned") or DEFAULT_MAX_PINNED))),
+                "max_pinned": max(0, min(10, int(item.get("max_pinned") if item.get("max_pinned") is not None else DEFAULT_MAX_PINNED))),
                 # 2026-12-13（S-B5）：自定义分组默认**不再继承 default**。旧实现
                 # 写死 `row["profile"] in {pid, "default"}`，于是 default 里混进
                 # 露骨实拍台词后，新建「ASMR 舔耳」分组也甩不掉它（实测串味）。
