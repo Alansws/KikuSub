@@ -9,7 +9,7 @@ import time
 from core.sensitive import MODE_SENSITIVE, MODE_STANDARD, load_mode, normalize_mode, save_mode
 from .session_history import compute_timeline_snapshot, record_agent_activity
 
-AGENT_TIMELINE_LIMIT = 80
+AGENT_TIMELINE_LIMIT = 500
 ACTIVITY_CATEGORIES = frozenset(
     {"transcribe", "scan", "retry", "qa", "local_llm", "edit", "export", "checkpoint"}
 )

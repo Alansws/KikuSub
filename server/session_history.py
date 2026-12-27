@@ -96,6 +96,7 @@ class HistoryState:
     milestone_id: str = ""
     focus_index: int | None = None
     focus_time: float | None = None
+    pinned: bool = False
 
 
 def coalesce_window(coalesce: str) -> float:
@@ -160,6 +161,7 @@ def serialize_history_state(state: HistoryState) -> dict[str, Any]:
         "actor": state.actor or "user",
         "category": state.category or "",
         "milestone_id": state.milestone_id or "",
+        "pinned": bool(state.pinned),
         "focus_index": int(state.focus_index) if state.focus_index is not None else None,
         "focus_time": round(float(state.focus_time), 3) if state.focus_time is not None else None,
         "coalesce": state.coalesce or "",
@@ -238,6 +240,7 @@ def deserialize_history_state(data: dict[str, Any]) -> HistoryState:
         actor=str(data.get("actor") or "user"),
         category=str(data.get("category") or ""),
         milestone_id=str(data.get("milestone_id") or ""),
+        pinned=bool(data.get("pinned") or False),
         focus_index=int(data["focus_index"]) if data.get("focus_index") is not None else None,
         focus_time=float(data["focus_time"]) if data.get("focus_time") is not None else None,
     )
@@ -351,10 +354,11 @@ def record_history_state(
     coalesce: str = "",
     category: str = "",
     milestone_id: str = "",
+    pinned: bool = False,
     actor: str | None = None,
     focus_index: int | None = None,
     focus_time: float | None = None,
-    history_limit: int = 200,
+    history_limit: int = 500,
 ) -> HistoryState:
     session._ensure_baseline()
     now = time.time()
@@ -378,6 +382,7 @@ def record_history_state(
                 actor=eff_actor,
                 category=category or top.category,
                 milestone_id=milestone_id or top.milestone_id,
+                pinned=pinned or top.pinned,
                 focus_index=eff_focus_index,
                 focus_time=eff_focus_time,
             )
@@ -398,6 +403,7 @@ def record_history_state(
         actor=eff_actor,
         category=category,
         milestone_id=milestone_id,
+        pinned=pinned,
         focus_index=focus_index,
         focus_time=focus_time,
     )
@@ -405,8 +411,24 @@ def record_history_state(
     session.history_cursor = len(session.history) - 1
     overflow = len(session.history) - (history_limit + 1)
     if overflow > 0:
-        del session.history[:overflow]
-        session.history_cursor -= overflow
+        hist = session.history
+        remove: set[int] = set()
+        # 1) 优先从最旧的非固定点开始淘汰；永远不淘汰刚追加的末条
+        for i in range(len(hist) - 1):
+            if len(remove) >= overflow:
+                break
+            st = hist[i]
+            if not (st.pinned or st.milestone_id):
+                remove.add(i)
+        # 2) 极端兜底：栈内几乎全是固定点时，从最旧固定点继续淘汰，保证内存有界
+        for i in range(len(hist) - 1):
+            if len(remove) >= overflow:
+                break
+            if i not in remove:
+                remove.add(i)
+        removed_before_cursor = sum(1 for i in remove if i < session.history_cursor)
+        session.history = [st for i, st in enumerate(hist) if i not in remove]
+        session.history_cursor = max(0, session.history_cursor - removed_before_cursor)
     session.updated_at = now
     return new_state
 
@@ -536,7 +558,7 @@ def compute_timeline_snapshot(
     *,
     limit: int = 30,
     since_id: int | None = None,
-    timeline_limit: int = 80,
+    timeline_limit: int = 500,
 ) -> list[dict[str, Any]]:
     cap = max(1, min(timeline_limit, int(limit or 30)))
     with session.lock:
@@ -733,7 +755,8 @@ def save_persisted_history(session: Session, output_dir: str | Path) -> bool:
     need_history_save = False
     serialized: list[dict[str, Any]] = []
     next_seq = 0
-    cursor = -1
+    raw_cursor = -1
+    tail_cursor = -1
     cur_seq = 0
     media_path = ""
     media_key = ""
@@ -744,16 +767,16 @@ def save_persisted_history(session: Session, output_dir: str | Path) -> bool:
                 cur_seq != session._last_persisted_history_seq
                 or session.history_cursor != session._last_persisted_history_cursor
             ):
-                serialized = [serialize_history_state(s) for s in session.history]
+                total = len(session.history)
+                start = max(0, total - HISTORY_PERSIST_TAIL)
+                serialized = [serialize_history_state(s) for s in session.history[start:]]
                 next_seq = int(session._history_seq)
-                cursor = int(session.history_cursor)
+                raw_cursor = int(session.history_cursor)
+                tail_cursor = max(0, raw_cursor - start)
                 media_path = session.media_path
                 media_key = session.media_key
                 need_history_save = True
     if need_history_save:
-        tail_len = min(len(serialized), HISTORY_PERSIST_TAIL)
-        offset = len(serialized) - tail_len
-        tail_cursor = max(0, cursor - offset)
         save_history_tail(
             output_dir,
             media_path,
@@ -765,7 +788,7 @@ def save_persisted_history(session: Session, output_dir: str | Path) -> bool:
         )
         with session.lock:
             session._last_persisted_history_seq = cur_seq
-            session._last_persisted_history_cursor = cursor
+            session._last_persisted_history_cursor = raw_cursor
         history_saved = True
     timeline_saved = save_persisted_agent_timeline(session, output_dir)
     return history_saved or timeline_saved

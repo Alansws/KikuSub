@@ -46,9 +46,9 @@ from .translation_track import (
 
 log = logging.getLogger("kikusub.workspace")
 
-# 可回溯历史：最多保留 200 步**操作**（另加一条「起始状态」）。
-# 统一历史把字幕、译文、质检、导出设置与 AI 草稿都算进来，200 步足够覆盖长篇精校。
-HISTORY_LIMIT = 200
+# 可回溯历史：最多保留 500 步**操作**（另加一条「起始状态」）。
+# 统一历史把字幕、译文、质检、导出设置与 AI 草稿都算进来，500 步足够覆盖长篇并行精校。
+HISTORY_LIMIT = 500
 # 兼容旧名字：曾经叫 UNDO_LIMIT，语义相同。
 UNDO_LIMIT = HISTORY_LIMIT
 # 会话空闲多久回收（秒）。桌面端通常只有一个会话，这里防的是频繁开关窗口。
@@ -292,6 +292,7 @@ class Session:
         actor: str = "user",
         category: str = "",
         milestone_id: str = "",
+        pinned: bool = False,
         focus_index: int | None = None,
         focus_time: float | None = None,
     ) -> HistoryState:
@@ -312,6 +313,7 @@ class Session:
             actor=actor,
             category=category,
             milestone_id=milestone_id,
+            pinned=bool(pinned),
             focus_index=focus_index,
             focus_time=focus_time,
         )
@@ -343,6 +345,7 @@ class Session:
         *,
         category: str = "",
         milestone_id: str = "",
+        pinned: bool = False,
         focus_index: int | None = None,
         focus_time: float | None = None,
     ) -> None:
@@ -353,6 +356,7 @@ class Session:
                 coalesce=coalesce,
                 category=category,
                 milestone_id=milestone_id,
+                pinned=pinned,
                 focus_index=focus_index,
                 focus_time=focus_time,
                 history_limit=HISTORY_LIMIT,
@@ -414,6 +418,7 @@ class Session:
         ai_draft: dict | None = None,
         coalesce: str = "",
         record: bool = True,
+        pinned: bool = False,
     ) -> None:
         """记一步「渲染层本地状态」的改动。
 
@@ -430,7 +435,7 @@ class Session:
             if ai_draft is not None:
                 self.ai_draft = copy.deepcopy(ai_draft)
             if record:
-                self._record(label, coalesce=coalesce)
+                self._record(label, coalesce=coalesce, pinned=pinned)
                 self.bump()
             else:
                 self.updated_at = time.time()

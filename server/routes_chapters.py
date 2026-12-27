@@ -613,6 +613,13 @@ def claim_chapter_lease(
         owner=payload.owner,
     )
     session.bump("chapters")
+    note_actor_activity(
+        request,
+        session,
+        f"[{win['label']}] 认领章节租约",
+        category="edit",
+        scope_label=win["label"],
+    )
     return {
         **lease,
         "title": win["label"],
@@ -633,17 +640,36 @@ def release_chapter_lease(
     lease_id = str(payload.lease_id or "").strip()
     chapter_q = str(payload.chapter or "").strip()
     if payload.all:
-        released = session.chapter_leases.release(all_leases=True)
+        titles = session.chapter_leases.release_with_titles(all_leases=True)
     elif lease_id:
-        released = session.chapter_leases.release(lease_id=lease_id)
+        titles = session.chapter_leases.release_with_titles(lease_id=lease_id)
     elif chapter_q:
         win = resolve_chapter_window(session, request, chapter_q)
-        released = session.chapter_leases.release(chapter_id=win["chapter_id"])
+        titles = session.chapter_leases.release_with_titles(chapter_id=win["chapter_id"])
     else:
         hdr_lease = extract_lease_token(request)
-        released = session.chapter_leases.release(lease_id=hdr_lease) if hdr_lease else 0
+        titles = session.chapter_leases.release_with_titles(lease_id=hdr_lease) if hdr_lease else []
+    released = len(titles)
     if released > 0:
         session.bump("chapters")
+        if len(titles) == 1:
+            note_actor_activity(
+                request,
+                session,
+                f"[{titles[0]}] 释放章节租约",
+                category="edit",
+                scope_label=titles[0],
+            )
+        else:
+            shown = "、".join(titles[:3])
+            suffix = " 等" if len(titles) > 3 else ""
+            note_actor_activity(
+                request,
+                session,
+                f"释放章节租约（{shown}{suffix}，共 {len(titles)} 章）",
+                category="edit",
+                scope_label="",
+            )
     return {"released": released, "active_leases": session.chapter_leases.list_active()}
 
 

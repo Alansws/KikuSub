@@ -804,7 +804,7 @@ def build_project_report(
         if g:
             advisory_groups.append(g)
 
-    # 3. acoustic_gaps（若存在 pending_qa 阻断组，则仅展示低优空档，避免重复计数）
+    # 3. acoustic_gaps（低优空档已在上游 build_triage_report 剔除；保留兼容分支处理旧 triage dict）
     raw_gaps = list(triage_adv.get("acoustic_gaps") or [])
     gaps_total = int(triage_adv.get("acoustic_gaps_total") or len(raw_gaps))
     if isinstance(pending_qa_chk, Mapping) and pending_qa_total > 0:

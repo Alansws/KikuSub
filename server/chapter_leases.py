@@ -143,6 +143,40 @@ class ChapterLeaseRegistry:
             self._leases[lease_id] = lease
             return lease.to_dict()
 
+    def release_with_titles(
+        self,
+        *,
+        lease_id: str | None = None,
+        chapter_id: str | None = None,
+        all_leases: bool = False,
+    ) -> list[str]:
+        with self._lock:
+            self._prune_locked()
+            removed: list[ChapterLease] = []
+            if all_leases:
+                removed = list(self._leases.values())
+                self._leases.clear()
+            elif lease_id:
+                item = self._leases.pop(str(lease_id).strip(), None)
+                if item is not None:
+                    removed.append(item)
+            elif chapter_id:
+                target = str(chapter_id).strip()
+                to_drop = [
+                    lid for lid, lease in self._leases.items() if lease.chapter_id == target
+                ]
+                for lid in to_drop:
+                    removed.append(self._leases.pop(lid))
+            removed.sort(key=lambda x: (x.start, x.chapter_id, x.chapter_title))
+            titles: list[str] = []
+            seen: set[str] = set()
+            for lease in removed:
+                t = str(lease.chapter_title or lease.chapter_id)
+                if t not in seen:
+                    seen.add(t)
+                    titles.append(t)
+            return titles
+
     def release(
         self,
         *,
@@ -150,24 +184,13 @@ class ChapterLeaseRegistry:
         chapter_id: str | None = None,
         all_leases: bool = False,
     ) -> int:
-        with self._lock:
-            self._prune_locked()
-            if all_leases:
-                count = len(self._leases)
-                self._leases.clear()
-                return count
-            if lease_id:
-                removed = self._leases.pop(str(lease_id).strip(), None)
-                return 1 if removed is not None else 0
-            if chapter_id:
-                target = str(chapter_id).strip()
-                to_drop = [
-                    lid for lid, lease in self._leases.items() if lease.chapter_id == target
-                ]
-                for lid in to_drop:
-                    del self._leases[lid]
-                return len(to_drop)
-            return 0
+        return len(
+            self.release_with_titles(
+                lease_id=lease_id,
+                chapter_id=chapter_id,
+                all_leases=all_leases,
+            )
+        )
 
     def touch_and_validate(
         self,

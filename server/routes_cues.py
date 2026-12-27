@@ -48,7 +48,7 @@ from core.subtitles import (
 )
 from core.textio import next_available_path, write_text_atomic
 
-from .deps import get_session, note_actor_activity, resolve_scope
+from .deps import get_session, note_actor_activity, request_actor, resolve_scope
 from .errors import ApiError
 
 log = logging.getLogger(__name__)
@@ -1014,6 +1014,7 @@ def history_checkpoint(
         ai_draft=payload.ai_draft,
         coalesce=payload.coalesce,
         record=payload.record,
+        pinned=bool(request_actor(request)),
     )
     if payload.record:
         note_actor_activity(request, session, f"检查点：{label}")

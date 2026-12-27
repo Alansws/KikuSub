@@ -61,7 +61,7 @@ MAX_NAME = 40
 DEFAULT_MAX_TOTAL = 12
 DEFAULT_MAX_PINNED = 5
 DEFAULT_MAX_CHARS = 1600
-DEFAULT_MAX_CPL = 14
+DEFAULT_MAX_CPL = 20
 
 #: 蒸馏提示词的**可选**上限：只在调用方显式传 `max_items=MAX_DISTILL_EXAMPLES` 时生效。
 #: 默认（`max_items=None`）是全量打包——静默截断比提示词长更糟（见 `build_distill_prompt`）。
