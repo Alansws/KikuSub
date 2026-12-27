@@ -14,6 +14,7 @@ import {
   setChapterDraftEdge,
 } from './chapters.svelte';
 import { commandPalette } from './commandPalette.svelte';
+import { condensed, toggleAutoPause, toggleSkipSilence } from './condensedState.svelte';
 import { insertCueAt } from './cueInsert.svelte';
 import { copySelectedCue, pasteCueAtPlayhead } from './cueClipboard.svelte';
 import {
@@ -93,6 +94,8 @@ const NO_REPEAT_ACTIONS = new Set([
   'review.auditionCue',
   'review.toggleSnap',
   'review.toggleFit',
+  'review.toggleCondensed',
+  'review.toggleAutoPause',
   'review.speedDown',
   'review.speedDownCoarse',
   'review.speedPause',
@@ -116,6 +119,8 @@ const FULLSCREEN_ALLOWED_ACTIONS = new Set([
   'review.speedUp',
   'review.speedUpCoarse',
   'review.speedReset',
+  'review.toggleCondensed',
+  'review.toggleAutoPause',
 ]);
 
 export function createAppShortcuts(deps: AppShortcutsDeps) {
@@ -181,6 +186,14 @@ export function createAppShortcuts(deps: AppShortcutsDeps) {
         return;
       case 'review.toggleFit':
         if (app.view === 'review') review?.api_toggleFit();
+        return;
+      case 'review.toggleCondensed':
+        toggleSkipSilence();
+        toast(condensed.skipSilence ? '已开启浓缩播放' : '已关闭浓缩播放', 'info');
+        return;
+      case 'review.toggleAutoPause':
+        toggleAutoPause();
+        toast(condensed.autoPauseAfterCue ? '已开启单句末停顿' : '已关闭单句末停顿', 'info');
         return;
       case 'review.speedDown':
         speedDown();

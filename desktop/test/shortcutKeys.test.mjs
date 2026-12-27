@@ -180,3 +180,21 @@ test('搜索：功能名 / 说明 / 符号 / 英文键名都能命中', () => {
   assert.equal(shortcutMatchesQuery('导出', row), false);
   assert.equal(shortcutMatchesQuery('', row), true, '空查询不过滤');
 });
+
+test('精听模式快捷键：浓缩播放默认 C、单句末停顿默认解绑，均在播放与走带分组', () => {
+  const skip = SHORTCUT_DEFS.find((item) => item.id === 'review.toggleCondensed');
+  assert.ok(skip, '缺 review.toggleCondensed');
+  assert.equal(skip.def, 'c');
+  assert.equal(skip.group, '播放与走带');
+  assert.equal(skip.scope, 'review');
+  assert.equal(skip.allowOnControls, true);
+  assert.equal(comboMatches(press('c', { code: 'KeyC' }), skip.def, true), true);
+  assert.equal(comboMatches(press('c', { code: 'KeyC', meta: true }), skip.def, true), false);
+
+  const autoPause = SHORTCUT_DEFS.find((item) => item.id === 'review.toggleAutoPause');
+  assert.ok(autoPause, '缺 review.toggleAutoPause');
+  assert.equal(autoPause.def, '');
+  assert.equal(autoPause.group, '播放与走带');
+  assert.equal(autoPause.scope, 'review');
+  assert.equal(autoPause.allowOnControls, true);
+});
