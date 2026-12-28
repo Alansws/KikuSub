@@ -528,7 +528,16 @@ def import_relay_bundle(
         out_name = str(batch.get("output_file") or "").strip()
         if not out_name or b_from < first or b_to > last or b_from > b_to:
             raise RelayError("中转清单批次范围或文件名无效", status=422)
-        out_path = target_dir / out_name
+        if (
+            "/" in out_name
+            or "\\" in out_name
+            or out_name in {".", ".."}
+            or Path(out_name).is_absolute()
+        ):
+            raise RelayError("中转清单批次文件名不合法", status=422)
+        out_path = (target_dir / out_name).resolve()
+        if not out_path.is_relative_to(target_dir):
+            raise RelayError("中转清单批次文件路径越界", status=422)
         if not out_path.exists():
             raise RelayError(f"缺少第 {batch.get('index')} 批输出文件：{out_name}", status=422)
         try:

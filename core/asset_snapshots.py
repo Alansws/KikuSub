@@ -100,7 +100,14 @@ def _index_path(domain: str, root: Path) -> Path:
 
 
 def _blob_path(domain: str, snapshot_id: str, root: Path) -> Path:
-    return _domain_dir(domain, root) / f"{snapshot_id}.json.gz"
+    sid = str(snapshot_id or "").strip()
+    if not sid or "/" in sid or "\\" in sid or ".." in sid or sid.startswith("."):
+        raise ValueError(f"非法的快照 ID：{snapshot_id!r}")
+    base = _domain_dir(domain, root).resolve()
+    candidate = (base / f"{sid}.json.gz").resolve()
+    if not candidate.is_relative_to(base):
+        raise ValueError(f"快照路径越界：{snapshot_id!r}")
+    return candidate
 
 
 def _write_bytes_atomic(path: Path, data: bytes) -> None:
@@ -198,7 +205,7 @@ def _prune_entries(domain: str, root: Path, entries: list[dict]) -> list[dict]:
         if snap_id:
             try:
                 _blob_path(domain, snap_id, root).unlink(missing_ok=True)
-            except OSError:
+            except (OSError, ValueError):
                 pass
     return _sorted_entries(keep_auto + keep_pinned)
 
@@ -376,7 +383,7 @@ def delete_snapshot(
         _save_index(key, target_root, _sorted_entries(kept))
         try:
             _blob_path(key, wanted, target_root).unlink(missing_ok=True)
-        except OSError:
+        except (OSError, ValueError):
             pass
     return True
 

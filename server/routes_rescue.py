@@ -169,6 +169,14 @@ def export_rescue(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="敏感隔离模式（sensitive）禁止 CLI / Agent 导出候选音频片段",
         )
+    explicit = str(payload.path or "").strip()
+    if explicit:
+        if not Path(explicit).expanduser().is_absolute():
+            raise HTTPException(status_code=422, detail="保存路径必须是绝对路径")
+    else:
+        directory = str(payload.target_dir or "").strip()
+        if directory and not Path(directory).expanduser().is_absolute():
+            raise HTTPException(status_code=422, detail="保存目录必须是绝对路径")
     source = store.path_for_token(payload.token)
     if source is None:
         raise HTTPException(

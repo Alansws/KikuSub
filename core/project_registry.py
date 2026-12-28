@@ -181,7 +181,14 @@ class ProjectRegistry:
         self._loaded = False
 
     def project_dir(self, project_id: str) -> Path:
-        return self.projects_root / project_id
+        pid = str(project_id or "").strip()
+        if not pid or "/" in pid or "\\" in pid or ".." in pid or pid.startswith("."):
+            raise ValueError(f"非法的工程 ID：{project_id!r}")
+        base = self.projects_root.resolve()
+        candidate = (base / pid).resolve()
+        if not candidate.is_relative_to(base):
+            raise ValueError(f"工程目录路径越界：{project_id!r}")
+        return candidate
 
     def project_meta_path(self, project_id: str) -> Path:
         return self.project_dir(project_id) / "project.json"

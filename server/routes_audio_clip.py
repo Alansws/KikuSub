@@ -143,6 +143,14 @@ def export_audio_clip(
     """抽一条字幕的无损 PCM WAV 片段并落盘。"""
     if request_actor(request) == "cli" and getattr(session, "mode", "standard") == MODE_SENSITIVE:
         raise HTTPException(status_code=403, detail="敏感模式下禁止通过 CLI 导出音频片段")
+    explicit = str(payload.path or "").strip()
+    if explicit:
+        if not Path(explicit).expanduser().is_absolute():
+            raise HTTPException(status_code=422, detail="保存路径必须是绝对路径")
+    else:
+        directory = str(payload.target_dir or "").strip()
+        if directory and not Path(directory).expanduser().is_absolute():
+            raise HTTPException(status_code=422, detail="保存目录必须是绝对路径")
     info = _media_for(request, session, payload.media_id)
     try:
         clip = plan_clip_range(payload.start, payload.end, info.duration, pad=payload.pad)
