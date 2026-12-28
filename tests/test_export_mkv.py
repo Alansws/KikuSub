@@ -267,3 +267,29 @@ def test_copy_mode_ignores_fps_request(ctx):
     assert created.status_code == 201, created.text
     snap = _wait(client, created.json()["id"])
     assert snap["status"] == "done", snap
+
+
+def test_merged_mkv_soft_export_preserves_ass_codec(ctx):
+    """多段合并 MKV 软字幕必须保留 ASS 编码（不是 srt / mov_text）。"""
+    client, media, _ = ctx
+    created = client.post(
+        "/api/export",
+        headers=AUTH,
+        json={
+            "media_id": media["id"],
+            "mode": "soft",
+            "track": "source",
+            "resolution": "source",
+            "container": "mkv",
+            "segments": [
+                {"start": 0.0, "end": 1.5, "label": "S1"},
+                {"start": 2.5, "end": 4.0, "label": "S2"},
+            ],
+        },
+    )
+    assert created.status_code == 201, created.text
+    snap = _wait(client, created.json()["id"])
+    assert snap["status"] == "done", snap
+    probe = _probe(Path(snap["result"]["path"]))
+    subs = [s for s in probe["streams"] if s["codec_type"] == "subtitle"]
+    assert subs and subs[0]["codec_name"] == "ass"
