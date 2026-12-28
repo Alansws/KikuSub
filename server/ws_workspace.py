@@ -11,18 +11,20 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 import time
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from . import payloads
-from .security import token_ok
+from .security import token_ok, ws_origin_ok
 
 router = APIRouter(tags=["workspace"])
 
 QUEUE_MAXSIZE = 256
 HEARTBEAT_INTERVAL_S = 25.0
+MAX_SUBSCRIBERS = 64
 
 
 class WorkspaceEventHub:
@@ -32,10 +34,18 @@ class WorkspaceEventHub:
         self._lock = threading.Lock()
         self._subscribers: list[tuple[asyncio.Queue, asyncio.AbstractEventLoop]] = []
 
-    def subscribe(self, loop: asyncio.AbstractEventLoop | None = None) -> asyncio.Queue:
+    def subscribe(
+        self,
+        loop: asyncio.AbstractEventLoop | None = None,
+        *,
+        max_subscribers: int | None = None,
+    ) -> asyncio.Queue | None:
+        limit = MAX_SUBSCRIBERS if max_subscribers is None else max_subscribers
         queue: asyncio.Queue = asyncio.Queue(maxsize=QUEUE_MAXSIZE)
         target_loop = loop or asyncio.get_running_loop()
         with self._lock:
+            if len(self._subscribers) >= limit:
+                return None
             self._subscribers.append((queue, target_loop))
         return queue
 
@@ -71,6 +81,12 @@ def emit_workspace_event(app_or_state, event: dict) -> None:
 
 @router.websocket("/ws/workspace")
 async def workspace_stream(websocket: WebSocket) -> None:
+    # Origin 必须在 accept() 前拒绝：不向跨站恶意网页完成 HTTP 101 握手。
+    if not ws_origin_ok(websocket):
+        await websocket.close(code=4403)
+        return
+    # 合法 Origin 先 accept 再验 token/上限，使 Electron 客户端能收到 4401/1013 关闭码。
+    await websocket.accept()
     if not token_ok(websocket):
         await websocket.close(code=4401)
         return
@@ -79,24 +95,50 @@ async def workspace_stream(websocket: WebSocket) -> None:
     if hub is None:
         await websocket.close(code=1011)
         return
-
-    await websocket.accept()
     queue = hub.subscribe(asyncio.get_running_loop())
+    if queue is None:
+        await websocket.close(code=1013)
+        return
+
+    recv_task: asyncio.Task | None = None
+    get_task: asyncio.Task | None = None
     try:
         await websocket.send_json({"type": "connected", "ts": time.time()})
+        recv_task = asyncio.create_task(websocket.receive())
+        get_task = asyncio.create_task(queue.get())
         while True:
-            try:
-                event = await asyncio.wait_for(queue.get(), timeout=HEARTBEAT_INTERVAL_S)
+            done, _pending = await asyncio.wait(
+                {recv_task, get_task},
+                timeout=HEARTBEAT_INTERVAL_S,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if recv_task in done:
+                try:
+                    msg = recv_task.result()
+                except Exception:  # noqa: BLE001 - 连接异常/断开，走 finally 清理
+                    break
+                if not isinstance(msg, dict) or msg.get("type") == "websocket.disconnect":
+                    break
+                recv_task = asyncio.create_task(websocket.receive())
+            if get_task in done:
+                try:
+                    event = get_task.result()
+                except Exception:  # noqa: BLE001
+                    break
                 await websocket.send_json(event)
-            except asyncio.TimeoutError:
+                get_task = asyncio.create_task(queue.get())
+            if not done:
                 await websocket.send_json({"type": "ping", "ts": time.time()})
-    except WebSocketDisconnect:
-        pass
-    except RuntimeError:
+    except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
+        for task in (recv_task, get_task):
+            if task is not None and not task.done():
+                task.cancel()
+        for task in (recv_task, get_task):
+            if task is not None:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
         hub.unsubscribe(queue)
-        try:
+        with contextlib.suppress(RuntimeError, WebSocketDisconnect):
             await websocket.close()
-        except RuntimeError:
-            pass

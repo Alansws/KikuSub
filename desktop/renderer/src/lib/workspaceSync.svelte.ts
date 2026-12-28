@@ -58,6 +58,7 @@ import {
   acquireWorkspaceSocket,
   ensureWorkspaceSocket,
   onWorkspaceEvent,
+  reconnectWorkspaceSocket,
   releaseWorkspaceSocket,
   workspaceSocket,
 } from './workspaceSocket.svelte';
@@ -742,7 +743,11 @@ export function applyDevAgentCockpit(seed: {
 }
 
 export function startWorkspaceSync(): void {
-  if (started) return;
+  if (started) {
+    reconnectWorkspaceSocket();
+    void pollWorkspaceOnce();
+    return;
+  }
   started = true;
   let lastHiddenPoll = 0;
   acquireWorkspaceSocket();
