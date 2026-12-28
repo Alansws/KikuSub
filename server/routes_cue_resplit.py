@@ -11,8 +11,9 @@ from .cue_resplit import resplit_session_cues
 from .deps import get_session, note_actor_activity
 from .payloads import _snapshot
 from .sessions import Session
+from .security import require_token
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_token)])
 
 MIN_RESPLIT_GAP = 0.05
 

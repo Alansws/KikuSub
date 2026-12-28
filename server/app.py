@@ -74,7 +74,7 @@ from .routes_reshape import router as reshape_router
 from .routes_structure import router as structure_router
 from .routes_translations import router as translations_router
 from .routes_tts import router as tts_router
-from .security import require_token
+from .security import require_token, token_ok
 from .session_history import REQUEST_ACTOR
 from .deps import peek_request_project
 from .project_runtime import ProjectStore
@@ -370,7 +370,8 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     # 这里放开 origin 只是为了不被浏览器预检拦住。
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=["null"],
+        allow_origin_regex=r"^(file://.*|https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?)$",
         allow_methods=["*"],
         allow_headers=["*"],
         allow_credentials=False,
@@ -417,7 +418,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 cl_val = int(cl_hdr) if cl_hdr else None
             except ValueError:
                 cl_val = None
-            if diag_hooks.should_capture_request_body(
+            if token_ok(request, allow_query=False) and diag_hooks.should_capture_request_body(
                 request.method, path, request.headers.get("content-type", ""), cl_val
             ):
                 try:

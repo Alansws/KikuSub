@@ -95,14 +95,9 @@ def stream_rescue(token: str, request: Request):
     return _media_response(path, request)
 
 
-@router.get("/api/rescue/status", dependencies=[])
+@router.get("/api/rescue/status", dependencies=[Depends(require_token)])
 def rescue_status(request: Request):
     """诊断用：候选目录的当前体积与文件数（不列文件名，不泄露任何内容）。"""
-    if not token_ok(request):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="invalid or missing token",
-        )
     directory = store.rescue_dir()
     count = 0
     total = 0
@@ -153,7 +148,7 @@ class RescueExportRequest(BaseModel):
     format: Literal["wav", "mp3"] = "wav"
 
 
-@router.post("/api/rescue/export")
+@router.post("/api/rescue/export", dependencies=[Depends(require_token)])
 def export_rescue(
     payload: RescueExportRequest,
     request: Request,
@@ -168,11 +163,6 @@ def export_rescue(
     只在**保存位置**这一件事上与 `/api/audio-clip` 共用约定：同目录同名自动编号、
     不覆盖、不写隐藏目录。
     """
-    if not token_ok(request):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="invalid or missing token",
-        )
     actor = request_actor(request)
     if getattr(session, "mode", "standard") == MODE_SENSITIVE and actor not in ("", "user"):
         raise HTTPException(
