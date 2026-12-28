@@ -651,6 +651,25 @@ def near_form_candidates(
 # --------------------------------------------------------------------------- 存储编排（2026-12-15 从 lexicon.py 抽出控行数）
 
 
+def prune_ignored_pairs(ignored_pairs, valid_ids: set[str]) -> list[str]:
+    """剔除引用已删卡片的 ignored_pairs 条目（去重保序）。"""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in ignored_pairs or ():
+        value = str(raw).strip()
+        if not value or value in seen or "|" not in value:
+            continue
+        left, right = value.split("|", 1)
+        left, right = left.strip(), right.strip()
+        if not left or not right or left == right:
+            continue
+        if left not in valid_ids or right not in valid_ids:
+            continue
+        seen.add(value)
+        out.append(value)
+    return out
+
+
 def write_payload(
     path,
     cards,
@@ -669,13 +688,16 @@ def write_payload(
     from .textio import write_text_atomic
 
     store = _store()
+    is_default_store = store._is_default_path(path)
     if record_history:
         lexicon_history.push(path, snapshot_payload(store._read_payload(path)), label)
         asset_snapshots.capture_before_write("lexicon", path, label=label)
     store._backup_payload(path)
-    for card in cards:
-        card.hits += store._HIT_DELTAS.pop(card.id, 0)
-    store._HIT_DELTAS.clear()
+    if is_default_store:
+        for card in cards:
+            card.hits += store._HIT_DELTAS.pop(card.id, 0)
+        store._HIT_DELTAS.clear()
+    clean_ignored = prune_ignored_pairs(ignored_pairs or [], {c.id for c in cards})
     payload = copy.deepcopy(top_extra or {})
     payload.update(
         {
@@ -685,17 +707,18 @@ def write_payload(
                 "extra": list(fillers.get("extra") or []),
                 "muted": list(fillers.get("muted") or []),
             },
-            "ignored_pairs": list(ignored_pairs or []),
+            "ignored_pairs": clean_ignored,
         }
     )
     write_text_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     store.chmod_private(path)
-    try:
-        from . import lexicon_audio
+    if is_default_store:
+        try:
+            from . import lexicon_audio
 
-        lexicon_audio.sweep_orphans(cards)
-    except Exception:  # noqa: BLE001 - 孤儿清理失败绝不影响词库正常写盘
-        log.debug("词库原声孤儿清理失败", exc_info=True)
+            lexicon_audio.sweep_orphans(cards)
+        except Exception:  # noqa: BLE001 - 孤儿清理失败绝不影响词库正常写盘
+            log.debug("词库原声孤儿清理失败", exc_info=True)
 
 
 
