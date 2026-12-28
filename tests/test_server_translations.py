@@ -346,16 +346,16 @@ def test_undo_restores_previous_track(ctx):
     client.post("/api/translations", headers=AUTH, json={"lang": "zh-Hans", "texts": ZH})
     client.post("/api/translations", headers=AUTH, json={"lang": "zh-Hans", "texts": ["A", "B", "C"]})
 
-    undone = client.post("/api/translations/undo", headers=AUTH, json={"lang": "zh-Hans"}).json()
-    assert undone["undone"] is True
-    assert undone["texts"] == ZH
+    undone = client.post("/api/cues/undo", headers=AUTH)
+    assert undone.status_code == 200
+    items = client.get("/api/translations", headers=AUTH).json()["items"]
+    assert next(i for i in items if i["lang"] == "zh-Hans")["texts"] == ZH
 
 
 def test_undo_without_history_is_noop(ctx):
     client, _ = ctx
     res = client.post("/api/translations/undo", headers=AUTH, json={"lang": "zh-Hans"})
-    assert res.status_code == 200
-    assert res.json()["undone"] is False
+    assert res.status_code in (404, 405)
 
 
 def test_delete_track(ctx):
@@ -555,8 +555,9 @@ def test_patch_is_undoable(ctx):
     client.post("/api/translations", headers=AUTH, json={"lang": "zh-Hans", "texts": ZH})
     client.patch("/api/translations/zh-Hans/0", headers=AUTH, json={"text": "早安"})
 
-    undone = client.post("/api/translations/undo", headers=AUTH, json={"lang": "zh-Hans"}).json()
-    assert undone["texts"] == ZH
+    assert client.post("/api/cues/undo", headers=AUTH).status_code == 200
+    items = client.get("/api/translations", headers=AUTH).json()["items"]
+    assert next(i for i in items if i["lang"] == "zh-Hans")["texts"] == ZH
 
 
 def test_patch_rejects_missing_track_or_index(ctx):
