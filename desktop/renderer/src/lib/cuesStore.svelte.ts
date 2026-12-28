@@ -211,20 +211,6 @@ export async function replaceAllInTracks(
 }
 
 // ---------------------------------------------------------------- 译文写动作（自 translations.svelte.ts 迁入）
-export async function undoTranslation(lang = app.trackLang) {
-  try {
-    const res = await api.undoTranslation(lang);
-    await loadTranslations();
-    if (res.undone) {
-      await refreshCues();
-      scheduleDraftSave();
-    }
-    toast(res.undone ? '已退回上一版译文' : '这个语种没有更早的译文了', res.undone ? 'info' : 'warn');
-  } catch (err) {
-    toast((err as Error).message, 'error');
-  }
-}
-
 export async function deleteTranslation(lang = app.trackLang) {
   try {
     await api.deleteTranslation(lang);

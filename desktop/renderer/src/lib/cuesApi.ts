@@ -916,12 +916,6 @@ export function cuesApi(req: CuesReq) {
       body: JSON.stringify({ path, lang }),
     }),
 
-  undoTranslation: (lang: string) =>
-    req<TranslationTrack & { undone: boolean }>('/api/translations/undo', {
-      method: 'POST',
-      body: JSON.stringify({ lang }),
-    }),
-
   deleteTranslation: (lang: string) =>
     req<{ lang: string; removed: boolean; count: number }>(
       `/api/translations/${encodeURIComponent(lang)}`,

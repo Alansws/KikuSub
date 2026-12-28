@@ -5,7 +5,7 @@
    * - 0 或 1 条译文轨时隐藏语种下拉框（消灭神秘的 `zh-Hans` 孤立选择框）；
    *   仅 ≥2 条译文轨时才渲染可读中文语种切换器（`简体中文` / `繁體中文` / `英文`）。
    * - 整轨全部同步时安静不占位，仅留一个 `⋯` 菜单（菜单顶部展示完整轨数与同步状态，
-   *   下方收纳导入 / 补译 / 撤销 / 删除）；
+   *   下方收纳导入 / 补译 / 删除）；
    * - 仅在真有待译或原文已改时浮现一枚紧凑胶囊（点击直接打开补译）。
    */
   import { tick } from 'svelte';
@@ -17,7 +17,6 @@
     importTranslationFromExport,
     setTrackLang,
     translationPendingCounts,
-    undoTranslation,
   } from '../../lib/store.svelte';
   import { gapCountsNow, gapListNow, openGapFill } from '../../lib/gapFill.svelte';
   import { compactTrackBadge, trackLangLabel } from '../../lib/cueTimeNudge';
@@ -198,7 +197,6 @@
           >
             导入译文
           </button>
-          <button role="menuitem" onclick={() => run(() => undoTranslation())}>撤销译文</button>
           <div class="tb-sep" role="separator"></div>
           <button
             class="danger"

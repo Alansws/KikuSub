@@ -120,7 +120,6 @@ export {
   splitCueAt,
   translationTextAt,
   undo,
-  undoTranslation,
   updateCue,
   updateTranslation,
 } from './cuesStore.svelte';

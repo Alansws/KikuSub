@@ -2,7 +2,7 @@
  * 译文平行轨的只读与轨切换状态动作（Layer 1，Package 2A）。
  *
  * 直接静态依赖 Layer 0 `state/kernel.svelte`，不再使用 `registerTranslationsBridge`。
- * 会写译文且需要刷历史撤销标签的 `undoTranslation / deleteTranslation / updateTranslation`
+ * 会写译文且需要刷历史撤销标签的 `deleteTranslation / updateTranslation`
  * 已迁入 Layer 2 `cuesStore.svelte.ts`（此处不保留环边）。
  */
 
