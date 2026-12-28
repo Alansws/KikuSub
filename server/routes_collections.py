@@ -22,7 +22,7 @@ from .payloads import _output_dir
 from .security import require_token
 from .ws_workspace import emit_workspace_event
 
-router = APIRouter(tags=["collections"])
+router = APIRouter(tags=["collections"], dependencies=[Depends(require_token)])
 
 
 class CreateStyleProfileSpec(BaseModel):
@@ -259,7 +259,7 @@ def _build_collection_detail(
     }
 
 
-@router.get("/api/collections", dependencies=[Depends(require_token)])
+@router.get("/api/collections")
 def list_collections_route(request: Request) -> dict[str, Any]:
     creg = _collection_registry(request)
     entries = creg.list_entries()
@@ -282,7 +282,7 @@ def list_collections_route(request: Request) -> dict[str, Any]:
     return {"total": len(items), "items": items}
 
 
-@router.post("/api/collections", dependencies=[Depends(require_token)])
+@router.post("/api/collections")
 def create_collection_route(
     payload: CreateCollectionRequest,
     request: Request,
@@ -373,7 +373,7 @@ def create_collection_route(
     }
 
 
-@router.get("/api/collections/{collection_id}", dependencies=[Depends(require_token)])
+@router.get("/api/collections/{collection_id}")
 def get_collection_route(collection_id: str, request: Request) -> dict[str, Any]:
     creg = _collection_registry(request)
     col = creg.get(collection_id)
@@ -382,7 +382,7 @@ def get_collection_route(collection_id: str, request: Request) -> dict[str, Any]
     return {"collection": _build_collection_detail(request, col)}
 
 
-@router.patch("/api/collections/{collection_id}", dependencies=[Depends(require_token)])
+@router.patch("/api/collections/{collection_id}")
 def update_collection_route(
     collection_id: str,
     payload: UpdateCollectionRequest,
@@ -433,7 +433,7 @@ def update_collection_route(
     return {"collection": _build_collection_detail(request, updated)}
 
 
-@router.post("/api/collections/{collection_id}/members", dependencies=[Depends(require_token)])
+@router.post("/api/collections/{collection_id}/members")
 def add_collection_members_route(
     collection_id: str,
     payload: AddCollectionMembersRequest,
@@ -479,7 +479,6 @@ def add_collection_members_route(
 
 @router.delete(
     "/api/collections/{collection_id}/members/{project_id}",
-    dependencies=[Depends(require_token)],
 )
 def remove_collection_member_route(
     collection_id: str,
@@ -508,7 +507,7 @@ def remove_collection_member_route(
     }
 
 
-@router.delete("/api/collections/{collection_id}", dependencies=[Depends(require_token)])
+@router.delete("/api/collections/{collection_id}")
 def delete_collection_route(collection_id: str, request: Request) -> dict[str, Any]:
     creg = _collection_registry(request)
     removed = creg.remove(collection_id)

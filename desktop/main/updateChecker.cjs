@@ -10,6 +10,7 @@
 
 const REPO_SLUG = 'Alansws/KikuSub';
 const RELEASES_PAGE = `https://github.com/${REPO_SLUG}/releases`;
+const RELEASES_URL_OBJ = new URL(RELEASES_PAGE);
 const API_URL = `https://api.github.com/repos/${REPO_SLUG}/releases/latest`;
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 4000;
@@ -64,7 +65,18 @@ function extractSummary(body) {
 
 /** 校验外链是否属于官方 Releases 页。 */
 function isSafeReleaseUrl(url) {
-  return typeof url === 'string' && url.startsWith(RELEASES_PAGE);
+  if (typeof url !== 'string' || !url.trim()) return false;
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.origin === RELEASES_URL_OBJ.origin &&
+      (parsed.pathname === RELEASES_URL_OBJ.pathname ||
+        parsed.pathname.startsWith(`${RELEASES_URL_OBJ.pathname}/`))
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** 将 GitHub latest release 响应归一为前端结构。 */

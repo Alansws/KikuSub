@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -25,10 +27,58 @@ def ws_client(tmp_path):
 
 def test_ws_workspace_rejects_bad_token(ws_client):
     client, _app = ws_client
-    with pytest.raises(WebSocketDisconnect) as exc_info:
-        with client.websocket_connect("/ws/workspace?token=wrong"):
-            pass
+    with client.websocket_connect("/ws/workspace?token=wrong") as ws:
+        with pytest.raises(WebSocketDisconnect) as exc_info:
+            ws.receive_json()
     assert exc_info.value.code == 4401
+
+
+def test_ws_workspace_rejects_untrusted_origin(ws_client):
+    """非法 Origin 必须在 accept() 前拒绝（不完成 101 握手）。"""
+    client, _app = ws_client
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect(
+            "/ws/workspace?token=test-ws-token",
+            headers={"Origin": "https://evil.example"},
+        ):
+            pass
+    assert exc_info.value.code == 4403
+
+
+@pytest.mark.parametrize("origin", ["http://127.0.0.1:5173", "http://localhost:5173", "null", "file://"])
+def test_ws_workspace_allows_trusted_origins(ws_client, origin):
+    client, _app = ws_client
+    with client.websocket_connect(
+        "/ws/workspace?token=test-ws-token",
+        headers={"Origin": origin},
+    ) as ws:
+        assert ws.receive_json()["type"] == "connected"
+
+
+def test_ws_workspace_enforces_subscriber_cap(ws_client, monkeypatch):
+    client, _app = ws_client
+    from server import ws_workspace
+    monkeypatch.setattr(ws_workspace, "MAX_SUBSCRIBERS", 1)
+    with client.websocket_connect("/ws/workspace?token=test-ws-token") as first:
+        assert first.receive_json()["type"] == "connected"
+        with client.websocket_connect("/ws/workspace?token=test-ws-token") as second:
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                second.receive_json()
+        assert exc_info.value.code == 1013
+
+
+def test_ws_workspace_cleans_up_on_disconnect(ws_client):
+    """在 context 内部 ws.close(1000) 只投递 websocket.disconnect、不取消服务端任务，
+    能真正区分「并发 receive 检测断连」与旧实现（旧实现会滞留到 25s ping）。"""
+    client, app = ws_client
+    with client.websocket_connect("/ws/workspace?token=test-ws-token") as ws:
+        assert ws.receive_json()["type"] == "connected"
+        assert app.state.ws_hub.subscriber_count == 1
+        ws.close(1000)
+        deadline = time.time() + 1.0
+        while time.time() < deadline and app.state.ws_hub.subscriber_count:
+            time.sleep(0.02)
+        assert app.state.ws_hub.subscriber_count == 0
 
 
 def test_ws_workspace_pushes_workspace_proposals_and_job_events(ws_client):

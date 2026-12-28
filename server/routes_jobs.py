@@ -17,6 +17,7 @@ WS 鉴权同样走 `?token=`：浏览器的 `WebSocket` 构造函数不接受自
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,7 @@ from core.jobs import VALID_SLOTS
 from .deps import get_session, note_actor_activity, request_actor
 from .errors import ApiError
 from .jobs import TERMINAL_EVENTS, JobConflict, JobManager, JobNotFound
-from .security import require_token, token_ok
+from .security import require_token, token_ok, ws_origin_ok
 from .routes_ai_local import active_local_batch
 from .sessions import Session
 
@@ -710,6 +711,10 @@ def cancel_job(job_id: str, request: Request) -> dict:
 
 @router.websocket("/ws/jobs/{job_id}")
 async def job_stream(websocket: WebSocket, job_id: str) -> None:
+    if not ws_origin_ok(websocket):
+        await websocket.close(code=4403)
+        return
+    await websocket.accept()
     if not token_ok(websocket):
         await websocket.close(code=4401)
         return
@@ -721,20 +726,44 @@ async def job_stream(websocket: WebSocket, job_id: str) -> None:
         await websocket.close(code=4404)
         return
 
-    await websocket.accept()
     queue = manager.subscribe(job_id, asyncio.get_running_loop())
+    recv_task: asyncio.Task | None = None
+    get_task: asyncio.Task | None = None
     try:
-        # 已结束的任务直接把终态发完就关，不必等
+        get_task = asyncio.create_task(queue.get())
+        recv_task = asyncio.create_task(websocket.receive())
         while True:
-            event = await queue.get()
-            await websocket.send_json(event)
-            if event["type"] in TERMINAL_EVENTS:
-                break
-    except WebSocketDisconnect:
+            done, _pending = await asyncio.wait(
+                {recv_task, get_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if recv_task in done:
+                try:
+                    msg = recv_task.result()
+                except Exception:  # noqa: BLE001
+                    break
+                if not isinstance(msg, dict) or msg.get("type") == "websocket.disconnect":
+                    break
+                recv_task = asyncio.create_task(websocket.receive())
+            if get_task in done:
+                try:
+                    event = get_task.result()
+                except Exception:  # noqa: BLE001
+                    break
+                await websocket.send_json(event)
+                if event["type"] in TERMINAL_EVENTS:
+                    break
+                get_task = asyncio.create_task(queue.get())
+    except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
+        for task in (recv_task, get_task):
+            if task is not None and not task.done():
+                task.cancel()
+        for task in (recv_task, get_task):
+            if task is not None:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
         manager.unsubscribe(job_id, queue)
-        try:
+        with contextlib.suppress(RuntimeError, WebSocketDisconnect):
             await websocket.close()
-        except RuntimeError:
-            pass

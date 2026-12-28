@@ -1288,7 +1288,8 @@ registerContextMenuIpc({ ipcMain, Menu, BrowserWindow, isHeadless: () => !WINDOW
 registerStageFullscreenIpc({ ipcMain, screen, getWindow: () => win });
 
 ipcMain.handle('shell:reveal', (_e, target) => {
-  if (typeof target === 'string' && target) shell.showItemInFolder(target);
+  const s = typeof target === 'string' ? target.trim() : '';
+  if (s && path.isAbsolute(s) && fs.existsSync(s)) shell.showItemInFolder(s);
 });
 
 ipcMain.handle('shell:open', async (_e, target) => {

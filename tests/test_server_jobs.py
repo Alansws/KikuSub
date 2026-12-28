@@ -17,6 +17,7 @@ pytest.importorskip("torch")
 pytestmark = pytest.mark.integration
 
 from fastapi.testclient import TestClient  # noqa: E402
+from starlette.websockets import WebSocketDisconnect  # noqa: E402
 
 from core.pipeline import TranscribeResult  # noqa: E402
 from core.transcribe import SubtitleCue  # noqa: E402
@@ -137,6 +138,43 @@ def test_websocket_rejects_bad_token(make_client, tmp_path):
     with pytest.raises(Exception):
         with client.websocket_connect(f"/ws/jobs/{job_id}?token=wrong") as ws:
             ws.receive_json()
+
+
+def test_websocket_rejects_untrusted_origin(make_client, tmp_path):
+    client = make_client()
+    media_id = _import_media(client, tmp_path)
+    job_id = client.post("/api/jobs", headers=AUTH, json={"media_id": media_id}).json()["id"]
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect(
+            f"/ws/jobs/{job_id}?token={TOKEN}",
+            headers={"Origin": "https://evil.example"},
+        ):
+            pass
+    assert exc_info.value.code == 4403
+
+
+def test_websocket_cleans_up_subscriber_on_disconnect(make_client, tmp_path):
+    release = threading.Event()
+
+    def gated(request, *, on_progress, cancel_event, output_dir):
+        release.wait(timeout=5)
+        return _result(tmp_path)
+
+    client = make_client(gated)
+    try:
+        media_id = _import_media(client, tmp_path)
+        job_id = client.post("/api/jobs", headers=AUTH, json={"media_id": media_id}).json()["id"]
+        with client.websocket_connect(f"/ws/jobs/{job_id}?token={TOKEN}") as ws:
+            assert ws.receive_json()["type"] == "snapshot"
+            job = client.app.state.jobs.get(job_id)
+            assert len(job.subscribers) == 1
+            ws.close(1000)
+            deadline = time.time() + 1.0
+            while time.time() < deadline and job.subscribers:
+                time.sleep(0.02)
+            assert len(job.subscribers) == 0
+    finally:
+        release.set()
 
 
 def test_second_job_is_rejected_while_one_runs(make_client, tmp_path):

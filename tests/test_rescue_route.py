@@ -109,7 +109,7 @@ def test_missing_token_returns_readable_404(client):
 
 def test_status_endpoint_reports_counts(client, sample_token):
     token = client.token  # type: ignore[attr-defined]
-    res = client.get(f"/api/rescue/status?token={token}")
+    res = client.get("/api/rescue/status", headers={"Authorization": f"Bearer {token}"})
     assert res.status_code == 200
     payload = res.json()
     assert payload["files"] >= 1

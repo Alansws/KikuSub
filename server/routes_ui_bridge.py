@@ -18,7 +18,7 @@ from .deps import get_session
 from .security import require_token
 from .sessions import Session
 
-router = APIRouter(tags=["ui_bridge"])
+router = APIRouter(tags=["ui_bridge"], dependencies=[Depends(require_token)])
 
 
 UI_VIEWS: list[dict[str, str]] = [
@@ -132,7 +132,7 @@ def _bridge_of(request: Request) -> UiBridge:
     return bridge
 
 
-@router.post("/api/ui/command", dependencies=[Depends(require_token)])
+@router.post("/api/ui/command")
 async def post_ui_command(
     request: Request,
     body: UiCommandRequest,
@@ -166,7 +166,7 @@ async def post_ui_command(
     return await bridge.dispatch(body.action, body.params, timeout_s=body.timeout_s)
 
 
-@router.post("/api/ui/reply", dependencies=[Depends(require_token)])
+@router.post("/api/ui/reply")
 async def post_ui_reply(request: Request, body: UiReplyRequest) -> dict[str, bool]:
     bridge = _bridge_of(request)
     accepted = bridge.resolve(
@@ -181,7 +181,7 @@ async def post_ui_reply(request: Request, body: UiReplyRequest) -> dict[str, boo
     return {"accepted": accepted}
 
 
-@router.get("/api/ui/capabilities", dependencies=[Depends(require_token)])
+@router.get("/api/ui/capabilities")
 def get_ui_capabilities() -> dict[str, Any]:
     return {
         "views": UI_VIEWS,

@@ -106,12 +106,13 @@ function connect(): void {
         /* 忽略坏帧 */
       }
     };
-    ws.onclose = () => {
-      if (socket === ws) {
-        socket = null;
-        workspaceSocket.connected = false;
-        workspaceSocket.connecting = false;
-      }
+    ws.onclose = (ev) => {
+      if (socket !== ws) return;
+      socket = null;
+      workspaceSocket.connected = false;
+      workspaceSocket.connecting = false;
+      // 凭证失效 / 来源被拒：停止自动退避重连，待 sidecar:ready 重新握手或窗口获焦时再连
+      if (ev.code === 4401 || ev.code === 4403) return;
       scheduleReconnect();
     };
     ws.onerror = () => {
@@ -169,4 +170,22 @@ export function ensureWorkspaceSocket(): void {
     backoffMs = INITIAL_BACKOFF_MS;
     connect();
   }
+}
+
+export function reconnectWorkspaceSocket(): void {
+  if (stopped || refCount <= 0) return;
+  clearReconnect();
+  backoffMs = INITIAL_BACKOFF_MS;
+  if (socket) {
+    const old = socket;
+    socket = null;
+    workspaceSocket.connected = false;
+    workspaceSocket.connecting = false;
+    try {
+      old.close();
+    } catch {
+      /* ignore */
+    }
+  }
+  connect();
 }
