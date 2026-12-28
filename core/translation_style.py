@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from . import asset_io
 from . import translation_style_history as history
 from .dual_review import fold_kana
 from .textio import write_text_atomic
@@ -325,17 +326,12 @@ def empty_store() -> dict:
 
 
 def _read_payload(path: Path) -> dict:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return empty_store()
-    except (OSError, ValueError) as exc:
-        log.warning("翻译风格库损坏，按空库处理：%s（%s）", path, exc)
-        return empty_store()
-    if not isinstance(data, dict):
-        log.warning("翻译风格库结构不是对象，按空库处理：%s", path)
-        return empty_store()
-    return sanitize_store(data)
+    data, _ = asset_io.read_json_with_bak(
+        path,
+        validator=lambda d: isinstance(d, dict) and isinstance(d.get("profiles"), list),
+        label="风格记忆库",
+    )
+    return sanitize_store(data) if isinstance(data, dict) else empty_store()
 
 
 def sanitize_store(data: dict) -> dict:
@@ -413,6 +409,8 @@ def sanitize_store(data: dict) -> dict:
         if not jp or not prefer:
             continue
         pref_profile = _clip(raw.get("profile") or "default", 40) or "default"
+        if pref_profile not in known:
+            pref_profile = "default"
         key = (pref_profile, fold(jp), fold(prefer))
         if key in seen_pref:
             continue
@@ -443,11 +441,14 @@ def sanitize_store(data: dict) -> dict:
             continue
         accepted = max(0, min(total, int(raw.get("ai_accepted_as_is") or 0)))
         edited = max(0, min(total, int(raw.get("human_edited") or (total - accepted))))
+        metric_profile = _clip(raw.get("profile") or "default", 40) or "default"
+        if metric_profile not in known:
+            metric_profile = "default"
         metrics.append(
             {
                 "media_key": _clip(raw.get("media_key"), 80),
                 "media_name": _clip(raw.get("media_name"), 160),
-                "profile": _clip(raw.get("profile") or "default", 40) or "default",
+                "profile": metric_profile,
                 "total_cues": total,
                 "ai_accepted_as_is": accepted,
                 "human_edited": edited,
@@ -621,6 +622,9 @@ def delete_profile(profile_id: str, *, path: str | Path | None = None) -> dict:
             if item["profile"] == pid:
                 item["profile"] = "default"
         for item in store["term_prefs"]:
+            if item["profile"] == pid:
+                item["profile"] = "default"
+        for item in store["film_metrics"]:
             if item["profile"] == pid:
                 item["profile"] = "default"
         if store["active_profile"] == pid:
