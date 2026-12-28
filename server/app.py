@@ -26,7 +26,6 @@ from core import settings as settings_store
 from core.tts import TTSManager
 
 from . import API_VERSION, diag_hooks
-from .batch_queue import BatchQueueManager
 from .chapter_leases import extract_lease_token
 from .chapter_parallel import parallel_route_guard
 from .config import ServerConfig
@@ -38,7 +37,6 @@ from .media import MediaError, MediaStore
 from .routes_ai import router as ai_router
 from .routes_asset_snapshots import router as asset_snapshots_router
 from .routes_audio_clip import router as audio_clip_router
-from .routes_batch import router as batch_router
 from .routes_bookmark import router as bookmark_router
 from .routes_alt_review import router as alt_review_router
 from .routes_anki import router as anki_router
@@ -108,10 +106,6 @@ async def _lifespan(app: FastAPI):
                 app.state.sessions.flush_all()
         except Exception:  # noqa: BLE001 - 退出阶段不能抛，但必须留痕
             log.warning("退出前刷盘失败（pre_cancel）", exc_info=True)
-        try:
-            app.state.batch_queue.stop()
-        except Exception:  # noqa: BLE001
-            log.warning("退出时停止批量队列失败", exc_info=True)
         try:
             app.state.jobs.cancel_all(reason="应用正在退出，任务已取消")
         except Exception:  # noqa: BLE001
@@ -354,15 +348,6 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         config.output_dir,
         on_heavy_job=_release_before_heavy,
         settings_path=config.settings_path,
-        on_workspace_event=app.state.ws_hub.publish,
-    )
-    app.state.batch_queue = BatchQueueManager(
-        state_path=config.output_dir / "batch_queue.json",
-        sessions=app.state.sessions,
-        jobs=app.state.jobs,
-        media=app.state.media,
-        settings_path=config.settings_path,
-        output_dir=config.output_dir,
         on_workspace_event=app.state.ws_hub.publish,
     )
 
@@ -662,7 +647,6 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.include_router(proposals_router)
     app.include_router(evidence_router)
     app.include_router(jobs_router)
-    app.include_router(batch_router)
     app.include_router(script_align_router)
     app.include_router(report_router)
     # 音频急救候选音频走 /media/rescue/*（?token= 鉴权），必须在 media 路由之后也不冲突
