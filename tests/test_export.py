@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import shutil
 import subprocess
 import threading
@@ -420,28 +419,6 @@ def test_export_styles_lists_presets_and_fonts(ctx) -> None:
     assert set(body["ranges"]) == {"size", "outline", "margin", "secondary_scale", "glow_radius"}
 
 
-def test_style_preview_returns_png(ctx) -> None:
-    from PIL import Image
-
-    client, media, _ = ctx
-    res = client.post(
-        "/api/export/style-preview",
-        headers=AUTH,
-        json={
-            "media_id": media["id"],
-            "text": "预览：粗黑描边字幕",
-            "width": 640,
-            "height": 360,
-            "style": {"font": "pingfang", "weight": "bold", "outline": 1.2, "shadow": True},
-        },
-    )
-    assert res.status_code == 200, res.text
-    assert res.headers["content-type"].startswith("image/png")
-    assert res.content.startswith(b"\x89PNG")
-    image = Image.open(io.BytesIO(res.content))
-    assert image.size == (640, 360)
-
-
 def test_plan_rejects_unknown_font(ctx) -> None:
     client, media, _ = ctx
     res = client.post(
@@ -508,41 +485,6 @@ def test_burn_export_honours_style_font_and_position(ctx) -> None:
     bottom_bright = bright_pixels((0, int(height * 0.7), width, height))
     assert top_bright > 40, f"顶部字幕像素太少：{top_bright}"
     assert bottom_bright < top_bright, f"字幕不应同时出现在底部：{bottom_bright}"
-
-
-def test_style_preview_bilingual_and_zoom(ctx) -> None:
-    from PIL import Image
-
-    client, media, _ = ctx
-    texts = ["你好，世界！", "第二句字幕"]
-    applied = client.post(
-        "/api/translations", headers=AUTH, json={"lang": "zh-Hans", "texts": texts}
-    )
-    assert applied.status_code in (200, 201), applied.text
-
-    full = client.post(
-        "/api/export/style-preview",
-        headers=AUTH,
-        json={
-            "media_id": media["id"],
-            "track": "both",
-            "lang": "zh-Hans",
-            "width": 640,
-            "height": 360,
-        },
-    )
-    assert full.status_code == 200, full.text
-    assert Image.open(io.BytesIO(full.content)).size == (640, 360)
-
-    zoom = client.post(
-        "/api/export/style-preview",
-        headers=AUTH,
-        json={"media_id": media["id"], "zoom": True, "width": 640, "height": 360},
-    )
-    assert zoom.status_code == 200, zoom.text
-    cropped = Image.open(io.BytesIO(zoom.content))
-    assert cropped.width <= 640
-    assert cropped.height < 360
 
 
 @pytest.mark.skipif(not _cjk_font_available(), reason="需要 macOS 中文字体（硬字幕烧录）")

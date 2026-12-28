@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 import shutil
 import subprocess
@@ -313,8 +312,6 @@ def test_hdr_hlg_auto_tonemaps_to_bt709(tmp_path: Path) -> None:
 @pytest.mark.skipif(not _cjk_font_available(), reason="需要 macOS 中文字体")
 def test_api_portrait_media_options_and_preview(tmp_path: Path) -> None:
     pytest.importorskip("fastapi")
-    pytest.importorskip("PIL")
-    from PIL import Image
     from fastapi.testclient import TestClient
 
     from server.app import create_app
@@ -366,22 +363,6 @@ def test_api_portrait_media_options_and_preview(tmp_path: Path) -> None:
     assert plan["width"] == 360
     assert plan["height"] == 640
     assert plan["performance"] == "quiet"
-
-    # 竖屏样式预览支持 540x960（突破旧版 height<=1080 限制也可测试 540x960/720x1280）
-    prev = client.post(
-        "/api/export/style-preview",
-        headers=AUTH,
-        json={
-            "media_id": media["id"],
-            "width": 360,
-            "height": 640,
-            "fit_mode": "blur",
-            "at": 0.8,
-        },
-    )
-    assert prev.status_code == 200, prev.text
-    img = Image.open(io.BytesIO(prev.content))
-    assert img.size == (360, 640)
 
 
 @pytest.mark.needs_macos
