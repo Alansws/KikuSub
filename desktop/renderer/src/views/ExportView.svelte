@@ -96,9 +96,7 @@
   import { styleMatches } from '../lib/exportStyleRender';
   import {
     estimateState,
-    pauseExport,
     reconcileExportLangWith,
-    resumeExport,
     syncExportLangTrack,
     syncExportOutDir,
   } from '../lib/exportActions.svelte';
@@ -890,8 +888,6 @@
         {telemetry}
         {batchText}
         pipelineInfo={pipelineText(exporter.result?.pipeline)}
-        onPause={() => void pauseExport()}
-        onResume={() => void resumeExport()}
         done={exporter.result}
         error={exporter.error}
         outDir={exporter.outDir}

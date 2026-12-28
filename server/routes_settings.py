@@ -18,12 +18,13 @@ import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from core import agent_diag
 from core import diag_bundle
 from core import engines
 from core import forced_aligner
+from core import local_model_idle
 from core import settings as settings_store
 from core import vad as vad_backends
 from core.logging_setup import clear_logs, prune_logs
@@ -74,6 +75,9 @@ class SettingsPatch(BaseModel):
     # 媒体入库策略（leave / copy / ask）与自定义资源库目录。
     media_import_mode: str | None = None
     library_dir: str | None = None
+    # 本地 LM Studio 托管模型内存策略（0 = 关闭空闲自动卸载；上限一天，与 core.settings 一致）
+    local_llm_idle_seconds: int | None = Field(default=None, ge=0, le=86400)
+    auto_unload_local_llm_on_quit: bool | None = None
 
 
 class ClientLog(BaseModel):
@@ -256,6 +260,10 @@ def patch_settings(payload: SettingsPatch, request: Request) -> dict:
         patch["media_import_mode"] = payload.media_import_mode
     if payload.library_dir is not None:
         patch["library_dir"] = _validate_dir(payload.library_dir, "媒体资源库目录")
+    if payload.local_llm_idle_seconds is not None:
+        patch["local_llm_idle_seconds"] = payload.local_llm_idle_seconds
+    if payload.auto_unload_local_llm_on_quit is not None:
+        patch["auto_unload_local_llm_on_quit"] = payload.auto_unload_local_llm_on_quit
     if not patch:
         raise HTTPException(status_code=422, detail="没有需要更新的字段")
 
@@ -263,6 +271,12 @@ def patch_settings(payload: SettingsPatch, request: Request) -> dict:
         settings = settings_store.save_settings(patch, settings_path(request))
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"设置写入失败：{exc}") from exc
+    try:
+        local_model_idle.configure_from_settings(
+            settings, getattr(request.app.state, "local_models", None)
+        )
+    except Exception:  # noqa: BLE001 - 热更新失败不能让已落盘的设置请求 500
+        log.warning("内存设置热更新失败", exc_info=True)
     log.info("设置接口更新 | %s", json.dumps(patch, ensure_ascii=False))
     return _payload(request, settings)
 

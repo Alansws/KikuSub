@@ -41,9 +41,7 @@ from .procutil import (
     CommandCancelled,
     SPAWN_LOCK,
     is_shutting_down,
-    pause_process,
     register_process,
-    resume_process,
     tail,
     terminate_process,
     unregister_process,
@@ -174,7 +172,6 @@ def _progress_reader(
     cancel_event,
     *,
     nice_level: int = 0,
-    pause_event=None,
 ):
     """跑一次 ffmpeg，解析 ``-progress pipe:1``；失败时返回 stderr。
 
@@ -184,18 +181,12 @@ def _progress_reader(
     先看取消令牌，再取一行进度。
 
     读数解析与 ETA 计算全在 :mod:`core.export_progress`（纯逻辑、可单测）：
-    这里只负责起进程、读队列、看取消 / 暂停令牌。``pause_event`` 是
-    :class:`threading.Event`——置位时对 ffmpeg 发 ``SIGSTOP``，清除时发
-    ``SIGCONT``，暂停时长从均帧与 ETA 的分母里扣掉。
+    这里只负责起进程、读队列、看取消令牌。
     """
     err_file = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     proc = None
     reader = None
     tracker = export_progress.ProgressTracker(duration)
-    paused = False
-    # 令牌自带暂停闸门（`core/jobs.py::CancelToken.pause`）；裸 Event 调用方没有也能跑。
-    if pause_event is None:
-        pause_event = getattr(cancel_event, "_pause", None)
     lines: "queue.Queue[str | None]" = queue.Queue()
     preexec = None
     if nice_level > 0 and hasattr(os, "nice"):
@@ -250,19 +241,8 @@ def _progress_reader(
 
         while True:
             if cancel_event is not None and cancel_event.is_set():
-                if paused and proc.poll() is None:
-                    # 被 SIGSTOP 的进程收不到 SIGTERM，必须先 SIGCONT 再杀。
-                    resume_process(proc)
                 terminate_process(proc)
                 raise CommandCancelled(cmd)
-            # 暂停 / 恢复：SIGSTOP 冻结 ffmpeg（VideoToolbox 会话也一起冻结），
-            # SIGCONT 续跑。暂停时长记进 tracker，均帧与 ETA 的分母不会因此崩掉。
-            if pause_event is not None and proc.poll() is None:
-                want = bool(pause_event.is_set())
-                if want != paused:
-                    (tracker.note_pause if want else tracker.note_resume)()
-                    paused = want
-                    (pause_process if want else resume_process)(proc)
             try:
                 line = lines.get(timeout=0.15)
             except queue.Empty:
@@ -285,10 +265,6 @@ def _progress_reader(
         return proc.returncode, stderr
     finally:
         if proc is not None and proc.poll() is None:
-            if paused:
-                # 被 SIGSTOP 的进程收不到 SIGTERM：先 SIGCONT 再终止，
-                # 否则退出时留一个冻结的 ffmpeg 孤儿进程。
-                resume_process(proc)
             terminate_process(proc)
         unregister_process(proc)
         if reader is not None:

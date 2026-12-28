@@ -243,7 +243,7 @@ export type { StyleReq } from './styleMemoryApi';
 // ---- 个人词库（跨片，`/api/lexicon*`）-----------------------------------------
 
 /** 一张个人词库卡（跨片知识：错写 / 语块 / 专名都能记在一张卡上）。 */
-import { lexiconApi } from './lexiconApi'; import { exportControlApi, exportPresetsApi } from './exportPresetsApi';
+import { lexiconApi } from './lexiconApi'; import { exportPresetsApi } from './exportPresetsApi';
 import { styleMemoryApi } from './styleMemoryApi'; import { mediaCoverApi } from './mediaCoverApi';
 
 import { ttsApi } from './ttsApi';
@@ -762,7 +762,7 @@ import type { LocalVisionOcrResponse } from './visionOcrTypes';
 export const api = {
   // 风格记忆库与个人词库的方法整块在各自的 `lib/*Api.ts`（红线 11：本文件顶在预算上）。
   ...styleMemoryApi(req),
-  ...lexiconApi(req), ...exportPresetsApi(req), ...exportControlApi(req), ...mediaCoverApi(req),
+  ...lexiconApi(req), ...exportPresetsApi(req), ...mediaCoverApi(req),
   ...ttsApi(req),
   ...aiApi(req),
   ...cuesApi(req),

@@ -259,7 +259,54 @@ def test_configure_from_settings_can_turn_idle_unload_off():
     )
     assert out["enabled"] is False
     assert out["unload_on_quit"] is False
+    assert tracker.unload_on_quit is False
 
     out = local_model_idle.configure_from_settings({"local_llm_idle_seconds": 120}, tracker)
     assert out["enabled"] is True
     assert out["idle_seconds"] == 120.0
+    assert out["unload_on_quit"] is False
+    assert tracker.unload_on_quit is False
+
+
+def test_unload_managed_respects_policy_when_enabled():
+    tracker, calls = _tracker()
+    local_model_idle.configure_from_settings({"auto_unload_local_llm_on_quit": False}, tracker)
+    tracker.note_loaded(BASE, "qwen3-27b")
+
+    result = tracker.unload_managed(timeout=1.0, respect_policy=True)
+    assert result["ok"] is True
+    assert result["skipped"] is True
+    assert result["reason"] == "disabled_by_setting"
+    assert result["unloaded"] == []
+    assert calls == []
+    assert tracker.models() == ["qwen3-27b"]
+
+
+def test_hold_starts_idle_thread_and_sweeps_after_release():
+    import time
+
+    now = [1000.0]
+    calls: list[tuple[str, str]] = []
+
+    def spy(base_url, model):
+        calls.append((base_url, model))
+        return {"ok": True, "unloaded": [f"{model}:1"]}
+
+    tracker = local_model_idle.LocalModelIdleTracker(
+        idle_seconds=30.0,
+        poll_seconds=0.5,
+        clock=lambda: now[0],
+        unload=spy,
+        autostart=True,
+    )
+    try:
+        with tracker.hold(BASE, "qwen3-27b"):
+            pass
+        assert tracker._thread is not None and tracker._thread.is_alive()
+        now[0] += 31.0
+        deadline = time.monotonic() + 2.0
+        while not calls and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert calls == [("http://127.0.0.1:1234", "qwen3-27b")]
+    finally:
+        tracker.stop()

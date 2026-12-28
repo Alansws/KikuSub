@@ -392,7 +392,6 @@ _EXPORT_PROGRESS_KEYS = (
     "phase_index",
     "phase_total",
     "phase_label",
-    "paused",
 )
 
 
@@ -418,18 +417,6 @@ def export_progress_payload(
             continue
         payload[key] = round(value, 2) if key == "out_s" else value
     return payload
-
-
-def paused_payload(job, paused: bool) -> dict:
-    """暂停 / 恢复的进度事件（`job` 快照让前端一次拿到全部状态）。"""
-    return {
-        "type": "progress",
-        "percent": job.percent,
-        "ratio": job.ratio,
-        "stage": "已暂停（点「继续」接着编）" if paused else job.stage,
-        "paused": bool(paused),
-        "job": job.snapshot(),
-    }
 
 
 # 进度文案里的「3/12 条」「[1/2]」——转写 / 导出共用的吞吐口径（2026-12-13 从

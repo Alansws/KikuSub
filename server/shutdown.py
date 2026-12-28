@@ -16,6 +16,16 @@ import logging
 log = logging.getLogger("kikusub.server")
 
 
+def _release_shared_fallback(summary: dict) -> None:
+    try:
+        from core.shared_release import release_shared_caches
+
+        summary["shared"] = list(release_shared_caches() or [])
+    except Exception as exc:  # noqa: BLE001
+        summary["errors"].append(f"shared:{exc}")
+        log.warning("退出时释放共享缓存失败", exc_info=True)
+
+
 def shutdown_kernel(app, *, reason: str = "应用正在退出") -> dict:
     """停掉后台巡检并卸载全部已加载模型；返回可写进日志的摘要。
 
@@ -26,25 +36,29 @@ def shutdown_kernel(app, *, reason: str = "应用正在退出") -> dict:
 
     jobs = getattr(app.state, "jobs", None)
     idle = getattr(jobs, "idle", None) if jobs is not None else None
-    if idle is not None and hasattr(idle, "shutdown"):
+    if idle is not None and hasattr(idle, "shutdown_report"):
+        try:
+            report = idle.shutdown_report(reason) or {}
+            summary["asr"] = list(report.get("released") or [])
+            summary["shared"] = list(report.get("shared") or [])
+        except Exception as exc:  # noqa: BLE001
+            summary["errors"].append(f"asr:{exc}")
+            log.warning("退出时卸载 ASR 引擎失败", exc_info=True)
+            _release_shared_fallback(summary)
+    elif idle is not None and hasattr(idle, "shutdown"):
         try:
             summary["asr"] = list(idle.shutdown(reason) or [])
         except Exception as exc:  # noqa: BLE001
             summary["errors"].append(f"asr:{exc}")
             log.warning("退出时卸载 ASR 引擎失败", exc_info=True)
-    elif idle is not None and hasattr(idle, "stop"):
-        try:
-            idle.stop()
-        except Exception:  # noqa: BLE001
-            log.warning("退出时停止空闲巡检失败", exc_info=True)
-
-    try:
-        from core.shared_release import release_shared_caches
-
-        summary["shared"] = list(release_shared_caches() or [])
-    except Exception as exc:  # noqa: BLE001
-        summary["errors"].append(f"shared:{exc}")
-        log.warning("退出时释放共享缓存失败", exc_info=True)
+            _release_shared_fallback(summary)
+    else:
+        if idle is not None and hasattr(idle, "stop"):
+            try:
+                idle.stop()
+            except Exception:  # noqa: BLE001
+                log.warning("退出时停止空闲巡检失败", exc_info=True)
+        _release_shared_fallback(summary)
 
     try:
         from core import local_model_idle
@@ -52,7 +66,11 @@ def shutdown_kernel(app, *, reason: str = "应用正在退出") -> dict:
         tracker = getattr(app.state, "local_models", None) or local_model_idle.TRACKER
         if hasattr(tracker, "stop"):
             tracker.stop()
-        result = tracker.unload_managed(timeout=2.0) if hasattr(tracker, "unload_managed") else {}
+        result = (
+            tracker.unload_managed(timeout=2.0, respect_policy=True)
+            if hasattr(tracker, "unload_managed")
+            else {}
+        )
         summary["local_llm"] = list(result.get("unloaded") or [])
         if not result.get("ok", True):
             summary["errors"].append(f"local_llm:{result.get('reason') or 'failed'}")

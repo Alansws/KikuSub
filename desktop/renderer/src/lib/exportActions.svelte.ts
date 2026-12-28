@@ -91,28 +91,3 @@ export async function estimateExportSize() {
     estimateState.busy = false;
   }
 }
-
-// ---------------------------------------------------------------- 暂停 / 恢复
-export async function pauseExport(): Promise<boolean> {
-  const id = exporter.jobId;
-  if (!id) return false;
-  try {
-    await api.pauseJob(id);
-    return true;
-  } catch (err) {
-    toast((err as Error).message, 'error');
-    return false;
-  }
-}
-
-export async function resumeExport(): Promise<boolean> {
-  const id = exporter.jobId;
-  if (!id) return false;
-  try {
-    await api.resumeJob(id);
-    return true;
-  } catch (err) {
-    toast((err as Error).message, 'error');
-    return false;
-  }
-}

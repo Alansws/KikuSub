@@ -18,8 +18,7 @@ ETA 口径（2026-12-13 重做）：
 2. 速度取**双速混合**：最近 10s 滑动窗口的瞬时倍速（``window``）与累计平均
    倍速（``cum``）按 0.65 / 0.35 混合——纯瞬时会被单帧复杂度抖得乱跳，
    纯累计在片头慢、后面快时又迟迟不收敛；
-3. 平均帧率用 ``frame / active_elapsed``，其中 ``active_elapsed`` **扣掉暂停时长**，
-   否则暂停 10 分钟会把均帧和剩余时间一起带崩；
+3. 平均帧率用 ``frame / active_elapsed``，``active_elapsed`` 为启动以来的有效耗时；
 4. 按章拆分（``run_export_batch``）用 :func:`batch_eta_s` 按「全批次已编秒数」
    统一算总剩余，不再把单章 ETA 原样透传（旧实现切章时剩余时间会突然暴涨）。
 """
@@ -173,8 +172,6 @@ class ProgressTracker:
         self._started = clock()
         self._last_emit = 0.0
         self._last_pct = -1.0
-        self._paused_total = 0.0
-        self._paused_at: float | None = None
 
         self.out_s = 0.0
         self.frame = 0
@@ -191,28 +188,10 @@ class ProgressTracker:
         """当前时钟读数（注入的 ``clock``）。"""
         return self._clock()
 
-    def note_pause(self) -> None:
-        """记录暂停起点（``SIGSTOP``）。重复调用无副作用。"""
-        if self._paused_at is None:
-            self._paused_at = self._clock()
-
-    def note_resume(self) -> None:
-        """记录恢复（``SIGCONT``），把暂停时长累计进 ``paused_total_s``。"""
-        if self._paused_at is not None:
-            self._paused_total += max(0.0, self._clock() - self._paused_at)
-            self._paused_at = None
-
-    @property
-    def paused_total_s(self) -> float:
-        extra = 0.0
-        if self._paused_at is not None:
-            extra = max(0.0, self._clock() - self._paused_at)
-        return self._paused_total + extra
-
     def active_elapsed_s(self, now: float | None = None) -> float:
-        """扣掉暂停时长的有效耗时（均帧与 ETA 的分母）。"""
+        """启动以来的有效耗时（均帧与 ETA 的分母）。"""
         moment = self._clock() if now is None else now
-        return max(0.0, moment - self._started - self.paused_total_s)
+        return max(0.0, moment - self._started)
 
     # -- 输入 ---------------------------------------------------------------
 

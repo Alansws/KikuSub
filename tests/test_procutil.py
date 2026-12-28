@@ -90,3 +90,50 @@ def test_registered_children_are_terminated_together():
         unregister_process(proc)
         if proc.poll() is None:
             proc.kill()
+
+
+def test_terminate_all_processes_is_parallel():
+    """3 个忽略 SIGTERM 的子进程必须共享 grace 窗口并发终止（串行需 >= 1.5s）。"""
+    import subprocess
+
+    from core.procutil import (
+        active_processes,
+        register_process,
+        terminate_all_processes,
+        unregister_process,
+    )
+
+    script = (
+        "import signal, time; "
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "print('ready', flush=True); "
+        "time.sleep(30)"
+    )
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", script],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(3)
+    ]
+    try:
+        for proc in procs:
+            assert proc.stdout is not None
+            assert proc.stdout.readline().strip() == "ready"
+            register_process(proc)
+        started = time.monotonic()
+        count = terminate_all_processes(grace_s=0.5)
+        elapsed = time.monotonic() - started
+        assert count >= 3
+        for proc in procs:
+            assert proc.poll() is not None
+            assert proc not in active_processes()
+        assert elapsed < 1.2, f"terminate_all_processes 疑似串行等待：{elapsed:.2f}s"
+    finally:
+        for proc in procs:
+            unregister_process(proc)
+            if proc.poll() is None:
+                proc.kill()
+            if proc.stdout is not None:
+                proc.stdout.close()

@@ -34,7 +34,7 @@ export interface ExportTelemetry {
   percentFloat: number;
   /** 实时编码帧率（ffmpeg 报的瞬时值）。 */
   fps: number;
-  /** 平均帧率 = 已编帧数 / 有效耗时（已扣暂停）。 */
+  /** 平均帧率 = 已编帧数 / 有效耗时。 */
   avgFps: number;
   /** 实时倍速（`4.78x` → 4.78）。 */
   speedX: number;
@@ -50,7 +50,6 @@ export interface ExportTelemetry {
   phaseIndex: number;
   phaseTotal: number;
   phaseLabel: string;
-  paused: boolean;
 }
 
 export interface ExportProgressFields {
@@ -91,7 +90,6 @@ export interface ExportProgressEvent {
   phase_index?: number;
   phase_total?: number;
   phase_label?: string;
-  paused?: boolean;
 }
 
 /** 事件的百分比：优先 `job_percent`，其次 `percent`，最后用 `ratio` 折算。 */
@@ -153,7 +151,6 @@ const EMPTY_TELEMETRY: ExportTelemetry = {
   phaseIndex: 0,
   phaseTotal: 0,
   phaseLabel: '',
-  paused: false,
 };
 
 /** 返回一份全新的归零遥测快照（新建导出 / 重置面板 / 内核断开时清空上一轮读数）。 */
@@ -209,7 +206,6 @@ export function applyTelemetry(
     phaseIndex: positive(ev.phase_index) || prev.phaseIndex,
     phaseTotal: positive(ev.phase_total) || prev.phaseTotal,
     phaseLabel: String(ev.phase_label || prev.phaseLabel || ''),
-    paused: typeof ev.paused === 'boolean' ? ev.paused : prev.paused,
   };
 }
 
@@ -266,7 +262,7 @@ export function terminalPatch(
       progress: 100,
       error: '',
       result: ev.job?.result ?? null,
-      telemetry: { ...(previous?.telemetry ?? EMPTY_TELEMETRY), percentFloat: 100, paused: false },
+      telemetry: { ...(previous?.telemetry ?? EMPTY_TELEMETRY), percentFloat: 100 },
       run: { ...(previous?.run ?? { etaS: 0, batchIndex: 0, batchTotal: 0, batchLabel: '' }), etaS: 0 },
     };
   }

@@ -1,4 +1,4 @@
-"""Phase 2 CLI 测试：批量队列 (`batch`)、系统控制 (`system` / `report`) 与 `job pause/resume`。"""
+"""Phase 2 CLI 测试：批量队列 (`batch`)、系统控制 (`system` / `report`)。"""
 
 from __future__ import annotations
 
@@ -71,20 +71,6 @@ def test_batch_pause_resume_config_retry_clear(server, tmp_path, capsys):
     assert calls[1] == "resume"
     assert calls[2][1]["steps"] == ["transcribe", "translate"]
     assert calls[2][1]["target_lang"] == "zh-Hans"
-
-
-def test_job_pause_and_resume(server, tmp_path, capsys):
-    _Handler.routes = {
-        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
-        ("GET", "/api/jobs"): lambda h, b: (200, {"active": {"id": "j99", "kind": "export"}}),
-        ("POST", "/api/jobs/j99/pause"): lambda h, b: (200, {"paused": True}),
-        ("POST", "/api/jobs/j99/resume"): lambda h, b: (200, {"paused": False}),
-    }
-    rt = _runtime(tmp_path, server)
-    assert kikusub.main(["job", "pause", "--json", "--runtime", str(rt)]) == 0
-    assert json.loads(capsys.readouterr().out)["paused"] is True
-    assert kikusub.main(["job", "resume", "j99", "--json", "--runtime", str(rt)]) == 0
-    assert json.loads(capsys.readouterr().out)["paused"] is False
 
 
 def test_system_memory_release_unload_storage_report(server, tmp_path, capsys):

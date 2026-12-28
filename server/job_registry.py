@@ -66,8 +66,6 @@ class JobRecord:
     cancelable: bool = True
     eta_s: float | None = None
     rate_label: str = ""
-    # 编码中暂停（E7）：令牌上是 SIGSTOP 闸门，这里只记状态给快照 / 界面用。
-    paused: bool = False
     silent_finish: bool = False
     session_id: str = ""
     project_id: str = ""
@@ -113,9 +111,8 @@ class JobRecord:
             "cancelable": bool(
                 self.cancelable
                 and not self.finished_at
-                and self.status in {"queued", "running", "paused"}
+                and self.status in {"queued", "running"}
             ),
-            "paused": bool(self.paused),
             "silent_finish": bool(self.silent_finish),
             "session_id": self.session_id,
             "project_id": self.project_id,
@@ -272,22 +269,6 @@ class JobManagerBase:
         job.token.cancel()
         job.status = "cancelling"
         self._emit(job, {"type": "cancelling", "message": "已发送取消指令"})
-        return True
-
-    def set_paused(self, job_id: str, paused: bool) -> bool:
-        """暂停 / 恢复编码中的导出（`SIGSTOP` / `SIGCONT`）。
-
-        只有导出支持：转写的暂停点在批次边界，硬冻进程会丢已解码的音频块。
-        """
-        job = self.get(job_id)
-        if job.token is None or job.finished_at or job.kind != "export":
-            return False
-        if job.status not in {"running", "paused"}:
-            return False
-        (job.token.pause if paused else job.token.resume)()
-        job.status = "paused" if paused else "running"
-        job.paused = bool(paused)
-        self._emit(job, payloads.paused_payload(job, paused))
         return True
 
     def cancel_all(self, reason: str = "应用正在退出") -> int:

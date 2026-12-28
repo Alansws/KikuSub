@@ -48,12 +48,14 @@ class _FakeTracker:
     def __init__(self) -> None:
         self.stopped = 0
         self.unload_calls: list[float] = []
+        self.unload_kwargs: list[dict] = []
 
     def stop(self) -> None:
         self.stopped += 1
 
-    def unload_managed(self, timeout: float = 2.0) -> dict:
+    def unload_managed(self, timeout: float = 2.0, respect_policy: bool = False) -> dict:
         self.unload_calls.append(timeout)
+        self.unload_kwargs.append({"timeout": timeout, "respect_policy": respect_policy})
         return {"ok": True, "unloaded": ["qwen3-27b"]}
 
 
@@ -71,6 +73,62 @@ def test_lifespan_shutdown_stops_idle_thread_and_releases_models(tmp_path):
     assert idle.shutdown_calls, "退出必须停巡检线程并卸载 ASR 引擎"
     assert tracker.stopped == 1, "退出必须停掉本地模型的空闲巡检线程"
     assert tracker.unload_calls, "退出必须卸载 Kikusub 托管加载的本机模型"
+    assert tracker.unload_kwargs[-1]["respect_policy"] is True
+
+
+def test_shutdown_kernel_does_not_release_shared_twice(tmp_path, monkeypatch):
+    from core import shared_release
+    from core.engine_idle import EngineIdleReleaser
+    from server.shutdown import shutdown_kernel
+
+    calls = 0
+
+    def fake_shared() -> list[str]:
+        nonlocal calls
+        calls += 1
+        return ["vad"]
+
+    monkeypatch.setattr(shared_release, "release_shared_caches", fake_shared)
+    config = ServerConfig(output_dir=tmp_path, settings_path=tmp_path / "settings.json")
+    app = create_app(config)
+    idle = EngineIdleReleaser(
+        release=lambda key: True,
+        release_shared=fake_shared,
+        autostart=False,
+    )
+    idle.touch("whisper")
+    app.state.jobs._idle = idle
+    app.state.local_models = _FakeTracker()
+
+    summary = shutdown_kernel(app, reason="测试退出")
+    assert calls == 1
+    assert summary["asr"] == ["whisper"]
+    assert summary["shared"] == ["vad"]
+
+
+def test_shutdown_kernel_respects_auto_unload_off(tmp_path):
+    from core import local_model_idle
+    from server.shutdown import shutdown_kernel
+
+    calls: list[tuple[str, str]] = []
+
+    def spy(base_url, model):
+        calls.append((base_url, model))
+        return {"ok": True, "unloaded": [model]}
+
+    tracker = local_model_idle.LocalModelIdleTracker(autostart=False, unload=spy)
+    tracker.note_loaded("http://127.0.0.1:1234/v1", "qwen3-27b")
+    local_model_idle.configure_from_settings({"auto_unload_local_llm_on_quit": False}, tracker)
+
+    config = ServerConfig(output_dir=tmp_path, settings_path=tmp_path / "settings.json")
+    app = create_app(config)
+    app.state.jobs._idle = _FakeIdle()
+    app.state.local_models = tracker
+
+    summary = shutdown_kernel(app, reason="测试退出")
+    assert summary["local_llm"] == []
+    assert calls == []
+    assert summary["errors"] == []
 
 
 def test_shutdown_kernel_reports_what_it_released(tmp_path):
@@ -98,7 +156,7 @@ def test_shutdown_kernel_survives_broken_components(tmp_path):
         def stop(self) -> None:
             raise RuntimeError("boom")
 
-        def unload_managed(self, timeout: float = 2.0) -> dict:
+        def unload_managed(self, timeout: float = 2.0, respect_policy: bool = False) -> dict:
             raise RuntimeError("boom")
 
     config = ServerConfig(output_dir=tmp_path, settings_path=tmp_path / "settings.json")

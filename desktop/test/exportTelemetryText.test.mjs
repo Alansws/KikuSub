@@ -37,14 +37,12 @@ const FULL = {
   phaseIndex: 2,
   phaseTotal: 2,
   phaseLabel: '视频编码',
-  paused: false,
 };
 
 test('telemetryOf 对缺字段的状态给全零读数', () => {
   const empty = telemetryOf({});
   assert.equal(empty.percentFloat, 0);
   assert.equal(empty.targetName, '');
-  assert.equal(empty.paused, false);
   assert.equal(telemetryOf(null).phaseTotal, 0);
 });
 
