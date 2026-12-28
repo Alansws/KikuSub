@@ -15,8 +15,6 @@ from __future__ import annotations
 
 import atexit
 import logging
-import os
-import signal
 import subprocess
 import threading
 import time
@@ -80,38 +78,6 @@ def terminate_process(proc: subprocess.Popen, grace_s: float = 3.0) -> None:
         pass
 
 
-def pause_process(proc: subprocess.Popen | None) -> bool:
-    """``SIGSTOP`` 冻结子进程；返回是否真的发出（平台不支持 / 已退出时为 False）。
-
-    冻结而不是杀掉的用途是导出页的「暂停」：长片编码遇到临时会议时可以立刻让出
-    CPU / GPU，恢复后继续，不浪费已经编好的部分。
-    """
-    if proc is None or proc.poll() is not None or not hasattr(signal, "SIGSTOP"):
-        return False
-    try:
-        os.kill(proc.pid, signal.SIGSTOP)
-        return True
-    except OSError as exc:
-        log.debug("暂停子进程失败 | %s", exc)
-        return False
-
-
-def resume_process(proc: subprocess.Popen | None) -> bool:
-    """``SIGCONT`` 恢复被冻结的子进程（幂等：已退出的进程直接跳过）。
-
-    **被 SIGSTOP 的进程收不到 SIGTERM**，所以取消 / 退出前必须先调用它，
-    否则会留下一个冻结的 ffmpeg 孤儿进程。
-    """
-    if proc is None or proc.poll() is not None or not hasattr(signal, "SIGCONT"):
-        return False
-    try:
-        os.kill(proc.pid, signal.SIGCONT)
-        return True
-    except OSError as exc:
-        log.debug("恢复子进程失败 | %s", exc)
-        return False
-
-
 # 进程内所有由本模块启动的子进程。sidecar 收到 SIGTERM / 父进程消失时，必须
 # 把它们一起带走——ffmpeg 是长命进程，光让 Python 退出会把它留给 launchd 继续
 # 编码（用户报过「应用都退出了视频还在导出」）。
@@ -167,16 +133,73 @@ def active_processes() -> list[subprocess.Popen]:
 def terminate_all_processes(grace_s: float = 2.0) -> int:
     """终止本进程启动的所有子进程；返回尝试终止的数量。
 
-    幂等、可重复调用；`atexit` 会再兜一次底。先 SIGTERM 再 SIGKILL，
-    保证 ffmpeg 不会因为正在写文件而赖着不退。
+    幂等、可重复调用；`atexit` 会再兜一次底。先对所有活跃子进程并发 SIGTERM，
+    共享 ``grace_s`` 等待窗口后对仍存活者统一 SIGKILL，再用共享 1s 窗口收尸，
+    避免 N 个卡死进程串行耗费 ``N * grace_s``。
     """
     procs = active_processes()
-    for proc in procs:
-        try:
-            terminate_process(proc, grace_s=grace_s)
-        except Exception as exc:  # noqa: BLE001 - 收尾阶段不能再抛异常
-            log.debug("终止子进程失败 pid=%s | %s", getattr(proc, "pid", "?"), exc)
-        unregister_process(proc)
+    if not procs:
+        return 0
+    try:
+        alive: list[subprocess.Popen] = []
+        for proc in procs:
+            try:
+                if proc.poll() is None:
+                    alive.append(proc)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("检查子进程状态失败 pid=%s | %s", getattr(proc, "pid", "?"), exc)
+
+        for proc in alive:
+            try:
+                proc.terminate()
+            except Exception as exc:  # noqa: BLE001 - 收尾阶段不能再抛异常
+                log.debug("SIGTERM 子进程失败 pid=%s | %s", getattr(proc, "pid", "?"), exc)
+
+        remaining = alive
+        deadline = time.monotonic() + max(0.0, float(grace_s))
+        while remaining:
+            next_remaining: list[subprocess.Popen] = []
+            for proc in remaining:
+                try:
+                    if proc.poll() is None:
+                        next_remaining.append(proc)
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("轮询子进程失败 pid=%s | %s", getattr(proc, "pid", "?"), exc)
+            remaining = next_remaining
+            if not remaining:
+                break
+            now = time.monotonic()
+            if now >= deadline:
+                break
+            time.sleep(min(0.05, max(0.0, deadline - now)))
+
+        for proc in remaining:
+            try:
+                proc.kill()
+            except Exception as exc:  # noqa: BLE001
+                log.debug("SIGKILL 子进程失败 pid=%s | %s", getattr(proc, "pid", "?"), exc)
+
+        kill_deadline = time.monotonic() + 1.0
+        while remaining:
+            next_remaining = []
+            for proc in remaining:
+                try:
+                    if proc.poll() is None:
+                        next_remaining.append(proc)
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("收尸子进程失败 pid=%s | %s", getattr(proc, "pid", "?"), exc)
+            remaining = next_remaining
+            if not remaining:
+                break
+            now = time.monotonic()
+            if now >= kill_deadline:
+                break
+            time.sleep(min(0.05, max(0.0, kill_deadline - now)))
+    except Exception as exc:  # noqa: BLE001 - 收尾阶段不能再抛异常
+        log.debug("批量终止子进程异常 | %s", exc)
+    finally:
+        for proc in procs:
+            unregister_process(proc)
     return len(procs)
 
 

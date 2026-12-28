@@ -105,24 +105,6 @@ def test_eta_converges_and_is_positive():
     assert 10.0 < snap.eta_s < 16.0
 
 
-def test_pause_is_excluded_from_average_fps_and_eta():
-    clock = FakeClock()
-    tracker = _tracker(duration=600.0, clock=clock)
-    clock.tick(10.0)
-    tracker.feed("frame", "1000")
-    tracker.feed("out_time_us", "10000000")  # 10s 内容 / 10s 墙钟 = 1×
-    tracker.sample()
-
-    tracker.note_pause()
-    clock.tick(600.0)  # 暂停 10 分钟
-    tracker.note_resume()
-    snap = tracker.snapshot()
-    # 有效耗时仍是 10s：均帧 100fps，倍速 1×，ETA 不会因为暂停而暴涨。
-    assert snap.avg_fps == pytest.approx(100.0, rel=0.05)
-    assert snap.avg_speed_x == pytest.approx(1.0, rel=0.05)
-    assert snap.eta_s is not None and snap.eta_s < 700.0
-
-
 def test_batch_eta_uses_whole_batch_not_single_chapter():
     # 5 章共 600s，已完成 300s，2× 倍速 → 还剩 150s（而不是「本章还剩 30s」）。
     assert ep.batch_eta_s(300.0, 600.0, 2.0) == pytest.approx(150.0)
