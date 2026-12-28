@@ -21,7 +21,6 @@ import {
   type ActiveScope,
   type AgentActivity,
   type AgentTimelineEntry,
-  type Cue,
   type TranslationTrack,
   type WorkspaceRevisions,
   type WorkspaceStatus,
@@ -53,7 +52,13 @@ import {
   setView,
   toast,
 } from './store.svelte';
-import { mergeAgentTimeline, mergeGlobalAgentFeed, translationsEqual } from './workspaceSyncHelpers';
+import {
+  cueMetaEqual,
+  cuesEqual,
+  mergeAgentTimeline,
+  mergeGlobalAgentFeed,
+  translationsEqual,
+} from './workspaceSyncHelpers';
 import {
   acquireWorkspaceSocket,
   ensureWorkspaceSocket,
@@ -194,16 +199,6 @@ function isUserEditingText(): boolean {
   return false;
 }
 
-function cuesEqual(a: Cue[], b: Cue[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i].start !== b[i].start || a[i].end !== b[i].end || a[i].text !== b[i].text) {
-      return false;
-    }
-  }
-  return true;
-}
-
 function mergeTimeline(incoming: AgentTimelineEntry[] | undefined): void {
   const next = mergeAgentTimeline(workspaceSync.timeline, incoming, TIMELINE_CAP);
   if (next !== workspaceSync.timeline) {
@@ -234,10 +229,19 @@ function markDeferred(domain: string): void {
  * 返回值是三态而不是布尔：调用方（覆盖率刷新）必须能区分「内容真的来自外部、被我推迟了」
  * 与「内容和本地一样、这次只是用户自己在文本框里改的」——后者绝不能弹「外部已更新 · 刷新」。
  */
-async function syncCuesIfChanged(editing: boolean): Promise<CueSyncOutcome> {
+async function syncCuesIfChanged(editing: boolean, epoch: number): Promise<CueSyncOutcome> {
   const snap = await api.getCues();
+  if (epoch !== pollEpoch) return 'stale';
   const sameContent =
     cuesEqual(app.cues, snap.cues) &&
+    cueMetaEqual(
+      { uncertain: app.uncertain, bookmark: app.bookmark, reviewSource: app.reviewSource },
+      {
+        uncertain: snap.uncertain ?? [],
+        bookmark: snap.bookmark ?? null,
+        reviewSource: snap.review_source ?? null,
+      },
+    ) &&
     app.canUndo === snap.can_undo &&
     app.canRedo === snap.can_redo &&
     app.undoLabel === (snap.undo_label ?? app.undoLabel) &&
@@ -254,8 +258,9 @@ async function syncCuesIfChanged(editing: boolean): Promise<CueSyncOutcome> {
 /**
  * 拉一次平行译文并与本地比对，避免用户自改译文触发「外部已更新 · 刷新」。
  */
-async function syncTranslationsIfChanged(editing: boolean): Promise<CueSyncOutcome> {
+async function syncTranslationsIfChanged(editing: boolean, epoch: number): Promise<CueSyncOutcome> {
   const data = await api.getTranslations();
+  if (epoch !== pollEpoch) return 'stale';
   if (translationsEqual(app.translations, data.items)) return 'unchanged';
   if (editing) {
     markDeferred('translations');
@@ -269,12 +274,15 @@ async function syncTranslationsIfChanged(editing: boolean): Promise<CueSyncOutco
   return 'applied';
 }
 
-async function syncMediaSwitch(mediaId: string): Promise<void> {
+async function syncMediaSwitch(mediaId: string, epoch: number): Promise<void> {
+  let media;
   try {
-    app.media = await api.getMedia(mediaId);
+    media = await api.getMedia(mediaId);
   } catch {
     return;
   }
+  if (epoch !== pollEpoch) return;
+  app.media = media;
   workspaceSync.timeline = [];
   workspaceSync.activity = null;
   workspaceSync.activityVisible = false;
@@ -284,6 +292,7 @@ async function syncMediaSwitch(mediaId: string): Promise<void> {
   workspaceSync.latestTraceHtml = '';
   seenActivityAt = 0;
   const snap = await api.getCues();
+  if (epoch !== pollEpoch) return;
   applyCueSnapshot(snap);
   await Promise.allSettled([
     loadTranslations({ keepPref: true }),
@@ -335,8 +344,8 @@ registerProjectHydrateHook(() => {
 });
 registerHistorySyncCallback(() => pollWorkspaceOnce());
 
-async function applyStatus(status: WorkspaceStatus): Promise<void> {
-  if (devOverride) return;
+async function applyStatus(status: WorkspaceStatus, epoch: number): Promise<void> {
+  if (devOverride || epoch !== pollEpoch) return;
   if (typeof status.workspace_saved_at === 'number' && status.workspace_saved_at > 0 && status.cue_count > 0) {
     reviewDraft.exists = true;
     reviewDraft.count = status.cue_count;
@@ -389,10 +398,12 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
     seenMediaId = status.media_id ?? null;
     // 首次同步时若服务端字幕条数与本地不同（例如打开前 CLI 已经写入），立即对齐一次。
     if (status.cue_count !== app.cues.length && !isUserEditingText()) {
-      await syncCuesIfChanged(false);
+      const outcome = await syncCuesIfChanged(false, epoch);
+      if (epoch !== pollEpoch || outcome === 'stale') return;
       // 覆盖率是字幕的派生量：字幕刚被外部对齐，章节徽标也得跟上，
       // 否则首屏就是「字幕 12 句、章节 0 句」（章节还没加载时这里是空操作）。
       await refreshChapterCoverage();
+      if (epoch !== pollEpoch) return;
     } else if (
       // 条数对得上，覆盖率仍可能是旧的：典型是「先建章 → 再转写落库」（章节表首轮只有 0 句）
       // 或「先转写 → 再粘外部译稿」（待译 / 已译计数）。这时 `cues_rev` 早就涨过了，
@@ -402,6 +413,7 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
       (status.cue_count > 0 || (status.revisions?.translations ?? 0) > 0)
     ) {
       await refreshChapterCoverage();
+      if (epoch !== pollEpoch) return;
     }
     if (app.media) void refreshHandoff();
     return;
@@ -415,11 +427,13 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
   const prev = seenRevs;
   const next = status.revisions;
   const mediaChanged = Boolean(status.media_id && status.media_id !== (app.media?.id ?? seenMediaId));
+  if (epoch !== pollEpoch) return;
   seenRevs = { ...next };
   seenMediaId = status.media_id ?? null;
 
   if (mediaChanged && status.media_id) {
-    await syncMediaSwitch(status.media_id);
+    await syncMediaSwitch(status.media_id, epoch);
+    if (epoch !== pollEpoch) return;
     workspaceSync.lastSyncedAt = Date.now();
     return;
   }
@@ -437,7 +451,11 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
   // 收成一个可等待的 promise 挂到 tasks 里，不额外增加往返，也不阻塞其它域。
   let cuesOutcome: CueSyncOutcome = 'unchanged';
   const cuesTask: Promise<void> = cuesAdvanced
-    ? syncCuesIfChanged(editing).then((outcome) => {
+    ? syncCuesIfChanged(editing, epoch).then((outcome) => {
+        if (epoch !== pollEpoch || outcome === 'stale') {
+          cuesOutcome = 'stale';
+          return;
+        }
         cuesOutcome = outcome;
         if (outcome === 'applied') {
           touched = true;
@@ -450,7 +468,11 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
 
   let translationsOutcome: CueSyncOutcome = 'unchanged';
   const translationsTask: Promise<void> = translationsAdvanced
-    ? syncTranslationsIfChanged(editing).then((outcome) => {
+    ? syncTranslationsIfChanged(editing, epoch).then((outcome) => {
+        if (epoch !== pollEpoch || outcome === 'stale') {
+          translationsOutcome = 'stale';
+          return;
+        }
         translationsOutcome = outcome;
         if (outcome === 'applied') touched = true;
       })
@@ -510,8 +532,10 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
 
   if (tasks.length) {
     await Promise.allSettled(tasks);
+    if (epoch !== pollEpoch) return;
     if (touched) workspaceSync.lastSyncedAt = Date.now();
   }
+  if (epoch !== pollEpoch) return;
   if (!editing && workspaceSync.deferredRefresh) {
     void flushDeferredSync({ silent: true });
   }
@@ -528,7 +552,7 @@ export async function pollWorkspaceOnce(): Promise<void> {
   try {
     const status = await api.workspaceStatus({ timelineLimit: 500 });
     if (epoch !== pollEpoch) return;
-    await applyStatus(status);
+    await applyStatus(status, epoch);
   } catch {
     /* 单次轮询失败静默跳过，下个周期重试 */
   } finally {
@@ -598,25 +622,32 @@ export function setAgentDrawerScope(scope: 'current' | 'all'): void {
 
 /** 用户在输入框编辑期间暂缓的外部更新，手动点击或离开编辑态后立即拉齐。 */
 export async function flushDeferredSync(opts: { silent?: boolean } = {}): Promise<void> {
+  const epoch = pollEpoch;
   const domains = [...workspaceSync.deferredDomains];
   workspaceSync.deferredRefresh = false;
   workspaceSync.deferredDomains = [];
   try {
     if (domains.includes('cues') || domains.length === 0) {
-      applyCueSnapshot(await api.getCues());
+      const snap = await api.getCues();
+      if (epoch !== pollEpoch) return;
+      applyCueSnapshot(snap);
       void refreshDraftInfo();
     }
     if (domains.includes('translations')) {
       await loadTranslations({ keepPref: true });
+      if (epoch !== pollEpoch) return;
     }
     // 字幕 / 译文拉齐之后，章节覆盖率（派生量）也必须跟着拉一次，
     // 否则「外部已更新 · 刷新」只修好了表格、章节徽标还是旧的。
     if (domains.includes('chapters') || domains.includes('cues') || domains.includes('translations')) {
       await refreshChapterCoverage();
+      if (epoch !== pollEpoch) return;
     }
+    if (epoch !== pollEpoch) return;
     workspaceSync.lastSyncedAt = Date.now();
     if (!opts.silent) toast('已同步最新外部改动');
   } catch (err) {
+    if (epoch !== pollEpoch) return;
     workspaceSync.deferredRefresh = true;
     workspaceSync.deferredDomains = domains;
     toast(`同步失败：${(err as Error).message}`, 'error');

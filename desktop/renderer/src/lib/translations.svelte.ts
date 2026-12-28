@@ -7,25 +7,30 @@
  */
 
 import { api, type TranslationTrack, type TrackMode } from './api';
+import { getActiveProjectId } from './projectState';
 import { countPending, cueIsStale } from './translationStatus';
 import { writeMediaTrackPref } from './mediaTrackPrefs';
 import { markTranslationDefaultClaimed } from './reviewStart';
-import { app } from './state/kernel.svelte';
+import { app, scheduleDraftSave } from './state/kernel.svelte';
 
 // 译文平行轨
 // ---------------------------------------------------------------------------
 
-export async function loadTranslations(opts: { keepPref?: boolean } = {}) {
+export async function loadTranslations(opts: { keepPref?: boolean; markDirty?: boolean } = {}) {
+  const pid = getActiveProjectId();
   try {
     const data = await api.getTranslations();
+    if (pid !== getActiveProjectId()) return data;
     const map: Record<string, TranslationTrack> = {};
     for (const item of data.items) map[item.lang] = item;
     app.translations = map;
     app.translationsRevision += 1;
     // 当前语种没有轨时退回原文，避免界面停在"译文"却没有内容（换片恢复前先保留偏好）
     if (!opts.keepPref && app.track !== 'source' && !map[app.trackLang]) app.track = 'source';
+    if (opts.markDirty) scheduleDraftSave();
     return data;
   } catch {
+    if (pid !== getActiveProjectId()) return null;
     app.translations = {};
     app.translationsRevision += 1;
     return null;

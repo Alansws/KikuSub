@@ -21,8 +21,8 @@ export interface CoverageRow {
   coverage?: ChapterCoverage;
 }
 
-/** `syncCuesIfChanged()` 的结论：真的拉齐了 / 因编辑态推迟 / 内容没变（多半是用户自己的改动）。 */
-export type CueSyncOutcome = 'applied' | 'deferred' | 'unchanged';
+/** `syncCuesIfChanged()` 的结论：真的拉齐了 / 因编辑态推迟 / 内容没变（多半是用户自己的改动）/ 跨工程已过期。 */
+export type CueSyncOutcome = 'applied' | 'deferred' | 'unchanged' | 'stale';
 
 /** 覆盖率该做什么：什么都不做 / 只合并 coverage / 跟着字幕一起推迟。 */
 export type CoveragePlan = 'skip' | 'refresh' | 'defer';
@@ -61,6 +61,7 @@ export function coverageSyncPlan(input: CoveragePlanInput): CoveragePlan {
   // 章节修订号推进时走的是整表 `loadChapters(true)`，覆盖率已经一并刷新，不重复请求。
   if (chaptersAdvanced) return 'skip';
   if (!cuesAdvanced && !translationsAdvanced && !qaAdvanced) return 'skip';
+  if (cuesOutcome === 'stale' || translationsOutcome === 'stale') return 'skip';
   // 字幕确实因外部变化被推迟（用户正在打字）：覆盖率也一起推迟，避免
   // 「章节 3 句、表格只有 1 句」这种自相矛盾的画面。
   if (cuesAdvanced && cuesOutcome === 'deferred') return 'defer';
