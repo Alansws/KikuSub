@@ -13,7 +13,6 @@
   import ImportModeDialog from '../components/ImportModeDialog.svelte';
   import ProjectPurgeDialog from '../components/ProjectPurgeDialog.svelte';
   import {
-    Badge,
     EmptyState,
     MacButton,
     SegmentedControl,
@@ -55,7 +54,6 @@
   import { switchMonitorVideo } from '../lib/proxySwitch.svelte';
   import { audioSiblings } from '../lib/mediaCoverApi';
   import type { MediaImportMode } from '../lib/mediaImportApi';
-  import { batchState, openBatchModal } from '../lib/batchStore.svelte';
   import {
     addMediaToCollection,
     bindMediaCoverBatch,
@@ -413,15 +411,6 @@
   <div class="import-col">
     {#if hasAnyLibrary}
       <PageHeader title="导入素材" subtitle={importSubtitle}>
-        <!-- DESIGN.md v3.0：少于 3 项不硬折 ⋯，页头收敛为两枚实体同档按钮 -->
-        <MacButton variant="secondary" size="md" onclick={openBatchModal} title="打开批量处理队列">
-          <Icon name="list" size={12} />批量队列
-          {#if batchState.counts.total > 0}
-            <Badge tone={batchState.counts.running > 0 ? 'info' : 'neutral'}>
-              {batchState.counts.running > 0 ? `${batchState.counts.done}/${batchState.counts.total}` : batchState.counts.total}
-            </Badge>
-          {/if}
-        </MacButton>
         <MacButton variant={app.media ? 'secondary' : 'primary'} size="md" onclick={pick} title="打开视频、音频或字幕（⌘O）">
           <Icon name="plus" size={12} />打开文件
         </MacButton>
@@ -482,9 +471,6 @@
             text="支持拖入窗口或点击选择，原文件不会被修改或上传。"
           >
             {#snippet actions()}
-              <MacButton variant="secondary" size="lg" onclick={openBatchModal}>
-                <Icon name="list" size={13} />批量队列
-              </MacButton>
               <MacButton variant="primary" size="lg" onclick={pick} title="打开视频、音频或字幕（⌘O）">
                 <Icon name="plus" size={14} />打开文件
               </MacButton>

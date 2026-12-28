@@ -17,7 +17,6 @@
   import DockProgressSync from './components/DockProgressSync.svelte';
   import AgentMonitorDrawer from './components/AgentMonitorDrawer.svelte';
   import ParallelChapterBanner from './components/ParallelChapterBanner.svelte';
-  import BatchQueueModal from './components/BatchQueueModal.svelte';
   import GlossaryDrawer from './components/glossary/GlossaryDrawer.svelte';
   import Inspector from './components/Inspector.svelte';
   import QaPanel from './components/QaPanel.svelte';
@@ -27,7 +26,7 @@
   import ShortcutsDialog from './components/ShortcutsDialog.svelte';
   import CommandPaletteHost from './components/CommandPaletteHost.svelte';
   import { commandPalette } from './lib/commandPalette.svelte';
-  import { initBatchSync, stageBatchPathsAndOpen } from './lib/batchStore.svelte';
+  import { isSubtitlePath } from './lib/mediaPath';
   import { MacButton, WindowDropOverlay } from './components/ui';
   import ImportView from './views/ImportView.svelte';
   import TranscribeView from './views/TranscribeView.svelte';
@@ -344,7 +343,6 @@
       try {
         await boot(payload.port, payload.token);
         if (!alive) return;
-        initBatchSync();
         lastPort = payload.port;
         const seed = await window.kikusub.getDevSeed?.().catch(() => null);
         if (!alive) return;
@@ -639,11 +637,17 @@
     const paths = files
       .map((f) => window.kikusub.getPathForFile(f))
       .filter((p): p is string => Boolean(p));
-    if (paths.length >= 2) {
-      void stageBatchPathsAndOpen(paths);
+    if (!paths.length) return;
+    const media = paths.filter((p) => !isSubtitlePath(p));
+    const subs = paths.filter((p) => isSubtitlePath(p));
+    if (paths.length === 2 && media.length === 1 && subs.length === 1) {
+      const prev = app.media;
+      await openMedia(media[0]);
+      if (app.media && app.media !== prev) await openMedia(subs[0]);
       return;
     }
-    if (paths[0]) await openMedia(paths[0]);
+    await openMedia(paths[0]);
+    if (paths.length > 1) toast('一次仅打开一个文件，已打开首个文件', 'info');
   }
 
   // ---------------- 快捷键 ----------------
@@ -764,7 +768,6 @@
       </div>
 
       <AgentMonitorDrawer />
-      <BatchQueueModal />
       <StatusBar {engine} />
       <!-- 不渲染任何东西：只把导出/转写进度推到 macOS Dock（无窗口模式下主进程 no-op） -->
       <DockProgressSync />
