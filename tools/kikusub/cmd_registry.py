@@ -65,7 +65,6 @@ SUB_ATTRS = (
     "scope_action",
     "local_llm_action",
     "handoff_action",
-    "relay_action",
     "chapters_action",
     "glossary_action",
     "lexicon_action",

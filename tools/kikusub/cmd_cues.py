@@ -842,7 +842,7 @@ def cmd_edit(client: Client, args) -> dict:
     if sensitive and args.text is not None:
         raise CliError(
             "敏感隔离模式（sensitive）禁止在命令行参数中明文传 --text 改写字幕，"
-            "请改用 `kikusub local-llm` / `kikusub relay` 或 `kikusub propose --file ... --apply`"
+            "请改用 `kikusub local-llm` 或 `kikusub propose --file ... --apply`"
         )
     body: dict = {}
     if args.text is not None:

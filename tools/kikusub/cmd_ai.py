@@ -1,4 +1,4 @@
-"""`kikusub` AI 提案/外带中转/交接/本机模型/结构/词库命令族（T6 从 kikusub.py 拆出）。"""
+"""`kikusub` AI 提案/交接/本机模型/结构/词库命令族（T6 从 kikusub.py 拆出）。"""
 
 from __future__ import annotations
 
@@ -1428,79 +1428,6 @@ def cmd_anki(client: Client, args) -> dict:
             print(f"Anki 推送完成：新增 {payload.get('added', 0)} / 跳过 {payload.get('skipped', 0)} / 失败 {len(payload.get('failed') or [])}")
         return payload
     raise CliError(f"未知的 anki 子命令：{action}")
-
-
-def cmd_relay(client: Client, args) -> dict:
-    action = str(getattr(args, "relay_action", "") or "").strip()
-
-    if action == "export":
-        out_dir = str(Path(args.out).expanduser().resolve())
-        body: dict = {
-            "kind": str(args.kind),
-            "lang": str(getattr(args, "lang", "") or ""),
-            "src_lang": str(getattr(args, "src_lang", "ja") or "ja"),
-            "mode": "dual" if bool(getattr(args, "dual", False)) else "single",
-            "out_dir": out_dir,
-            "by_chapters": bool(getattr(args, "by_chapters", False)),
-            "batch_size": int(getattr(args, "batch_size", 150) or 150),
-            "from_index": getattr(args, "start", None),
-            "to_index": getattr(args, "end", None),
-        }
-        payload = client.post("/api/ai/relay/export", body, timeout=60)
-        if args.json:
-            _json_out(payload)
-            return payload
-        span = payload.get("range") or {}
-        print(
-            f"已导出人工外带中转包  {payload.get('dir')}\n"
-            f"  类型 {payload.get('kind')}"
-            f"{(' · ' + payload['lang']) if payload.get('lang') else ''}  ·  "
-            f"第 {span.get('from', 1)}–{span.get('to', '?')} 条（共 {payload.get('scope_count', 0)} 条）  ·  "
-            f"共 {payload.get('batch_count', 0)} 批"
-        )
-        for batch in payload.get("batches") or []:
-            print(
-                f"  [{batch['index']:02d}] {batch['input_file']} → {batch['output_file']}  "
-                f"(#{batch['from']}–#{batch['to']}, {batch['count']} 条 · {batch.get('label') or ''})"
-            )
-        print(
-            f"请将各 batch-XX-input.txt 粘贴到外部平台处理并填回对应 batch-XX-output.txt，"
-            f"完成后运行：\n  kikusub relay import --dir \"{payload.get('dir')}\" --apply"
-        )
-        return payload
-
-    if action == "import":
-        relay_dir = str(Path(args.dir).expanduser().resolve())
-        body = {
-            "dir": relay_dir,
-            "save_proposal": not bool(getattr(args, "no_save", False)),
-            "apply": bool(getattr(args, "apply", False)),
-            "checkpoint_label": str(getattr(args, "label", "") or ""),
-        }
-        payload = client.post("/api/ai/relay/import", body, timeout=120)
-        if args.json:
-            _json_out(payload)
-            return payload
-        span = payload.get("range") or {}
-        applied_str = (
-            f"已打检查点并一步应用（变动 {payload.get('applied_changed', 0)} 条，可 undo）"
-            if payload.get("applied")
-            else "已校验并落标准提案（未应用，可加 --apply 直接生效）"
-        )
-        print(
-            f"中转包导入成功  {payload.get('kind')}"
-            f"{(' · ' + payload['lang']) if payload.get('lang') else ''}  ·  "
-            f"{payload.get('batch_count', 0)} 批 · 第 {span.get('from', 1)}–{span.get('to', '?')} 条"
-            f"（共 {payload.get('total_items', 0)} 条）\n"
-            f"  状态  {applied_str}"
-        )
-        if payload.get("proposal_path"):
-            print(f"  提案  {payload['proposal_path']}")
-        for warn in payload.get("warnings") or []:
-            print(f"  提醒  {warn}")
-        return payload
-
-    raise CliError(f"未知的 relay 子命令：{action}")
 
 
 def cmd_glossary(client: Client, args) -> dict:

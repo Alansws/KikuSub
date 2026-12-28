@@ -2,74 +2,18 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from core import asset_snapshots, relay
+from core import asset_snapshots
 from core.project_registry import ProjectRegistry
-from core.subtitles import SubtitleCue
 from server.app import create_app
 from server.config import ServerConfig
 
 TOKEN = "path-boundary-token"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
-
-
-def _cues() -> list[SubtitleCue]:
-    return [
-        SubtitleCue(0.5, 1.8, "セリフ一"),
-        SubtitleCue(2.0, 3.4, "セリフ二"),
-    ]
-
-
-@pytest.mark.parametrize("bad_name", ["../secret.txt", "sub/a.txt", "..", "."])
-def test_relay_import_rejects_traversal_and_nested_names(tmp_path: Path, bad_name: str):
-    out_dir = tmp_path / "relay_pkg"
-    cues = _cues()
-    relay.export_relay_bundle(out_dir, cues, kind="polish", batch_size=10)
-    manifest_path = out_dir / "manifest.json"
-    manifest = json.loads(manifest_path.read_text("utf-8"))
-    manifest["batches"][0]["output_file"] = bad_name
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
-
-    with pytest.raises(relay.RelayError) as exc_info:
-        relay.import_relay_bundle(out_dir, cues)
-    assert exc_info.value.status == 422
-
-
-def test_relay_import_rejects_absolute_output_file(tmp_path: Path):
-    out_dir = tmp_path / "relay_pkg"
-    cues = _cues()
-    relay.export_relay_bundle(out_dir, cues, kind="polish", batch_size=10)
-    outside = tmp_path / "secret.txt"
-    outside.write_text("secret", encoding="utf-8")
-    manifest_path = out_dir / "manifest.json"
-    manifest = json.loads(manifest_path.read_text("utf-8"))
-    manifest["batches"][0]["output_file"] = str(outside)
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
-
-    with pytest.raises(relay.RelayError) as exc_info:
-        relay.import_relay_bundle(out_dir, cues)
-    assert exc_info.value.status == 422
-
-
-def test_relay_import_rejects_symlink_escape(tmp_path: Path):
-    out_dir = tmp_path / "relay_pkg"
-    cues = _cues()
-    relay.export_relay_bundle(out_dir, cues, kind="polish", batch_size=10)
-    outside = tmp_path / "outside.txt"
-    outside.write_text("outside", encoding="utf-8")
-    manifest = json.loads((out_dir / "manifest.json").read_text("utf-8"))
-    out_file = out_dir / manifest["batches"][0]["output_file"]
-    out_file.unlink(missing_ok=True)
-    out_file.symlink_to(outside)
-
-    with pytest.raises(relay.RelayError) as exc_info:
-        relay.import_relay_bundle(out_dir, cues)
-    assert exc_info.value.status == 422
 
 
 def test_asset_snapshot_blob_path_boundary(tmp_path: Path):
