@@ -477,3 +477,53 @@ def test_merged_export_writes_shifted_chapters_into_container(ctx) -> None:
     assert float(chapters[1]["start_time"]) == pytest.approx(4.0, abs=0.15)
     assert float(chapters[1]["end_time"]) == pytest.approx(8.0, abs=0.2)
     assert result["chapters"] == 2
+
+
+def test_estimate_output_size_samples_only_selected_segments(tmp_path: Path, monkeypatch) -> None:
+    """多段 CQ 估算采样点必须全部落在所选分段内，不得采样片头或段间空隙。"""
+    from subprocess import CompletedProcess
+
+    from core import video_export_plan as vep
+    from core.clip_range import ClipSegment
+
+    source = vep.SourceInfo(
+        width=1280,
+        height=720,
+        duration=60.0,
+        has_video=True,
+        has_audio=True,
+        video_codec="h264",
+        audio_codec="aac",
+        fps=30.0,
+    )
+    options = vep.ExportOptions(
+        mode="soft",
+        track="source",
+        rate_control="quality",
+        quality=40,
+        segments=[
+            ClipSegment(start=40.0, end=44.0, label="A"),
+            ClipSegment(start=50.0, end=54.0, label="B"),
+        ],
+    )
+    plan = vep.plan_export(source, options)
+    captured: list[tuple[float, float]] = []
+
+    def fake_run(cmd, timeout=240.0):
+        ss = float(cmd[cmd.index("-ss") + 1])
+        dur = float(cmd[cmd.index("-t") + 1])
+        captured.append((ss, dur))
+        Path(cmd[-1]).write_bytes(b"x" * 2048)
+        return CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(vep, "run_command", fake_run)
+    res = vep.estimate_output_size(tmp_path / "dummy.mp4", source, options, plan)
+    assert res["method"] == "sample"
+    assert len(captured) == vep.ESTIMATE_SAMPLES
+    for ss, dur in captured:
+        end = ss + dur
+        assert ss >= 40.0
+        in_seg1 = 40.0 <= ss and end <= 44.0 + 1e-6
+        in_seg2 = 50.0 <= ss and end <= 54.0 + 1e-6
+        assert in_seg1 or in_seg2, f"采样超出分段区间: ({ss}, {end})"
+

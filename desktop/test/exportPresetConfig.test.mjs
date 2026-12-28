@@ -165,3 +165,16 @@ test('include_chapter_points：默认 true 不落盘，显式 false 往返保留
   const patch = uiPatchFromConfig(offCfg);
   assert.equal(patch.includeChapterPoints, false);
 });
+
+test('nameTemplate ↔ name_template 往返映射与旧 filename_template 兼容', () => {
+  const defaultCfg = configFromUi({ ...UI, nameTemplate: '' });
+  assert.equal('name_template' in defaultCfg, false);
+
+  const cfg = configFromUi({ ...UI, nameTemplate: '{stem}-{res}{ext}' });
+  assert.equal(cfg.name_template, '{stem}-{res}{ext}');
+  assert.deepEqual(uiPatchFromConfig(cfg).nameTemplate, '{stem}-{res}{ext}');
+
+  const legacyPatch = uiPatchFromConfig({ filename_template: '{stem}{ext}' });
+  assert.equal(legacyPatch.nameTemplate, '{stem}{ext}');
+});
+

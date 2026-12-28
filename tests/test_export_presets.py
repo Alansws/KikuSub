@@ -97,3 +97,48 @@ def test_written_file_is_stable_json(store, tmp_path: Path):
     payload = json.loads((tmp_path / "export_presets.json").read_text(encoding="utf-8"))
     assert payload["schema"] == ep.SCHEMA_VERSION
     assert payload["presets"][0]["name"] == "稳定"
+
+
+def test_name_template_roundtrip_and_legacy_migration(store, tmp_path: Path):
+    saved = store.save(name="模板预设", config={"name_template": "{stem}-{res}{ext}"})
+    assert saved["config"]["name_template"] == "{stem}-{res}{ext}"
+    assert "filename_template" not in saved["config"]
+
+    legacy_path = tmp_path / "legacy_presets.json"
+    legacy_path.write_text(
+        json.dumps(
+            {
+                "schema": ep.SCHEMA_VERSION,
+                "presets": [
+                    {
+                        "id": "user:legacy1",
+                        "name": "旧模板",
+                        "note": "",
+                        "config": {"filename_template": "{stem}{ext}"},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    legacy_store = ep.ExportPresetStore(legacy_path)
+    loaded = legacy_store.get("user:legacy1")
+    assert loaded is not None
+    assert loaded["config"]["name_template"] == "{stem}{ext}"
+    assert "filename_template" not in loaded["config"]
+
+    migrated = ep.normalize_config({"filename_template": "{stem}-{codec}{ext}"})
+    assert migrated["name_template"] == "{stem}-{codec}{ext}"
+    assert "filename_template" not in migrated
+
+
+def test_preset_bitrate_accepts_union_of_still_and_motion_ranges(store):
+    still_saved = store.save(name="封面低码率", config={"rate_control": "bitrate", "bitrate_kbps": 100})
+    assert still_saved["config"]["bitrate_kbps"] == 100
+    uhd_saved = store.save(name="4K高码率", config={"rate_control": "bitrate", "bitrate_kbps": 30_000})
+    assert uhd_saved["config"]["bitrate_kbps"] == 30_000
+    with pytest.raises(ep.ExportPresetError):
+        store.save(name="过低", config={"rate_control": "bitrate", "bitrate_kbps": 79})
+    with pytest.raises(ep.ExportPresetError):
+        store.save(name="过高", config={"rate_control": "bitrate", "bitrate_kbps": 100_001})
+
