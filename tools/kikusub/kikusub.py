@@ -91,7 +91,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _allows_no_project(args) -> bool:
     cmd = str(getattr(args, "command", "") or "")
-    if cmd in {"open", "status", "lexicon", "style", "prompts", "system", "diag", "batch", "anki"}:
+    if cmd in {"open", "status", "lexicon", "style", "prompts", "system", "diag", "anki"}:
         return True
     if cmd == "local-llm":
         return str(getattr(args, "local_llm_action", "") or "") in {"status", "load", "cancel", "wait", "traces"}
