@@ -246,3 +246,29 @@ test('reset（换片）：上一部片攒的请求不刷到新片上', () => {
   assert.equal(gate.dirty, false);
   assert.equal(gate.release(), 'idle');
 });
+
+test('cuesOutcome 或 translationsOutcome 为 stale 时跳过刷新与推迟', () => {
+  assert.equal(
+    coverageSyncPlan({
+      cuesAdvanced: true,
+      translationsAdvanced: false,
+      qaAdvanced: false,
+      chaptersAdvanced: false,
+      editing: false,
+      cuesOutcome: 'stale',
+    }),
+    'skip',
+  );
+  assert.equal(
+    coverageSyncPlan({
+      cuesAdvanced: false,
+      translationsAdvanced: true,
+      qaAdvanced: false,
+      chaptersAdvanced: false,
+      editing: true,
+      cuesOutcome: 'unchanged',
+      translationsOutcome: 'stale',
+    }),
+    'skip',
+  );
+});
