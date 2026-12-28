@@ -35,7 +35,6 @@ STATE_LAYER = (
     "project_runtime",
     "jobs",
     "job_registry",
-    "batch_queue",
     "ws_workspace",
     "media",
     "workspace",

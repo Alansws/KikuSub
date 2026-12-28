@@ -13,8 +13,6 @@ def _cleanup_background_threads():
     yield
     from core.engine_idle import stop_all_idle_releasers
     from core.local_model_idle import stop_all_local_model_trackers
-    from server.batch_queue import stop_all_batch_queues
 
     stop_all_idle_releasers()
     stop_all_local_model_trackers()
-    stop_all_batch_queues()
