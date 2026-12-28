@@ -48,6 +48,8 @@ export interface ExportUiState {
   splitByChapter: boolean;
   /** 输出文件名（E5）；空 = 默认模板。 */
   outputName: string;
+  /** 文件名模板（`{stem}` / `{res}` …）；空 = 默认模板。 */
+  nameTemplate: string;
   /** 帧率策略（E8）：source / cap_30 / cap_24 / 30 / 60。 */
   fpsMode: string;
   /** 固定帧率（E8）。 */
@@ -276,6 +278,7 @@ export function patchExportFromServer(
   if (typeof raw.includeChapterPoints === 'boolean') target.includeChapterPoints = raw.includeChapterPoints;
   if (typeof raw.splitByChapter === 'boolean') target.splitByChapter = raw.splitByChapter;
   if (typeof raw.outDir === 'string') target.outDir = raw.outDir;
+  if (typeof raw.nameTemplate === 'string') target.nameTemplate = raw.nameTemplate;
   if (raw.style && typeof raw.style === 'object') target.style = { ...target.style, ...raw.style };
   if (raw.clip && typeof raw.clip === 'object') {
     target.clip = normalizeClip({ ...target.clip, ...raw.clip }, duration);
@@ -316,6 +319,7 @@ export function buildExportJobPayload(mediaId: string, state: ExportUiState): Ex
     })),
     out_dir: state.outDir,
     output_name: state.outputName,
+    name_template: state.nameTemplate,
     fps_mode: state.fpsMode,
     cfr: state.cfr,
     container: state.container,

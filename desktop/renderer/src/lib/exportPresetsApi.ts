@@ -40,6 +40,8 @@ export interface ExportPresetConfig {
   /** S3：固定帧率。 */
   cfr?: boolean;
   /** 文件名模板（`{stem}` / `{res}` …）。 */
+  name_template?: string;
+  /** @deprecated 兼容旧响应 */
   filename_template?: string;
   style?: Record<string, unknown>;
 }

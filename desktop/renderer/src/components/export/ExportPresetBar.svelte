@@ -120,6 +120,7 @@
       audioCodec: exporter.audioCodec,
       fpsMode: exporter.fpsMode,
       cfr: exporter.cfr,
+      nameTemplate: exporter.nameTemplate,
       style: exporter.style as unknown as Record<string, unknown>,
     };
   }
