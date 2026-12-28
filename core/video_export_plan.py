@@ -298,7 +298,12 @@ class ExportOptions:
             return []
         return base
 
-    def validate(self) -> None:
+    def validate(
+        self,
+        *,
+        is_still_image: bool = False,
+        bitrate_range: tuple[int, int] | None = None,
+    ) -> None:
         if self.mode not in MODES:
             raise ExportError(f"未知导出模式：{self.mode}")
         if self.track not in ("source", "target", "both", "none"):
@@ -325,7 +330,15 @@ class ExportOptions:
         if not (low <= quality <= high):
             raise ExportError(f"画质必须在 {int(low)}–{int(high)} 之间")
         if self.bitrate_kbps:
-            low_kbps, high_kbps = BITRATE_RANGE_KBPS
+            low_kbps, high_kbps = (
+                bitrate_range
+                if bitrate_range is not None
+                else (
+                    export_still.STILL_BITRATE_RANGE_KBPS
+                    if is_still_image
+                    else BITRATE_RANGE_KBPS
+                )
+            )
             if not (low_kbps <= int(self.bitrate_kbps) <= high_kbps):
                 raise ExportError(
                     f"平均码率必须在 {low_kbps}–{high_kbps} kbps 之间（留空则按档位自动）"
@@ -694,14 +707,59 @@ _COPYABLE_AUDIO = {"aac", "mp3", "ac3", "eac3", "alac"}
 _COPYABLE_AUDIO_MKV = _COPYABLE_AUDIO | {"flac", "opus", "vorbis", "dts", "truehd"}
 
 
-def source_audio_copyable(info: "SourceInfo", container: str = "") -> bool:
-    """源音轨能否 `-c:a copy` 直通（MP4 兼容编码；MKV 还认 flac / opus）。"""
-    if not info.has_audio:
+def selected_audio_streams(info: "SourceInfo", audio_track: str = "auto") -> list[dict]:
+    """根据 `audio_track` 返回实际会导出的音轨列表。"""
+    mode = str(audio_track or export_container.DEFAULT_AUDIO_TRACK).strip().lower()
+    if mode in ("none", "no", "mute"):
+        return []
+    streams = list(info.audio_streams or [])
+    if streams:
+        if mode in ("all", "keep"):
+            return streams
+        if mode.isdigit():
+            idx = int(mode)
+            return [streams[idx]] if 0 <= idx < len(streams) else []
+        return [streams[0]]
+    if info.has_audio:
+        return [{"index": 0, "codec": info.audio_codec, "bitrate": info.audio_bitrate}]
+    return []
+
+
+def source_audio_copyable(info: "SourceInfo", container: str = "", audio_track: str = "auto") -> bool:
+    """所选源音轨能否全部 `-c:a copy` 直通（MP4 / MKV 各自白名单）。"""
+    mode = str(audio_track or export_container.DEFAULT_AUDIO_TRACK).strip().lower()
+    if mode in ("none", "no", "mute"):
         return False
-    codec = str(info.audio_codec or "").strip().lower()
-    if codec in _COPYABLE_AUDIO:
-        return True
-    return str(container or "").lower() == "mkv" and codec in _COPYABLE_AUDIO_MKV
+    selected = selected_audio_streams(info, audio_track)
+    if not selected:
+        return False
+    allowed = _COPYABLE_AUDIO_MKV if str(container or "").lower() == "mkv" else _COPYABLE_AUDIO
+    return all(str(s.get("codec") or "").strip().lower() in allowed for s in selected)
+
+
+def _estimate_audio_bitrate(
+    source: SourceInfo,
+    options: ExportOptions,
+    container: str,
+    *,
+    short_side: int = 1080,
+) -> int:
+    """按选轨与音频编码策略估算目标音频总码率（bps）。"""
+    mode = str(options.audio_track or export_container.DEFAULT_AUDIO_TRACK).strip().lower()
+    if mode in ("none", "no", "mute") or options.audio_codec in ("none", "no"):
+        return 0
+    audio_tracks = selected_audio_streams(source, options.audio_track)
+    if not audio_tracks:
+        return 0
+    if options.audio_codec in ("aac128", "aac192"):
+        per_track = 128_000 if options.audio_codec == "aac128" else 192_000
+        return per_track * len(audio_tracks)
+    fallback_per_track = 192_000 if short_side >= 720 else 128_000
+    if source_audio_copyable(source, container, options.audio_track):
+        total = sum(int(s.get("bitrate") or 0) for s in audio_tracks)
+        if total > 0:
+            return total
+    return fallback_per_track * len(audio_tracks)
 
 
 def plan_export(
@@ -709,7 +767,7 @@ def plan_export(
     options: ExportOptions,
     chapter_marks: list[ChapterMark] | None = None,
 ) -> ExportPlan:
-    options.validate()
+    options.validate(is_still_image=source.is_still_image)
     marks = list(chapter_marks or [])
     window = options.window(source.duration)
     # 多段（多选章节）：归并后的物理段。单段 / 全片时为空列表，走原有单段口径。
@@ -800,12 +858,25 @@ def plan_export(
             f"片段导出：只输出 {_clock_text(window.start)} → {_clock_text(window.end)}"
             f"（{window.duration:.1f}s），字幕与章节已平移到 0 起。"
         )
+    track_mode = str(options.audio_track or export_container.DEFAULT_AUDIO_TRACK).strip().lower()
+    if track_mode in ("none", "no", "mute") or options.audio_codec in ("none", "no"):
+        copy_audio_codecs: list[str] = []
+    elif options.audio_codec in ("aac128", "aac192"):
+        copy_audio_codecs = ["aac"]
+    else:
+        chosen = selected_audio_streams(source, options.audio_track)
+        copy_audio_codecs = (
+            [str(s.get("codec") or "") for s in chosen]
+            if chosen
+            else ([source.audio_codec] if source.has_audio else [])
+        )
     container, ext, container_warnings = export_container.resolve_container(
         options.mode,
         options.container,
         video_codec=source.video_codec,
         audio_codec=source.audio_codec,
-        has_audio=source.has_audio,
+        has_audio=bool(copy_audio_codecs),
+        audio_codecs=copy_audio_codecs,
     )
     warnings.extend(container_warnings)
     if options.mode == "copy":
@@ -814,7 +885,9 @@ def plan_export(
         video_bitrate = source.video_bitrate or max(
             1, int(source.size * 8 / max(0.001, source.duration))
         )
-        audio_bitrate = source.audio_bitrate or 0
+        audio_bitrate = _estimate_audio_bitrate(
+            source, options, container, short_side=min(width, height)
+        )
         ratio = (timeline / source.duration) if source.duration > 0 else 1.0
         estimated = int(source.size * max(0.01, ratio) * 1.01)
         if container == "mkv":
@@ -912,7 +985,9 @@ def plan_export(
             )
         )
     short_side = min(width, height)
-    audio_bitrate = (192_000 if short_side >= 720 else 128_000) if source.has_audio else 0
+    audio_bitrate = _estimate_audio_bitrate(
+        source, options, container, short_side=short_side
+    )
     if not source.has_audio:
         warnings.append("源文件没有音轨，成片将没有声音。")
     if timeline > 0 and not quality_mode:
@@ -1061,11 +1136,40 @@ def estimate_output_size(
         }
 
     sample_len = max(2.0, min(ESTIMATE_SAMPLE_SECONDS, timeline / 4.0))
-    # 片段导出时只在被导出的窗口里采样，别把没导的部分算进来。
-    window = plan.clip if plan.clip and not plan.segments else {}
-    span_start = float(window.get("start") or 0.0)
-    span = float(window.get("duration") or timeline)
-    source_limit = float(source.duration or 0.0) or span
+    samples: list[tuple[float, float]] = []
+    if plan.segments:
+        segs = [
+            (float(s["start"]), float(s["end"]))
+            for s in plan.segments
+            if float(s.get("end", 0.0)) > float(s.get("start", 0.0))
+        ]
+        total_seg_dur = sum(end - start for start, end in segs)
+        if segs and total_seg_dur > 0:
+            for index in range(ESTIMATE_SAMPLES):
+                target_pos = total_seg_dur * (index + 0.5) / ESTIMATE_SAMPLES
+                acc = 0.0
+                for seg_start, seg_end in segs:
+                    seg_len = seg_end - seg_start
+                    if target_pos <= acc + seg_len or seg_start == segs[-1][0]:
+                        local = max(0.0, min(seg_len, target_pos - acc))
+                        length = min(sample_len, seg_len)
+                        start = seg_start + max(0.0, min(seg_len - length, local - length / 2.0))
+                        samples.append((start, length))
+                        break
+                    acc += seg_len
+    else:
+        # 片段导出时只在被导出的窗口里采样，别把没导的部分算进来。
+        window = plan.clip if plan.clip else {}
+        span_start = float(window.get("start") or 0.0)
+        span = float(window.get("duration") or timeline)
+        source_limit = float(source.duration or 0.0) or span
+        for index in range(ESTIMATE_SAMPLES):
+            fraction = (index + 0.5) / ESTIMATE_SAMPLES
+            start = span_start + max(0.0, span * fraction - sample_len / 2.0)
+            start = max(0.0, min(start, max(0.0, min(source_limit, span_start + span) - sample_len)))
+            samples.append((start, sample_len))
+    if not samples:
+        return {"bytes": 0, "sampled_seconds": 0.0, "method": "failed"}
     keep_10bit_hdr = bool(
         source.is_hdr and not plan.tonemap_hdr and options.codec == "hevc" and options.mode == "soft"
     )
@@ -1113,10 +1217,7 @@ def estimate_output_size(
     total_bytes = 0
     total_seconds = 0.0
     with tempfile.TemporaryDirectory(prefix="kikusub-estimate-") as tmp:
-        for index in range(ESTIMATE_SAMPLES):
-            fraction = (index + 0.5) / ESTIMATE_SAMPLES
-            start = span_start + max(0.0, span * fraction - sample_len / 2.0)
-            start = max(0.0, min(start, max(0.0, min(source_limit, span_start + span) - sample_len)))
+        for index, (start, length) in enumerate(samples):
             target = Path(tmp) / f"sample{index}.mp4"
             if target.exists():
                 target.unlink()
@@ -1124,7 +1225,7 @@ def estimate_output_size(
             for encoder in variants:
                 cmd = [
                     ffmpeg_bin(), "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
-                    "-ss", f"{start:.3f}", "-t", f"{sample_len:.3f}",
+                    "-ss", f"{start:.3f}", "-t", f"{length:.3f}",
                     "-i", str(media_path),
                     "-filter_complex", filter_complex,
                     "-map", "[v]", "-an",
@@ -1137,7 +1238,7 @@ def estimate_output_size(
                     continue
                 if proc.returncode == 0 and target.is_file() and target.stat().st_size > 1024:
                     total_bytes += target.stat().st_size
-                    total_seconds += sample_len
+                    total_seconds += length
                     ok = True
                     break
             if not ok:

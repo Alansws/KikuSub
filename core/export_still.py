@@ -30,6 +30,7 @@ import logging
 import math
 from pathlib import Path
 
+from . import export_codec
 from .paths import ffmpeg_bin
 from .procutil import run_command
 from .thumbnails import ThumbnailError, probe_image_size
@@ -59,7 +60,7 @@ STILL_ESTIMATE_SECONDS = 6.0
 # 档位系数：与 `core/export_codec.QUALITY_TIERS` 的语义对齐（静止画面码率本就低，
 # 高档位只需适度上浮）。
 STILL_PRESET_FACTOR = {
-    "low": 0.7,
+    "compact": 0.7,
     "standard": 1.0,
     "high": 1.5,
     "near_lossless": 2.2,
@@ -116,7 +117,8 @@ def still_bitrate(
     base = STILL_BASE_KBPS[key]
     pixels = max(1, int(width)) * max(1, int(height))
     scale = (pixels / STILL_REF_PIXELS) ** 0.75
-    factor = STILL_PRESET_FACTOR.get(str(preset or "standard").lower(), 1.0)
+    preset_key = export_codec.resolve_preset(str(preset or "standard"))
+    factor = STILL_PRESET_FACTOR.get(preset_key.lower(), 1.0)
     kbps = int(round(base * scale * factor))
     return max(STILL_BITRATE_RANGE_KBPS[0], kbps) * 1000
 

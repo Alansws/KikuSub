@@ -322,7 +322,7 @@ def run_export(
       按拼接后的时间轴重排（:func:`run_export_batch` 之外的合并路径）；
     - 不相邻多章 + `split_by_chapter=True` → :func:`run_export_batch` 逐章出独立文件。
     """
-    options.validate()
+    options.validate(is_still_image=info.is_still_image)
     if not cues and options.track != "none":
         raise ExportError("当前没有字幕，先转写或导入一份再导出")
     seg_list = options.plans_segments(info.duration)
@@ -386,7 +386,7 @@ def _run_export_one(
     ``None`` 表示全片。``out_path`` / ``tag`` 由调用方指定时不再推导（逐段产物
     与按章拆分都要各自定名）。
     """
-    options.validate()
+    options.validate(is_still_image=info.is_still_image)
     no_sub = options.track == "none"
     embed_subtitles = embed_subtitles and not no_sub
     if not cues and not no_sub:
@@ -513,7 +513,8 @@ def _run_export_one(
     )
     # 音频免重编：源已是 AAC 且不需要混音 / 改采样率时直接 `-c:a copy`（清单 P-B1 末条）。
     audio_copy = (
-        source_audio_copyable(info, plan.container)
+        source_audio_copyable(info, plan.container, options.audio_track)
+        and options.audio_codec == "auto"
         and options.mode in ("soft", "burn")
         and plan.audio_bitrate > 0
     )
@@ -684,7 +685,9 @@ def _run_export_one(
         tail_args: list[str] = []
         if options.mode == "copy":
             tail_args += ["-c:v", "copy", *export_container.audio_codec_args(
-                options.audio_codec, copy_ok=True, bitrate=plan.audio_bitrate
+                options.audio_codec,
+                copy_ok=source_audio_copyable(info, plan.container, options.audio_track),
+                bitrate=plan.audio_bitrate,
             )]
             if embed_subtitles:
                 tail_args += ["-c:s", export_container.subtitle_codec(plan.container)]
@@ -1048,7 +1051,7 @@ def _run_export_merged(
     no_sub = options.track == "none"
     if not cues and not no_sub:
         raise ExportError("当前没有字幕，先转写或导入一份再导出")
-    options.validate()
+    options.validate(is_still_image=info.is_still_image)
     if options.mode == "burn" and not no_sub and not _pillow_available():
         raise ExportError(
             "当前内核缺少 Pillow，无法烧录硬字幕；请改用「软字幕 MP4 / 仅封装」，"
@@ -1245,7 +1248,7 @@ def run_export_batch(
     严格遵守单槽任务纪律——所有子任务都在同一个导出任务内顺序执行；取消时
     **已完成的整章文件保留落盘**并在结果 `outputs` 里列出，未完成的那一章清掉半成品。
     """
-    options.validate()
+    options.validate(is_still_image=info.is_still_image)
     if not cues and options.track != "none":
         raise ExportError("当前没有字幕，先转写或导入一份再导出")
     seg_list = options.plans_segments(info.duration)

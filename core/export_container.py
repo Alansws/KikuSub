@@ -52,10 +52,21 @@ _MP4_VIDEO = {"h264", "hevc", "av1"}
 _MP4_AUDIO = {"aac", "mp3", "ac3", "eac3", "alac"}
 
 
-def copy_container(video_codec: str, audio_codec: str, has_audio: bool) -> tuple[str, str]:
+def copy_container(
+    video_codec: str,
+    audio_codec: str,
+    has_audio: bool,
+    *,
+    audio_codecs: list[str] | None = None,
+) -> tuple[str, str]:
     """不重编码时的容器：优先 MP4，编解码组合不兼容才退回 MKV。"""
     video_ok = str(video_codec or "") in _MP4_VIDEO
-    audio_ok = (not has_audio) or str(audio_codec or "") in _MP4_AUDIO
+    if audio_codecs is not None:
+        audio_ok = (not has_audio) or all(
+            str(codec or "").strip().lower() in _MP4_AUDIO for codec in audio_codecs
+        )
+    else:
+        audio_ok = (not has_audio) or str(audio_codec or "") in _MP4_AUDIO
     return ("mp4", ".mp4") if (video_ok and audio_ok) else ("mkv", ".mkv")
 
 
@@ -66,6 +77,7 @@ def resolve_container(
     video_codec: str = "",
     audio_codec: str = "",
     has_audio: bool = False,
+    audio_codecs: list[str] | None = None,
 ) -> tuple[str, str, list[str]]:
     """`(container, ext, warnings)`。
 
@@ -79,13 +91,13 @@ def resolve_container(
         want = DEFAULT_CONTAINER
     if want == "auto":
         if mode == "copy":
-            return (*copy_container(video_codec, audio_codec, has_audio), [])
+            return (*copy_container(video_codec, audio_codec, has_audio, audio_codecs=audio_codecs), [])
         return "mp4", ".mp4", []
     if want == "mkv":
         return "mkv", ".mkv", []
     # 显式 MP4
     if mode == "copy":
-        container, ext = copy_container(video_codec, audio_codec, has_audio)
+        container, ext = copy_container(video_codec, audio_codec, has_audio, audio_codecs=audio_codecs)
         if container == "mkv":
             return (
                 "mkv",
