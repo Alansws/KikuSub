@@ -79,16 +79,3 @@ export function exportPresetsApi(req: PresetReq) {
       }),
   };
 }
-
-/**
- * 任务的暂停 / 恢复（E7）。与预设共用 `req` 注入，`api.ts` 一行展开。
- *
- * 暂停只对「编码中的成片导出」成立：转写的暂停点在批次边界，硬冻进程会丢已解码
- * 的音频块，所以后端对别的任务返回 409（`JOB_NOT_PAUSABLE`）。
- */
-export function exportControlApi(req: PresetReq) {
-  return {
-    pauseJob: (id: string) => req<{ paused: boolean }>(`/api/jobs/${id}/pause`, { method: 'POST' }),
-    resumeJob: (id: string) => req<{ paused: boolean }>(`/api/jobs/${id}/resume`, { method: 'POST' }),
-  };
-}

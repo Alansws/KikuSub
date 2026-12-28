@@ -124,7 +124,6 @@ test('terminalPatch：done 置 100 并带结果，error 带原因，cancelled �
   assert.deepEqual(done.result, { name: 'a.mp4' });
   // 没有上一次遥测时给默认值（浮点百分比同步到 100、ETA 归零）
   assert.equal(done.telemetry.percentFloat, 100);
-  assert.equal(done.telemetry.paused, false);
   assert.equal(done.run.etaS, 0);
   assert.deepEqual(terminalPatch({ type: 'error', message: '磁盘满了' }), {
     running: false,
@@ -154,7 +153,6 @@ test('terminalPatch：done 保留上一次遥测读数，只把百分比与 ETA 
       phaseIndex: 2,
       phaseTotal: 2,
       phaseLabel: '视频编码',
-      paused: false,
     },
     run: { etaS: 0.3, batchIndex: 1, batchTotal: 2, batchLabel: '第 1 章' },
   };
@@ -226,7 +224,7 @@ test('遥测：burn 模式带 10% 基数时总时长按 total_s 锁定不漂移�
   assert.equal(fallback.telemetry.totalS, 0);
 });
 
-test('遥测：缺字段保留上一次，暂停态可下发', () => {
+test('遥测：缺字段保留上一次', () => {
   const first = applyProgressEvent(EMPTY, {
     percent: 40,
     fps: 100,
@@ -234,11 +232,10 @@ test('遥测：缺字段保留上一次，暂停态可下发', () => {
     phase_index: 1,
     phase_total: 2,
   });
-  const second = applyProgressEvent(first, { percent: 41, paused: true });
+  const second = applyProgressEvent(first, { percent: 41 });
   assert.equal(second.telemetry.fps, 100);
   assert.equal(second.telemetry.targetName, 'a.mp4');
   assert.equal(second.telemetry.phaseIndex, 1);
-  assert.equal(second.telemetry.paused, true);
   // run 的形状保持不变（既有 11 条断言依赖它）
   assert.deepEqual(Object.keys(second.run).sort(), ['batchIndex', 'batchLabel', 'batchTotal', 'etaS']);
 });
@@ -259,22 +256,18 @@ test('emptyTelemetry() 每次返回独立归零对象', () => {
     phaseIndex: 0,
     phaseTotal: 0,
     phaseLabel: '',
-    paused: false,
   });
   a.percentFloat = 88.5;
   a.targetName = 'mutated.mp4';
-  a.paused = true;
   const b = emptyTelemetry();
   assert.equal(b.percentFloat, 0);
   assert.equal(b.targetName, '');
-  assert.equal(b.paused, false);
 });
 
 test('取消后重跑：重置 telemetry 后新任务从真实低百分比起步而不卡在旧进度', () => {
   const first = applyProgressEvent(EMPTY, {
     percent: 45,
     progress_pct: 45.2,
-    paused: true,
     total_size: 150_000_000,
     target_name: 'old.mp4',
     total_s: 600,
@@ -301,7 +294,6 @@ test('取消后重跑：重置 telemetry 后新任务从真实低百分比起步
     total_s: 240,
   });
   assert.equal(second.telemetry.percentFloat, 1.25);
-  assert.equal(second.telemetry.paused, false);
   assert.equal(second.telemetry.targetName, 'new.mp4');
   assert.equal(second.telemetry.writtenBytes, 0);
   assert.equal(second.telemetry.totalS, 240);

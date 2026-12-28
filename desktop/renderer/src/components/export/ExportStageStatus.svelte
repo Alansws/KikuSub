@@ -44,8 +44,6 @@
     warnings = [],
     onCancel = () => {},
     onLocate = () => {},
-    onPause = () => {},
-    onResume = () => {},
   }: {
     plan?: ExportPlan | null;
     specLabel?: string;
@@ -68,9 +66,6 @@
     warnings?: string[];
     onCancel?: () => void;
     onLocate?: () => void;
-    /** 编码中暂停（SIGSTOP）：长片遇到临时重负载时让出算力，不废掉已编部分。 */
-    onPause?: () => void;
-    onResume?: () => void;
   } = $props();
 
   let sheetOpen = $state(false);
@@ -133,7 +128,7 @@
       {/if}
     </div>
   {:else if running}
-    <!-- 行 1：阶段 · 状态 · 目标文件名 | 小数百分比 · 剩余 · [暂停] [取消] -->
+    <!-- 行 1：阶段 · 状态 · 目标文件名 | 小数百分比 · 剩余 · [取消] -->
     <div class="status-line">
       <span class="spin"></span>
       {#if phaseShown}<span class="status-k mono">{phaseShown}</span>{/if}
@@ -142,22 +137,11 @@
         <span class="status-v mono run-name" title={t.targetName}>{t.targetName}</span>
       {/if}
       <span class="status-spacer"></span>
-      {#if t.paused}
-        <span class="status-k paused">已暂停</span>
-      {:else}
-        <span class="status-v mono pct" title={percentText(t.percentFloat, 2)}>
-          {percentText(percentShown)}
-        </span>
-        {#if etaChip}<span class="status-k mono">{etaChip}</span>{/if}
-      {/if}
+      <span class="status-v mono pct" title={percentText(t.percentFloat, 2)}>
+        {percentText(percentShown)}
+      </span>
+      {#if etaChip}<span class="status-k mono">{etaChip}</span>{/if}
       {#if batchText}<span class="status-k">{batchText}</span>{/if}
-      {#if t.paused}
-        <MacButton size="sm" variant="secondary" onclick={onResume} title="接着编码，已编好的部分不会重来">
-          继续
-        </MacButton>
-      {:else}
-        <MacButton size="sm" variant="ghost" onclick={onPause} title="暂停编码（可随时继续）">暂停</MacButton>
-      {/if}
       <MacButton size="sm" variant="ghost" onclick={onCancel} disabled={stageText === '正在停止导出…'}>
         {stageText === '正在停止导出…' ? '停止中…' : '取消'}
       </MacButton>
@@ -297,11 +281,6 @@
     font-weight: 600;
     color: var(--ink);
     font-variant-numeric: tabular-nums;
-  }
-  .paused {
-    flex: 0 0 auto;
-    color: var(--warn);
-    font-weight: 600;
   }
   /* 行 2 遥测串：先省略体积/时长，保住 fps · 均帧 · 倍速。 */
   .tele {
