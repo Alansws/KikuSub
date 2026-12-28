@@ -82,7 +82,7 @@ def infer_activity_category(
         elif cat == "qa":
             stg = "retry" if ("采纳" in text or "补漏" in text) else "qa"
         elif cat == "local_llm":
-            if "/api/ai/relay/export" in p or "导出人工中转包" in text or "删除 AI" in text:
+            if "删除 AI" in text:
                 stg = ""
             elif "翻译" in text or "译文" in text or "/api/translations" in p:
                 stg = "translate"

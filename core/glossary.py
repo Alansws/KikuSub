@@ -984,7 +984,7 @@ def _coerce_entities(
     """把「可能是 v1 条目、也可能是 v2 实体」的混合输入统一成实体卡。
 
     判据：带 ``canonical`` / ``entities`` 语义的走 v2；纯 ``src → dst`` 的走折叠。
-    这条兼容层让 ``ai_translate`` / ``relay`` / CLI 都不必先迁移才有正确行为。
+    这条兼容层让 ``ai_translate`` / CLI 都不必先迁移才有正确行为。
     """
     items = list(raw or ())
     if not items:

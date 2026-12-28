@@ -849,8 +849,6 @@ BLOCK_IN_PARALLEL: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/ai/local-vision"),
         ("POST", "/api/ai/local-vision/ocr"),
         ("POST", "/api/ai/proposal/import"),
-        ("POST", "/api/ai/relay/export"),
-        ("POST", "/api/ai/relay/import"),
         ("POST", "/api/ai/reshape/apply"),
         ("POST", "/api/ai/reshape/proposal"),
         ("POST", "/api/ai/structure/apply"),
