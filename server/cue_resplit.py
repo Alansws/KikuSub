@@ -133,7 +133,6 @@ def resplit_session_cues(
             track.ai_initial[first : last + 1] = ["", ""]
             track.ai_initial_base[first : last + 1] = ["", ""]
 
-        session._drop_translation_undo()
         label = (
             f"重断第 {first + 1} 条字幕为 2 条"
             if len(span) == 1

@@ -967,8 +967,6 @@ def apply_uncertain_batch(
 
         session.uncertain = normalize_flags(flags)
         tracks_mutated = zh_touched or (did_split and bool(session.translations))
-        if tracks_mutated:
-            session._drop_translation_undo()
         session._record((label or f"Agent 复核疑难句：{len(resolved)} 条").strip()[:120])
         session._persist_uncertain()
         if tracks_mutated:

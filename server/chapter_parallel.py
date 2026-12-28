@@ -968,7 +968,6 @@ BLOCK_IN_PARALLEL: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/style-memory/undo"),
         ("POST", "/api/system/release-memory"),
         ("POST", "/api/translations/import"),
-        ("POST", "/api/translations/undo"),
         ("POST", "/api/translations/{lang}/replace"),
         ("POST", "/api/tts"),
         ("POST", "/api/tts/model/download"),

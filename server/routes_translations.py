@@ -1,8 +1,7 @@
-"""译文平行轨：读取、应用、撤销、删除。
+"""译文平行轨：读取、应用、删除。
 
-译文**不写进** `review_cues.text`（开发文档 D-3），所以这里的写操作一律只动
-`session.translations`，不碰时间轴、也不进 `review_cues` 的撤销栈——翻译的撤销是
-每个语种自己的一份栈（"应用了一版译文"整批退回）。
+译文**不写进** `review_cues.text`（开发文档 D-3），但与字幕一起进入统一的
+`Session.history` 快照，撤回 / 重做统一走 `/api/cues/undo` 与 `/api/cues/redo`。
 
 校验口径与 `/api/ai/apply` 完全一致：条数必须相等、`i` 必须连续、digest 必须匹配。
 不通过就整批拒绝，绝不落一份对不齐的轨。
@@ -46,10 +45,6 @@ class ApplyTranslationRequest(BaseModel):
 class ImportTranslationRequest(BaseModel):
     path: str = Field(min_length=1, description="本地译文 SRT / VTT 绝对路径")
     lang: str = Field(min_length=1, description="译文语种，例如 zh-Hans / en")
-
-
-class LangRequest(BaseModel):
-    lang: str = Field(min_length=1)
 
 
 class PatchTextRequest(BaseModel):
@@ -589,17 +584,9 @@ def patch_translation(
             "index_1based": index + 1,
             "text": texts[index] if 0 <= index < len(texts) else payload.text,
             "stale_count": len(full.get("stale") or []),
-            "can_undo": bool(session.translation_undo.get(lang)),
+            "can_undo": bool(session.can_undo),
         }
     return full
-
-
-@router.post("/api/translations/undo")
-def undo_translation(payload: LangRequest, session: Session = Depends(get_session)) -> dict:
-    """退回该语种上一版译文（没有历史时是空操作，不报错）。"""
-    lang = (payload.lang or "").strip()
-    undone = session.undo_translation(lang)
-    return {**track_payload(session, lang), "undone": undone}
 
 
 @router.delete("/api/translations/{lang}")

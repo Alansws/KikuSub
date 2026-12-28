@@ -423,13 +423,13 @@ def import_cues(
                     base=[cue.text for cue in cues],
                     entry="import",
                 ),
-                record=False, remember=False,
+                record=False,
                 ai_initial=list(bilingual_targets),
             )
             imported_langs.append(target_lang)
         elif companion_tracks:
             for track in companion_tracks:
-                session.set_translation(track, record=False, remember=False)
+                session.set_translation(track, record=False)
                 imported_langs.append(track.lang)
         session.record(label)
     extra: dict = {"source": str(path)}
@@ -642,7 +642,6 @@ def replace_all(
                 ),
                 label=label,
                 record=False,
-                remember=False,
             )
         session.record(label)
     return _snapshot(session, rebased=rebased)
@@ -913,7 +912,6 @@ def clean_punct(
                     TranslationTrack(lang=active_lang, texts=new_target_texts, base=list(cur_track.base), created_at=cur_track.created_at, entry=cur_track.entry),
                     label=label,
                     record=False,
-                    remember=False,
                 )
             session.record(label)
             applied = True

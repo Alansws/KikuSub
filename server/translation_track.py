@@ -11,10 +11,6 @@ from dataclasses import dataclass, field
 
 from core.i18n import is_punctuation_only_change
 
-# 每个语种独立保留多少步"上一次的译文"。译文不走 review_cues 的撤销栈（D-3），
-# 否则改一句原文会把整条时间轴的撤销历史搅乱。
-TRACK_UNDO_LIMIT = 20
-
 
 def is_ai_initial_source_valid(ai_initial_base: str, current_jp: str) -> bool:
     """判断某条 AI 初译对应的原文快照是否仍与当前日语原文语义一致。
