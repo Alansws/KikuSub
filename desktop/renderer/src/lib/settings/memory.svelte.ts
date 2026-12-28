@@ -32,6 +32,7 @@ export interface SystemMemory {
     tts_seconds: number;
     local_llm_seconds: number;
     local_llm_auto_unload: boolean;
+    auto_unload_local_llm_on_quit?: boolean;
   };
 }
 

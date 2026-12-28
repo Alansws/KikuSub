@@ -44,6 +44,7 @@ class LocalModelUnloadRequest(BaseModel):
     base_url: str = ""
     model: str = ""
     managed_only: bool = False
+    reason: str = ""
     timeout_s: float = Field(default=15.0, ge=1.0, le=60.0)
 
 
@@ -200,14 +201,25 @@ def _local_llm_rows(request: Request) -> list[dict]:
 def _idle_policy(request: Request) -> dict:
     current = _settings(request)
     auto = current.get("auto_unload_local_llm_on_quit")
-    seconds = current.get("local_llm_idle_seconds")
     tracker = _tracker(request)
+    jobs = getattr(request.app.state, "jobs", None)
+    idle = getattr(jobs, "idle", None) if jobs is not None else None
+    asr_seconds = 180
+    if idle is not None and hasattr(idle, "idle_seconds"):
+        try:
+            asr_seconds = int(float(idle.idle_seconds))
+        except (TypeError, ValueError):
+            pass
+    enabled = bool(getattr(tracker, "enabled", False))
+    local_llm_seconds = int(float(tracker.idle_seconds)) if enabled else 0
     return {
-        "asr_seconds": 180,
+        "asr_seconds": asr_seconds,
         "tts_seconds": 300,
-        "local_llm_seconds": int(seconds) if isinstance(seconds, int) else int(tracker.idle_seconds),
-        "local_llm_auto_unload": bool(auto) if isinstance(auto, bool) else tracker.enabled,
-        "auto_unload_local_llm_on_quit": bool(auto) if isinstance(auto, bool) else True,
+        "local_llm_seconds": local_llm_seconds,
+        "local_llm_auto_unload": enabled,
+        "auto_unload_local_llm_on_quit": bool(
+            getattr(tracker, "unload_on_quit", auto if isinstance(auto, bool) else True)
+        ),
     }
 
 
@@ -248,17 +260,25 @@ def _release_all(request: Request, *, include_local_llm: bool, include_tts: bool
     released: dict = {"asr": [], "shared": [], "tts": False, "local_llm": []}
     jobs = getattr(request.app.state, "jobs", None)
     idle = getattr(jobs, "idle", None) if jobs is not None else None
-    if idle is not None and hasattr(idle, "release_now"):
+    if idle is not None and hasattr(idle, "release_now_report"):
+        try:
+            report = idle.release_now_report("用户手动释放模型内存") or {}
+            released["asr"] = list(report.get("released") or [])
+            released["shared"] = list(report.get("shared") or [])
+        except Exception:  # noqa: BLE001
+            log.warning("手动释放 ASR 引擎失败", exc_info=True)
+    elif idle is not None and hasattr(idle, "release_now"):
         try:
             released["asr"] = list(idle.release_now("用户手动释放模型内存") or [])
         except Exception:  # noqa: BLE001
             log.warning("手动释放 ASR 引擎失败", exc_info=True)
-    try:
-        from core.shared_release import release_shared_caches
+    else:
+        try:
+            from core.shared_release import release_shared_caches
 
-        released["shared"] = list(release_shared_caches() or [])
-    except Exception:  # noqa: BLE001
-        log.warning("手动释放共享缓存失败", exc_info=True)
+            released["shared"] = list(release_shared_caches() or [])
+        except Exception:  # noqa: BLE001
+            log.warning("手动释放共享缓存失败", exc_info=True)
     if include_tts:
         tts = getattr(request.app.state, "tts", None)
         if tts is not None and hasattr(tts, "release"):
@@ -305,7 +325,10 @@ def local_model_unload(payload: LocalModelUnloadRequest, request: Request) -> di
     """
     tracker = _tracker(request)
     if payload.managed_only:
-        result = tracker.unload_managed(timeout=payload.timeout_s)
+        respect_policy = (payload.reason or "").strip().lower() == "quit"
+        result = tracker.unload_managed(
+            timeout=payload.timeout_s, respect_policy=respect_policy
+        )
         return {**result, "managed_only": True}
 
     base_url, model, _override = arbitrate_target(_settings(request))

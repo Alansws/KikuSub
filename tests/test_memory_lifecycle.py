@@ -486,3 +486,140 @@ def test_prune_jobs_still_caps_count():
     prune_jobs(jobs, retention=64)
     assert len(jobs) == 64
     assert "job0" not in jobs and "job69" in jobs
+
+
+# --------------------------------------------------------------------------- 策略与租约联动
+
+
+def test_idle_policy_reports_runtime_truth_and_clamp(client):
+    from core import local_model_idle
+
+    prev = client.app.state.local_models
+    tracker = local_model_idle.LocalModelIdleTracker(autostart=False)
+    client.app.state.local_models = tracker
+    try:
+        res = client.patch(
+            "/api/settings",
+            json={"local_llm_idle_seconds": 0, "auto_unload_local_llm_on_quit": True},
+        )
+        assert res.status_code == 200
+        idle = client.get("/api/system/memory").json()["idle"]
+        assert idle["local_llm_auto_unload"] is False
+        assert idle["auto_unload_local_llm_on_quit"] is True
+        assert idle["local_llm_seconds"] == 0
+        assert idle["asr_seconds"] == int(client.app.state.jobs.idle.idle_seconds)
+
+        # 10s 会被钳位到运行期 30s 下限，接口必须报真实值 30 而不是撒谎报 10
+        assert client.patch("/api/settings", json={"local_llm_idle_seconds": 10}).status_code == 200
+        idle = client.get("/api/system/memory").json()["idle"]
+        assert idle["local_llm_auto_unload"] is True
+        assert idle["local_llm_seconds"] == 30
+    finally:
+        tracker.stop()
+        client.app.state.local_models = prev
+
+
+def test_settings_patch_hot_reloads_local_model_tracker(client):
+    from core import local_model_idle
+
+    prev = client.app.state.local_models
+    tracker = local_model_idle.LocalModelIdleTracker(autostart=False)
+    client.app.state.local_models = tracker
+    try:
+        res = client.patch(
+            "/api/settings",
+            json={"local_llm_idle_seconds": 120, "auto_unload_local_llm_on_quit": False},
+        )
+        assert res.status_code == 200
+        assert tracker.enabled is True
+        assert tracker.idle_seconds == 120.0
+        assert tracker.unload_on_quit is False
+
+        res = client.patch("/api/settings", json={"auto_unload_local_llm_on_quit": True})
+        assert res.status_code == 200
+        assert tracker.unload_on_quit is True
+        assert tracker.idle_seconds == 120.0
+    finally:
+        tracker.stop()
+        client.app.state.local_models = prev
+
+
+def test_local_model_unload_distinguishes_quit_from_manual_cli(client):
+    from core import local_model_idle
+
+    calls: list[tuple[str, str]] = []
+
+    def spy(base_url, model):
+        calls.append((base_url, model))
+        return {"ok": True, "unloaded": [f"{model}:1"]}
+
+    prev = client.app.state.local_models
+    tracker = local_model_idle.LocalModelIdleTracker(autostart=False, unload=spy)
+    tracker.note_loaded("http://127.0.0.1:1234/v1", "qwen3-27b")
+    client.app.state.local_models = tracker
+    try:
+        assert (
+            client.patch("/api/settings", json={"auto_unload_local_llm_on_quit": False}).status_code
+            == 200
+        )
+        # Electron 退出路径：reason="quit" 尊重开关
+        quit_res = client.post(
+            "/api/ai/local-model/unload",
+            json={"managed_only": True, "reason": "quit"},
+        ).json()
+        assert quit_res["ok"] is True
+        assert quit_res["skipped"] is True
+        assert quit_res["reason"] == "disabled_by_setting"
+        assert quit_res["unloaded"] == []
+        assert calls == []
+
+        # 手动 CLI 路径：无 reason="quit" 时不被开关跳过
+        manual_res = client.post(
+            "/api/ai/local-model/unload",
+            json={"managed_only": True},
+        ).json()
+        assert manual_res["ok"] is True
+        assert manual_res["unloaded"] == ["qwen3-27b"]
+        assert calls == [("http://127.0.0.1:1234", "qwen3-27b")]
+    finally:
+        tracker.stop()
+        client.app.state.local_models = prev
+
+
+def test_release_memory_respects_active_asr_lease_for_shared_caches(client):
+    from core.engine_idle import EngineIdleReleaser
+
+    shared_calls = 0
+
+    def spy_shared() -> list[str]:
+        nonlocal shared_calls
+        shared_calls += 1
+        return ["vad"]
+
+    prev_idle = client.app.state.jobs._idle
+    idle = EngineIdleReleaser(
+        release=lambda key: True,
+        release_shared=spy_shared,
+        autostart=False,
+    )
+    client.app.state.jobs._idle = idle
+    try:
+        with idle.hold("whisper"):
+            res = client.post(
+                "/api/system/release-memory",
+                json={"include_local_llm": False, "include_tts": False},
+            ).json()
+            assert shared_calls == 0
+            assert res["released"]["shared"] == []
+            assert "whisper" not in res["released"]["asr"]
+
+        res = client.post(
+            "/api/system/release-memory",
+            json={"include_local_llm": False, "include_tts": False},
+        ).json()
+        assert shared_calls == 1
+        assert res["released"]["shared"] == ["vad"]
+        assert "whisper" in res["released"]["asr"]
+    finally:
+        idle.stop()
+        client.app.state.jobs._idle = prev_idle

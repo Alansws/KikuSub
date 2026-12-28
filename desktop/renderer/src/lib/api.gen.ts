@@ -912,6 +912,7 @@ export interface LocalModelUnloadRequest {
   base_url?: string;
   model?: string;
   managed_only?: boolean;
+  reason?: string;
   timeout_s?: number;
 }
 
@@ -1414,6 +1415,8 @@ export interface SettingsPatch {
   lexicon_inject?: string | null;
   media_import_mode?: string | null;
   library_dir?: string | null;
+  local_llm_idle_seconds?: number | null;
+  auto_unload_local_llm_on_quit?: boolean | null;
 }
 
 export interface SplitChapterRequest {

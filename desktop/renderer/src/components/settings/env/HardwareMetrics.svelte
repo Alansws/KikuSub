@@ -36,7 +36,11 @@
   const idleNote = $derived.by(() => {
     const idle = memoryState.data?.idle;
     if (!idle) return '空闲超时后自动卸载';
-    return `空闲卸载：ASR ${idle.asr_seconds}s · TTS ${idle.tts_seconds}s · 本机模型 ${idle.local_llm_seconds}s`;
+    const llmLabel =
+      !idle.local_llm_auto_unload || idle.local_llm_seconds <= 0
+        ? '已关闭'
+        : `${idle.local_llm_seconds}s`;
+    return `空闲卸载：ASR ${idle.asr_seconds}s · TTS ${idle.tts_seconds}s · 本机模型 ${llmLabel}`;
   });
 
   let copied = $state(false);
