@@ -12,7 +12,6 @@ export type WorkspaceEventType =
   | 'agent_activity'
   | 'proposals_changed'
   | 'job_progress'
-  | 'batch_changed'
   | 'assets_changed'
   | 'ui_command'
   | 'connected'
