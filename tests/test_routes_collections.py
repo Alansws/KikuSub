@@ -8,6 +8,7 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from core import glossary as glossary_store  # noqa: E402
 from core import translation_style as style_store  # noqa: E402
 from server.app import create_app  # noqa: E402
 from server.config import ServerConfig  # noqa: E402
@@ -283,6 +284,16 @@ def test_purge_last_project_auto_prunes_empty_collection(
             "pinned": True,
         }
     )
+    out_dir = tmp_path / "outputs"
+    glossary_store.save_entities(
+        out_dir,
+        "",
+        [{"canonical": "雪野", "target": "雪野"}],
+        scope="collection",
+        collection_id=cid,
+    )
+    col_glossary = glossary_store.store_path(out_dir, "", scope="collection", collection_id=cid)
+    assert col_glossary.is_file()
 
     # 删除第一个工程：作品集仍有 1 轨，不触发自动清理
     purge1 = client.post(
@@ -292,6 +303,7 @@ def test_purge_last_project_auto_prunes_empty_collection(
     )
     assert purge1.status_code == 200, purge1.text
     assert purge1.json()["pruned_collections"] == []
+    assert col_glossary.is_file()
 
     col_mid = client.get(f"/api/collections/{cid}", headers=_headers())
     assert col_mid.status_code == 200
@@ -305,6 +317,7 @@ def test_purge_last_project_auto_prunes_empty_collection(
     )
     assert purge2.status_code == 200, purge2.text
     assert purge2.json()["pruned_collections"] == [cid]
+    assert not col_glossary.exists()
 
     assert client.get(f"/api/collections/{cid}", headers=_headers()).status_code == 404
     listed = client.get("/api/collections", headers=_headers())
@@ -321,3 +334,25 @@ def test_purge_last_project_auto_prunes_empty_collection(
         ex.get("profile") == style_profile_id and ex.get("good_zh") == "你好呀"
         for ex in loaded_style.get("examples", [])
     )
+
+
+def test_delete_collection_removes_collection_glossary(
+    client: TestClient, tmp_path: Path
+) -> None:
+    created = client.post("/api/collections", headers=_headers(), json={"name": "待解散合集"})
+    assert created.status_code == 200
+    cid = created.json()["collection"]["collection_id"]
+    out_dir = tmp_path / "outputs"
+    glossary_store.save_entities(
+        out_dir,
+        "",
+        [{"canonical": "高橋", "target": "高桥"}],
+        scope="collection",
+        collection_id=cid,
+    )
+    target = glossary_store.store_path(out_dir, "", scope="collection", collection_id=cid)
+    assert target.is_file()
+
+    deleted = client.delete(f"/api/collections/{cid}", headers=_headers())
+    assert deleted.status_code == 200
+    assert not target.exists()
