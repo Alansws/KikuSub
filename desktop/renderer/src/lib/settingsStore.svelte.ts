@@ -51,6 +51,13 @@ export async function toggleEngine(key: string, enabled: boolean) {
   }
 }
 
+let downloadStreamUnsub: (() => void) | null = null;
+
+function closeDownloadStream(): void {
+  downloadStreamUnsub?.();
+  downloadStreamUnsub = null;
+}
+
 async function runDownload(
   key: string,
   label: string,
@@ -60,26 +67,44 @@ async function runDownload(
     toast('已有模型正在下载，请等它完成', 'warn');
     return;
   }
+  closeDownloadStream();
   settings.download = beginDownload(key, label);
   logEvent('info', 'engine-download-start', key);
   try {
     const job = await start();
-    api.streamJob(job.id, (ev) => {
-      const next = reduceDownload(settings.download, key, ev);
-      if (!next) return;
-      settings.download = next;
-      if (ev.type === 'done') {
-        toast(`${label} 已就绪`);
-        logEvent('info', 'engine-download-done', key);
-        void loadSettings(true);
-        void refreshConfig();
-      }
-      if (ev.type === 'error') {
-        toast(`下载失败：${next.stage}`, 'error');
-        logEvent('error', 'engine-download-failed', key, ev.message);
-      }
-    });
+    downloadStreamUnsub = api.streamJob(
+      job.id,
+      (ev) => {
+        const next = reduceDownload(settings.download, key, ev);
+        if (!next) return;
+        settings.download = next;
+        if (ev.type === 'done' || ev.type === 'error' || ev.type === 'cancelled') {
+          closeDownloadStream();
+        }
+        if (ev.type === 'done') {
+          toast(`${label} 已就绪`);
+          logEvent('info', 'engine-download-done', key);
+          void loadSettings(true);
+          void refreshConfig();
+        }
+        if (ev.type === 'error') {
+          toast(`下载失败：${next.stage}`, 'error');
+          logEvent('error', 'engine-download-failed', key, ev.message);
+        }
+        if (ev.type === 'cancelled') {
+          toast(`${label} 下载已取消`, 'warn');
+          logEvent('warn', 'engine-download-cancelled', key);
+        }
+      },
+      () => {
+        closeDownloadStream();
+        if (settings.download?.key === key && settings.download.status === 'running') {
+          settings.download = failedDownload(key, label, '连接已断开，下载状态未知');
+        }
+      },
+    );
   } catch (err) {
+    closeDownloadStream();
     settings.download = failedDownload(key, label, (err as Error).message);
     toast((err as Error).message, 'error');
     logEvent('error', 'engine-download-start', key, String(err));

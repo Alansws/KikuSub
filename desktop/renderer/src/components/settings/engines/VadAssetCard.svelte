@@ -16,7 +16,7 @@
     onOpenDir,
   }: {
     asset: VadAsset;
-    download?: { percent: number; stage: string; status: 'running' | 'done' | 'error' } | null;
+    download?: { percent: number; stage: string; status: 'running' | 'done' | 'error' | 'cancelled' } | null;
     busy?: boolean;
     onDownload: () => void;
     onOpenDir: () => void;

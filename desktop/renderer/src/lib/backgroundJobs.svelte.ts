@@ -5,7 +5,9 @@
  * 后台长任务，供底部 `StatusBar.svelte` 展示紧凑胶囊并支持一键切回。
  */
 
+import type { JobEvent } from './api';
 import { getActiveProjectId } from './projectApi';
+import { toast } from './state/kernel.svelte';
 
 export interface BackgroundJobItem {
   id: string;
@@ -93,4 +95,41 @@ export function resetBackgroundJobs(): void {
   if (backgroundJobs.items.length > 0) {
     backgroundJobs.items = [];
   }
+}
+
+export function handleBackgroundJobEvent(
+  ev: JobEvent,
+  meta: {
+    id: string;
+    projectId: string;
+    kind: string;
+    kindLabel: string;
+    mediaName?: string;
+    mediaPath?: string;
+    slot?: 'compute' | 'io';
+    onTerminal?: () => void;
+  },
+): void {
+  const terminal = ev.type === 'done' || ev.type === 'error' || ev.type === 'cancelled';
+  if (!terminal) {
+    upsertBackgroundJob({
+      id: meta.id,
+      project_id: meta.projectId,
+      media_name: meta.mediaName || ev.job?.media_name || '后台工程',
+      media_path: meta.mediaPath || ev.job?.media_path || '',
+      kind: meta.kind,
+      slot: meta.slot,
+      status: String(ev.job?.status || (ev.type === 'cancelling' ? 'cancelling' : 'running')),
+      percent: Number(ev.percent ?? ev.job?.percent ?? 0),
+      stage: String(ev.stage ?? ev.job?.stage ?? ''),
+      eta_s: ev.job?.eta_s ?? null,
+    });
+    return;
+  }
+  removeBackgroundJob(meta.id);
+  meta.onTerminal?.();
+  const label = meta.mediaName || ev.job?.media_name || '后台工程';
+  if (ev.type === 'done') toast(`「${label}」${meta.kindLabel}已完成`);
+  else if (ev.type === 'cancelled') toast(`「${label}」${meta.kindLabel}已取消`, 'warn');
+  else toast(`「${label}」${meta.kindLabel}失败`, 'error');
 }

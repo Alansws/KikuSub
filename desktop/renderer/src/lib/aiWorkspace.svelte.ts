@@ -1610,6 +1610,7 @@ async function startAiGeneration(kind: 'polish' | 'translate') {
     : scoped
       ? `正在提交（第 ${span.from}–${span.to} 条）…`
       : '正在提交…';
+  const submitPid = getActiveProjectId();
   try {
     const job = await api.createAiJob(
       {
@@ -1628,10 +1629,12 @@ async function startAiGeneration(kind: 'polish' | 'translate') {
       },
       key,
     );
+    if ((job.project_id || submitPid) && getActiveProjectId() && (job.project_id || submitPid) !== getActiveProjectId()) return;
     ai.jobId = job.id;
     const jobProjectId = job.project_id || getActiveProjectId();
     aiStream = api.streamJob(job.id, (ev) => onAiJobEvent(ev, jobProjectId), () => {});
   } catch (err) {
+    if (submitPid && getActiveProjectId() !== submitPid) return;
     ai.generating = false;
     ai.jobId = '';
     toast((err as Error).message, 'error');
