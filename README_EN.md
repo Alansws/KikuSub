@@ -5,128 +5,115 @@
 <h1>KikuSub</h1>
 
 <p>
-  <strong>Offline subtitle studio for Apple Silicon Macs: cross-check two local engines to catch mishearings, remember your translation style, and let AI listen to raw audio to fix homophones.</strong>
+  <strong>An open-source Japanese subtitle workbench for Apple Silicon Macs: deeply tuned dual-engine local transcription paired with native AI Agent collaboration to turn unsubtitled videos into professional-grade bilingual subtitles.</strong>
 </p>
 
 <p>
+  <a href="https://kikusub.alansws.dpdns.org"><strong>Website</strong></a> ·
   <a href="README.md">简体中文</a> ·
   <strong>English</strong> ·
   <a href="README_JA.md">日本語</a>
 </p>
 
 <p>
-  <a href="https://github.com/Alansws/KikuSub/releases/latest"><img src="https://img.shields.io/github/v/release/Alansws/KikuSub?style=flat-square&color=2f6feb&label=Download" alt="Latest Release"></a>
+  <a href="https://github.com/Alansws/KikuSub/releases/latest"><img src="https://img.shields.io/github/v/release/Alansws/KikuSub?style=flat-square&color=2f6feb&label=Release" alt="Latest Release"></a>
   <img src="https://img.shields.io/badge/macOS_12%2B-Apple_Silicon-111827?style=flat-square&logo=apple&logoColor=white" alt="macOS 12+ Apple Silicon">
-  <img src="https://img.shields.io/badge/100%25_Local-No_API_Key_Required-16a34a?style=flat-square" alt="Offline and Free">
+  <img src="https://img.shields.io/badge/Offline_%26_Free-No_API_Key-16a34a?style=flat-square" alt="Offline and Free">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-4b5563?style=flat-square" alt="License: MIT"></a>
 </p>
 
 <p>
+  <a href="#why-not-a-plain-single-whisper-wrapper">Dual-Engine</a> ·
   <a href="#real-world-benchmark">Benchmark</a> ·
-  <a href="#core-workflow">Workflow</a> ·
-  <a href="#ai-agent-collaboration">Agent Mode</a> ·
-  <a href="#installation">Install</a> ·
-  <a href="#local-engines--requirements">Engines</a> ·
-  <a href="FAQ_EN.md">FAQ</a>
+  <a href="#native-ai-agent-collaboration">AI Agent</a> ·
+  <a href="#learn-japanese-from-videos-you-actually-want-to-watch">Watch &amp; Learn</a> ·
+  <a href="#practical-workflow-for-long-form-subtitling">Workflow &amp; Export</a> ·
+  <a href="#installation">Download</a>
 </p>
-
-<br>
-
-<img src="assets/images/hero-demo-en.gif" alt="KikuSub 15-second demo: dual-engine diff check, 3-way audio compare, live AI audio verification with undo" width="100%">
-
-<sub>100% local Apple Silicon inference. Your media stays on your Mac, with no per-minute fees and <code>ffmpeg</code> bundled out of the box. Full desktop GUI—no coding or API keys required.</sub>
-
-</div>
-
-<br>
-
-### Use Cases
-
-- **🎙️ Japanese Translators, Fansubbers & Audio Drama Creators (Primary)**: Cross-check two local Japanese ASR engines so you only review real word-level disagreements, keep character voice and terminology consistent across episodes, run 11-point DLsite QA, and keep sensitive media 100% offline.
-- **🤖 AI-Assisted Creators (Optional Power Mode)**: Attach macOS Gemini, Claude Code, Codex, or Antigravity straight to your live window so Agents listen to flagged audio clips and write fixes back into the 200-step `⌘Z` undo stack.
-- **📚 Raw-Media Language Learners (Bonus)**: Transcribe unsubtitled local videos or podcasts offline, mine vocabulary with clipped original audio, and review with built-in SRS or Anki export.
-
-<details>
-<summary>View full Review Console screenshot (auto light / dark mode)</summary>
 
 <br>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/images/workbench-dark.jpg">
   <source media="(prefers-color-scheme: light)" srcset="assets/images/workbench.jpg">
-  <img src="assets/images/workbench.jpg" alt="KikuSub Review Console (auto light and dark mode)" width="100%">
+  <img src="assets/images/workbench.jpg" alt="KikuSub Review Workbench (adapts to light and dark mode)" width="100%">
 </picture>
 
-</details>
+<sub>100% local transcription and alignment on Apple Silicon—your media never leaves your Mac, with zero per-minute fees and bundled <code>ffmpeg</code> ready out of the box.</sub>
+
+</div>
+
+<br>
+
+## Why Not a Plain Single-Whisper Wrapper
+
+Most subtitle apps simply wrap a generic Whisper model. Run one on real Japanese media and the gaps show up immediately: rigid or broken segment boundaries, missed lines, and subtle homophone errors that are hard to spot—while exposing raw ASR parameters that most users have no way to tune.
+
+KikuSub was built from the ground up around **the real failure modes of Japanese speech**, with every parameter pre-tuned out of the box:
+
+- **Japanese-tuned segmentation**: Ships with iteratively tuned **WhisperSeg VAD** segmentation presets—drop a video in and get clean, natural timing without fiddling with thresholds.
+- **Complementary Dual-Engine Architecture (Qwen3-ASR + Anime Whisper)**: KikuSub supports fast single-engine transcription, but our recommended setup runs both local engines together. Across extensive side-by-side testing, **Qwen3-ASR (multimodal LLM backbone + CTC forced alignment)** and **Anime Whisper (acoustic model fine-tuned on conversational and anime Japanese)** fail on different words—when one mishears a homophone or proper noun, the other typically catches it.
+
+![Transcription setup: single-engine or dual-engine out of the box](assets/images/transcribe.jpg)
+
+Once both engines finish, KikuSub automatically surfaces only the lines with meaningful word-level disagreements, instead of forcing you to hunt through hundreds of cues manually.
+
+![Dual-engine cross-review: automatically focuses word-level divergences](assets/images/dual-view.jpg)
 
 <br>
 
 ## Real-World Benchmark
 
-Measured locally on **Apple M4 Pro** using a full feature anime film (**The Garden of Words**, 45m 52s, 1080p FLAC Japanese audio, zero cloud APIs):
+Measured 100% locally on an **Apple M4 Pro** using the full film ***The Garden of Words* (45m 52s, 1080p FLAC Japanese audio)** with zero cloud calls:
 
-| Mode | Wall Time | Speed | Backend Peak RSS | Output Summary |
+| Run | Elapsed Time | Speed | Peak Backend RAM | Output |
 | :--- | :---: | :---: | :---: | :--- |
-| **Single Engine** (Qwen3-ASR + CTC align) | **2m 58s** | ~15.5× real-time | 2.39 GB | 524 timed cues |
-| **Dual Engine** (+ Anime Whisper second pass) | **6m 45s total** | ~6.8× real-time | 3.10 GB | 185 exact matches + **111** punctuation-only diffs filtered; **116** real diffs surfaced |
+| **Single Engine** (Qwen3-ASR + CTC alignment) | **2m 58s** | ~15.5× realtime | 2.39 GB | 524 cues |
+| **Dual Engine Cross-Review** (+ Anime Whisper track B) | **6m 45s total** | ~6.8× realtime | 3.10 GB | Auto-skipped 185 identical cues &amp; **111** punctuation-only diffs; focused **116** real divergences |
 
-**Real mishearings caught from the same run (verified against raw audio):**
+**Real homophone rescues caught in this run (verified against original audio):**
 
-| Timestamp | Single-Engine Mishearing | Dual-Engine / Ear-Verified Fix | Why It Matters |
+| Time | Single-Engine Mishearing | Dual-Engine / Audio-Verified Fix | Note |
 | :---: | :--- | :--- | :--- |
-| `11:24` | Qwen3: `お前、何事だと思ってんのよ` | `お前、何時だと思ってんのよ` | Anime Whisper caught homophone (*"what big deal"* → *"what time do you think it is"*) |
-| `30:36` | Qwen3: `最初に君に言った歌の回収歌` | `最初に君に言った歌の返し歌` | Anime Whisper saved key tanka term (*"collection song"* → *"reply poem"*) |
-| `30:53` | Whisper: `許可書に載ってました` | `教科書に載ってました` | Qwen3 caught Whisper's homophone (*"permit"* → *"textbook"*) |
-| `06:09` | Qwen3 `小鼻して` / Whisper `古庭慣れして` | `子離れしてほしいぜ` | Both engines guessed differently, flagging the line instantly so a 1-second listen fixed it |
+| `11:24` | Qwen3: `お前、何事だと思ってんのよ` | `お前、何時だと思ってんのよ` | Anime Whisper rescued the homophone ("what big deal" → "what time") |
+| `30:36` | Qwen3: `最初に君に言った歌の回収歌` | `最初に君に言った歌の返し歌` | Anime Whisper rescued the key term ("collection song" → *kaeshiuta* reply poem) |
+| `30:53` | Whisper: `許可書に載ってました` | `教科書に載ってました` | Qwen3 rescued the homophone in reverse ("permit" → "textbook") |
+| `06:09` | Qwen3 `小鼻して` / Whisper `古庭慣れして` | `子離れしてほしいぜ` | Both engines diverged into different wrong words—flagged immediately and fixed in one listen |
 
 <br>
 
-## Core Workflow
+## Native AI Agent Collaboration
 
-### 1. Dual-Engine Cross-Check & 3-Way Audio Compare
+The first question most people ask about dual-engine output is: **Do I have to compare two subtitle tracks line by line myself?**
 
-The slowest part of proofing subtitles isn't fixing typos—it's listening through the whole track just to find where ASR slipped. KikuSub runs two local engines back-to-back, filters punctuation noise, and surfaces only word-level disagreements. Audition **original speech / current text TTS / second-engine TTS** (with zero-shot voice cloning) right in place, and extract on-screen text via Apple Vision OCR.
+**No.** That is the core architectural difference between KikuSub and traditional subtitle editors—we built a full `kikusub` CLI and bundled **Skill specification** specifically for **AI Agent collaboration**.
 
-![Dual-engine word-level diff review and 3-way audio compare](assets/images/dual-view.jpg)
+Drop your video into KikuSub and talk to your AI Agent. Once it reads the bundled Skill guide, it drives the entire workflow end to end:
 
-### 2. Reusable Style Memory & Glossary
+1. Runs dual-engine transcription to produce two complementary Japanese tracks;
+2. Compares divergences segment by segment, patches missed lines, and cleans up line breaks;
+3. Exports short original audio clips on homophones or uncertain lines and listens directly to verify the exact wording;
+4. Translates alongside proofreading into consistent bilingual subtitles, syncing every change live to the desktop UI.
 
-Save revised cues as `source / raw / preferred` triplets organized by project or series. Future batches automatically apply pinned examples and wording preferences without re-pasting long prompts, while the glossary scans and unifies names and terms across the project.
+### What to Expect Across Different AI Clients
 
-![Style Memory library with pinned examples](assets/images/style.jpg)
+To set clear expectations on output quality:
 
-### 3. Precision Timing, Hardware Export & DLsite QA
-
-Scroll-wheel seam rolling, `R` to snap seams to the playhead, frame stepping, and 0.25×–4× review. Export SRT / VTT / ASS / TXT or hardware-accelerated hardsub / softsub video, plus built-in 11-point DLsite QA, official script alignment, vocal separation, and stereo checks.
-
-![Live preview and hardware-accelerated export](assets/images/export.jpg)
-
-<br>
-
-## AI Agent Collaboration
-
-> **No terminal or API key required**: Every feature above works point-and-click in the desktop UI, including a key-free **copy to web AI → paste back** relay workflow.
-
-If you already use **Gemini on macOS, Claude Code, Codex, or Antigravity**, you can enable the bundled `kikusub` CLI and Agent skill in one click under **Preferences → Local & Agent**:
-
-| Listen to Original Audio | Works with Any Agent or Offline | Live Sync with Full Undo |
-| :--- | :--- | :--- |
-| Multimodal Agents with audio input (such as Gemini) clip flagged timestamps directly from your media, listen to catch homophones, and write fixes back. | Text-only Agents automate dual-engine triage, glossary checks, and translation. Enable **Sensitive Mode** to keep private media 100% offline via LM Studio. | Every Agent edit updates the open GUI and live activity drawer immediately, backed by the unified **200-step `⌘Z` undo stack** and persistent checkpoints. |
-
-<br>
-
-**Full screen recording (click to play):** Flagging 2 uncertain cues → Gemini clips & listens to raw audio → Live green updates in KikuSub + `⌘Z` undo
-
-https://github.com/user-attachments/assets/4ec02951-7d17-462b-a326-40430e0b9315
+- **For professional-grade subtitle accuracy**: Use an **audio-native multimodal model &amp; client** (such as **Gemini**, **Antigravity**, or **Codex** with audio workflows) to drive `kikusub` CLI. Listening directly to the original audio clip is what resolves ambiguous homophones, quiet speech, and fast colloquial contractions.
+- **With text-only clients (such as Claude Code, DeepSeek, etc.)**: Because the model cannot hear the audio, occasional homophones that cannot be resolved from context alone won't get an ear-check, so final precision is slightly below audio-native review. Even so, backed by dual-engine cross-checking, context reasoning, and glossary rules, the result is still far cleaner than typical single-Whisper transcripts and plenty smooth for everyday watching.
 
 <details>
-<summary>CLI example for Agent & automation users (optional)</summary>
+<summary>How to connect CLI &amp; Skill</summary>
+
+Enable the `kikusub` CLI and bundled Skill in **Preferences → Local &amp; Agent**, then prompt your Agent in plain language—for example:
+
+> "Follow KikuSub's Skill guide to run dual-engine transcription on the open video, verify divergences, and produce bilingual subtitles."
 
 ```bash
-# Attach to the running KikuSub window and delegate review steps
-kikusub open "/path/to/media.mp4" --pin --json
+# Typical pipeline driven automatically by your Agent (no manual typing needed)
+kikusub open "/path/to/video.mp4" --json
 kikusub transcribe --engine qwen --dual whisper --json
-kikusub uncertain list --status open --with-context 10 --json
+kikusub export-windows --out /tmp/clips --from-time 00:00 --window 50 --json
 kikusub qa timeline --align --json && kikusub qa final --json
 ```
 
@@ -134,26 +121,41 @@ kikusub qa timeline --align --json && kikusub qa final --json
 
 <br>
 
-## Bonus: Language Learning from Raw Media
+## Learn Japanese from Videos You Actually Want to Watch
 
-Watching unsubtitled local videos or podcasts? Transcribe offline and collect vocabulary as you go—preserving sentence context, reading, and clipped original audio. Saved words highlight live in future videos with one-click replay, backed by built-in SRS flashcards, Anki export, and offline HTML packs.
+Even if you **don't know Japanese at all**, you can drop an unsubtitled video into KikuSub, let your AI Agent generate bilingual subtitles that rival professional fansubs (and often beat rough pre-made subtitles), and start watching right away.
 
-![Personal Lexicon with SRS flashcards](assets/images/lexicon.jpg)
+- **Double-click for fullscreen playback**: Built-in playback engine lets you double-click the video pane to watch fullscreen without switching to an external player.
+- **Pick up vocabulary naturally**: Tweak the occasional phrasing as you watch so your style preferences adapt to your taste, and save unfamiliar words into **Personal Lexicon cards** complete with the original sentence, reading, and audio clip—learning directly from content you enjoy instead of dry word lists.
+
+![Personal Lexicon: save vocabulary cards with original sentences and audio clips](assets/images/lexicon.jpg)
+
+<br>
+
+## Practical Workflow for Long-Form Subtitling
+
+Classic tools like **Aegisub**, **Subtitle Edit**, and **Arctime** excel at manual waveform timing and typesetting, but long-form proofing across 40-minute to 2-hour videos still has daily friction points that KikuSub addresses directly:
+
+- **Review Checkpoints**: Drop a checkpoint whenever you pause a long project; reopen KikuSub later and jump straight back to where you left off.
+- **Custom Chapters &amp; Live Progress**: Split a film freely into chapters with live counts of total cues and translated progress per chapter—also handy for letting an AI Agent work chapter by chapter.
+- **End-to-End Delivery**: Export SRT / VTT / ASS / TXT (monolingual or bilingual), or burn hardsubs / mux softsubs with Apple hardware acceleration inside the same app.
+
+![Export and video encoding: subtitles and hard/soft-subbed videos in one place](assets/images/export.jpg)
 
 <br>
 
 ## Installation
 
-Requires **macOS 12 or later on Apple Silicon (M1 / M2 / M3 / M4)**. `ffmpeg` is bundled—no external dependencies required.
+Requires **macOS 12 or later (Apple Silicon: M1 / M2 / M3 / M4)**. Bundles `ffmpeg` with zero external dependencies.
 
 ### Option 1: Direct Download (Recommended)
 
-1. Download the latest `.dmg` from [Releases](https://github.com/Alansws/KikuSub/releases/latest) and drag `KikuSub.app` into Applications.
-2. On first launch, if macOS Gatekeeper blocks the unsigned open-source build, right-click → **Open**, or run once in Terminal:
+1. Download the `.dmg` from [Latest Releases](https://github.com/Alansws/KikuSub/releases/latest) and drag `KikuSub.app` into **Applications**.
+2. Because the app is ad-hoc signed (not Apple-notarized), right-click `KikuSub.app` → **Open** on first launch, or run once in Terminal:
    ```bash
    xattr -dr com.apple.quarantine /Applications/KikuSub.app
    ```
-3. The first-run wizard lets you choose a model folder (external drives supported) and **download only the language engines you actually need**.
+3. The first-run wizard lets you pick a model directory (external drives supported) and **download only the engines you need**.
 
 ### Option 2: Homebrew
 
@@ -162,59 +164,33 @@ brew tap alansws/kikusub https://github.com/Alansws/KikuSub.git
 brew install --cask kikusub
 ```
 
-See [FAQ_EN.md](FAQ_EN.md) for quickstart and troubleshooting.
+See [FAQ.md](FAQ.md) for common installation and usage questions.
 
 <br>
 
-## Local Engines & Requirements
+## Local Engines &amp; Hardware Requirements
 
-All speech recognition and alignment run locally. Models download on demand with resume support and external drive storage—you only need ~2.8–3.8 GB for a single Japanese engine.
+All transcription and alignment run locally. Models download on demand with resume support and optional external-drive storage. For single-engine Japanese work, one model (~2.8–3.8 GB) is enough to start.
 
-| Engine | Languages | Highlights | Size | Rec. RAM |
+| Engine | Languages | Strengths | Size | Recommended RAM |
 | :--- | :--- | :--- | :---: | :---: |
-| **Anime Whisper** | Japanese | Natural spoken flow, hallucination filtering, great for anime & audio drama | ~2.8 GB | ≥ 12 GB |
-| **Qwen3-ASR + CTC** | Japanese | Character-level alignment, tight timing, Apple Silicon MPS | ~3.8 GB | ≥ 8 GB |
-| **FireRedASR2-AED** *(optional)* | Chinese, 20+ dialects, ZH/EN | High-accuracy Chinese ASR with punctuation, ITN & alignment | ~1.3 GB | ≥ 8 GB |
-| **TranscribePsy2-0.6B** *(optional)* | English + 25 European languages | Fine-tuned upgrade over Parakeet-TDT v3, auto language detection, native casing, punctuation & word timestamps | ~670 MB | ≥ 4 GB |
+| **Anime Whisper** | Japanese | Fine-tuned on colloquial &amp; anime Japanese speech | ~2.8 GB | ≥ 12 GB |
+| **Qwen3-ASR + CTC** | Japanese | Multimodal LLM + character-level forced alignment; strong kanji &amp; timing | ~3.8 GB | ≥ 8 GB |
+| **FireRedASR2-AED** *(optional)* | Chinese, dialects, ZH/EN mix | High-accuracy Chinese ASR with punctuation &amp; alignment | ~1.3 GB | ≥ 8 GB |
+| **TranscribePsy2-0.6B** *(optional)* | English &amp; 25 European languages | Auto language ID, native casing, punctuation &amp; word timestamps | ~670 MB | ≥ 4 GB |
 
-> Recommended hardware: 8 GB RAM minimum (12 GB+ for dual-engine workflows). Disk space depends on selected models (~4–5 GB for a single engine; 10–15 GB if installing multiple engines).
-
-<br>
-
-## More Details
-
-<details>
-<summary>More screenshots (Transcription & Local Engine Preferences)</summary>
+> Hardware guidance: 8 GB RAM minimum for single-engine; 12 GB+ recommended for dual-engine. Reserve ~7 GB disk space for both Japanese engines.
 
 <br>
 
-**Local Transcription & Script Alignment** — Single/dual engines, vocal separation, and forced script alignment
-
-![Local Transcription and Script Alignment](assets/images/transcribe.jpg)
-
-**Hardware & Engine Overview** — Automatic Apple Silicon MPS detection and local model status
-
-![Preferences: Local Hardware Acceleration and Engine Overview](assets/images/settings.jpg)
-
-</details>
-
 <details>
-<summary>Keyboard Shortcuts (Customizable in Preferences)</summary>
-
-- **Navigation**: `⌘1`–`⌘8` main workflow views, `⌘9` Lexicon, `⌘0` Style Library, `⌘,` Preferences, `⇧⌘P` Command Palette
-- **Playback & Timing**: `←` / `→` frame step, `⌘←` / `⌘→` 1s step, `1` / `3` speed (`2` pause, `⇧2` reset 1×), `Q` / `E` set in/out, `R` snap seam to playhead, `W` split, `M` marker
-- **Tools**: `⌘F` find & replace, `⌘⇧L` clean punctuation, `⌘⇧Y` quick lexicon lookup, `⌘B` bookmark, `⌥⌘U` flag uncertain cue, `⌘Z` undo
-
-</details>
-
-<details>
-<summary>Run & Build from Source</summary>
+<summary>Run &amp; Build from Source</summary>
 
 ```text
-core/       Python core engine (ASR, alignment, QA, export, lexicon, style memory)
-server/     FastAPI local backend (API, WebSocket, persistence, history snapshots)
-desktop/    Electron main process + Svelte 5 renderer + bundled Agent skill
-tools/      Check scripts, headless screenshot suite, packaging scripts, kikusub CLI
+core/       Python core (transcription, alignment, QA, export, lexicon, style library)
+server/     Local FastAPI service (API, WebSocket, persistence & history snapshots)
+desktop/    Electron main process + Svelte 5 renderer + bundled Agent Skill
+tools/      Check scripts, headless capture, packaging scripts & kikusub CLI
 tests/      pytest automated regression suite
 ```
 
@@ -225,13 +201,13 @@ brew install ffmpeg
 
 cd desktop && npm install && npm run build && npm start
 
-# Package & full verification
+# Package & full test gate
 bash tools/pack/fetch_ffmpeg.sh
 bash tools/pack/rebuild.sh
 bash tools/check/tier.sh l2
 ```
 
-See [`AGENTS.md`](AGENTS.md), [`DESIGN.md`](DESIGN.md), and [`CONTRIBUTING.md`](CONTRIBUTING.md) for development conventions.
+See [`AGENTS.md`](AGENTS.md), [`DESIGN.md`](DESIGN.md), and [`CONTRIBUTING.md`](CONTRIBUTING.md) for contributor guidelines.
 
 </details>
 
@@ -240,5 +216,5 @@ See [`AGENTS.md`](AGENTS.md), [`DESIGN.md`](DESIGN.md), and [`CONTRIBUTING.md`](
 ## License
 
 - Source code is licensed under the [MIT License](LICENSE).
-- Speech and alignment model weights follow their respective upstream licenses; please process only media you have rights to use.
-- Packaged builds bundle static `ffmpeg` / `ffprobe` binaries (**GPLv3**) from [Martin Riedl Build Server](https://ffmpeg.martin-riedl.de/), with license and checksum files in `Contents/Resources/bin/` and source at [ffmpeg.org](https://ffmpeg.org/download.html).
+- Speech and alignment model weights remain subject to their upstream licenses; please only process media you have the right to use.
+- Bundles static `ffmpeg` / `ffprobe` (GPLv3) from [Martin Riedl Build Server](https://ffmpeg.martin-riedl.de/), with license and checksum files under `Contents/Resources/bin/` and source at [ffmpeg.org](https://ffmpeg.org/download.html).
