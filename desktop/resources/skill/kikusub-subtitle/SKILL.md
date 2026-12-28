@@ -20,7 +20,7 @@ updated: 2026-12-26 17:40
 2. **模式分流门禁（读正文/抽帧前必判）**：
    - **Standard Mode（默认）**：只要用户未显式要求敏感模式（未提及「敏感模式 / 零泄露 / 防封号 / 本地模型」），无论题材如何，一律直接走本文 **Standard SOP**，禁私自切入 `sensitive` 或反复停步询问。
    - **Sensitive Zero-Leak Mode（仅显式触发）**：仅当用户明确要求敏感隔离/本地模型时，先执行 `kikusub mode sensitive --json`，**立即读取 [references/sensitive-mode.md](references/sensitive-mode.md) 并严格按该手册执行**。
-3. **Standard 模型路由红线**：❌ **Standard 模式严禁调用 `kikusub local-llm polish` / `local-llm translate`**；默认不调 `kikusub ai run`。润色与翻译仅走 **Agent 本体**（`prompts render` → `propose polish/translate --apply`）；若遇内容策略限制无法继续，**立即停下如实汇报进度**，绝不降级本地模型；仅在用户明确要求自行翻译时走 `kikusub relay export --kind translate` 外带中转。
+3. **Standard 模型路由红线**：❌ **Standard 模式严禁调用 `kikusub local-llm polish` / `local-llm translate`**；默认不调 `kikusub ai run`。润色与翻译仅走 **Agent 本体**（`prompts render` → `propose polish/translate --apply`）；若遇内容策略限制无法继续，**立即停下如实汇报进度**，绝不降级本地模型。
 4. **撤销栈与条号防漂移铁律**：大段润色/翻译必须走 `propose` 原子批提交（禁循环单条 `edit`/`translate edit` 冲爆 500 步撤销栈）。任何改条数操作（`delete`/`insert`/`merge`/`split`/`qa adopt`）后，**必须重新执行 `kikusub cues --json` 刷新条号**再提交后续编辑或译文。
 5. **范围、导出与时间码纪律**：
    - **章节锁与缺章停步**：单章作业先 `kikusub chapters list --json`；**若目标章节不存在或 `chapters` 为空，严禁自行新建覆盖全片的假章节或擅自改做全片，必须立刻停下来向用户确认目标章节/起止时间后再继续**；确认存在后 `kikusub scope set --chapter "<章名>" --json`，后续显式带 `--chapter`，转写用 `--apply replace_range`。
@@ -101,7 +101,6 @@ kikusub export-windows --out <ws> --from-time 00:00 --to-time 15:00 --window 50 
    ```bash
    kikusub prompts render --kind translate --lang zh-Hans --from 1 --to 60 --json
    kikusub propose translate --lang zh-Hans --file /tmp/zh_001_060.json --from 1 --to 60 --auto-digest --apply --json
-   # 仅用户明确要求人工外带时：kikusub relay export --kind translate --lang zh-Hans --by-chapters --out /tmp/kikusub-relay --json
    ```
 
 ### 3.3 标点收尾、质检、导出与交付安全网

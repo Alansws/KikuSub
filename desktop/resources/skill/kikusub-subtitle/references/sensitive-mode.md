@@ -1,13 +1,13 @@
 # Sensitive Zero-Leak Mode SOP
 
-用于用户显式要求敏感隔离 / 防封号 / 本机模型的成人或隐私影片：物理防止敏感画面与正文进入外部 Agent 上下文，仅以时间轴、dBFS、VAD、字数、状态码调度，视觉与文本处理留本机 `127.0.0.1` LM Studio 或经 `relay` 外带。
+用于用户显式要求敏感隔离 / 防封号 / 本机模型的成人或隐私影片：物理防止敏感画面与正文进入外部 Agent 上下文，仅以时间轴、dBFS、VAD、字数、状态码调度，视觉与文本处理留本机 `127.0.0.1` LM Studio。
 
 > 触发前提：先执行 `kikusub mode sensitive --json` 开启物理隔离，再执行本手册。
 
 ## 1. 零泄露红线（绝对禁止）
 
 - ❌ **绝不读取敏感帧原图**（视觉判断一律走 `kikusub local-llm vision`）；
-- ❌ **绝不让敏感正文进入对话上下文**（禁读 `outputs/` 下 `*.srt`、`*.ai-*.json`、`relay`、参考字幕及 `local_llm_traces/`）；
+- ❌ **绝不让敏感正文进入对话上下文**（禁读 `outputs/` 下 `*.srt`、`*.ai-*.json`、参考字幕及 `local_llm_traces/`）；
 - ❌ **绝不在命令行传敏感明文**（禁 `edit --text`/`insert --text`/`glossary add <明文>`/`lexicon add --term`/`fillers add <明文>`，词表/词库一律走 `--file` / `--out` 且禁读正文）；
 - ❌ **绝不临时切回 `standard` 偷看正文**。
 
@@ -31,7 +31,7 @@ kikusub local-llm status --json
 kikusub rescue --from T1 --to T2 --engine whisper --json
 kikusub handoff add --file /tmp/handoffs.json --json && kikusub qa sync --chapter "<章名>" --json
 
-# 3) 精修 + 句首清理 + 翻译（本机 LM Studio 统一 4096；或 relay export 交用户外带）
+# 3) 精修 + 句首清理 + 翻译（本机 LM Studio 统一 4096）
 kikusub local-llm load --context 4096 --json
 kikusub local-llm polish --chapter "<章名>" --batch-size 12 --context 4096 --dual --apply --async --json
 kikusub local-llm wait <batch_id> --out /tmp/kikusub-polish.json --json
