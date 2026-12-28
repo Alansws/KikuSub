@@ -25,6 +25,7 @@ import ctypes.util
 import gc
 import logging
 import os
+import re
 import sys
 
 log = logging.getLogger(__name__)
@@ -115,7 +116,7 @@ def process_rss_mb() -> float:
         return 0.0
 
 
-def _vm_stat_available_mb() -> float | None:
+def vm_stat_available_mb() -> float | None:
     """macOS 可用内存估算（free + inactive + speculative）。
 
     走 `core.procutil.run_command`（红线 3：不许裸 subprocess），只在用户打开
@@ -133,9 +134,9 @@ def _vm_stat_available_mb() -> float | None:
         buckets: dict[str, int] = {}
         for line in (proc.stdout or "").splitlines():
             if "page size of" in line:
-                digits = "".join(ch for ch in line.split("page size of")[-1] if ch.isdigit())
-                if digits:
-                    page_size = int(digits)
+                match = re.search(r"page size of\s+(\d+)\s+bytes", line)
+                if match:
+                    page_size = int(match.group(1))
                 continue
             key, _, rest = line.partition(":")
             digits = "".join(ch for ch in rest if ch.isdigit())
@@ -161,7 +162,7 @@ def physical_memory_mb() -> dict:
         total = round(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / (1024 * 1024), 1)
     except (ValueError, OSError, AttributeError):
         total = None
-    return {"total_mb": total, "available_mb": _vm_stat_available_mb()}
+    return {"total_mb": total, "available_mb": vm_stat_available_mb()}
 
 
 def _malloc_zone_pressure_relief() -> bool:

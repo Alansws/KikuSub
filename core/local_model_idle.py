@@ -114,6 +114,7 @@ class LocalModelIdleTracker:
         if enabled is None:
             enabled = (os.environ.get(ENV_AUTO_UNLOAD) or "1").strip() not in {"0", "false", "off"}
         self.enabled = bool(enabled)
+        self.unload_on_quit: bool = True
 
     # -- 登记 --------------------------------------------------------------
 
@@ -155,6 +156,8 @@ class LocalModelIdleTracker:
 
     def acquire(self, base_url: str, model: str) -> None:
         key = (_root(base_url), str(model or "").strip())
+        if not key[0] or not key[1]:
+            return
         with self._lock:
             entry = self._entries.get(key)
             if entry is None:
@@ -162,6 +165,8 @@ class LocalModelIdleTracker:
                 self._entries[key] = entry
             entry.in_use += 1
             entry.last_used = self._clock()
+        if self._autostart and self.enabled:
+            self._ensure_thread()
 
     def relinquish(self, base_url: str, model: str) -> None:
         key = (_root(base_url), str(model or "").strip())
@@ -257,12 +262,20 @@ class LocalModelIdleTracker:
         """重型任务（ASR / 人声分离 / 本地批处理）开跑前让出统一内存。"""
         return self.release_now(reason or "重型任务前让路")
 
-    def unload_managed(self, timeout: float = 2.0) -> dict:
+    def unload_managed(self, timeout: float = 2.0, *, respect_policy: bool = False) -> dict:
         """退出路径：无视租约卸载全部托管模型，**硬超时**且绝不抛错。
 
         LM Studio 的 unload 走 HTTP，卡住就是「⌘Q 卡住」。所以放到后台线程里做，
         主进程只等 `timeout` 秒；超时就放弃（模型留给用户下次启动时再卸）。
         """
+        if respect_policy and not getattr(self, "unload_on_quit", True):
+            return {
+                "ok": True,
+                "unloaded": [],
+                "already_unloaded": True,
+                "skipped": True,
+                "reason": "disabled_by_setting",
+            }
         with self._lock:
             keys = list(self._entries)
         if not keys:
@@ -332,7 +345,11 @@ def configure_from_settings(settings: dict, tracker: LocalModelIdleTracker | Non
     缺字段（老 settings.json）时保持构造时的默认值，不做任何改动。
     """
     target = tracker or TRACKER
-    out = {"idle_seconds": target.idle_seconds, "enabled": target.enabled, "unload_on_quit": True}
+    out = {
+        "idle_seconds": target.idle_seconds,
+        "enabled": target.enabled,
+        "unload_on_quit": target.unload_on_quit,
+    }
     if not isinstance(settings, dict):
         return out
     seconds = settings.get("local_llm_idle_seconds")
@@ -344,7 +361,15 @@ def configure_from_settings(settings: dict, tracker: LocalModelIdleTracker | Non
             target.idle_seconds = max(30.0, float(seconds))
     unload_on_quit = settings.get("auto_unload_local_llm_on_quit")
     if isinstance(unload_on_quit, bool):
+        target.unload_on_quit = unload_on_quit
         out["unload_on_quit"] = unload_on_quit
     out["idle_seconds"] = target.idle_seconds
     out["enabled"] = target.enabled
+    if not target.enabled:
+        target.stop()
+    elif target._autostart:
+        with target._lock:
+            has_entries = bool(target._entries)
+        if has_entries:
+            target._ensure_thread()
     return out

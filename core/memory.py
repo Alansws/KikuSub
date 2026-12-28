@@ -37,33 +37,10 @@ def total_ram_gb() -> float:
 
 
 def _macos_available_gb() -> float:
-    from . import procutil
+    from . import mem_cleanup
 
-    try:
-        proc = procutil.run_command(["vm_stat"], timeout=3)
-    except Exception:  # noqa: BLE001 - 探测失败按未知处理
-        return 0.0
-    if proc.returncode != 0:
-        return 0.0
-    text = proc.stdout or ""
-    page_size = 4096
-    for line in text.splitlines():
-        if "page size of" in line:
-            try:
-                page_size = int(line.split("page size of")[1].split("bytes")[0].strip())
-            except (IndexError, ValueError):
-                pass
-            break
-    wanted = ("Pages free", "Pages inactive", "Pages speculative")
-    pages = 0
-    for line in text.splitlines():
-        for key in wanted:
-            if line.strip().startswith(key):
-                try:
-                    pages += int(line.split(":")[1].strip().rstrip("."))
-                except (IndexError, ValueError):
-                    pass
-    return _bytes_to_gb(pages * page_size)
+    mb = mem_cleanup.vm_stat_available_mb()
+    return 0.0 if mb is None else round(float(mb) / 1024.0, 1)
 
 
 def _linux_available_gb() -> float:

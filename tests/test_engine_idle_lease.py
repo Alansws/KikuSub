@@ -202,3 +202,30 @@ def test_lease_is_threadsafe_under_real_threads():
     assert errors == []
     assert released == []
     assert engine.released == 0
+
+
+def test_release_now_skips_shared_caches_while_engine_lease_is_active():
+    clock = _FakeClock()
+    shared_calls = 0
+
+    def release_shared() -> list[str]:
+        nonlocal shared_calls
+        shared_calls += 1
+        return ["vad"]
+
+    idle = EngineIdleReleaser(
+        idle_seconds=180.0,
+        clock=clock,
+        release=lambda key: True,
+        release_shared=release_shared,
+        autostart=False,
+    )
+    idle.touch("whisper")
+    with idle.hold("whisper"):
+        assert "whisper" not in idle.release_now("手动释放")
+        assert shared_calls == 0
+
+    report = idle.release_now_report("手动释放")
+    assert report["released"] == ["whisper"]
+    assert report["shared"] == ["vad"]
+    assert shared_calls == 1
