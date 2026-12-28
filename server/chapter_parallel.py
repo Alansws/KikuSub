@@ -913,8 +913,6 @@ BLOCK_IN_PARALLEL: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/glossary/global/promote"),
         ("POST", "/api/history/checkpoint"),
         ("POST", "/api/jobs"),
-        ("POST", "/api/jobs/{job_id}/pause"),
-        ("POST", "/api/jobs/{job_id}/resume"),
         ("POST", "/api/lexicon/audio-sweep"),
         ("POST", "/api/lexicon/autofill"),
         ("POST", "/api/lexicon/backfill-romaji"),

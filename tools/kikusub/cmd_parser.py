@@ -131,14 +131,6 @@ def build_parser(
     job_cancel.add_argument("job_id", nargs="?", default="", help="可选：任务 ID（省略则取消当前活跃任务）")
     job_cancel.set_defaults(func=cmds["cmd_job"])
 
-    job_pause = job_sub.add_parser("pause", parents=[child], help="暂停编码中的成片导出任务")
-    job_pause.add_argument("job_id", nargs="?", default="", help="可选：任务 ID（省略则暂停当前活跃任务）")
-    job_pause.set_defaults(func=cmds["cmd_job"])
-
-    job_resume = job_sub.add_parser("resume", parents=[child], help="恢复已暂停的成片导出任务")
-    job_resume.add_argument("job_id", nargs="?", default="", help="可选：任务 ID（省略则恢复当前活跃任务）")
-    job_resume.set_defaults(func=cmds["cmd_job"])
-
     project = sub.add_parser("project", parents=[child], help="工程概览 / 列表 / 打开 / 重置进度 / 删除工程")
     project.add_argument(
         "project_action",
