@@ -15,8 +15,7 @@
    `wrong_forms`（宁缺勿滥，注入错一条就是污染），`search` 给人翻找（多字段、
    长尾、子串）。两条规则都在 `core/lexicon.py`，这里只做参数收敛与脱敏。
 3. **sensitive 模式仍回全量给本机 GUI**（零外网请求，GUI 不是泄露面），但 `match`
-   的返回里去掉 `preferred_zh`：那个字段是本机之外的语义信息，注入侧另有
-   `core.lexicon.format_prompt_block(sensitive=True)` 兜底，这里再少给一份。
+   的返回里去掉 `preferred_zh`：那个字段是本机之外的语义信息，这里少给一份。
 """
 
 from __future__ import annotations
@@ -974,9 +973,10 @@ def lexicon_audio_stats() -> dict:
 @router.post("/api/lexicon/audio-sweep")
 def lexicon_audio_sweep() -> dict:
     """手动立即清理已不再被任何卡片引用的孤儿原声切片。"""
-    cards = lexicon_store.load_cards()
-    result = lexicon_audio.sweep_orphans(cards, grace_s=0)
-    stats = lexicon_audio.audio_stats(cards)
+    with lexicon_store._LOCK:
+        cards = lexicon_store.load_cards()
+        result = lexicon_audio.sweep_orphans(cards, grace_s=0)
+        stats = lexicon_audio.audio_stats(cards)
     return {"ok": True, **result, **stats}
 
 
@@ -1130,8 +1130,7 @@ def search_cards(payload: SearchRequest, session: Session = Depends(get_session)
 def match_cards(payload: MatchRequest, session: Session = Depends(get_session)) -> dict:
     """按当前批次字幕预匹配（**只认 `term` 与 `wrong_forms`**）。
 
-    sensitive 模式下额外去掉 `preferred_zh`：它是语义字段，注入侧本来也会被
-    `format_prompt_block(sensitive=True)` 挡掉，这里不再多给一份。
+    sensitive 模式下额外去掉 `preferred_zh`：它是语义字段，这里不再多给一份。
     """
     result = lexicon_store.match_cards(payload.texts, limit=payload.limit)
     is_sensitive = _is_sensitive(session)

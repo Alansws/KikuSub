@@ -195,3 +195,76 @@ def test_prompts_and_glossary_write_create_bak_and_isolated_snapshot(tmp_path: P
     g_snaps = snaps.list_snapshots("glossary_global", root=out_dir / "asset_snapshots")
     assert len(g_snaps) == 1
     assert g_snaps[0]["summary"]["entities"] == 1
+
+
+def test_restore_succeeds_when_live_file_is_corrupted(tmp_path: Path):
+    root = tmp_path / "asset_snapshots"
+    src = _write_json(tmp_path / "prompts.json", {"templates": [{"id": "good", "name": "ok"}]})
+    snap = snaps.create_snapshot("prompts", src, source="manual", label="好基线", root=root)
+    assert snap is not None
+
+    src.write_text("{broken json", encoding="utf-8")
+    result = snaps.restore_snapshot("prompts", snap["id"], src, root=root)
+    assert result["ok"] is True
+    assert result["restored_id"] == snap["id"]
+    assert result["pre_restore_id"] is None
+    assert json.loads(src.read_text(encoding="utf-8"))["templates"] == [{"id": "good", "name": "ok"}]
+
+
+def test_asset_io_read_json_with_bak_recovers_corrupted_primary(tmp_path: Path):
+    from core import asset_io
+
+    validator = lambda d: isinstance(d, dict) and isinstance(d.get("cards"), list)  # noqa: E731
+    p = tmp_path / "lexicon.json"
+    bak = p.with_name("lexicon.json.bak")
+
+    # 主/备都不存在
+    assert asset_io.read_json_with_bak(p, validator=validator) == (None, False)
+
+    # 仅 .bak 存在（用户已删除主文件重置）：不得复活旧数据
+    _write_json(bak, {"cards": [{"id": "old"}]})
+    assert asset_io.read_json_with_bak(p, validator=validator) == (None, False)
+
+    # 主文件 JSON 损坏 + 有效 .bak → 自动回退
+    p.write_text("{broken", encoding="utf-8")
+    data, recovered = asset_io.read_json_with_bak(p, validator=validator)
+    assert recovered is True
+    assert data == {"cards": [{"id": "old"}]}
+
+    # 主文件是合法 JSON 但结构不通过 validator + 有效 .bak → 自动回退
+    _write_json(p, {})
+    data, recovered = asset_io.read_json_with_bak(p, validator=validator)
+    assert recovered is True
+    assert data == {"cards": [{"id": "old"}]}
+
+    # 主/备都损坏 → 返回 (None, False)
+    bak.write_text("{also broken", encoding="utf-8")
+    assert asset_io.read_json_with_bak(p, validator=validator) == (None, False)
+
+
+def test_asset_history_stacks_are_isolated_between_lexicon_and_style(tmp_path: Path):
+    from core import lexicon_history, translation_style_history
+
+    shared = tmp_path / "shared.json"
+    lexicon_history.clear(shared)
+    translation_style_history.clear(shared)
+
+    for i in range(lexicon_history.MAX_STEPS + 5):
+        lexicon_history.push(shared, {"step": i}, f"lex-{i}")
+    translation_style_history.push(shared, {"step": 999}, "style-0")
+
+    assert lexicon_history.state(shared)["undo_label"] == f"lex-{lexicon_history.MAX_STEPS + 4}"
+    assert translation_style_history.state(shared)["undo_label"] == "style-0"
+
+    # 风格栈清空不影响词库栈
+    translation_style_history.clear(shared)
+    assert translation_style_history.state(shared)["can_undo"] is False
+    assert lexicon_history.state(shared)["can_undo"] is True
+
+    # 步数上限校验
+    popped = 0
+    while lexicon_history.undo(shared, {"step": -1}) is not None:
+        popped += 1
+    assert popped == lexicon_history.MAX_STEPS
+    assert lexicon_history.state(shared)["can_redo"] is True
+    lexicon_history.clear(shared)

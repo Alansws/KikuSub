@@ -370,6 +370,24 @@ class CollectionRegistry:
                 self._save()
             return pruned
 
+    def clear_style_profile(self, profile_id: str) -> list[str]:
+        """解绑指向已删风格分组的所有作品集，返回受影响的 ``collection_id`` 列表。"""
+        pid = str(profile_id or "").strip()[:40]
+        if not pid:
+            return []
+        with self._lock:
+            self._ensure_loaded()
+            changed: list[str] = []
+            now = time.time()
+            for entry in self._entries.values():
+                if entry.style_profile_id == pid:
+                    entry.style_profile_id = ""
+                    entry.updated_at = now
+                    changed.append(entry.collection_id)
+            if changed:
+                self._save()
+            return changed
+
     def remove(self, collection_id: str) -> CollectionEntry | None:
         """解散作品集（仅删除分组元数据，绝不删除原媒体或工程工作区文件）。"""
         with self._lock:

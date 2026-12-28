@@ -26,9 +26,17 @@ def test_audit_detects_content_issues_and_ignores_kanji_empty_reading() -> None:
             romaji="gaman",
             reading="",  # 汉字词条刻意留空 reading，绝不应报异常
             meaning="【名词】忍耐",
-            examples=[{"jp": "我慢する", "zh": "忍耐", "source": "EP-01 00:01:02", "audio": "lex_00000001_000001.ogg"}],
+            examples=[{"jp": "我慢する", "zh": "忍耐", "source": "EP-01 00:01:02", "audio_clip": "lex_00000001_000001.ogg"}],
         ),
-        _card("c2", "まだ", romaji="", meaning="", examples=[], tags=[]),
+        _card(
+            "c2",
+            "まだ",
+            romaji="",
+            meaning="",
+            examples=[{"jp": "まだだ", "zh": "还没", "audio": "lex_legacy_ignored.ogg"}],
+            tags=[],
+        ),
+        _card("c3", "もう", romaji="mou", meaning="已经", examples=[], tags=["副词"]),
     ]
     report = lexicon_audit.audit_lexicon(cards)
     assert report["summary"]["missing_meaning"] == 1
@@ -36,8 +44,9 @@ def test_audit_detects_content_issues_and_ignores_kanji_empty_reading() -> None:
     assert report["summary"]["missing_romaji"] == 1
     assert report["issues"]["missing_romaji_ids"] == ["c2"]
     assert report["summary"]["missing_examples"] == 1
-    assert report["issues"]["missing_examples_ids"] == ["c2"]
-    assert report["summary"]["missing_audio_clip"] == 1
+    assert report["issues"]["missing_examples_ids"] == ["c3"]
+    # 仅 audio_clip 计入原声；旧键 audio 不再误认
+    assert report["summary"]["missing_audio_clip"] == 2
     assert report["summary"]["bracket_tag_cards"] == 1
     assert report["issues"]["bracket_tag_ids"] == ["c1"]
     assert report["integrity"]["healthy"] is True

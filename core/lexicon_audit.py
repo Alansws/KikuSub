@@ -18,7 +18,7 @@ BRACKET_TAG_RE = re.compile(r"【([^【】]{1,32})】")
 
 def _has_audio_clip(card: Any) -> bool:
     for example in getattr(card, "examples", None) or ():
-        if isinstance(example, dict) and str(example.get("audio") or "").strip():
+        if isinstance(example, dict) and str(example.get("audio_clip") or "").strip():
             return True
     return False
 

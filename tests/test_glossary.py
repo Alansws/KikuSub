@@ -482,3 +482,90 @@ def test_match_global_entities_zero_token_and_skips_existing():
     assert len(matches[0]["samples"]) == 3
     assert matches[1]["hit_count"] == 1
     assert matches[1]["samples"] == ["雪乃先生！"]
+
+
+def test_global_glossary_falls_back_to_bak_and_does_not_resurrect_missing(tmp_path: Path):
+    glossary.save_global_glossary(tmp_path, [{"canonical": "高橋", "target": "高桥"}])
+    glossary.save_global_glossary(
+        tmp_path,
+        [{"canonical": "高橋", "target": "高桥"}, {"canonical": "雪野", "target": "雪野"}],
+    )
+    g_path = glossary.global_store_path(tmp_path)
+    assert g_path.with_name(f"{g_path.name}.bak").is_file()
+
+    # 主文件损坏 → 回退 .bak
+    g_path.write_text("{broken json", encoding="utf-8")
+    loaded = glossary.load_global_glossary(tmp_path)
+    assert [e["canonical"] for e in loaded] == ["高橋"]
+
+    # 主文件删除 → 不复活 .bak
+    g_path.unlink()
+    assert glossary.load_global_glossary(tmp_path) == []
+
+
+def test_delete_collection_glossary_cleans_files_and_rejects_traversal(tmp_path: Path):
+    cid = "col_abc123"
+    glossary.save_entities(
+        tmp_path,
+        "",
+        [{"canonical": "雪野", "target": "雪野"}],
+        scope="collection",
+        collection_id=cid,
+    )
+    glossary.save_entities(
+        tmp_path,
+        "",
+        [{"canonical": "雪野", "target": "雪野"}, {"canonical": "孝雄", "target": "孝雄"}],
+        scope="collection",
+        collection_id=cid,
+    )
+    target = glossary.store_path(tmp_path, "", scope="collection", collection_id=cid)
+    backup = target.with_name(f"{target.name}.bak")
+    backup.write_text(target.read_text(encoding="utf-8"), encoding="utf-8")
+    assert target.is_file() and backup.is_file()
+
+    # 非法/穿越 ID 必须被拒绝
+    outside = tmp_path / "secret.json"
+    outside.write_text("keep", encoding="utf-8")
+    assert glossary.delete_collection_glossary(tmp_path, "../secret") is False
+    assert glossary.delete_collection_glossary(tmp_path, "a/b") is False
+    assert glossary.delete_collection_glossary(tmp_path, "") is False
+    assert outside.is_file()
+
+    assert glossary.delete_collection_glossary(tmp_path, cid) is True
+    assert not target.exists()
+    assert not backup.exists()
+    assert glossary.delete_collection_glossary(tmp_path, cid) is False
+
+
+def test_global_glossary_route_aligns_snapshot_root_with_custom_output_dir(
+    tmp_path: Path, monkeypatch
+):
+    from fastapi.testclient import TestClient
+
+    from core import asset_snapshots as snaps
+    from server.app import create_app
+    from server.config import ServerConfig
+
+    monkeypatch.delenv(snaps.ENV_SNAPSHOTS_DIR, raising=False)
+    app_data = tmp_path / "app_data"
+    custom_out = tmp_path / "custom_outputs"
+    settings_file = app_data / "settings.json"
+    cfg = ServerConfig(token="tok-snap", output_dir=custom_out, settings_path=settings_file)
+    client = TestClient(create_app(cfg))
+    headers = {"Authorization": "Bearer tok-snap"}
+
+    # seed_starter 分支（走 promote_to_global）
+    r1 = client.post("/api/glossary/global", headers=headers, json={"seed_starter": True})
+    assert r1.status_code == 200, r1.text
+    # 再覆盖一次，触发写前自动快照（避免 coalesce，直接调保存并传新内容）
+    r2 = client.post(
+        "/api/glossary/global",
+        headers=headers,
+        json={"entities": [{"canonical": "カスタム", "target": "自定义"}]},
+    )
+    assert r2.status_code == 200, r2.text
+
+    expected_root = app_data / "asset_snapshots"
+    assert len(snaps.list_snapshots("glossary_global", root=expected_root)) == 1
+    assert snaps.list_snapshots("glossary_global", root=custom_out / "asset_snapshots") == []

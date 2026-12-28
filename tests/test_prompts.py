@@ -234,3 +234,28 @@ def test_render_template_supports_optional_background_placeholder() -> None:
     assert "【作品背景】\n雨季东京" in rendered_injected
     assert rendered_injected.index("【作品背景】") < rendered_injected.index("<subtitles>")
 
+
+def test_load_library_falls_back_to_bak_and_missing_primary_returns_defaults(tmp_path: Path) -> None:
+    p_path = tmp_path / "prompts.json"
+    prompts.save_library(
+        {"templates": [{"id": "custom-1", "name": "备份模板", "content": "{{SRT}}", "category": "translate"}]},
+        path=p_path,
+    )
+    prompts.save_library(
+        {"templates": [{"id": "custom-2", "name": "新模板", "content": "{{SRT}}", "category": "translate"}]},
+        path=p_path,
+    )
+    bak = p_path.with_name("prompts.json.bak")
+    assert bak.is_file()
+
+    # 主文件损坏 → 回退 .bak
+    p_path.write_text("{broken json", encoding="utf-8")
+    recovered = prompts.load_library(path=p_path)
+    assert any(t["id"] == "custom-1" for t in recovered["templates"])
+
+    # 主文件删除（回出厂文案）→ 不复活 .bak
+    p_path.unlink()
+    fresh = prompts.load_library(path=p_path)
+    assert not any(t["id"] == "custom-1" for t in fresh["templates"])
+    assert any(t["id"] == prompts.LEGACY_ID for t in fresh["templates"])
+

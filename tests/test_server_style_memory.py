@@ -1502,3 +1502,34 @@ def test_style_lint_items_compat_and_track_mode(client: TestClient):
     assert "先走汁" not in sen.text
     for w in sen.json()["warnings"]:
         assert set(w.keys()) == {"i", "kind"}
+
+
+def test_delete_profile_unbinds_collection_and_broadcasts_event(client: TestClient) -> None:
+    app = client.app
+    creg = app.state.collection_registry
+    pid = _new_profile(client, "待删分组")
+    col = creg.create("绑定测试合集", style_profile_id=pid)
+
+    events: list[dict] = []
+
+    class _FakeHub:
+        def publish(self, event: dict) -> None:
+            events.append(event)
+
+    old_hub = getattr(app.state, "ws_hub", None)
+    app.state.ws_hub = _FakeHub()
+    try:
+        res = client.delete(f"/api/style-memory/profiles/{pid}", headers=AUTH)
+        assert res.status_code == 200, res.text
+    finally:
+        app.state.ws_hub = old_hub
+
+    reloaded = creg.get(col.collection_id)
+    assert reloaded is not None
+    assert reloaded.style_profile_id == ""
+    assert any(
+        ev.get("type") == "assets_changed"
+        and ev.get("domain") == "collections"
+        and ev.get("collection_id") == col.collection_id
+        for ev in events
+    )

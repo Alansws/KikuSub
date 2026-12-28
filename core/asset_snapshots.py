@@ -415,15 +415,25 @@ def restore_snapshot(
 
         pre_id: str | None = None
         if dest.exists() and dest.is_file():
-            pre_entry = create_snapshot(
-                key,
-                dest,
-                source="pre_restore",
-                label=f"恢复 {resolved_id} 前自动备份",
-                root=target_root,
-            )
-            pre_id = pre_entry["id"] if pre_entry else None
+            try:
+                pre_entry = create_snapshot(
+                    key,
+                    dest,
+                    source="pre_restore",
+                    label=f"恢复 {resolved_id} 前自动备份",
+                    root=target_root,
+                )
+                pre_id = pre_entry["id"] if pre_entry else None
+            except (ValueError, OSError) as exc:
+                log.warning(
+                    "恢复前现网资产文件损坏，跳过 pre_restore 快照并继续恢复 | domain=%s | path=%s | err=%s",
+                    key,
+                    dest,
+                    exc,
+                )
 
+    # 锁顺序不变式：必须先释放 asset_snapshots._LOCK 再调用 apply_fn，
+    # 避免 apply_fn 获取 lexicon/style 等域锁时与正常写路径形成 AB-BA 死锁。
     if apply_fn is not None:
         apply_fn(parsed)
     else:

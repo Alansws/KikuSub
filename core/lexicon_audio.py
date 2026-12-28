@@ -19,6 +19,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Iterable
@@ -43,6 +44,9 @@ DEFAULT_GRACE_S = 7 * 24 * 3600
 TIMEOUT_S = 30.0
 
 CLIP_NAME_RE = re.compile(r"^lex_[a-f0-9]{8}_[a-f0-9]{6}\.ogg$")
+# 锁顺序不变式：全局唯一方向为 lexicon._LOCK → lexicon_audio._ORPHAN_LOCK，
+# 禁止在持有 _ORPHAN_LOCK 时反向获取 lexicon._LOCK。
+_ORPHAN_LOCK = threading.RLock()
 
 
 class LexiconAudioError(ValueError):
@@ -266,47 +270,48 @@ def sweep_orphans(
     stamp = time.time() if now is None else float(now)
     grace = _grace_seconds() if grace_s is None else max(0.0, float(grace_s))
     referenced = referenced_clips(cards)
-    manifest = _read_manifest(base)
-    changed = False
-    # 引用还在 / 文件已经不在了 → 从孤儿名单移除
-    for name in list(manifest):
-        if name in referenced or not (base / name).is_file():
-            manifest.pop(name, None)
-            changed = True
-    marked = 0
-    removed = 0
-    kept = 0
-    for item in base.iterdir():
-        name = item.name
-        if not item.is_file() or not CLIP_NAME_RE.fullmatch(name):
-            continue
-        if name in referenced:
-            continue
-        if name not in manifest:
-            manifest[name] = stamp
-            marked += 1
-            changed = True
-        if stamp - manifest[name] >= grace:
-            try:
-                item.unlink()
-                removed += 1
-            except OSError:
+    with _ORPHAN_LOCK:
+        manifest = _read_manifest(base)
+        changed = False
+        # 引用还在 / 文件已经不在了 → 从孤儿名单移除
+        for name in list(manifest):
+            if name in referenced or not (base / name).is_file():
+                manifest.pop(name, None)
+                changed = True
+        marked = 0
+        removed = 0
+        kept = 0
+        for item in base.iterdir():
+            name = item.name
+            if not item.is_file() or not CLIP_NAME_RE.fullmatch(name):
+                continue
+            if name in referenced:
+                continue
+            if name not in manifest:
+                manifest[name] = stamp
+                marked += 1
+                changed = True
+            if stamp - manifest[name] >= grace:
+                try:
+                    item.unlink()
+                    removed += 1
+                except OSError:
+                    kept += 1
+                manifest.pop(name, None)
+                changed = True
+            else:
                 kept += 1
-            manifest.pop(name, None)
-            changed = True
-        else:
-            kept += 1
-    if changed:
-        try:
-            write_text_atomic(
-                _manifest_path(base),
-                json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            )
-            from .lexicon import chmod_private
+        if changed:
+            try:
+                write_text_atomic(
+                    _manifest_path(base),
+                    json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                )
+                from .lexicon import chmod_private
 
-            chmod_private(_manifest_path(base))
-        except OSError:
-            pass
+                chmod_private(_manifest_path(base))
+            except OSError:
+                pass
     return {"marked": marked, "removed": removed, "kept": kept}
 
 

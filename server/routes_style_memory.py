@@ -33,6 +33,7 @@ from core.paths import OUTPUT_DIR
 from core.textio import write_text_atomic
 
 from .collection_context import resolve_effective_style_profile, resolve_project_collection_id
+from .ws_workspace import emit_workspace_event
 from .deps import get_session, note_actor_activity, settings_path
 from .security import require_token
 from .sessions import Session
@@ -667,6 +668,23 @@ def delete_profile(
         store = style_store.delete_profile(profile_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    pid = str(profile_id or "").strip()[:40]
+    creg = getattr(request.app.state, "collection_registry", None)
+    if creg is not None and pid:
+        try:
+            unbound = creg.clear_style_profile(pid)
+            for cid in unbound:
+                emit_workspace_event(
+                    request.app,
+                    {
+                        "type": "assets_changed",
+                        "domain": "collections",
+                        "collection_id": cid,
+                        "ts": time.time(),
+                    },
+                )
+        except Exception as exc:  # noqa: BLE001 - 解绑通知失败不阻断删除
+            log.debug("删除风格分组后解绑作品集失败 | profile=%s | %s", pid, exc)
     note_actor_activity(request, session, "翻译风格库：删除一个分组", category="edit")
     return {
         "ok": True,

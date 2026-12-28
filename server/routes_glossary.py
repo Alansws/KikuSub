@@ -20,13 +20,17 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import ai_client
+from core import asset_snapshots
 from core import glossary as glossary_store
 from core import glossary_extract
 from core import glossary_scan
+from core import paths as core_paths
 from core.subtitles import SubtitleCue
 
 from .collection_context import resolve_project_collection_id
@@ -202,6 +206,11 @@ def get_glossary(request: Request, session: Session = Depends(get_session)) -> d
     )
 
 
+def _snapshot_root(request: Request) -> Path:
+    settings_p = Path(getattr(request.app.state, "settings_path", core_paths.SETTINGS_PATH))
+    return asset_snapshots.snapshots_root(settings_p.parent)
+
+
 @router.post("/api/glossary")
 def save_glossary(
     payload: GlossaryRequest,
@@ -217,22 +226,23 @@ def save_glossary(
         if raw and ("canonical" in raw[0] or "aliases" in raw[0])
         else glossary_store.migrate_v1_entries(raw)
     )
-    glossary_store.save_entities(
-        _output_dir(request),
-        session.media_path,
-        entities,
-        scope=scope,
-        project_dir=session.project_dir or None,
-        collection_id=cid,
-    )
+    with glossary_store._LOCK:
+        glossary_store.save_entities(
+            _output_dir(request),
+            session.media_path,
+            entities,
+            scope=scope,
+            project_dir=session.project_dir or None,
+            collection_id=cid,
+        )
+        saved = glossary_store.load_entities(
+            _output_dir(request),
+            session.media_path,
+            scope=scope,
+            project_dir=session.project_dir or None,
+            collection_id=cid,
+        )
     session.glossary_scope = scope
-    saved = glossary_store.load_entities(
-        _output_dir(request),
-        session.media_path,
-        scope=scope,
-        project_dir=session.project_dir or None,
-        collection_id=cid,
-    )
     session.bump("glossary")
     note_actor_activity(request, session, f"更新专名词表（{len(saved)} 条）")
     return _payload(
@@ -423,12 +433,17 @@ def get_global_glossary(request: Request) -> dict:
 def save_global_glossary(payload: GlobalGlossaryRequest, request: Request) -> dict:
     """保存整份全局总库，或按需一键导入常用日语人名种子。"""
     out_dir = _output_dir(request)
+    snap_root = _snapshot_root(request)
     if payload.seed_starter and not payload.entities:
-        res = glossary_store.promote_to_global(out_dir, glossary_store.STARTER_GLOBAL_ENTITIES)
+        res = glossary_store.promote_to_global(
+            out_dir,
+            glossary_store.STARTER_GLOBAL_ENTITIES,
+            snapshot_root=snap_root,
+        )
         saved = res["entities"]
     else:
         raw = [item.model_dump() for item in payload.entities]
-        saved = glossary_store.save_global_glossary(out_dir, raw)
+        saved = glossary_store.save_global_glossary(out_dir, raw, snapshot_root=snap_root)
     return {
         "entities": saved,
         "count": len(saved),
@@ -442,7 +457,7 @@ def promote_global_glossary(payload: GlobalGlossaryPromoteRequest, request: Requ
     """将当前工程词条单向沉淀到全局总库。"""
     out_dir = _output_dir(request)
     raw = [item.model_dump() for item in payload.entities]
-    return glossary_store.promote_to_global(out_dir, raw)
+    return glossary_store.promote_to_global(out_dir, raw, snapshot_root=_snapshot_root(request))
 
 
 @router.post("/api/glossary/global/match")

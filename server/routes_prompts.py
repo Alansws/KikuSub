@@ -57,69 +57,73 @@ def get_prompts(request: Request) -> dict:
 
 @router.post("/api/prompts", status_code=201)
 def create_prompt(payload: TemplateCreate, request: Request) -> dict:
-    library = prompt_store.load_library(path=prompts_path_for(request))
-    try:
-        saved, template = prompt_store.create_template(
-            library,
-            payload.name,
-            payload.content,
-            payload.description,
-            category=prompt_store.normalize_category(payload.category),
-            path=prompts_path_for(request),
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    path = prompts_path_for(request)
+    with prompt_store._LOCK:
+        library = prompt_store.load_library(path=path)
+        try:
+            saved, template = prompt_store.create_template(
+                library,
+                payload.name,
+                payload.content,
+                payload.description,
+                category=prompt_store.normalize_category(payload.category),
+                path=path,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     log.info("提示词模板新建 | id=%s | name=%s", template["id"], template["name"])
-    return {**saved, "path": str(prompts_path_for(request)), "created": template["id"]}
+    return {**saved, "path": str(path), "created": template["id"]}
 
 
 @router.patch("/api/prompts/{template_id}")
 def update_prompt(template_id: str, payload: TemplatePatch, request: Request) -> dict:
-    library = prompt_store.load_library(path=prompts_path_for(request))
     patch = payload.model_dump(exclude_unset=True)
     if not patch:
         raise HTTPException(status_code=422, detail="没有需要更新的字段")
-    try:
-        saved = prompt_store.update_template(
-            library, template_id, patch, path=prompts_path_for(request)
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="模板不存在") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    path = prompts_path_for(request)
+    with prompt_store._LOCK:
+        library = prompt_store.load_library(path=path)
+        try:
+            saved = prompt_store.update_template(library, template_id, patch, path=path)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="模板不存在") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     log.info("提示词模板更新 | id=%s | fields=%s", template_id, ",".join(patch))
-    return {**saved, "path": str(prompts_path_for(request))}
+    return {**saved, "path": str(path)}
 
 
 @router.post("/api/prompts/{template_id}/select")
 def select_prompt(template_id: str, request: Request, category: str = "") -> dict:
-    library = prompt_store.load_library(path=prompts_path_for(request))
-    try:
-        saved = prompt_store.set_selected(
-            library,
-            template_id,
-            category=category,
-            path=prompts_path_for(request),
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="模板不存在") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {**saved, "path": str(prompts_path_for(request))}
+    path = prompts_path_for(request)
+    with prompt_store._LOCK:
+        library = prompt_store.load_library(path=path)
+        try:
+            saved = prompt_store.set_selected(
+                library,
+                template_id,
+                category=category,
+                path=path,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="模板不存在") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {**saved, "path": str(path)}
 
 
 @router.delete("/api/prompts/{template_id}")
 def remove_prompt(template_id: str, request: Request) -> dict:
-    library = prompt_store.load_library(path=prompts_path_for(request))
-    if len(library.get("templates") or []) <= 1:
-        raise HTTPException(status_code=409, detail="至少保留一个模板")
-    try:
-        saved = prompt_store.delete_template(
-            library, template_id, path=prompts_path_for(request)
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="模板不存在") from exc
-    return {**saved, "path": str(prompts_path_for(request))}
+    path = prompts_path_for(request)
+    with prompt_store._LOCK:
+        library = prompt_store.load_library(path=path)
+        if len(library.get("templates") or []) <= 1:
+            raise HTTPException(status_code=409, detail="至少保留一个模板")
+        try:
+            saved = prompt_store.delete_template(library, template_id, path=path)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="模板不存在") from exc
+    return {**saved, "path": str(path)}
 
 
 @router.post("/api/prompts/{template_id}/reset")
@@ -130,18 +134,20 @@ def reset_prompt(template_id: str, request: Request) -> dict:
     )
     if default is None:
         raise HTTPException(status_code=404, detail="没有可恢复的内置模板")
-    library = prompt_store.load_library(path=prompts_path_for(request))
-    try:
-        saved = prompt_store.update_template(
-            library,
-            template_id,
-            {
-                "name": default["name"],
-                "description": default["description"],
-                "content": default["content"],
-            },
-            path=prompts_path_for(request),
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="模板不存在") from exc
-    return {**saved, "path": str(prompts_path_for(request))}
+    path = prompts_path_for(request)
+    with prompt_store._LOCK:
+        library = prompt_store.load_library(path=path)
+        try:
+            saved = prompt_store.update_template(
+                library,
+                template_id,
+                {
+                    "name": default["name"],
+                    "description": default["description"],
+                    "content": default["content"],
+                },
+                path=path,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="模板不存在") from exc
+    return {**saved, "path": str(path)}

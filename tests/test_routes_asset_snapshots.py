@@ -142,3 +142,24 @@ def test_cli_parser_and_cmd_backup_safety(capsys):
 class _DefaultDict(dict):
     def __missing__(self, key):
         return lambda *a, **kw: None
+
+
+def test_route_restore_succeeds_when_live_lexicon_is_corrupted(env):
+    client, _tmp_path, _cfg = env
+    lex_path = lexicon.default_path()
+    lex_path.write_text(
+        json.dumps({"version": 1, "cards": [{"id": "c1", "term": "テスト"}], "fillers": {"extra": [], "muted": []}}),
+        encoding="utf-8",
+    )
+    created = client.post("/api/assets/snapshots", headers=_headers(), json={"domain": "lexicon", "label": "基线"})
+    assert created.status_code == 200
+
+    # 写坏现网词库文件后通过路由恢复（走 apply_fn）
+    lex_path.write_text("{corrupted lexicon", encoding="utf-8")
+    rr = client.post("/api/assets/snapshots/lexicon/latest/restore", headers=_headers())
+    assert rr.status_code == 200
+    body = rr.json()
+    assert body["ok"] is True
+    assert body["pre_restore_id"] is None
+    restored = json.loads(lex_path.read_text(encoding="utf-8"))
+    assert [c["id"] for c in restored["cards"]] == ["c1"]

@@ -153,7 +153,9 @@ BUDGET = {
     "core/transcribe.py": 1125,
     "core/ai_local_batch.py": 832,
     "core/qwen_ctc.py": 1786,
-    "core/translation_style.py": 1584,
+    # 2026-12-28：_read_payload 改调 asset_io.read_json_with_bak 并补 term_prefs/film_metrics
+    #              未知分组收敛与删除迁移，纯接线无整块可抽职责，1584 → 1587。
+    "core/translation_style.py": 1587,
     "core/agent_diag.py": 1227,
     "core/lexicon.py": 1078,
     # server/ 里最大的 4 个（路由 + 单槽任务 + 会话状态）：

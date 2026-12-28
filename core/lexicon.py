@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Literal
 
-from . import lexicon_family, lexicon_ops
+from . import asset_io, lexicon_family, lexicon_ops
 from .ja_romaji import auto_romaji
 from .lexicon_ops import MAX_EXAMPLE, MAX_MEANING, MAX_NOTE, TermConflictError
 from .romaji_kana import fold_script, is_kana_only
@@ -83,6 +83,10 @@ def default_path() -> Path:
 
 def _target(path: str | Path | None) -> Path:
     return Path(path) if path else default_path()
+
+
+def _is_default_path(path: Path) -> bool:
+    return Path(path).expanduser().resolve() == default_path().expanduser().resolve()
 
 
 def chmod_private(path: Path) -> None:
@@ -381,8 +385,13 @@ def normalize_cards(raw: Iterable[dict | Card]) -> list[Card]:
 def _evict(cards: list[Card], limit: int) -> list[Card]:
     """超限时先淘汰「最旧且 hits == 0」的卡；都被用过就淘汰最旧的（响应里回报 evicted）。"""
     order = sorted(cards, key=lambda c: (c.hits > 0, c.updated_at))
-    keep = set(id(card) for card in order[len(order) - limit :])
-    return [card for card in cards if id(card) in keep]
+    keep = {id(card) for card in order[len(order) - limit :]}
+    kept = [card for card in cards if id(card) in keep]
+    evicted = [card for card in cards if id(card) not in keep]
+    for card in evicted:
+        if card.id:
+            lexicon_ops.detach_children(kept, card.id)
+    return kept
 
 
 # --------------------------------------------------------------------------- 文件
@@ -398,18 +407,13 @@ def _empty_payload() -> dict:
 
 
 def _read_payload(path: Path) -> dict:
-    """读整份文件；不存在 / 损坏都退回空库并 warning（绝不抛给界面）。"""
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return _empty_payload()
-    except (OSError, ValueError) as exc:
-        log.warning("词库文件损坏，按空库处理：%s（%s）", path, exc)
-        return _empty_payload()
-    if not isinstance(data, dict):
-        log.warning("词库文件结构不是对象，按空库处理：%s", path)
-        return _empty_payload()
-    return data
+    """读整份文件；主损坏时只读回退 `.bak`，主缺失/双坏退回空库（绝不抛给界面）。"""
+    data, _ = asset_io.read_json_with_bak(
+        path,
+        validator=lambda d: isinstance(d, dict) and isinstance(d.get("cards"), list),
+        label="词库文件",
+    )
+    return data if data is not None else _empty_payload()
 
 
 def _fillers_from(data: dict) -> dict[str, list[str]]:
@@ -484,7 +488,7 @@ def upsert_card(raw: dict | Card, path: str | Path | None = None) -> dict:
     with _LOCK:
         index = _CardIndex(load_cards(target))
         fillers = load_fillers(target)
-        card, meta = _apply_upsert(index, raw)
+        card, meta = _apply_upsert(index, raw, use_hit_deltas=_is_default_path(target))
         raw_data = _read_payload(target)
         _write_payload(
             target, index.cards, fillers,
@@ -503,12 +507,13 @@ def upsert_cards(items: Iterable[dict | Card], path: str | Path | None = None) -
     查重也是 O(1)。
     """
     target = _target(path)
+    use_deltas = _is_default_path(target)
     with _LOCK:
         cards = load_cards(target)
         fillers = load_fillers(target)
         index = _CardIndex(cards)
         for item in items or ():
-            _apply_upsert(index, item)
+            _apply_upsert(index, item, use_hit_deltas=use_deltas)
         raw_data = _read_payload(target)
         _write_payload(
             target, index.cards, fillers,
@@ -562,7 +567,12 @@ class _CardIndex:
             self._index_at(position, card)
 
 
-def _apply_upsert(index: _CardIndex, raw: dict | Card) -> tuple[Card, dict]:
+def _apply_upsert(
+    index: _CardIndex,
+    raw: dict | Card,
+    *,
+    use_hit_deltas: bool = True,
+) -> tuple[Card, dict]:
     """把一张卡合并进索引（就地），返回 ``(合并后的卡, 这次做了什么)``。
 
     两条路径刻意分开（2026-12-13，用户实测 `ゆっくり` 的老例句被覆盖掉之后定的）：
@@ -647,8 +657,8 @@ def _apply_upsert(index: _CardIndex, raw: dict | Card) -> tuple[Card, dict]:
             # 编辑不动复现次数，也不动「最近一次遇见」（那只由真正的遇见推进）。
             incoming.encounters = max(1, int(card.encounters or 1))
             incoming.last_seen_at = card.last_seen_at or card.updated_at or now
-        # 编辑不该清零命中次数：hits 只由 match / 速查推进
-        incoming.hits = card.hits + _HIT_DELTAS.pop(card.id, 0)
+        # 编辑不该清零命中次数：hits 只由 match / 速查推进（仅默认库合并全局增量）
+        incoming.hits = card.hits + (_HIT_DELTAS.pop(card.id, 0) if use_hit_deltas else 0)
         index.put(position, incoming)
         return incoming, meta
     incoming.id = incoming.id or _new_id(incoming.term, set(index.by_id))
@@ -698,7 +708,8 @@ def delete_card(card_id: str, path: str | Path | None = None) -> int:
         fillers = _fillers_from(data)
         removed = str(card_id or "").strip()
         kept = [card for card in cards if card.id != removed]
-        _HIT_DELTAS.pop(removed, None)
+        if _is_default_path(target):
+            _HIT_DELTAS.pop(removed, None)
         if len(kept) != len(cards):
             lexicon_ops.detach_children(kept, removed)
             _write_payload(
@@ -881,10 +892,13 @@ def match_cards(
 
     排序与门槛规则在 :func:`core.lexicon_ops.rank_matches`。
     """
-    ranked = lexicon_ops.rank_matches(load_cards(path), texts, limit=limit)
+    target = _target(path)
+    ranked = lexicon_ops.rank_matches(load_cards(target), texts, limit=limit)
     picked = ranked["rows"]
-    for row in picked:
-        _HIT_DELTAS[row["card"].id] = _HIT_DELTAS.get(row["card"].id, 0) + 1
+    if _is_default_path(target):
+        with _LOCK:
+            for row in picked:
+                _HIT_DELTAS[row["card"].id] = _HIT_DELTAS.get(row["card"].id, 0) + 1
     return {
         "items": [
             {
@@ -901,68 +915,6 @@ def match_cards(
         "total": ranked["total"],
         "redacted": False,
     }
-
-
-# --------------------------------------------------------------------------- 提示词块
-
-
-def format_prompt_block(
-    hits: Iterable[dict],
-    *,
-    sensitive: bool = False,
-    limit: int = MAX_PROMPT_HITS,
-) -> str:
-    """把命中项格式化成**仅供参考**的提示词块；空命中返回空串。
-
-    必须与 `core.glossary.format_prompt_block` 的块分开命名（一个是「必须严格统一」，
-    一个是「仅供参考」），混在一起模型会把个人库当法条执行。
-
-    ``sensitive=True`` 时**只输出 `wrong_forms` 与 `term`**（错写对照是纯听写信息），
-    绝不输出 `meaning` / `preferred_zh` / `examples`——后者发到云端等于把台词内容漏出去。
-    """
-    items = [item for item in (hits or ()) if isinstance(item, dict)]
-    if not items:
-        return ""
-    lines = ["【个人词库（本片命中，仅供参考；不要当成术语强制约束）】"]
-    used = 0
-    for item in items:
-        card = item.get("card") if isinstance(item.get("card"), dict) else item
-        term = str(card.get("term") or "").strip()
-        if not term:
-            continue
-        wrong = [str(x).strip() for x in (card.get("wrong_forms") or []) if str(x).strip()]
-        count = item.get("count")
-        suffix = f"（这批出现 {count} 次）" if count else ""
-        if wrong:
-            lines.append(f"- 错写 {' / '.join(wrong[:4])} → 正确写法 {term}{suffix}")
-        else:
-            lines.append(f"- 语块 {term}{suffix}")
-        if sensitive:
-            used += 1
-            if used >= limit:
-                break
-            continue
-        preferred = str(card.get("preferred_zh") or "").strip()
-        meaning = str(card.get("meaning") or "").strip()
-        example = ""
-        examples = card.get("examples") or []
-        if isinstance(examples, list) and examples and isinstance(examples[0], dict):
-            example = str(examples[0].get("jp") or "").strip()
-        tail: list[str] = []
-        if preferred:
-            tail.append(f"惯用译法：{preferred}")
-        if meaning:
-            tail.append(meaning)
-        if example:
-            tail.append(f"例句：{example}")
-        if tail:
-            lines[-1] += f"（{'；'.join(tail)}）"
-        used += 1
-        if used >= limit:
-            break
-    if sensitive:
-        log.info("lexicon_inject blocked_fields=semantic")
-    return "\n".join(lines) if len(lines) > 1 else ""
 
 
 # --------------------------------------------------------------------------- 导入 / 导出
@@ -1013,17 +965,18 @@ def import_payload(
         incoming = list(payload)
     else:
         incoming = []
-    before = {_fold_key(card.term) for card in load_cards(path)}
     kept = [
         item
         for item in incoming
         if isinstance(item, (dict, Card)) and Card.from_mapping(item).term
     ]
-    if normalized == IMPORT_MERGE:
-        upsert_cards(kept, path)
-    else:
-        replace_all(kept, path)
-    after_by_key = {_fold_key(c.term): c for c in load_cards(path)}
+    with _LOCK:
+        before = {_fold_key(card.term) for card in load_cards(path)}
+        if normalized == IMPORT_MERGE:
+            upsert_cards(kept, path)
+        else:
+            replace_all(kept, path)
+        after_by_key = {_fold_key(c.term): c for c in load_cards(path)}
     seen_added: set[str] = set()
     added: list[dict[str, str]] = []
     for item in kept:
@@ -1063,7 +1016,6 @@ __all__ = [
     "lexicon_stats",
     "backfill_romaji",
     "match_cards",
-    "format_prompt_block",
     "parse_bulk_text",
     "import_payload",
     "IMPORT_MODES",

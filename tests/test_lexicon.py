@@ -282,53 +282,6 @@ def test_match_limit_default_is_30(store: Path) -> None:
     assert result["total"] == 40
 
 
-# --------------------------------------------------------------------------- 提示词块
-
-
-def test_format_prompt_block_names_itself_differently() -> None:
-    """必须与 glossary 的块分开命名（一个是「必须统一」，一个是「仅供参考」）."""
-    from core import glossary
-
-    card = lexicon.Card.from_mapping(_sample()).to_dict()
-    block = lexicon.format_prompt_block([{"card": card, "count": 2}])
-    glossary_block = glossary.format_prompt_block([{"src": "ギンギン", "dst": "涨得好硬"}])
-    assert "个人词库" in block
-    assert "仅供参考" in block
-    assert "必须" not in block
-    assert "专名词表" in glossary_block
-    assert block != glossary_block
-
-
-def test_format_prompt_block_includes_wrong_form_and_example() -> None:
-    card = lexicon.Card.from_mapping(_sample()).to_dict()
-    block = lexicon.format_prompt_block([{"card": card}])
-    assert "kingking" in block
-    assert "ギンギン" in block
-    assert "涨得好硬" in block
-    assert "ギンギンしてる" in block
-
-
-def test_format_prompt_block_sensitive_drops_semantics() -> None:
-    """sensitive 模式只注入 `wrong_forms` 与 `term`：语义 / 例句等于台词内容（§2.6）."""
-    card = lexicon.Card.from_mapping(_sample()).to_dict()
-    block = lexicon.format_prompt_block([{"card": card}], sensitive=True)
-    assert "kingking" in block and "ギンギン" in block
-    assert "硬邦邦" not in block
-    assert "涨得好硬" not in block
-    assert "変態ちんぽ" not in block
-
-
-def test_format_prompt_block_empty_returns_empty_string() -> None:
-    assert lexicon.format_prompt_block([]) == ""
-    assert lexicon.format_prompt_block([{"card": {}}]) == ""
-
-
-def test_format_prompt_block_caps_at_limit() -> None:
-    cards = [lexicon.Card(term=f"語{i}", wrong_forms=[f"w{i}"]).to_dict() for i in range(50)]
-    block = lexicon.format_prompt_block([{"card": card} for card in cards])
-    assert block.count("\n- ") == lexicon.MAX_PROMPT_HITS
-
-
 # --------------------------------------------------------------------------- 导入 / 导出
 
 
@@ -647,3 +600,81 @@ def test_import_payload_returns_deduped_added_ids_in_merge_and_replace(store: Pa
     assert len(replaced["added"]) == replaced["imported"]
     assert replaced["added"][0]["term"] == "新詞C"
     assert replaced["added"][0]["id"]
+
+
+def test_read_payload_falls_back_to_bak_only_when_primary_corrupted(store: Path) -> None:
+    lexicon.upsert_card({"term": "甲", "meaning": "一"})
+    lexicon.upsert_card({"term": "乙", "meaning": "二"})
+    bak = store.with_name(f"{store.name}.bak")
+    assert bak.is_file()
+
+    # 主文件损坏 → 回退 .bak（上一次非空备份）
+    store.write_text("{broken json", encoding="utf-8")
+    terms = [c.term for c in lexicon.load_cards(store)]
+    assert terms == ["甲"]
+
+    # 主文件被删除（用户重置）→ 不得从 .bak 复活
+    store.unlink()
+    assert lexicon.load_cards(store) == []
+
+
+def test_evict_detaches_children_and_relations() -> None:
+    parent = lexicon.Card(id="p1", term="母", updated_at=1.0, hits=0)
+    child = lexicon.Card(
+        id="c1",
+        term="子",
+        updated_at=2.0,
+        hits=1,
+        parent_id="p1",
+        related_ids=["p1"],
+        relation_notes={"p1": "母卡"},
+    )
+    kept = lexicon._evict([parent, child], 1)
+    assert [c.id for c in kept] == ["c1"]
+    assert kept[0].parent_id == ""
+    assert kept[0].related_ids == []
+    assert kept[0].relation_notes == {}
+
+
+def test_write_payload_prunes_orphan_ignored_pairs(store: Path) -> None:
+    a = lexicon.upsert_card({"term": "甲"})
+    b = lexicon.upsert_card({"term": "乙"})
+    c = lexicon.upsert_card({"term": "丙"})
+    raw = json.loads(store.read_text(encoding="utf-8"))
+    raw["ignored_pairs"] = [f"{a['id']}|{b['id']}", f"{b['id']}|{c['id']}", f"{a['id']}|{a['id']}", "bad_entry"]
+    store.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+
+    lexicon.delete_card(c["id"], store)
+    after = json.loads(store.read_text(encoding="utf-8"))
+    assert after["ignored_pairs"] == [f"{a['id']}|{b['id']}"]
+
+
+def test_non_default_path_does_not_touch_global_hit_deltas_or_real_audio(
+    store: Path, tmp_path: Path, monkeypatch
+) -> None:
+    from core import lexicon_audio
+
+    audio_root = tmp_path / "real_audio"
+    audio_root.mkdir()
+    monkeypatch.setenv(lexicon_audio.AUDIO_DIR_ENV, str(audio_root))
+    clip = audio_root / "lex_aaaaaaaa_bbbbbb.ogg"
+    clip.write_bytes(b"OggS" + b"\x00" * 64)
+
+    default_card = lexicon.upsert_card({
+        "term": "ギンギン",
+        "examples": [{"jp": "x", "audio_clip": clip.name}],
+    })
+    lexicon._HIT_DELTAS.clear()
+    lexicon._HIT_DELTAS[default_card["id"]] = 5
+
+    other_path = tmp_path / "other_lexicon.json"
+    lexicon.upsert_card({"term": "テスト"}, path=other_path)
+    lexicon.match_cards(["テスト"], path=other_path)
+    other_card = lexicon.load_cards(other_path)[0]
+    lexicon.delete_card(other_card.id, path=other_path)
+
+    # 非默认路径读写不得清空/污染默认库 _HIT_DELTAS，也不得把真实切片标为孤儿
+    assert lexicon._HIT_DELTAS == {default_card["id"]: 5}
+    assert not (audio_root / ".orphans.json").exists()
+    assert clip.is_file()
+    lexicon._HIT_DELTAS.clear()
