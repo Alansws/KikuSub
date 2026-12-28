@@ -171,45 +171,50 @@ def import_translation(
     if not imported:
         raise HTTPException(status_code=422, detail="没有从该文件里解析出字幕")
     # 与「导入原文」共用同一套判定：文件名只作信任提示，真正的证据是跨文字体系。
-    texts: list[str] | None = None
     bilingual_split = bilingual_detect.split_bilingual_file(path, imported)
-    if bilingual_split is not None and (
-        bilingual_detect.is_bilingual_name(path.name) or len(imported) != len(cues)
-    ):
-        extracted = [
-            SubtitleCue(src.start, src.end, txt)
-            for src, txt in zip(bilingual_split[0], bilingual_split[1])
-            if txt.strip()
-        ]
-        if extracted:
-            texts = align_translation_texts(cues, extracted)
-    if texts is None:
-        texts = align_translation_texts(cues, imported)
-    if texts is None:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"译文无法与当前原文对齐：译文 {len(imported)} 条 / 原文 {len(cues)} 条。"
-                "请导出与当前原文时间轴一致的译文字幕，或先删掉原文轨再重新导入。"
-            ),
-        )
+    with session.lock:
+        cues = session.review_cues
+        if not cues:
+            raise ApiError("SESSION_NO_CUES", message="当前没有原文字幕，请先导入原文轨")
+        texts: list[str] | None = None
+        if bilingual_split is not None and (
+            bilingual_detect.is_bilingual_name(path.name) or len(imported) != len(cues)
+        ):
+            extracted = [
+                SubtitleCue(src.start, src.end, txt)
+                for src, txt in zip(bilingual_split[0], bilingual_split[1])
+                if txt.strip()
+            ]
+            if extracted:
+                texts = align_translation_texts(cues, extracted)
+        if texts is None:
+            texts = align_translation_texts(cues, imported)
+        if texts is None:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"译文无法与当前原文对齐：译文 {len(imported)} 条 / 原文 {len(cues)} 条。"
+                    "请导出与当前原文时间轴一致的译文字幕，或先删掉原文轨再重新导入。"
+                ),
+            )
 
-    session.set_translation(
-        TranslationTrack(
-            lang=lang,
-            texts=texts,
-            base=[cue.text for cue in cues],
-            entry="import",
-        ),
-        label=f"导入 {lang} 译文（{len(texts)} 条）",
-        # 导入的译稿（外部 AI / 人工中转）就是这一轮的「初译」：之后逐句手改
-        # 才有「AI 初译 vs 我的终稿」的差异可收割。
-        ai_initial=list(texts),
-    )
+        session.set_translation(
+            TranslationTrack(
+                lang=lang,
+                texts=texts,
+                base=[cue.text for cue in cues],
+                entry="import",
+            ),
+            label=f"导入 {lang} 译文（{len(texts)} 条）",
+            # 导入的译稿（外部 AI / 人工中转）就是这一轮的「初译」：之后逐句手改
+            # 才有「AI 初译 vs 我的终稿」的差异可收割。
+            ai_initial=list(texts),
+        )
+        result = {**track_payload(session, lang), "path": str(path)}
     log.info(
         "导入译文字幕 | lang=%s | file=%s | cues=%d", lang, path.name, len(texts)
     )
-    return {**track_payload(session, lang), "path": str(path)}
+    return result
 
 
 def _commit_merged(
@@ -397,31 +402,32 @@ def replace_translation_texts(
     与逐条 PATCH 的区别：不改变轨道版本来源，也不会产生 N 步撤销；前端先算好
     整份文本数组再提交。条数必须与当前轨道一致，否则整批拒绝。
     """
-    track = session.translations.get(lang)
-    if track is None:
-        raise HTTPException(status_code=404, detail=f"没有 {lang} 译文轨")
-    _require_aligned(session, lang, track)
-    texts = [str(t or "") for t in payload.texts]
-    if len(texts) != len(track.texts):
-        raise HTTPException(
-            status_code=422,
-            detail=f"译文条数不符：{len(texts)} 条译文 / 轨道 {len(track.texts)} 条",
+    with session.lock:
+        track = session.translations.get(lang)
+        if track is None:
+            raise HTTPException(status_code=404, detail=f"没有 {lang} 译文轨")
+        _require_aligned(session, lang, track)
+        texts = [str(t or "") for t in payload.texts]
+        if len(texts) != len(track.texts):
+            raise HTTPException(
+                status_code=422,
+                detail=f"译文条数不符：{len(texts)} 条译文 / 轨道 {len(track.texts)} 条",
+            )
+        if texts == track.texts:
+            return track_payload(session, lang)
+        replaced = sum(1 for before, after in zip(track.texts, texts) if before != after)
+        result, _changed, _kept = _commit_merged(
+            session,
+            lang,
+            session.review_cues,
+            {index: text for index, text in enumerate(texts)},
+            # 整轨替换的每一格都是用户给的最终值：允许清空。
+            skip_empty=False,
+            # 只改文本，不借机把整条轨的「原文已改」标记抹掉：只有真正变过的条目才重设 base。
+            sync_unchanged_base=False,
+            label=f"替换 {lang} 译文（{replaced} 处）",
+            record_ai=False,
         )
-    if texts == track.texts:
-        return track_payload(session, lang)
-    replaced = sum(1 for before, after in zip(track.texts, texts) if before != after)
-    result, _changed, _kept = _commit_merged(
-        session,
-        lang,
-        session.review_cues,
-        {index: text for index, text in enumerate(texts)},
-        # 整轨替换的每一格都是用户给的最终值：允许清空。
-        skip_empty=False,
-        # 只改文本，不借机把整条轨的「原文已改」标记抹掉：只有真正变过的条目才重设 base。
-        sync_unchanged_base=False,
-        label=f"替换 {lang} 译文（{replaced} 处）",
-        record_ai=False,
-    )
     return result
 
 
@@ -514,29 +520,30 @@ def apply_gap(
         )
         return result
 
-    cues = session.review_cues
-    if not cues:
-        raise ApiError("SESSION_NO_CUES", message="当前没有字幕，无法补译")
-    track = session.translations.get(lang)
-    if track is None:
-        raise HTTPException(status_code=404, detail=f"没有 {lang} 译文轨")
-    _require_aligned(session, lang, track)
-    total = len(cues)
-    try:
-        updates = ai_gap.validate_gap_items(payload.items, cues)
-    except ai_gap.GapError as exc:
-        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+    with session.lock:
+        cues = session.review_cues
+        if not cues:
+            raise ApiError("SESSION_NO_CUES", message="当前没有字幕，无法补译")
+        track = session.translations.get(lang)
+        if track is None:
+            raise HTTPException(status_code=404, detail=f"没有 {lang} 译文轨")
+        _require_aligned(session, lang, track)
+        total = len(cues)
+        try:
+            updates = ai_gap.validate_gap_items(payload.items, cues)
+        except ai_gap.GapError as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
-    gap_label = f"补译 {lang} 译文（{len(updates)} 条）"
-    result, changed, kept_empty = _commit_merged(
-        session,
-        lang,
-        cues,
-        updates,
-        skip_empty=True,
-        sync_unchanged_base=True,
-        label=gap_label,
-    )
+        gap_label = f"补译 {lang} 译文（{len(updates)} 条）"
+        result, changed, kept_empty = _commit_merged(
+            session,
+            lang,
+            cues,
+            updates,
+            skip_empty=True,
+            sync_unchanged_base=True,
+            label=gap_label,
+        )
     note_actor_activity(request, session, gap_label)
     result.update(
         {

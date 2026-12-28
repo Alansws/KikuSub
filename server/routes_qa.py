@@ -568,35 +568,38 @@ def post_qa_timeline_align(
     session: Session = Depends(get_session),
 ) -> dict:
     """一键 0ms 贴齐作用域内可自动收拢的时间轴重叠与极短间隙（一步 ⌘Z 撤销）。"""
-    scope = resolve_scope(
-        session,
-        request=request,
-        chapter=payload.chapter or None,
-        from_time=payload.start,
-        to_time=payload.end,
-        all_scopes=payload.all_scopes,
-    )
-    cues = list(session.review_cues)
     fps = _session_fps(request, session)
-    plan = timeline_qa.plan_align_fixes(
-        cues,
-        fps=fps,
-        scope_start=(scope["start"] if scope is not None else None),
-        scope_end=(scope["end"] if scope is not None else None),
-        owner_start_only=(scope is not None and str(scope.get("kind") or "") == "chapter"),
-    )
-    changes = plan["changes"]
-    if changes:
-        by_idx = {ch["index"]: ch for ch in changes}
-        fresh = [
-            dataclasses.replace(cue, start=by_idx[i]["start"], end=by_idx[i]["end"])
-            if i in by_idx
-            else cue
-            for i, cue in enumerate(cues)
-        ]
-        fixed_total = plan["fixed_overlaps"] + plan["fixed_gaps"]
-        label = (payload.label or f"时间轴一键对齐（{fixed_total} 处）").strip()[:120]
-        session.replace_review(fresh, label=label)
+    label = ""
+    with session.lock:
+        scope = resolve_scope(
+            session,
+            request=request,
+            chapter=payload.chapter or None,
+            from_time=payload.start,
+            to_time=payload.end,
+            all_scopes=payload.all_scopes,
+        )
+        cues = list(session.review_cues)
+        plan = timeline_qa.plan_align_fixes(
+            cues,
+            fps=fps,
+            scope_start=(scope["start"] if scope is not None else None),
+            scope_end=(scope["end"] if scope is not None else None),
+            owner_start_only=(scope is not None and str(scope.get("kind") or "") == "chapter"),
+        )
+        changes = plan["changes"]
+        if changes:
+            by_idx = {ch["index"]: ch for ch in changes}
+            fresh = [
+                dataclasses.replace(cue, start=by_idx[i]["start"], end=by_idx[i]["end"])
+                if i in by_idx
+                else cue
+                for i, cue in enumerate(cues)
+            ]
+            fixed_total = plan["fixed_overlaps"] + plan["fixed_gaps"]
+            label = (payload.label or f"时间轴一键对齐（{fixed_total} 处）").strip()[:120]
+            session.replace_review(fresh, label=label)
+    if label:
         note_actor_activity(request, session, label)
 
     effective_preset = "dlsite"
@@ -718,23 +721,25 @@ def post_qa_garble_dismiss(
     session: Session = Depends(get_session),
 ) -> dict:
     """按稳定 cue.id 或 1-based 全局条号放行乱码告警（支持 reset 清空）。"""
-    g_state = garble_state(request, session)
-    dismissed: set[str] = g_state["dismissed_ids"]
-    before = set(dismissed)
-    if payload.reset:
-        dismissed.clear()
-    for cid in payload.cue_ids or []:
-        if cid:
-            dismissed.add(str(cid))
-    cues = list(session.review_cues)
-    for raw_idx in payload.cue_indices or []:
-        idx = int(raw_idx) - 1
-        if 0 <= idx < len(cues) and cues[idx].id:
-            dismissed.add(str(cues[idx].id))
-    if dismissed != before:
-        session.bump("qa")
+    with session.lock:
+        g_state = garble_state(request, session)
+        dismissed: set[str] = g_state["dismissed_ids"]
+        before = set(dismissed)
+        if payload.reset:
+            dismissed.clear()
+        for cid in payload.cue_ids or []:
+            if cid:
+                dismissed.add(str(cid))
+        cues = list(session.review_cues)
+        for raw_idx in payload.cue_indices or []:
+            idx = int(raw_idx) - 1
+            if 0 <= idx < len(cues) and cues[idx].id:
+                dismissed.add(str(cues[idx].id))
+        if dismissed != before:
+            session.bump("qa")
+        dismissed_count = len(dismissed)
     return {
         "ok": True,
-        "dismissed_count": len(dismissed),
+        "dismissed_count": dismissed_count,
         "reset": bool(payload.reset),
     }
