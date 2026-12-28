@@ -1,8 +1,8 @@
 """字幕样式与字幕图层渲染（2026-12-14 从 video_export.py 抽离，红线 11）。
 
-样式 dataclass / 预设、字号换算、双语拆分与 `_text_layer` / `_render_sprite` /
-`_render_cue_strip` / `render_preview` 都在这里。`video_export.py` 通过模块别名
-把这些名字重新挂回自己的命名空间，既有 `video_export.xxx` 调用与 import 不变。
+样式 dataclass / 预设、字号换算、双语拆分与 `_text_layer` / `_render_cue_strip` /
+`render_preview` 都在这里。`video_export.py` 通过模块别名把这些名字重新挂回自己的
+命名空间，既有 `video_export.xxx` 调用与 import 不变。
 
 零行为变化：函数体与常量逐字搬出；`ExportError` 仍由 video_export 定义，
 本模块用延迟导入以避免循环依赖（回调执行时才需要，只在错误路径用）。
@@ -521,50 +521,6 @@ def _text_layer(
     )
 
 
-def _render_sprite(
-    cues: list[SubtitleCue],
-    *,
-    batch_start: int,
-    batch_end: int,
-    out_w: int,
-    out_h: int,
-    lines_per_cue: int,
-    style: SubtitleStyle,
-    path: Path,
-    scale: float = 1.0,
-    bilingual: bool = False,
-    cancel_event=None,
-) -> int:
-    """画一批字幕精灵，返回单块高度。第 0 块是空白。
-
-    ``scale`` < 1 时按比例缩小精灵，由 ffmpeg 放大回输出尺寸：4K 长片字幕
-    不需要逐像素级精度，用一半分辨率可以把内存占用降到 1/4。
-    """
-    from PIL import Image
-
-    scale = max(0.4, min(1.0, float(scale)))
-    out_w = max(2, int(round(out_w * scale)))
-    out_h = max(2, int(round(out_h * scale)))
-    metrics = style_metrics(style, out_h, width=out_w, lines=lines_per_cue)
-    block_h = metrics.block_h
-    count = batch_end - batch_start
-    sprite = Image.new("RGBA", (out_w, block_h * (count + 1)), (0, 0, 0, 0))
-    for offset, cue in enumerate(cues[batch_start:batch_end]):
-        if is_shutting_down() or (cancel_event is not None and cancel_event.is_set()):
-            raise CommandCancelled([ffmpeg_bin()])
-        layer = _text_layer(
-            str(cue.text or "").strip(),
-            out_w=out_w,
-            metrics=metrics,
-            style=style,
-            max_lines=lines_per_cue,
-            bilingual=bilingual,
-        )
-        sprite.alpha_composite(layer, (0, (offset + 1) * block_h))
-    sprite.save(path, "PNG")
-    return block_h
-
-
 def _render_cue_strip(
     cues: list[SubtitleCue],
     *,
@@ -637,26 +593,32 @@ def _render_cue_strip(
                     f"正在渲染字幕图层 {done}/{len(cues)}",
                     {},
                 )
-    entries.sort(key=lambda item: item[0])
+    entries.sort(key=lambda item: (item[0], item[1]))
     # ffconcat 必须显式给 version；末帧时长短于声明时长，所以末尾再补一张兜底帧，
     # 否则最后一条字幕会被截断（实测：不补时 10s 声明只出到 3.03s）。
+    def _quote(p: Path) -> str:
+        return str(p).replace("'", "'\\''")
+
     concat = tmpdir / "subs.ffconcat"
     lines = ["ffconcat version 1.0"]
     cursor = 0.0
     for start, end, path in entries:
-        gap = max(0.0, start - cursor)
+        effective_start = max(cursor, start)
+        if end <= effective_start + 0.01:
+            continue
+        gap = max(0.0, effective_start - cursor)
         if gap > 0.001:
-            lines += [f"file '{blank}'", f"duration {gap:.3f}"]
-        span = max(0.04, end - start)
-        lines += [f"file '{path}'", f"duration {span:.3f}"]
-        cursor = max(cursor, start) + span
+            lines += [f"file '{_quote(blank)}'", f"duration {gap:.3f}"]
+        span = max(0.04, end - effective_start)
+        lines += [f"file '{_quote(path)}'", f"duration {span:.3f}"]
+        cursor = effective_start + span
     # 尾部必须补到**整片结束**（不是「最后一句之后 0.1 秒」）：overlay 带
     # `shortest=1`，concat 流先结束会把输出一起截断——实测 6 秒源片只出到 5.23 秒，
     # 最后一句被砍掉一截。`total_duration` 未知时退回原行为。
-    end_target = max(float(entries[-1][1]) if entries else 0.0, float(total_duration or 0.0))
+    end_target = max(max((end for _, end, _ in entries), default=0.0), float(total_duration or 0.0))
     tail = max(0.1, end_target - cursor)
-    lines += [f"file '{blank}'", f"duration {tail:.3f}"]
-    lines += [f"file '{blank}'"]
+    lines += [f"file '{_quote(blank)}'", f"duration {tail:.3f}"]
+    lines += [f"file '{_quote(blank)}'"]
     concat.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return entries, blank, concat, block_h
 
@@ -730,13 +692,4 @@ def render_preview(
     buffer = io.BytesIO()
     image.convert("RGB").save(buffer, format="PNG", optimize=True)
     return buffer.getvalue()
-
-
-def _batch_size(out_w: int, block_h: int) -> int:
-    # 单张精灵控制在 ~110 MB 以内；4K 下自动变成二三十句一批。
-    budget = 110 * 1024 * 1024
-    per_block = max(1, out_w * block_h * 4)
-    # 上限 60：crop 的时间表达式是一串嵌套 if，批越大表达式越长；FFmpeg 在
-    # 240 句一批时已经报 "Failed to configure input pad"。60 句一批实测稳定。
-    return max(16, min(60, budget // per_block))
 

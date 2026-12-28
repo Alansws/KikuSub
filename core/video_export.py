@@ -4,10 +4,9 @@
 默认不带 libass/freetype，这两个滤镜经常直接不存在（本项目实测的 9.0.2 就没有）。
 所以这里的硬字幕走一条**不依赖 libass** 的路线：
 
-1. 用 Pillow 把每批字幕画成一张透明 PNG 长条（第 0 块是空白，后面每块一句）；
-2. ffmpeg 只把这张 PNG 当输入，用 ``crop`` 的 ``y`` 表达式按时间切出当前这一块，
-   再用 **一个** ``overlay`` 叠到画面上；
-3. 每批最多几十到一百多句，避免单张精灵图过大；每批一个 overlay，滤镜图仍然很短。
+1. 用 Pillow 并行把每句字幕画成一张透明 PNG，再生成一份 ``ffconcat`` 时间轴文件；
+2. ffmpeg 只多挂这一路 ``-f concat`` 输入，用 **一个** ``overlay`` 叠到画面上，滤镜图极短；
+3. 软字幕模式则直接封装 ``mov_text``（MP4）或 ``ass``（MKV），可以做到不重编码。
 
 这条路线在 macOS 自带的 Python/Pillow 上就能跑，不要求用户额外安装 ffmpeg 变体。
 软字幕模式则直接封装 ``mov_text``（MP4）或 ``srt``（MKV），可以做到不重编码。
@@ -27,7 +26,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import (
-    ass, export_codec, export_container, export_filename, export_progress, export_still, obs,
+    ass, export_codec, export_container, export_filename, export_merge, export_progress, export_still, obs,
 )
 from .i18n import (
     BILINGUAL_SEP,
@@ -88,11 +87,9 @@ style_metrics = _render_mod.style_metrics
 _hex_rgba = _render_mod._hex_rgba
 resolve_bilingual_burn_lines = _render_mod.resolve_bilingual_burn_lines
 _text_layer = _render_mod._text_layer
-_render_sprite = _render_mod._render_sprite
 _render_cue_strip = _render_mod._render_cue_strip
 _gradient_background = _render_mod._gradient_background
 render_preview = _render_mod.render_preview
-_batch_size = _render_mod._batch_size
 
 # `_run_export_one` 的哨兵：区分「按 options 自己算窗口」与「显式全片（None）」。
 _UNSET = object()
@@ -284,12 +281,18 @@ def _encoder_args(*args, **kwargs):
     return export_codec.encoder_args(*args, **kwargs)
 
 
-def _subtitle_cues(cues: list[SubtitleCue], track: str, texts: list[str] | None):
+def _subtitle_cues(
+    cues: list[SubtitleCue],
+    track: str,
+    texts: list[str] | None,
+    *,
+    allow_empty: bool = False,
+):
     if track == "none":
         return [], 0
     if track == "target":
         result, skipped = target_cues(cues, texts or [])
-        if not result:
+        if not result and not allow_empty:
             raise ExportError("译文轨全是空的，没有可导出的字幕")
         return result, skipped
     if track == "both":
@@ -452,11 +455,16 @@ def _run_export_one(
     else:
         out_path = Path(out_path)
 
-    track_cues, skipped = _subtitle_cues(cues, options.track, translation_texts)
+    allow_empty_track = (window is not None) or (not embed_subtitles)
+    track_cues, skipped = _subtitle_cues(
+        cues, options.track, translation_texts, allow_empty=allow_empty_track
+    )
     # 空字幕不烧进画面
     track_cues = [cue for cue in track_cues if str(cue.text or "").strip()]
-    if not track_cues and not no_sub:
+    if not track_cues and not no_sub and not allow_empty_track:
         raise ExportError("当前字幕轨没有文本可导出")
+    if not track_cues:
+        embed_subtitles = False
     # 硬字幕双语烧录改走 BILINGUAL_SEP 显式隔离，避免原文自带 \n 时串入底部中文主行；
     # 软字幕与随片 SRT 仍走纯文本（绝不把控制符写进任何字幕文件）。
     burn_cues = (
@@ -517,6 +525,8 @@ def _run_export_one(
         and options.audio_codec == "auto"
         and options.mode in ("soft", "burn")
         and plan.audio_bitrate > 0
+        # MKV 片段重编码（-ss + -c:a copy）会让 Matroska muxer 错把原片总时长写入分段
+        and not (window is not None and plan.container == "mkv")
     )
     try:
         # 内嵌字幕的中间文件：MKV 用 ASS（保住字体/描边/双语主副行样式），MP4 只能 SRT。
@@ -525,7 +535,7 @@ def _run_export_one(
                 cues, translations=translation_texts, track=options.track,
                 style=options.style, play_res=(plan.width, plan.height),
             )
-            if (not no_sub and plan.container == "mkv" and options.mode != "burn")
+            if (embed_subtitles and plan.container == "mkv" and options.mode != "burn")
             else ""
         )
         srt_path = (
@@ -533,7 +543,7 @@ def _run_export_one(
                 tmpdir, "subtitles", container=plan.container,
                 srt_text=cues_to_srt(track_cues), ass_text=ass_text,
             )
-            if not no_sub
+            if embed_subtitles
             else None
         )
 
@@ -564,7 +574,6 @@ def _run_export_one(
             base_cmd += ["-i", str(media_path)]
             return base_cmd
 
-        extra_inputs: list[Path] = []
         concat_input: Path | None = None
         filter_complex = ""
         map_args: list[str] = []
@@ -573,13 +582,12 @@ def _run_export_one(
         keep_10bit_hdr = bool(
             info.is_hdr and not plan.tonemap_hdr and options.codec == "hevc" and options.mode == "soft"
         )
-        sprite_fps = f"{info.fps:.3f}".rstrip("0").rstrip(".") if info.fps > 1.0 else "30"
 
         # 音轨选择（E9）：默认主音轨（旧行为）；可选全部 / 指定流序号 / 无音轨。
         audio_maps = export_container.audio_map_args(
             options.audio_track, input_index=media_index
         )
-        if options.mode == "burn" and not no_sub:
+        if options.mode == "burn" and not no_sub and burn_cues:
             # 双语也只按两行排版：源/译各一行，长句由 _fit_lines 自动缩字号。
             lines_per_cue = 2
             # 静态封面在进 FFmpeg 前已被 `export_still.prepare_cover_frame` 做成最终
@@ -658,9 +666,7 @@ def _run_export_one(
             # 片段导出的章节已经是片段坐标；时长也必须用片段时长，否则末章会被拉到原片尾。
             write_ffmetadata(chapter_meta, clip_chapters, plan.duration, include_points=True if options.include_chapter_points else None, point_prefix="◆ " if options.include_chapter_points else "")
             if options.mode == "burn":
-                chapter_input = (
-                    media_index + 1 + len(extra_inputs) + (1 if concat_input is not None else 0)
-                )
+                chapter_input = media_index + 1 + (1 if concat_input is not None else 0)
                 map_args += ["-map_chapters", str(chapter_input)]
             else:
                 stage = "正在编码（章节随后写入）…"
@@ -670,10 +676,8 @@ def _run_export_one(
                 hw_decode,
                 output_format="videotoolbox_vld" if (hw_decode and zero_copy) else "",
             )
-            if options.mode in ("soft", "copy") and embed_subtitles:
+            if options.mode in ("soft", "copy") and embed_subtitles and srt_path is not None:
                 cmd_line += ["-i", str(srt_path)]
-            for sprite in extra_inputs:
-                cmd_line += ["-loop", "1", "-r", sprite_fps, "-i", str(sprite)]
             if concat_input is not None:
                 cmd_line += ["-f", "concat", "-safe", "0", "-i", str(concat_input)]
             if chapter_meta is not None and options.mode == "burn":
@@ -724,27 +728,39 @@ def _run_export_one(
         if options.mode == "copy":
             variants = [assemble_prefix(False) + tail_args]
         else:
-            encoders = _encoder_args(
+            variants = []
+            if use_hw_decode and plan.encoder_engine == export_codec.ENGINE_HARDWARE:
+                hw_encoders = _encoder_args(
+                    plan.video_bitrate,
+                    codec=options.codec,
+                    tag_bt709=tag_bt709,
+                    keep_10bit_hdr=keep_10bit_hdr,
+                    performance=options.performance,
+                    threads=0,
+                    hardware_input=zero_copy,
+                    rate_control=plan.rate_control,
+                    quality=plan.quality,
+                    engine=plan.encoder_engine,
+                )
+                # 首选：硬解 + 硬编；若某格式不支持硬解，退回软解 + 硬编，最后软解 + 软编
+                variants.append(assemble_prefix(True) + hw_encoders[0] + tail_args)
+            sw_encoders = _encoder_args(
                 plan.video_bitrate,
                 codec=options.codec,
                 tag_bt709=tag_bt709,
                 keep_10bit_hdr=keep_10bit_hdr,
                 performance=options.performance,
                 threads=0,
-                # 零拷贝变体里帧是 videotoolbox_vld：硬件编码器不能再被要求转 yuv420p。
-                hardware_input=zero_copy,
+                # 软解回退变体帧在系统内存中：必须保留 -pix_fmt yuv420p 与 BT.709 color flags。
+                hardware_input=False,
                 rate_control=plan.rate_control,
                 quality=plan.quality,
                 engine=plan.encoder_engine,
             )
-            variants = []
-            if use_hw_decode and plan.encoder_engine == export_codec.ENGINE_HARDWARE:
-                # 首选：硬解 + 硬编；若某格式不支持硬解，退回软解 + 硬编，最后软解 + 软编
-                variants.append(assemble_prefix(True) + encoders[0] + tail_args)
             if still:
                 # `-g` / `-tune stillimage` 必须落在输出文件名之前，所以补在编码参数上。
-                encoders = [export_still.apply_still_args(enc, still_fps) for enc in encoders]
-            for enc in encoders:
+                sw_encoders = [export_still.apply_still_args(enc, still_fps) for enc in sw_encoders]
+            for enc in sw_encoders:
                 variants.append(assemble_prefix(False) + enc + tail_args)
 
         # 进度基线：烧录模式的前 10% 已经花在字幕图层上，编码从 10% 起算；
@@ -943,23 +959,22 @@ def _run_export_one(
             "style": options.style.to_dict() if options.mode == "burn" and not no_sub else {},
             # 真实管线（E6）：计划是硬编不代表真跑了硬编，回退次数要能被用户看到。
             "pipeline": export_codec.pipeline_info(
-                cmd=run_cmd, engine=plan.encoder_engine, zero_copy=zero_copy,
+                cmd=run_cmd, engine=plan.encoder_engine, zero_copy=zero_copy and attempt == 0,
                 audio_copy=audio_copy, fallbacks=attempt,
             ),
         }
-        if options.export_srt and not no_sub:
+        if options.export_srt and not no_sub and track_cues:
             try:
                 with obs.stage("export.srt", cues=len(track_cues)):
-                    srt_out = next_available_path(out_dir / f"{stem}{suffix}{tag_part}.srt")
-                    # 随片附带的字幕同样是交付文件：双语按「每语种一条 cue」写，
-                    # 别写成一条两行——那会让用户重新导入核对台时挤成一行（D-4）。
                     srt_cues = (
                         bilingual_entries(cues, translation_texts or [])
                         if options.track == "both"
                         else track_cues
                     )
-                    srt_out.write_text(cues_to_srt(srt_cues), encoding="utf-8")
-                    result["srt_path"] = str(srt_out)
+                    if srt_cues:
+                        srt_out = next_available_path(out_dir / f"{stem}{suffix}{tag_part}.srt")
+                        srt_out.write_text(cues_to_srt(srt_cues), encoding="utf-8")
+                        result["srt_path"] = str(srt_out)
             except OSError as exc:
                 # 成片已经成功，SRT 写失败不能让整个导出判失败；但**必须留痕**
                 # 并把 srt_path 清掉——否则界面会显示一个并不存在的文件路径。
@@ -977,30 +992,10 @@ def _run_export_one(
 
 
 def _concat_segments(parts: list[Path], target: Path, cancel_event, nice_level: int = 0) -> tuple[int, str]:
-    """把若干「同编码参数」的分段用 concat demuxer 无损拼成 `target`（`-c copy`）。"""
-    list_file = target.with_name(f".{target.name}.concat.txt")
-    lines = []
-    for part in parts:
-        # concat demuxer 的 file 指令按单引号包裹；路径里的单引号要转义。
-        safe = str(part).replace("'", "'\\''")
-        lines.append(f"file '{safe}'")
-    list_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    cmd = [
-        ffmpeg_bin(), "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
-        "-nostats", "-progress", "pipe:1",
-        "-f", "concat", "-safe", "0", "-i", str(list_file),
-        "-map", "0", "-c", "copy",
-    ]
-    if target.suffix.lower() == ".mp4":
-        cmd += ["-movflags", "+faststart"]
-    cmd += [str(target)]
-    try:
-        return _progress_reader(cmd, 0.0, None, cancel_event, nice_level=nice_level)
-    finally:
-        try:
-            list_file.unlink()
-        except OSError:
-            pass
+    """薄转发到 `export_merge.concat_segments`。"""
+    return export_merge.concat_segments(
+        parts, target, cancel_event, progress_reader=_progress_reader, nice_level=nice_level
+    )
 
 
 def _segment_out_path(
@@ -1010,22 +1005,11 @@ def _segment_out_path(
     plan: ExportPlan,
     tag: str,
 ) -> Path:
-    """单段 / 单章产物的文件名：与 run_export 同一套规则，只换片段标签。"""
-    ext = plan.suffix
-    parts = export_filename.export_parts(
-        mode=options.mode, resolution=options.resolution, width=plan.width,
-        height=plan.height, aspect=options.aspect, codec=options.codec,
-        rate_tag=plan.rate_tag, preset=options.preset, resolutions=RESOLUTIONS,
+    """薄转发到 `export_merge.segment_out_path`。"""
+    return export_merge.segment_out_path(
+        media_path, out_dir, options, plan, tag,
+        resolutions=RESOLUTIONS, next_available_path=next_available_path,
     )
-    name = export_filename.compose_filename(
-        **parts,
-        stem=media_path.stem,
-        track=export_filename.track_suffix(options.track, options.lang),
-        chapter=f".{tag}" if tag else "",
-        ext=ext,
-        template=options.name_template,
-    )
-    return next_available_path(out_dir / name)
 
 
 def _run_export_merged(
@@ -1070,6 +1054,7 @@ def _run_export_merged(
     merged_chapters = shift_chapters_for_segments(list(chapters or []), seg_list)
     total = sum(seg.duration for seg in seg_list)
     plan = plan_export(info, options, list(chapters or []))
+    _, nice_level = performance_budget(options.performance)
     tag = segments_tag(seg_list)
     out_path = _segment_out_path(media_path, out_dir, options, plan, tag)
     started = time.time()
@@ -1080,13 +1065,14 @@ def _run_export_merged(
         if on_progress is not None:
             on_progress(max(0.0, min(0.99, ratio)), stage, extra or {})
 
+    final_part: Path | None = None
     try:
         parts: list[Path] = []
         done = 0.0
         for index, seg in enumerate(seg_list):
             if is_shutting_down() or (cancel_event is not None and cancel_event.is_set()):
                 raise CommandCancelled([ffmpeg_bin()])
-            part = tmpdir / f"seg_{index:02d}.mp4"
+            part = tmpdir / f"seg_{index:02d}{plan.suffix}"
             base = done / total_weight * 0.92
 
             def seg_progress(ratio: float, stage: str, extra: dict | None = None) -> None:
@@ -1123,50 +1109,74 @@ def _run_export_merged(
             done += seg.duration
 
         report(0.94, "正在无损拼接并写入章节…")
-        merged_part = tmpdir / "merged.mp4"
-        code, err = _concat_segments(parts, merged_part, cancel_event)
+        merged_part = tmpdir / f"merged{plan.suffix}"
+        code, err = _concat_segments(parts, merged_part, cancel_event, nice_level=nice_level)
         if code != 0 or not merged_part.exists() or merged_part.stat().st_size <= 1024:
             raise ExportError(f"多段拼接失败：{tail(err, 1600) or f'ffmpeg 退出码 {code}'}")
 
-        # 拼接后统一 remux：注入重排字幕 + 章节，一次 `-c copy` 完成。
-        final_part = out_path.with_name(f".{out_path.stem}.part{out_path.suffix}")
-        remux_cmd = [
-            ffmpeg_bin(), "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
-            "-nostats", "-progress", "pipe:1",
-            "-i", str(merged_part),
-        ]
-        srt_path = tmpdir / "merged.srt"
+        # 先算轨道字幕再判 embed：burn 模式在末尾 result 也需要 track_cues/skipped。
+        track_cues, skipped = (
+            _subtitle_cues(merged_cues, options.track, merged_texts, allow_empty=True)
+            if not no_sub
+            else ([], 0)
+        )
+        track_cues = [cue for cue in track_cues if str(cue.text or "").strip()]
+        embed = options.mode in ("soft", "copy") and not no_sub and bool(track_cues)
+        subtitle_sidecar: Path | None = None
         chapter_meta: Path | None = None
-        embed = options.mode in ("soft", "copy") and not no_sub
         if embed:
-            track_cues, skipped = _subtitle_cues(merged_cues, options.track, merged_texts)
-            track_cues = [cue for cue in track_cues if str(cue.text or "").strip()]
-            srt_path.write_text(cues_to_srt(track_cues), encoding="utf-8")
-            remux_cmd += ["-i", str(srt_path)]
+            ass_text = (
+                ass.cues_to_ass(
+                    merged_cues,
+                    translations=merged_texts,
+                    track=options.track,
+                    style=options.style,
+                    play_res=(plan.width, plan.height),
+                )
+                if plan.container == "mkv"
+                else ""
+            )
+            subtitle_sidecar = export_container.write_subtitle_sidecar(
+                tmpdir,
+                "merged",
+                container=plan.container,
+                srt_text=cues_to_srt(track_cues),
+                ass_text=ass_text,
+            )
         if plan.chapters and merged_chapters:
             chapter_meta = tmpdir / "merged.ffmetadata"
-            write_ffmetadata(chapter_meta, merged_chapters, total, include_points=True if options.include_chapter_points else None, point_prefix="◆ " if options.include_chapter_points else "")
-            remux_cmd += ["-i", str(chapter_meta)]
-        remux_cmd += ["-map", "0"]
-        if embed:
-            remux_cmd += ["-map", "1:s:0", "-c:s", "srt" if plan.container == "mkv" else "mov_text",
-                          "-metadata:s:s:0", f"language={export_container.lang_code(options.lang, options.track)}"]
-        if chapter_meta is not None:
-            remux_cmd += ["-map_chapters", "2" if embed else "1"]
-        remux_cmd += ["-c:v", "copy", "-c:a", "copy"]
-        if plan.container == "mp4":
-            remux_cmd += ["-movflags", "+faststart"]
-        if total > 0:
-            remux_cmd += ["-t", f"{total:.3f}"]
-        remux_cmd += [str(final_part)]
+            write_ffmetadata(
+                chapter_meta,
+                merged_chapters,
+                total,
+                include_points=True if options.include_chapter_points else None,
+                point_prefix="◆ " if options.include_chapter_points else "",
+            )
+
+        final_part = out_path.with_name(f".{out_path.stem}.part{out_path.suffix}")
 
         def remux_progress(out_s: float, pct: int | None, extras: dict | None = None) -> None:
             report(0.95 + 0.04 * ((pct or 0) / 100.0), "正在无损拼接并写入章节…", {"out_s": out_s})
 
-        code, err = _progress_reader(remux_cmd, total, remux_progress, cancel_event)
-        if code != 0 or not final_part.exists() or final_part.stat().st_size <= 1024:
-            raise ExportError(f"多段拼接后写入字幕/章节失败：{tail(err, 1600) or f'ffmpeg 退出码 {code}'}")
+        steps = export_merge.build_merged_remux_steps(
+            merged_part,
+            final_part,
+            tmpdir,
+            container=plan.container,
+            total=total,
+            lang=options.lang,
+            track=options.track,
+            subtitle_sidecar=subtitle_sidecar if embed else None,
+            chapter_meta=chapter_meta,
+        )
+        for step_cmd, step_out, err_label in steps:
+            code, err = _progress_reader(
+                step_cmd, total, remux_progress, cancel_event, nice_level=nice_level
+            )
+            if code != 0 or step_out is None or not step_out.exists() or step_out.stat().st_size <= 1024:
+                raise ExportError(f"{err_label}：{tail(err, 1600) or f'ffmpeg 退出码 {code}'}")
         final_part.replace(out_path)
+        final_part = None
 
         if on_progress is not None:
             on_progress(1.0, "成片已导出", {})
@@ -1197,25 +1207,29 @@ def _run_export_merged(
             "tonemap_hdr": plan.tonemap_hdr,
             "performance": plan.performance,
             "container": plan.container,
-            "subtitle_count": 0 if no_sub else len(merged_cues),
+            "subtitle_count": 0 if no_sub else len(track_cues),
             "chapters": len(plan.chapters),
             "clip": dict(plan.clip),
             "segments": [seg.to_dict() for seg in seg_list],
             "output_count": 1,
-            "skipped": 0,
+            "skipped": skipped,
             "style": options.style.to_dict() if options.mode == "burn" and not no_sub else {},
         }
-        if options.export_srt and not no_sub:
+        if options.export_srt and not no_sub and track_cues:
             try:
-                with obs.stage("export.srt", cues=len(merged_cues), mode="batch"):
-                    srt_out = next_available_path(out_dir / f"{media_path.stem}{tag and '.' + tag or ''}.srt")
+                with obs.stage("export.srt", cues=len(track_cues), mode="batch"):
                     srt_cues = (
                         bilingual_entries(merged_cues, merged_texts)
                         if options.track == "both"
-                        else merged_cues
+                        else track_cues
                     )
-                    srt_out.write_text(cues_to_srt(srt_cues), encoding="utf-8")
-                    result["srt_path"] = str(srt_out)
+                    if srt_cues:
+                        srt_out = next_available_path(
+                            out_dir
+                            / f"{media_path.stem}{export_filename.track_suffix(options.track, options.lang)}{'.' + tag if tag else ''}.srt"
+                        )
+                        srt_out.write_text(cues_to_srt(srt_cues), encoding="utf-8")
+                        result["srt_path"] = str(srt_out)
             except OSError as exc:
                 # 同单段导出：成片成功即算成功，但必须留痕并清掉路径。
                 log.warning("成片已导出，但附带 SRT 写入失败（批量） | %s", exc)
@@ -1223,6 +1237,11 @@ def _run_export_merged(
                 result["srt_error"] = str(exc)
         return result
     finally:
+        if final_part is not None and final_part.exists():
+            try:
+                final_part.unlink()
+            except OSError:
+                pass
         try:
             import shutil
 
