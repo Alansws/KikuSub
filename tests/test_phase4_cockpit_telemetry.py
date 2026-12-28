@@ -467,9 +467,6 @@ def test_infer_activity_category_aligns_with_latest_cli_workflow() -> None:
         ("清理标点", "/api/cues/clean-punct", "edit", "qa"),
         ("时间轴对齐质检", "/api/qa/timeline/align", "qa", "qa"),
         ("导出字幕 SRT（12 条）", "/api/cues/export", "export", "export"),
-        ("导出人工中转包（translate · 2 批）", "/api/ai/relay/export", "local_llm", ""),
-        ("导入人工中转润色（12 处）", "/api/ai/relay/import", "local_llm", "review"),
-        ("导入人工中转翻译 zh-Hans（50 条）", "/api/ai/relay/import", "local_llm", "translate"),
         ("初始化字幕", "/api/cues", "edit", ""),
         ("打开工程：ep01.mp4", "", "edit", ""),
     ]

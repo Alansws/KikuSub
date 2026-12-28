@@ -50,8 +50,8 @@
 | `kikusub clean-punct` | `[--chapter C] [--from N --to M] [--from-time T1 --to-time T2] [--all] [--tracks source\|target\|both] [--lang zh-Hans] [--mid delete\|half\|full] [--ellipsis trailing\|all\|keep] [--target-ellipsis trailing\|all\|keep] [--pause half\|wide\|keep] [--no-collapse] [--dry-run\|--apply] [--label L]` | 内核化双轨标点清理（`--pause` 默认 `half` 单半角空格对齐官方 SRT；清行尾 `！？!?` 前省略号、中文半角问叹转全角、句中单 `…` 规范为 `……`；双轨单步可撤且译文 `stale == 0`） | 物理零正文回显，仅回统计计数（`redacted: true`） |
 | `kikusub clean-fillers` | `[--chapter C] [--from N --to M] [--from-time T1 --to-time T2] [--all] [--tier safe\|all] [--indices 12,40-44] [--dry-run\|--apply] [--label L]` | 句首语气词清理（只删 `あっ / あー / んっ / ちゅ…` 这类没有实义的气声；**时间码一条不动**，V1 只改文本；一步压入统一历史栈；`--indices` 是 1-based，供人审后只应用选中条号） | 零正文回显，`--json` 只回结构与统计，不回 `hits` / `samples` |
 | `kikusub fillers` | `{list\|add\|mute\|unmute\|remove} [term]` | 用户句首词表读写：`add` **没有 `--tier`**（新加的词一律归安全档），要「加了但不删」用 `mute` | `list` 只回条数；`add` 明文参数被拒（与 `glossary add` 同守卫） |
-| `kikusub propose` | `{polish\|translate\|structure\|reshape} --file F [--lang L] [--from N --to M] [--auto-digest] [--style-profile auto\|default\|off\|P] [--apply]` | 提交提案；`polish`/`translate` 传 `--auto-digest` 可用轻量补丁 JSON（仅填 `i` 与 `after`，或 `{"N": "..."}` 映射），CLI 自动拉取实时原文校验并算 `source.digest`；`translate` 提交后自动执行风格库零-token 质检（`--style-profile` 默认 `auto`，并行多工程场景可显式传 `default`/`off` 或分组 ID，与 `prompts render --style-profile` 保持一致）并在 JSON 返回 `style_warnings`/`style_warning_count`（敏感模式脱敏仅回 `i`/`kind`）；加 `--apply` 自动打检查点并直接生效 | 建议改走 `local-llm` 或 `relay` |
-| `kikusub translate-gap` | `--lang L [--chapter C --lease ID] --file F [--apply]` | 补译回填（只写显式条号，不动已核对译文；并行分章模式须同时显式传 `--chapter` 与 `--lease`，按章内 `1..N` 映射） | 建议改走 `local-llm` 或 `relay` |
+| `kikusub propose` | `{polish\|translate\|structure\|reshape} --file F [--lang L] [--from N --to M] [--auto-digest] [--style-profile auto\|default\|off\|P] [--apply]` | 提交提案；`polish`/`translate` 传 `--auto-digest` 可用轻量补丁 JSON（仅填 `i` 与 `after`，或 `{"N": "..."}` 映射），CLI 自动拉取实时原文校验并算 `source.digest`；`translate` 提交后自动执行风格库零-token 质检（`--style-profile` 默认 `auto`，并行多工程场景可显式传 `default`/`off` 或分组 ID，与 `prompts render --style-profile` 保持一致）并在 JSON 返回 `style_warnings`/`style_warning_count`（敏感模式脱敏仅回 `i`/`kind`）；加 `--apply` 自动打检查点并直接生效 | 建议改走 `local-llm` |
+| `kikusub translate-gap` | `--lang L [--chapter C --lease ID] --file F [--apply]` | 补译回填（只写显式条号，不动已核对译文；并行分章模式须同时显式传 `--chapter` 与 `--lease`，按章内 `1..N` 映射） | 建议改走 `local-llm` |
 | `kikusub checkpoint` | `<label>` | 在统一历史栈打命名检查点 | 正常可用 |
 | `kikusub undo` / `redo` | — | 撤销 / 重做（与软件 `⌘Z` / `⇧⌘Z` 同步） | 正常可用 |
 | `kikusub history` | `[--limit N] [--jump ID]` | 查看统一历史栈或跳回指定步骤 | 正常可用 |
@@ -75,12 +75,10 @@
 | `kikusub local-llm cancel` | `[--json]` | 协作取消当前运行中的本地短批任务（当前批结束后立即停下并默认保存已完成批次） |
 | `kikusub local-llm traces` | `[--limit 30]` | 列出本地 LM Studio 完整交互留痕回放页 `index.html` 路径与统计（零正文） |
 
-## 5. 人工外带中转、交接队列、工程管理与导出
+## 5. 交接队列、工程管理与导出
 
 | 命令 | 常用参数 | 说明 |
 | :--- | :--- | :--- |
-| `kikusub relay export` | `--kind {polish\|translate} [--lang zh-Hans] [--dual] [--by-chapters\|--batch-size 150] [--from N --to M] --out DIR` | 导出分批输入与空壳输出文件 + 源指纹清单（零 stdout 正文） |
-| `kikusub relay import` | `--dir DIR [--apply] [--no-save] [--label L]` | 校验用户填回文件（条数/序号/409 指纹/零时间轴篡改）并导入应用 |
 | `kikusub handoff` | `{add\|list\|resolve\|delete\|clear}`（`list [--chapter C] [--from T1 --to T2] [--all]`；`add [--chapter C] [--lease L] --from T1 --to T2 --reason R [--tried T]... [--skip-ear]` 或 `add --file batch.json [--chapter C] [--lease L] [--skip-ear]`） | 登记/查看/解决人耳兜底片段（并行分章模式已放行 `add`，须带 `--chapter`/`--lease`；Standard 模式前置多模态试听门禁 `HANDOFF_EAR_REQUIRED`，纯文本 Agent 显式加 `--skip-ear`；Sensitive 模式不触发。支持按章节过滤，返回 `shown`/`total_all`/`chapter_title`/`range_tc`/`range_tc_precise`/`between_cues.label`） |
 | `kikusub chapters` | `{list \| status [--chapter C] \| set --file F \| add --from T1 [--to T2] [--title S] [--auto-renumber] \| rename ID --to S \| remove ID \| renumber [--all] \| split ID --at T}` | 原子读写工程章节边界（`status` 为单章/全章轻量完工自检摘要；全部写操作单步入统一历史栈、支持 `kikusub undo` 撤回并自动同步活跃作用域标题；`list --json` 自带 `start_tc`/`end_tc`/`range_tc`、`out_of_order_numbers`、`uncovered_gaps` 及按起点归属的实时 `coverage`） |
 | `kikusub glossary` | `{list [--out F] \| add [SRC DST] [--canonical C] [--target T] [--alias A]... [--alias-only] [--note N] \| set --file F \| discover [--limit 40] [--repeat 2] \| scan [--threshold 0.72] \| apply [--indices ...] [--no-targets] \| extract \| extract-prompt [--out F] \| global list\|set\|promote\|match}` | 读写、发现与应用**本片/全局**本片专名（支持 `--canonical`/`--target` 无位置参数写法与 `--alias-only`；`set --file` 同时兼容 `entities`（允许空 `target`）与 `entries` 并透传 `scope`；`scan` / `apply` 默认面向全片生效，不接受 `--chapter`） | 敏感模式用 `list --out` 与 `set --file`，禁用 `add`，仅回计数或落文件 |

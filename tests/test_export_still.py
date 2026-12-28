@@ -617,3 +617,111 @@ def test_still_bt709_filter_graph_uses_rgb_overlay_and_tv709() -> None:
     assert "format=rgb:" not in burn_default
     assert ",format=yuv420p[base0]" in burn_default
 
+
+def test_still_low_bitrate_abr_allowed_while_motion_video_rejected(tmp_path: Path) -> None:
+    from core.video_export import ExportError
+
+    still = _still_source(tmp_path)
+    for kbps in (100, 299):
+        plan = plan_export(
+            still, _options(mode="soft", rate_control="bitrate", bitrate_kbps=kbps)
+        )
+        assert plan.video_bitrate == kbps * 1000
+
+    motion = SourceInfo(
+        width=1920,
+        height=1080,
+        duration=20.0,
+        has_video=True,
+        has_audio=True,
+        audio_codec="aac",
+        fps=30.0,
+        video_codec="h264",
+        is_still_image=False,
+    )
+    with pytest.raises(ExportError, match="300–100000"):
+        plan_export(motion, _options(mode="soft", rate_control="bitrate", bitrate_kbps=100))
+
+
+def test_still_run_export_accepts_low_bitrate_abr(tmp_path: Path, monkeypatch) -> None:
+    from core import video_export
+    from core.subtitles import SubtitleCue
+
+    audio = tmp_path / "ep.m4a"
+    audio.write_bytes(b"0" * 2048)
+    source = _still_source(tmp_path, (1280, 720))
+    captured_cmds: list[list[str]] = []
+
+    def fake_reader(cmd, duration, on_progress, cancel_event, *, nice_level=0):
+        captured_cmds.append(list(cmd))
+        out_file = Path(cmd[-1])
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_bytes(b"0" * 4096)
+        return 0, ""
+
+    monkeypatch.setattr(video_export, "_progress_reader", fake_reader)
+    res = run_export(
+        audio,
+        [SubtitleCue(0.1, 1.0, "hi")],
+        source,
+        _options(mode="soft", rate_control="bitrate", bitrate_kbps=120, export_srt=False),
+        tmp_path / "out",
+    )
+    assert res["video_bitrate"] == 120_000
+    assert captured_cmds
+
+
+def test_still_bitrate_compact_and_legacy_aliases() -> None:
+    assert export_still.still_bitrate(1920, 1080, "compact", "h264") == 245_000
+    assert export_still.still_bitrate(1920, 1080, "small", "h264") == 245_000
+    assert (
+        export_still.still_bitrate(1920, 1080, "balanced", "h264")
+        == export_still.still_bitrate(1920, 1080, "standard", "h264")
+    )
+    assert (
+        export_still.still_bitrate(1920, 1080, "ultra", "h264")
+        == export_still.still_bitrate(1920, 1080, "near_lossless", "h264")
+    )
+
+
+def test_multi_track_audio_copyable_and_bitrate_estimation() -> None:
+    from core.video_export import source_audio_copyable
+
+    info = SourceInfo(
+        width=1920,
+        height=1080,
+        duration=20.0,
+        has_video=True,
+        has_audio=True,
+        video_codec="h264",
+        audio_codec="aac",
+        fps=30.0,
+        audio_streams=[
+            {"index": 0, "codec": "aac", "bitrate": 128_000},
+            {"index": 1, "codec": "flac", "bitrate": 800_000},
+        ],
+    )
+    assert source_audio_copyable(info, "mp4", "auto") is True
+    assert source_audio_copyable(info, "mp4", "0") is True
+    assert source_audio_copyable(info, "mp4", "1") is False
+    assert source_audio_copyable(info, "mp4", "all") is False
+    assert source_audio_copyable(info, "mkv", "all") is True
+    assert source_audio_copyable(info, "mp4", "none") is False
+
+    assert plan_export(info, _options(mode="soft", audio_track="none")).audio_bitrate == 0
+    assert plan_export(info, _options(mode="soft", audio_codec="none")).audio_bitrate == 0
+    assert plan_export(info, _options(mode="soft", audio_codec="aac128")).audio_bitrate == 128_000
+    assert (
+        plan_export(info, _options(mode="soft", container="mp4", audio_track="all")).audio_bitrate
+        == 384_000
+    )
+    assert (
+        plan_export(info, _options(mode="soft", container="mkv", audio_track="all")).audio_bitrate
+        == 928_000
+    )
+    copy_plan = plan_export(info, _options(mode="copy", container="auto", audio_track="all"))
+    assert copy_plan.container == "mkv"
+    assert copy_plan.audio_bitrate == 928_000
+    assert plan_export(info, _options(mode="copy", audio_track="none")).audio_bitrate == 0
+
+

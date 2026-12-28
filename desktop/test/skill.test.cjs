@@ -231,8 +231,8 @@ test('Standard 模式硬约束：严禁走 local-llm 润色翻译、索引防漂
     'SOP 缺少 Standard 模式禁调 local-llm polish/translate 的硬禁令',
   );
   assert.ok(
-    skillDoc.includes('kikusub relay export --kind translate'),
-    'SOP 缺少 Standard 模式人工外带中转（relay）备选路径',
+    !skillDoc.includes('kikusub relay export'),
+    'SOP 不应再宣传已下线的 relay',
   );
   assert.ok(
     skillDoc.includes('必须重新执行 `kikusub cues --json` 刷新条号'),

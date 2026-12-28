@@ -796,32 +796,6 @@ def build_parser(
     )
     diag_files_p.set_defaults(func=cmds["cmd_diag_bundle"], diag_action="list")
 
-    relay = sub.add_parser(
-        "relay",
-        parents=[child],
-        help="人工外带中转接力（零 stdout 正文泄露，支持分批导出与校验回填）",
-    )
-    relay_sub = relay.add_subparsers(dest="relay_action", required=True)
-
-    relay_exp = relay_sub.add_parser("export", parents=[child], help="导出分批输入文件、空壳输出文件与源指纹清单")
-    relay_exp.add_argument("--kind", choices=["polish", "translate"], required=True, help="中转任务类型")
-    relay_exp.add_argument("--lang", default="", help="翻译目标语种（translate 必填，如 zh-Hans）")
-    relay_exp.add_argument("--src-lang", default="ja", help="原文语种（默认 ja）")
-    relay_exp.add_argument("--dual", action="store_true", help="润色时附带第二版 B 对照参考")
-    relay_exp.add_argument("--by-chapters", action="store_true", help="优先按工程区间章节切分批次")
-    relay_exp.add_argument("--batch-size", type=int, default=150, help="每批最大句数（默认 150）")
-    relay_exp.add_argument("--from", dest="start", type=int, default=None, help="片段起始条号（1 起）")
-    relay_exp.add_argument("--to", dest="end", type=int, default=None, help="片段结束条号（含）")
-    relay_exp.add_argument("--out", required=True, help="导出目录路径")
-    relay_exp.set_defaults(func=cmds["cmd_relay"])
-
-    relay_imp = relay_sub.add_parser("import", parents=[child], help="校验人工填回的结果文件，组装标准提案并可选一键应用")
-    relay_imp.add_argument("--dir", required=True, help="中转包目录路径")
-    relay_imp.add_argument("--apply", action="store_true", help="校验通过后自动前置检查点并一步应用")
-    relay_imp.add_argument("--no-save", action="store_true", help="不落盘标准提案文件")
-    relay_imp.add_argument("--label", default="", help="前置检查点说明")
-    relay_imp.set_defaults(func=cmds["cmd_relay"])
-
     chapters = sub.add_parser("chapters", parents=[child], help="读写工程章节/时刻点标记")
     chapters_sub = chapters.add_subparsers(dest="chapters_action", required=True)
 

@@ -149,7 +149,8 @@ BUDGET = {
     #              `core/video_export_render.py`，源片探测 / 导出规划 / 体积与倍速估算
     #              搬进 `core/video_export_plan.py`；`video_export.py` 只留编码执行并
     #              原样再导出全部符号，实测 3145 → 2509 → 1379，预算按实测下调。
-    "core/video_export.py": 1379,
+    # 2026-12-28：多段合并 remux/拼接/命名抽离至 `core/export_merge.py` 并删旧雪碧图再导出，1379 → 1375。
+    "core/video_export.py": 1375,
     "core/transcribe.py": 1125,
     "core/ai_local_batch.py": 832,
     "core/qwen_ctc.py": 1786,
@@ -162,7 +163,8 @@ BUDGET = {
     # 2026-12-14（T6）：本地视觉 / 本地短批 / 本机模型域搬进 `server/routes_ai_local.py`，
     #              单句 AI 判定与单句补译搬进 `server/routes_ai_arbitrate.py`；
     #              `routes_ai.py` 只留配置/提案/翻译/中转，实测 3227 → 1484 → 1211，预算按实测下调。
-    "server/routes_ai.py": 1211,
+    # 2026-12-28：移除 Agent 人工外带中转包（`/api/ai/relay/*`），1211 → 999。
+    "server/routes_ai.py": 999,
     "server/routes_ai_local.py": 907,
     # 2026-12-18（Phase 5）：拆出 server/job_registry.py 与 server/job_runners/*.py，
     #              jobs.py 仅留门面与向后兼容再导出，实测 2471 → 386，预算按实测下调。
@@ -206,7 +208,8 @@ BUDGET = {
     #              提案/结构建议/断句重排接口 → `lib/aiApi.ts`，字幕/章节/译文轨/复核/词库/质检
     #              → `lib/cuesApi.ts`，任务/报告/交接单/工作区状态 → `lib/opsApi.ts`，设置/诊断/模板
     #              → `lib/settingsApi.ts`（均只 import type 取形状，零运行期环）。实测 2864 → 2521 → 1131。
-    "desktop/renderer/src/lib/api.ts": 1131,
+    # 2026-12-28：移除零调用 `exportStylePreview` 死方法，1131 → 1074。
+    "desktop/renderer/src/lib/api.ts": 1074,
     # 2026-12-14（T6）：argparse 整块（930 行）搬到 `tools/kikusub/cmd_parser.py`，
     #              公共基础设施抽到 `cli_common.py`，四大命令族按域拆到
     #              `cmd_cues.py` / `cmd_ai.py` / `cmd_export.py` / `cmd_diag.py`；

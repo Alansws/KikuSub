@@ -32,7 +32,6 @@ core/ja_romaji.py	pytest	tests/test_server_lexicon.py tests/test_ja_romaji.py te
 core/lexicon_ops.py	pytest	tests/test_lexicon_ops.py
 core/nonverbal.py	pytest	tests/test_nonverbal_filter.py tests/test_nonverbal_qa.py
 core/proxy.py	pytest	tests/test_media_cover.py tests/test_proxy.py tests/test_pipeline.py
-core/relay.py	pytest	tests/test_relay.py
 core/sidecar.py	pytest	tests/test_sidecar_parity.py
 core/storage.py	pytest	tests/test_storage.py
 core/style_distill_local.py	pytest	tests/test_server_style_memory.py tests/test_style_distill_local.py

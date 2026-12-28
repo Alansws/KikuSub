@@ -104,3 +104,21 @@ def test_lang_code():
     assert ec.lang_code("ja", "target") == "jpn"
     assert ec.lang_code("zh-Hans", "source") == "jpn"
     assert ec.lang_code("xx", "target") == "und"
+
+
+def test_resolve_container_checks_all_audio_codecs_in_copy_mode():
+    assert ec.resolve_container(
+        "copy", "auto", video_codec="h264", audio_codec="aac", has_audio=True,
+        audio_codecs=["aac", "flac"],
+    ) == ("mkv", ".mkv", [])
+    assert ec.resolve_container(
+        "copy", "auto", video_codec="h264", audio_codec="aac", has_audio=True,
+        audio_codecs=["aac", "ac3"],
+    ) == ("mp4", ".mp4", [])
+    container, ext, warnings = ec.resolve_container(
+        "copy", "mp4", video_codec="h264", audio_codec="aac", has_audio=True,
+        audio_codecs=["aac", "flac"],
+    )
+    assert (container, ext) == ("mkv", ".mkv")
+    assert warnings and "装不进 MP4" in warnings[0]
+

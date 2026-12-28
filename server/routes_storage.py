@@ -10,8 +10,7 @@
 
 **红线**（与 `core/storage.py` 的注释同一条）：
 
-- 不 import 任何 `server.routes_*` 的私有函数（L0 的 `test_import_graph.py` 会拦，
-  而且 `routes_export._prune_preview_cache` 硬编码保留 24 份，点「清理」删不掉东西）；
+- 不 import 任何 `server.routes_*` 的私有函数（L0 的 `test_import_graph.py` 会拦）；
 - 不裸调 `audio_cache.prune(0)`（它指向模块全局 `CACHE_DIR`，会清掉开发者真实缓存）；
 - 有相关任务在跑时返回 **409**，绝不在转写 / 压制写盘的中途删文件。
 """

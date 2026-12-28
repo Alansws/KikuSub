@@ -102,6 +102,7 @@ export const exporter = $state({
   includeChapterPoints: true,
   splitByChapter: false,
   outputName: '', // 输出文件名（E5）；留空 = 默认模板
+  nameTemplate: '', // 文件名模板；留空 = 默认模板
   fpsMode: 'source', // 帧率策略（E8）
   cfr: false,
   container: 'auto', // 容器（E9）：auto / mp4 / mkv
@@ -273,6 +274,7 @@ export function currentExportUiState(): ExportUiState {
     includeChapterPoints: exporter.includeChapterPoints,
     splitByChapter: exporter.splitByChapter,
     outputName: exporter.outputName,
+    nameTemplate: exporter.nameTemplate,
     fpsMode: exporter.fpsMode,
     cfr: exporter.cfr,
     container: exporter.container,
@@ -541,6 +543,7 @@ export function resetExportPanel(options: { record?: boolean; keepOutDir?: boole
       outDir: options.keepOutDir ? previousOutDir : '',
       track: 'source', mode: 'burn', fpsMode: 'source', cfr: false,
       container: 'auto', audioTrack: 'auto', audioCodec: 'auto',
+      nameTemplate: '',
     });
     invalidateEstimate();
     Object.assign(exporter, {

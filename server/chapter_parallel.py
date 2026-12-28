@@ -747,7 +747,6 @@ ALLOW_WITHOUT_LEASE: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/cues/export"),
         ("POST", "/api/export/plan"),
         ("POST", "/api/export/estimate"),
-        ("POST", "/api/export/style-preview"),
         # 风格 / 词库只读计算 POST
         ("POST", "/api/style-memory/lint"),
         ("POST", "/api/style-memory/preview-match"),
@@ -850,8 +849,6 @@ BLOCK_IN_PARALLEL: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/ai/local-vision"),
         ("POST", "/api/ai/local-vision/ocr"),
         ("POST", "/api/ai/proposal/import"),
-        ("POST", "/api/ai/relay/export"),
-        ("POST", "/api/ai/relay/import"),
         ("POST", "/api/ai/reshape/apply"),
         ("POST", "/api/ai/reshape/proposal"),
         ("POST", "/api/ai/structure/apply"),

@@ -1,4 +1,4 @@
-"""Step 1.2 单元测试：core/project_paths.py 与全 14 域 project_dir 路由。"""
+"""Step 1.2 单元测试：全 14 域 project_dir 路由。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from core import (
     chapters,
     glossary,
     handoff,
-    project_paths,
     proxy,
     report,
     report_v2,
@@ -34,7 +33,6 @@ def test_all_14_domains_route_into_project_dir(tmp_path: Path) -> None:
     media.parent.mkdir()
     media.write_bytes(b"audio-data")
 
-    assert project_paths.workspace_json(pdir) == pdir / "workspace.json"
     assert workspace_snapshot.workspace_path(out, media, "k1", project_dir=pdir) == pdir / "workspace.json"
 
     assert workspace_history.history_path(out, media, "k1", project_dir=pdir) == pdir / "history.json"

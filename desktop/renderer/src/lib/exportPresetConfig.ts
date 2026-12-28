@@ -41,6 +41,8 @@ export interface ExportUiSnapshot {
   fpsMode: string;
   /** S3：固定帧率。 */
   cfr: boolean;
+  /** 文件名模板（`{stem}` / `{res}` …）。 */
+  nameTemplate?: string;
   style?: Record<string, unknown>;
 }
 
@@ -69,6 +71,7 @@ const BACKEND_TO_UI: Record<string, keyof ExportUiSnapshot> = {
   audio_codec: 'audioCodec',
   fps_mode: 'fpsMode',
   cfr: 'cfr',
+  name_template: 'nameTemplate',
   style: 'style',
 };
 
@@ -110,6 +113,7 @@ export function configFromUi(ui: ExportUiSnapshot): ExportPresetConfig {
   if (ui.fpsMode && ui.fpsMode !== 'source') config.fps_mode = ui.fpsMode;
   if (ui.cfr) config.cfr = true;
   if (ui.includeChapterPoints === false) config.include_chapter_points = false;
+  if (ui.nameTemplate && ui.nameTemplate.trim()) config.name_template = ui.nameTemplate;
   return config;
 }
 
@@ -122,6 +126,13 @@ export function uiPatchFromConfig(config: ExportPresetConfig | null | undefined)
     // `false` 是合法值（`cfr: false` 表示「不强制固定帧率」），不能按空值丢掉。
     if (value === undefined || value === null || value === '') continue;
     patch[uiKey] = value;
+  }
+  if (
+    patch.nameTemplate === undefined &&
+    typeof config.filename_template === 'string' &&
+    config.filename_template
+  ) {
+    patch.nameTemplate = config.filename_template;
   }
   return patch as Partial<ExportUiSnapshot>;
 }

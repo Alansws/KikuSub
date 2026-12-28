@@ -48,6 +48,8 @@ export interface ExportUiState {
   splitByChapter: boolean;
   /** 输出文件名（E5）；空 = 默认模板。 */
   outputName: string;
+  /** 文件名模板（`{stem}` / `{res}` …）；空 = 默认模板。 */
+  nameTemplate: string;
   /** 帧率策略（E8）：source / cap_30 / cap_24 / 30 / 60。 */
   fpsMode: string;
   /** 固定帧率（E8）。 */
@@ -179,50 +181,6 @@ export function describeStyleChange(
   return parts.length ? parts.join('、') : '调整字幕样式';
 }
 
-/**
- * 结合目标成片宽高（或源片宽高 + 画幅比例），计算样式预览接口要请求的 PNG 尺寸。
- * 保持长边约 960–1280px，横屏 16:9 → 1280×720，竖屏 9:16 → 540×960，所见即所得。
- */
-export function previewCanvasSize(
-  planWidth: number,
-  planHeight: number,
-  sourceWidth = 1280,
-  sourceHeight = 720,
-  aspect: ExportAspect = 'source',
-): { width: number; height: number } {
-  let w = planWidth > 0 && planHeight > 0 ? planWidth : sourceWidth;
-  let h = planWidth > 0 && planHeight > 0 ? planHeight : sourceHeight;
-  if (!(planWidth > 0 && planHeight > 0) && aspect !== 'source') {
-    const map: Record<string, [number, number]> = {
-      '9:16': [9, 16],
-      '16:9': [16, 9],
-      '3:4': [3, 4],
-      '4:5': [4, 5],
-      '1:1': [1, 1],
-    };
-    const pair = map[aspect];
-    if (pair) {
-      w = pair[0] * 100;
-      h = pair[1] * 100;
-    }
-  }
-  if (w <= 0 || h <= 0) return { width: 1280, height: 720 };
-  const ratio = w / h;
-  const maxLong = ratio < 1 ? 960 : 1280;
-  let outW: number;
-  let outH: number;
-  if (ratio >= 1) {
-    outW = maxLong;
-    outH = Math.round(maxLong / ratio);
-  } else {
-    outH = maxLong;
-    outW = Math.round(maxLong * ratio);
-  }
-  outW = Math.max(240, Math.min(1920, Math.floor(outW / 2) * 2));
-  outH = Math.max(240, Math.min(1920, Math.floor(outH / 2) * 2));
-  return { width: outW, height: outH };
-}
-
 /** 计算给定画幅（或源尺寸）的数值宽高比，用于监看画框精确塑形。 */
 export function targetAspectRatio(
   aspect: ExportAspect,
@@ -276,6 +234,7 @@ export function patchExportFromServer(
   if (typeof raw.includeChapterPoints === 'boolean') target.includeChapterPoints = raw.includeChapterPoints;
   if (typeof raw.splitByChapter === 'boolean') target.splitByChapter = raw.splitByChapter;
   if (typeof raw.outDir === 'string') target.outDir = raw.outDir;
+  if (typeof raw.nameTemplate === 'string') target.nameTemplate = raw.nameTemplate;
   if (raw.style && typeof raw.style === 'object') target.style = { ...target.style, ...raw.style };
   if (raw.clip && typeof raw.clip === 'object') {
     target.clip = normalizeClip({ ...target.clip, ...raw.clip }, duration);
@@ -316,6 +275,7 @@ export function buildExportJobPayload(mediaId: string, state: ExportUiState): Ex
     })),
     out_dir: state.outDir,
     output_name: state.outputName,
+    name_template: state.nameTemplate,
     fps_mode: state.fpsMode,
     cfr: state.cfr,
     container: state.container,

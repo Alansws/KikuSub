@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 import shutil
 import subprocess
@@ -313,8 +312,6 @@ def test_hdr_hlg_auto_tonemaps_to_bt709(tmp_path: Path) -> None:
 @pytest.mark.skipif(not _cjk_font_available(), reason="需要 macOS 中文字体")
 def test_api_portrait_media_options_and_preview(tmp_path: Path) -> None:
     pytest.importorskip("fastapi")
-    pytest.importorskip("PIL")
-    from PIL import Image
     from fastapi.testclient import TestClient
 
     from server.app import create_app
@@ -366,22 +363,6 @@ def test_api_portrait_media_options_and_preview(tmp_path: Path) -> None:
     assert plan["width"] == 360
     assert plan["height"] == 640
     assert plan["performance"] == "quiet"
-
-    # 竖屏样式预览支持 540x960（突破旧版 height<=1080 限制也可测试 540x960/720x1280）
-    prev = client.post(
-        "/api/export/style-preview",
-        headers=AUTH,
-        json={
-            "media_id": media["id"],
-            "width": 360,
-            "height": 640,
-            "fit_mode": "blur",
-            "at": 0.8,
-        },
-    )
-    assert prev.status_code == 200, prev.text
-    img = Image.open(io.BytesIO(prev.content))
-    assert img.size == (360, 640)
 
 
 @pytest.mark.needs_macos
@@ -512,3 +493,85 @@ def test_api_export_plan_and_create_allow_no_subtitles_track(tmp_path: Path) -> 
     assert snap["result"]["track"] == "none"
     assert snap["result"]["subtitle_count"] == 0
     assert "srt_path" not in snap["result"]
+
+
+@pytest.mark.skipif(not _cjk_font_available(), reason="需要 macOS 中文字体")
+def test_render_cue_strip_handles_overlaps_and_quotes(tmp_path: Path) -> None:
+    """重叠字幕不漂移且含单引号目录路径能正确转义 blank 与 cue 路径。"""
+    import re
+
+    out_dir = tmp_path / "it's_a_test"
+    out_dir.mkdir(parents=True)
+    cues = [
+        SubtitleCue(start=1.0, end=4.0, text="第一句"),
+        SubtitleCue(start=2.0, end=3.0, text="被完全覆盖"),
+        SubtitleCue(start=2.5, end=5.0, text="部分重叠"),
+    ]
+    _, _, concat_path, _ = video_export._render_cue_strip(
+        cues,
+        out_w=640,
+        out_h=360,
+        lines_per_cue=2,
+        style=video_export.default_style(),
+        tmpdir=out_dir,
+        total_duration=6.0,
+    )
+    content = concat_path.read_text(encoding="utf-8")
+    # 单引号必须被转义为 '\''（blank 与 cue 两处路径）
+    assert "it'\\''s_a_test" in content
+    assert "cue_00001.png" not in content  # 被完全覆盖的条目被跳过
+    durations = [float(x) for x in re.findall(r"^duration ([0-9.]+)$", content, re.M)]
+    assert sum(durations) == pytest.approx(6.0, abs=0.05)
+
+
+def test_zero_copy_fallback_variants_keep_pix_fmt_and_color_flags(tmp_path: Path, monkeypatch) -> None:
+    """zero_copy 回退 Variant 1/2 必须保留 -pix_fmt yuv420p 与 BT.709 color flags。"""
+    import platform as _platform
+
+    media = tmp_path / "zc.mp4"
+    media.write_bytes(b"0" * 2048)
+    info = video_export.SourceInfo(
+        width=1920,
+        height=1080,
+        duration=10.0,
+        has_video=True,
+        has_audio=True,
+        video_codec="h264",
+        audio_codec="aac",
+        fps=30.0,
+        is_hdr=False,
+    )
+    options = video_export.ExportOptions(
+        mode="soft",
+        track="source",
+        resolution="1080p",
+        aspect="source",
+        codec="h264",
+        encoder_engine="hardware",
+        export_srt=False,
+        write_chapters=False,
+    )
+    captured: list[list[str]] = []
+
+    def fake_reader(cmd, duration, on_progress, cancel_event, *, nice_level=0):
+        captured.append(list(cmd))
+        return 1, "mock fail"
+
+    monkeypatch.setattr(_platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(video_export, "_progress_reader", fake_reader)
+    with pytest.raises(video_export.ExportError):
+        video_export.run_export(
+            media,
+            [SubtitleCue(0.1, 1.0, "hi")],
+            info,
+            options,
+            tmp_path / "out",
+        )
+    assert len(captured) >= 2, captured
+    # Variant 1/2 都是软解回退变体，必须带 -pix_fmt yuv420p 与 bt709 color_primaries
+    for fallback_cmd in captured[1:]:
+        assert "-pix_fmt" in fallback_cmd
+        assert "yuv420p" in fallback_cmd
+        assert "-color_primaries" in fallback_cmd
+        assert "bt709" in fallback_cmd
+

@@ -7,12 +7,11 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 from dataclasses import replace
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import (
@@ -20,9 +19,6 @@ from core import (
     video_export,
 )
 from core import settings as settings_store
-from core.i18n import pack_bilingual_text
-from core.paths import ffmpeg_bin
-from core.procutil import run_command
 
 from .deps import get_session, peek_request_project, request_actor, settings_path
 from .errors import ApiError
@@ -119,22 +115,6 @@ class ExportRequest(BaseModel):
 
 class PlanRequest(ExportRequest):
     pass
-
-
-class StylePreviewRequest(BaseModel):
-    media_id: str = ""
-    at: float | None = None
-    text: str = Field(default="", max_length=120)
-    width: int = Field(default=1280, ge=180, le=1920)
-    height: int = Field(default=720, ge=180, le=1920)
-    fit_mode: str = Field(default="cover", pattern="^(cover|blur|pad)$")
-    color_space: str = Field(default="auto", pattern="^(auto|bt709|keep)$")
-    # True 时裁出字幕附近的一条特写，方便看清字重与描边细节。
-    zoom: bool = False
-    # 预览样本文案跟随导出轨：双语时渲染两行，和成片一致。
-    track: str = Field(default="source", pattern="^(source|target|both)$")
-    lang: str = ""
-    style: SubtitleStylePayload = Field(default_factory=SubtitleStylePayload)
 
 
 
@@ -567,137 +547,6 @@ async def export_estimate(
     }
 
 
-_PREVIEW_CACHE_KEEP = 24
-
-def _prune_preview_cache(directory: Path) -> None:
-    try:
-        files = sorted(
-            (path for path in directory.glob("*.png") if path.is_file()),
-            key=lambda path: path.stat().st_mtime,
-            reverse=True,
-        )
-    except OSError:
-        return
-    for stale in files[_PREVIEW_CACHE_KEEP:]:
-        try:
-            stale.unlink()
-        except OSError:
-            pass
-
-
-def _preview_frame(
-    request: Request,
-    media_path: Path,
-    at_s: float,
-    width: int,
-    height: int,
-    *,
-    src_w: int = 0,
-    src_h: int = 0,
-    fit_mode: str = "cover",
-    tonemap_hdr: bool = False,
-) -> bytes | None:
-    """取真实画面当预览背景；按「媒体 + mtime + 时间点 + 构图/色彩」缓存成 PNG。
-
-    预览必须让人一眼看出字在真实画面上够不够清楚，同时与成片保持同一画幅构图与色彩映射。
-    """
-    try:
-        stat = media_path.stat()
-    except OSError:
-        return None
-    cache_dir = Path(request.app.state.config.output_dir) / "preview_cache"
-    try:
-        cache_dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        return None
-    key = hashlib.sha1(
-        f"{media_path}|{stat.st_mtime_ns}|{stat.st_size}|{at_s:.2f}|{width}x{height}|{fit_mode}|{int(tonemap_hdr)}".encode("utf-8")
-    ).hexdigest()[:20]
-    cached = cache_dir / f"{key}.png"
-    if cached.is_file() and cached.stat().st_size > 1024:
-        try:
-            return cached.read_bytes()
-        except OSError:
-            return None
-    part = cache_dir / f".{key}.part.png"
-    fc = video_export.compose_video_filter(
-        "0:v",
-        "v",
-        src_w=src_w or width,
-        src_h=src_h or height,
-        dst_w=width,
-        dst_h=height,
-        fit_mode=fit_mode,
-        tonemap_hdr=tonemap_hdr,
-        ensure_yuv420p=False,
-    )
-    try:
-        result = run_command(
-            [
-                ffmpeg_bin(), "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
-                "-ss", f"{max(0.0, at_s):.3f}",
-                "-i", str(media_path),
-                "-filter_complex", fc,
-                "-map", "[v]",
-                "-frames:v", "1",
-                "-f", "image2", str(part),
-            ],
-            timeout=25,
-        )
-    except Exception:  # noqa: BLE001 - 背景取不到就退回纯色
-        return None
-    if result.returncode != 0 or not part.is_file() or part.stat().st_size < 1024:
-        try:
-            part.unlink()
-        except OSError as exc:
-            log.debug("清理样式预览临时帧失败 | %s", exc)
-        return None
-    try:
-        part.replace(cached)
-    except OSError as exc:
-        # 落缓存失败不影响本次返回（下面仍读 part 的上一版 cached）；
-        # 但下一次还会重新抽帧，记一条便于解释「预览怎么每次都慢」。
-        log.debug("样式预览缓存写入失败 | %s", exc)
-    _prune_preview_cache(cache_dir)
-    try:
-        return cached.read_bytes()
-    except OSError:
-        return None
-
-
-def _sample_text(session: Session, requested: str, track: str = "source", lang: str = "") -> str:
-    """预览文案优先用用户输入，否则取当前字幕轨的第一条。
-
-    双语轨要渲染成两行，否则预览和成片对不上（双语是「一条 cue 两行」）。
-    """
-    text = (requested or "").strip()
-    if text:
-        return text[:120]
-    translations = session.translations.get(lang) if track != "source" and lang else None
-    best = ""
-    for index, cue in enumerate(session.review_cues):
-        source = str(cue.text or "").strip()
-        target = ""
-        if translations is not None and index < len(translations.texts):
-            target = str(translations.texts[index] or "").strip()
-        if track == "target":
-            candidate = target.replace("\n", " ")[:120]
-        elif track == "both":
-            candidate = (
-                pack_bilingual_text(source[:58], target[:58])
-                if target
-                else source.replace("\n", " ")[:120]
-            )
-        else:
-            candidate = source.replace("\n", " ")[:120]
-        if not candidate:
-            continue
-        best = best or candidate
-        if len(candidate) >= 8:
-            return candidate
-    return best or "这是一句示例字幕，用来预览字体效果。"
-
-
 @router.get("/api/export/styles")
 def export_styles() -> dict:
     """样式预设 + 本机可用字体。
@@ -716,65 +565,6 @@ def export_styles() -> dict:
         "fonts_ok": fonts_ok,
         "font_error": font_error,
     }
-
-
-@router.post("/api/export/style-preview")
-def export_style_preview(
-    payload: StylePreviewRequest,
-    request: Request,
-    session: Session = Depends(get_session),
-) -> Response:
-    style = _style(payload.style)
-    if not video_export._pillow_available():
-        raise HTTPException(status_code=422, detail="当前内核缺少 Pillow，无法生成样式预览")
-    background = None
-    if payload.media_id:
-        try:
-            info = _media_info(request, payload.media_id)
-        except HTTPException:
-            info = None
-        if info is not None:
-            at = payload.at
-            if at is None:
-                at = 1.5
-                for cue in session.review_cues:
-                    if str(cue.text or "").strip():
-                        at = max(0.0, cue.start + min(0.6, max(0.0, cue.end - cue.start) / 2))
-                        break
-            tonemap = bool(
-                getattr(info, "is_hdr", False) and payload.color_space in {"auto", "bt709"}
-            )
-            background = _preview_frame(
-                request,
-                info.path,
-                float(at),
-                payload.width,
-                payload.height,
-                src_w=int(info.video_width or 0),
-                src_h=int(info.video_height or 0),
-                fit_mode=payload.fit_mode,
-                tonemap_hdr=tonemap,
-            )
-    try:
-        png = video_export.render_preview(
-            style,
-            width=payload.width,
-            height=payload.height,
-            text=_sample_text(session, payload.text, payload.track, payload.lang.strip()),
-            background=background,
-            zoom=payload.zoom,
-            bilingual=(payload.track == "both"),
-        )
-    except video_export.ExportError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001 - 预览失败不能把导出页打挂
-        log.warning("样式预览渲染失败 | %s", exc)
-        raise HTTPException(status_code=500, detail="预览渲染失败") from exc
-    return Response(
-        content=png,
-        media_type="image/png",
-        headers={"Cache-Control": "no-store"},
-    )
 
 
 

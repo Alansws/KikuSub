@@ -477,3 +477,127 @@ def test_merged_export_writes_shifted_chapters_into_container(ctx) -> None:
     assert float(chapters[1]["start_time"]) == pytest.approx(4.0, abs=0.15)
     assert float(chapters[1]["end_time"]) == pytest.approx(8.0, abs=0.2)
     assert result["chapters"] == 2
+
+
+def test_estimate_output_size_samples_only_selected_segments(tmp_path: Path, monkeypatch) -> None:
+    """多段 CQ 估算采样点必须全部落在所选分段内，不得采样片头或段间空隙。"""
+    from subprocess import CompletedProcess
+
+    from core import video_export_plan as vep
+    from core.clip_range import ClipSegment
+
+    source = vep.SourceInfo(
+        width=1280,
+        height=720,
+        duration=60.0,
+        has_video=True,
+        has_audio=True,
+        video_codec="h264",
+        audio_codec="aac",
+        fps=30.0,
+    )
+    options = vep.ExportOptions(
+        mode="soft",
+        track="source",
+        rate_control="quality",
+        quality=40,
+        segments=[
+            ClipSegment(start=40.0, end=44.0, label="A"),
+            ClipSegment(start=50.0, end=54.0, label="B"),
+        ],
+    )
+    plan = vep.plan_export(source, options)
+    captured: list[tuple[float, float]] = []
+
+    def fake_run(cmd, timeout=240.0):
+        ss = float(cmd[cmd.index("-ss") + 1])
+        dur = float(cmd[cmd.index("-t") + 1])
+        captured.append((ss, dur))
+        Path(cmd[-1]).write_bytes(b"x" * 2048)
+        return CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(vep, "run_command", fake_run)
+    res = vep.estimate_output_size(tmp_path / "dummy.mp4", source, options, plan)
+    assert res["method"] == "sample"
+    assert len(captured) == vep.ESTIMATE_SAMPLES
+    for ss, dur in captured:
+        end = ss + dur
+        assert ss >= 40.0
+        in_seg1 = 40.0 <= ss and end <= 44.0 + 1e-6
+        in_seg2 = 50.0 <= ss and end <= 54.0 + 1e-6
+        assert in_seg1 or in_seg2, f"采样超出分段区间: ({ss}, {end})"
+
+
+def test_merged_export_mkv_container_and_output_name(ctx) -> None:
+    """多段合并 MKV 容器后缀正确且自定义 output_name 生效。"""
+    client, media, _ = ctx
+    result = _export(
+        client,
+        media,
+        "soft",
+        container="mkv",
+        output_name="custom_merged",
+        segments=[
+            {"start": 0.0, "end": 4.0, "label": "第一章", "chapter_id": "ch1"},
+            {"start": 8.0, "end": 12.0, "label": "第三章", "chapter_id": "ch3"},
+        ],
+    )
+    assert result["container"] == "mkv"
+    assert result["name"].endswith(".mkv")
+    assert Path(result["path"]).name.startswith("custom_merged")
+    assert _probe_duration(result["path"]) == pytest.approx(8.0, abs=0.2)
+
+
+def test_merged_export_empty_first_segment_soft_and_burn(ctx) -> None:
+    """第一段无字幕的合并导出（soft 与 burn）均不报错且成片时长正确。"""
+    client, media, _ = ctx
+    assert (
+        client.post(
+            "/api/cues",
+            headers=AUTH,
+            json={"cues": [{"start": 5.0, "end": 7.0, "text": "后半句"}]},
+        ).status_code
+        == 200
+    )
+    segs = [
+        {"start": 0.0, "end": 2.0, "label": "片头"},
+        {"start": 4.0, "end": 8.0, "label": "正片"},
+    ]
+    for mode in ("soft", "burn"):
+        result = _export(client, media, mode, segments=segs)
+        assert _probe_duration(result["path"]) == pytest.approx(6.0, abs=0.25)
+        assert result["subtitle_count"] == 1
+
+
+def test_merged_export_target_and_both_sidecar_srt(ctx) -> None:
+    """target 轨侧车 SRT 带语种后缀且写译文；both 轨每语种一条 cue 无换行合并行。"""
+    client, media, _ = ctx
+    texts = ["译一", "译二", "译三", "译四", "译五", "译六"]
+    assert (
+        client.post(
+            "/api/translations",
+            headers=AUTH,
+            json={"lang": "zh-Hans", "texts": texts},
+        ).status_code
+        == 201
+    )
+    segs = [
+        {"start": 0.0, "end": 4.0, "label": "第一章", "chapter_id": "ch1"},
+        {"start": 8.0, "end": 12.0, "label": "第三章", "chapter_id": "ch3"},
+    ]
+    tgt = _export(client, media, "soft", track="target", lang="zh-Hans", segments=segs)
+    tgt_srt = Path(tgt["srt_path"])
+    assert ".zh-Hans." in tgt_srt.name
+    tgt_content = tgt_srt.read_text(encoding="utf-8")
+    assert "译一" in tgt_content and "译五" in tgt_content
+    assert "第一章第一句" not in tgt_content
+
+    both = _export(client, media, "soft", track="both", lang="zh-Hans", segments=segs)
+    both_srt = Path(both["srt_path"])
+    blocks = [b for b in both_srt.read_text(encoding="utf-8").strip().split("\n\n") if b.strip()]
+    # 4 条源句 × 2 语种 = 8 条独立 cue，每块只有 3 行（序号、时间轴、单行文本）
+    assert len(blocks) == 8, blocks
+    for block in blocks:
+        assert len(block.splitlines()) == 3, block
+
+

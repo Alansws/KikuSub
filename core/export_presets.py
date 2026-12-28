@@ -23,7 +23,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from . import video_export
+from . import export_still, video_export
 from .paths import OUTPUT_DIR
 
 EXPORT_PRESETS_PATH = Path(
@@ -62,7 +62,7 @@ CONFIG_KEYS = (
     "audio_codec",
     "fps_mode",
     "cfr",
-    "filename_template",
+    "name_template",
 )
 
 BUILTIN_PRESETS: tuple[dict, ...] = (
@@ -135,9 +135,19 @@ def clean_note(raw: str | None) -> str:
     return (raw or "").strip()[:MAX_NOTE_LENGTH]
 
 
+def _migrate_config_keys(raw: dict) -> dict:
+    """将旧预设里的 `filename_template` 平滑迁移为 `name_template`。"""
+    out = dict(raw or {})
+    if "filename_template" in out:
+        legacy = out.pop("filename_template")
+        if not out.get("name_template"):
+            out["name_template"] = legacy
+    return out
+
+
 def normalize_config(raw: dict | None) -> dict:
     """收敛成可落盘的配置快照，并用 `ExportOptions.validate()` 校验一次。"""
-    source = dict(raw or {})
+    source = _migrate_config_keys(dict(raw or {}))
     config: dict = {}
     for key in CONFIG_KEYS:
         if key not in source:
@@ -155,7 +165,13 @@ def normalize_config(raw: dict | None) -> dict:
     if "style" in source and isinstance(source["style"], dict):
         known["style"] = video_export.SubtitleStyle.from_mapping(source["style"])
     try:
-        video_export.ExportOptions(**known).validate()
+        # 预设不绑定具体源片：码率允许区间取静止封面下限与动态视频上限的并集（80–100,000 kbps）。
+        video_export.ExportOptions(**known).validate(
+            bitrate_range=(
+                export_still.STILL_BITRATE_RANGE_KBPS[0],
+                video_export.BITRATE_RANGE_KBPS[1],
+            )
+        )
     except video_export.ExportError as exc:
         raise ExportPresetError(str(exc)) from exc
     return config
@@ -199,7 +215,7 @@ class ExportPresetStore:
                     "name": name,
                     "note": str(item.get("note") or ""),
                     "builtin": False,
-                    "config": dict(item.get("config") or {}),
+                    "config": _migrate_config_keys(dict(item.get("config") or {})),
                 }
             )
 
