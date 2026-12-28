@@ -180,8 +180,6 @@ export type {
 import type {
   ClipInfo,
   ExportCodec,
-  ExportColorSpace,
-  ExportFitMode,
   ExportJobPayload,
   ExportOptionsPayload,
   ExportPlan,
@@ -943,58 +941,6 @@ export const api = {
     req<ExportOptionsPayload>('/api/export/options'),
 
   exportStyles: () => req<ExportStyleOptions>('/api/export/styles'),
-
-  /** 样式预览是 PNG，不能走 req()（它按 JSON 解析）。 */
-  exportStylePreview: async (
-    body: {
-      media_id?: string;
-      at?: number;
-      text?: string;
-      width?: number;
-      height?: number;
-      fit_mode?: ExportFitMode;
-      color_space?: ExportColorSpace;
-      zoom?: boolean;
-      track?: 'source' | 'target' | 'both';
-      lang?: string;
-      style: SubtitleStylePayload;
-    },
-    signal?: AbortSignal,
-  ): Promise<Blob> => {
-    const resp = await fetch(`${BASE}/api/export/style-preview`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${TOKEN}`,
-        'X-Kikusub-Session': SID,
-        ...(getActiveProjectId() ? { 'X-Kikusub-Project': getActiveProjectId() } : {}),
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-      signal,
-    });
-    if (!resp.ok) {
-      let detail = `${resp.status} ${resp.statusText}`;
-      let code = '';
-      let hint = '';
-      try {
-        const data = await resp.json();
-        const parsed = formatApiError(data?.detail);
-        if (parsed) detail = parsed;
-        if (data && typeof data.code === 'string') code = data.code;
-        if (data && typeof data.hint === 'string') hint = data.hint;
-      } catch {
-        /* 非 JSON 错误体 */
-      }
-      logEvent(
-        resp.status >= 500 ? 'error' : 'warn',
-        'api-failed',
-        `POST /api/export/style-preview -> ${resp.status}`,
-        detail,
-      );
-      throw new ApiError(detail, resp.status, code, hint);
-    }
-    return resp.blob();
-  },
 
   exportPlan: (body: ExportJobPayload) =>
     req<{ plan: ExportPlan; out_dir: string; fonts_ok: boolean }>('/api/export/plan', {
