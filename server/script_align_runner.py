@@ -125,4 +125,6 @@ def start_script_align_job(
         session_id=session_id,
         loop=loop,
         model=ALIGNER_LABEL,
+        session=session,
+        media_path=media,
     )

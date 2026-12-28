@@ -453,8 +453,7 @@ class ProjectStore:
         active_jobs: list[dict[str, Any]] = []
         seen_job_ids: set[str] = set()
         if job_manager is not None:
-            for job in job_manager.active_jobs():
-                snap = job.snapshot()
+            for snap in job_manager.active_snapshots():
                 jid = str(snap.get("id") or "")
                 if jid and jid in seen_job_ids:
                     continue
