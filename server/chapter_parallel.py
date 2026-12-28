@@ -747,7 +747,6 @@ ALLOW_WITHOUT_LEASE: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/cues/export"),
         ("POST", "/api/export/plan"),
         ("POST", "/api/export/estimate"),
-        ("POST", "/api/export/style-preview"),
         # 风格 / 词库只读计算 POST
         ("POST", "/api/style-memory/lint"),
         ("POST", "/api/style-memory/preview-match"),

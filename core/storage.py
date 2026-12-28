@@ -13,8 +13,7 @@
   不可重建的记录，不是缓存；
 - **绝不裸调 `audio_cache.prune(0)`**：它硬编码模块全局 `CACHE_DIR`（指向开发者
   本机真实目录），必须显式传 `cache_dir` 与 `grace_s=0`；
-- **不 import 其它路由的私有函数**（`routes_export._prune_preview_cache` 会被
-  L0 的 `test_import_graph.py` 拦，而且它硬编码保留 24 份，点「清理」删不掉东西）。
+- **不 import 其它路由的私有函数**（L0 的 `test_import_graph.py` 会拦）。
 """
 
 from __future__ import annotations
