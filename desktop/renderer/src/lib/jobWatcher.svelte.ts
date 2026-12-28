@@ -22,11 +22,11 @@ export interface WatchJobHooks {
   onCancelled?: (ev: JobEvent) => void;
 }
 
-let exportStreamUnsub: (() => void) | null = null;
+const activeStreams = new Map<string, { kind: WatchedJobKind; unsub: () => void }>();
 
-export function cancelExportStream(): void {
-  exportStreamUnsub?.();
-  exportStreamUnsub = null;
+export function cancelAllJobStreams(): void {
+  for (const entry of activeStreams.values()) entry.unsub();
+  activeStreams.clear();
 }
 
 export async function cancelJob(): Promise<void> {
@@ -48,13 +48,27 @@ export function watchJob(
   app.job = initial;
   app.jobKind = kind;
 
-  if (kind === 'export') {
-    cancelExportStream();
+  for (const [id, entry] of Array.from(activeStreams.entries())) {
+    if (entry.kind === kind) {
+      entry.unsub();
+      activeStreams.delete(id);
+    }
   }
 
-  const unsub = api.streamJob(
+  let unsub: () => void = () => {};
+  const cleanup = () => {
+    if (activeStreams.get(initial.id)?.unsub === unsub) {
+      activeStreams.delete(initial.id);
+    }
+    unsub();
+  };
+
+  unsub = api.streamJob(
     initial.id,
     async (ev) => {
+      if (ev.type === 'done' || ev.type === 'error' || ev.type === 'cancelled') {
+        cleanup();
+      }
       const isActive = !jobProjectId || getActiveProjectId() === jobProjectId;
       if (!isActive) {
         const label = initial.media_name || ev.job?.media_name || '后台工程';
@@ -90,7 +104,6 @@ export function watchJob(
       hooks.onProgress?.(ev);
 
       if (ev.type === 'done') {
-        if (kind === 'export') exportStreamUnsub = null;
         if (ev.job) await hooks.onDone?.(ev.job, ev);
         logEvent('info', 'job-done', `${kind} ${ev.job?.id ?? ''}`, {
           cue_count: ev.job?.result?.cue_count,
@@ -99,7 +112,6 @@ export function watchJob(
         });
       }
       if (ev.type === 'error') {
-        if (kind === 'export') exportStreamUnsub = null;
         app.qaFillId = '';
         hooks.onError?.(ev);
         toast(
@@ -109,7 +121,6 @@ export function watchJob(
         logEvent('error', 'job-failed', `${kind} ${ev.job?.id ?? ''}`, ev.message);
       }
       if (ev.type === 'cancelled') {
-        if (kind === 'export') exportStreamUnsub = null;
         app.qaFillId = '';
         hooks.onCancelled?.(ev);
         toast('任务已取消', 'warn');
@@ -117,9 +128,11 @@ export function watchJob(
       }
     },
     () => {
-      /* 连接关闭：终态已在 done/error 里处理过 */
+      if (activeStreams.get(initial.id)?.unsub === unsub) {
+        activeStreams.delete(initial.id);
+      }
     },
   );
-  if (kind === 'export') exportStreamUnsub = unsub;
+  activeStreams.set(initial.id, { kind, unsub });
   return unsub;
 }

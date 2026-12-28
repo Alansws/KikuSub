@@ -491,3 +491,69 @@ def test_workspace_persister_concurrent_flush_no_tear(tmp_path: Path) -> None:
     assert not errors
     assert persister.last_error == ""
     persister.stop(flush=False)
+
+
+def test_workspace_status_includes_local_batch_alongside_compute_job(tmp_path: Path) -> None:
+    """同工程同时有 JobManager 任务与 local_batch 时，active_jobs 均可见且 local_batch 无伪造 slot。"""
+    client, app = _make_client(tmp_path)
+    media = _make_media(tmp_path / "lb_ep.wav", b"lb-ep-bytes")
+
+    with client:
+        pid = client.post(
+            "/api/projects/open",
+            json={"path": str(media), "focus_gui": True},
+            headers=_auth(),
+        ).json()["project_id"]
+        lb_id = "lb-test-1"
+        from server.routes_ai_local import _local_batch_runtime
+
+        _lb_lock, lb_state = _local_batch_runtime(app)
+        lb_state["active"] = {
+            "id": lb_id,
+            "kind": "local_polish",
+            "status": "running",
+            "percent": 40,
+            "stage": "批 2/5",
+            "done_batches": 2,
+            "total_batches": 5,
+            "project_id": pid,
+            "session_id": pid,
+            "media_name": "lb_ep.wav",
+            "media_path": str(media),
+        }
+
+        try:
+            # 仅 local_batch 时 active_job 与 active_jobs 都指向它，且不伪造 slot
+            ws_only = client.get("/api/workspace/status", headers=_auth(pid))
+            assert ws_only.status_code == 200
+            body_only = ws_only.json()
+            assert body_only["active_job"]["id"] == lb_id
+            assert body_only["active_job"]["kind"] == "local_polish"
+            assert "slot" not in body_only["active_job"]
+            assert body_only["active_jobs"][0]["job_id"] == lb_id
+            assert body_only["active_jobs"][0]["done_batches"] == 2
+
+            # 再并发一条 JobManager compute 任务：两者均在 active_jobs，active_job 为 compute 任务
+            rec = app.state.jobs._launch(
+                "transcribe",
+                "lb_ep.wav",
+                pid,
+                None,
+                project_id=pid,
+                media_name="lb_ep.wav",
+                media_path=str(media),
+            )
+            try:
+                ws_both = client.get("/api/workspace/status", headers=_auth(pid))
+                assert ws_both.status_code == 200
+                body_both = ws_both.json()
+                assert body_both["active_job"]["id"] == rec.id
+                ids = [j["id"] for j in body_both["active_jobs"]]
+                assert rec.id in ids and lb_id in ids
+                lb_entry = next(j for j in body_both["active_jobs"] if j["id"] == lb_id)
+                assert lb_entry["job_id"] == lb_id
+                assert "slot" not in lb_entry
+            finally:
+                app.state.jobs._finish(rec, "cancelled")
+        finally:
+            lb_state.pop("active", None)

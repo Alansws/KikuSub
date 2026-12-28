@@ -93,6 +93,7 @@ export const workspaceSync = $state({
   activityVisible: false,
   activeScope: null as ActiveScope | null,
   activeJob: null as ActiveJobTelemetry | null,
+  activeJobs: [] as ActiveJobTelemetry[],
   activeLocalBatch: null as ActiveLocalBatchTelemetry | null,
   timeline: [] as AgentTimelineEntry[],
   drawerOpen: false,
@@ -102,6 +103,7 @@ export const workspaceSync = $state({
   otherProjectsActivityCount: 0,
   latestTraceHtml: '',
   cancelling: false,
+  cancellingIds: {} as Record<string, boolean>,
   deferredRefresh: false,
   deferredDomains: [] as string[],
   lastSyncedAt: 0,
@@ -176,11 +178,22 @@ export function agentTaskLabel(kind: string): string {
 export function isAgentTaskRunning(): boolean {
   const lb = workspaceSync.activeLocalBatch;
   if (lb && (lb.status === 'running' || lb.status === 'cancelling')) return true;
+  if (workspaceSync.activeJobs.some((j) => j.status === 'running' || j.status === 'queued' || j.status === 'cancelling')) {
+    return true;
+  }
   const job = workspaceSync.activeJob;
   if (job && (job.status === 'running' || job.status === 'queued' || job.status === 'cancelling')) {
     return true;
   }
   return false;
+}
+
+function setCancellingId(id: string, on: boolean): void {
+  const next = { ...workspaceSync.cancellingIds };
+  if (on) next[id] = true;
+  else delete next[id];
+  workspaceSync.cancellingIds = next;
+  workspaceSync.cancelling = Object.keys(next).length > 0;
 }
 
 function isUserEditingText(): boolean {
@@ -324,7 +337,10 @@ export function resetWorkspaceSyncForSwitch(): void {
   workspaceSync.activityVisible = false;
   workspaceSync.activeScope = null;
   workspaceSync.activeJob = null;
+  workspaceSync.activeJobs = [];
   workspaceSync.activeLocalBatch = null;
+  workspaceSync.cancellingIds = {};
+  workspaceSync.cancelling = false;
   workspaceSync.latestTraceHtml = '';
   workspaceSync.deferredRefresh = false;
   workspaceSync.deferredDomains = [];
@@ -357,16 +373,32 @@ async function applyStatus(status: WorkspaceStatus, epoch: number): Promise<void
   workspaceSync.sensitive = Boolean(status.sensitive);
   workspaceSync.revision = status.workspace_revision;
   workspaceSync.activeScope = status.active_scope ?? null;
-  workspaceSync.activeJob = status.active_job ?? null;
+  const jobs =
+    Array.isArray(status.active_jobs) && status.active_jobs.length
+      ? status.active_jobs
+      : status.active_job
+        ? [status.active_job]
+        : [];
+  workspaceSync.activeJobs = jobs;
+  workspaceSync.activeJob = status.active_job ?? jobs[0] ?? null;
   workspaceSync.activeLocalBatch = status.active_local_batch ?? null;
   syncBackgroundJobsFromStatus(status.background_jobs);
   if (typeof status.history_cursor === 'number') workspaceSync.historyCursor = status.history_cursor;
   if (typeof status.history_seq === 'number') workspaceSync.historySeq = status.history_seq;
   if (typeof status.history_limit === 'number') workspaceSync.historyLimit = status.history_limit;
   if (typeof status.milestone_count === 'number') workspaceSync.milestoneCount = status.milestone_count;
-  if (!isAgentTaskRunning()) {
-    workspaceSync.cancelling = false;
+  const activeRunIds = new Set(
+    jobs
+      .filter((j) => j.status === 'running' || j.status === 'queued')
+      .map((j) => j.id)
+      .filter(Boolean),
+  );
+  const nextCancelling: Record<string, boolean> = {};
+  for (const id of Object.keys(workspaceSync.cancellingIds)) {
+    if (activeRunIds.has(id)) nextCancelling[id] = true;
   }
+  workspaceSync.cancellingIds = nextCancelling;
+  workspaceSync.cancelling = Object.keys(nextCancelling).length > 0;
   // 以服务端为准，**允许清空**：服务端没有可打开的场次时必须把本地旧路径丢掉，
   // 否则换片 / 清理留痕后按钮仍指向上一部片（或已删除的目录）。
   const traceHtml = typeof status.trace_html === 'string' ? status.trace_html : '';
@@ -694,38 +726,65 @@ export function focusAgentActivity(): void {
   focusTimelineEntry(act);
 }
 
-/** 安全中断当前正在运行的本地模型短批或转写重任务。 */
-export async function cancelActiveAgentTask(): Promise<boolean> {
-  if (workspaceSync.cancelling) return false;
+/** 安全中断当前正在运行的本地模型短批或指定 ID 的任务。 */
+export async function cancelActiveAgentTask(targetId?: string): Promise<boolean> {
+  if (targetId ? Boolean(workspaceSync.cancellingIds[targetId]) : workspaceSync.cancelling) {
+    return false;
+  }
   const lb = workspaceSync.activeLocalBatch;
-  const job = workspaceSync.activeJob;
-  if (!lb && !job) return false;
-  workspaceSync.cancelling = true;
-  try {
+  let pick: ActiveJobTelemetry | null = null;
+  if (targetId) {
+    if (lb && lb.id === targetId) {
+      pick = lb;
+    } else {
+      pick =
+        workspaceSync.activeJobs.find((j) => j.id === targetId) ??
+        (workspaceSync.activeJob?.id === targetId ? workspaceSync.activeJob : null);
+    }
+  } else {
     if (lb && lb.status === 'running') {
+      pick = lb;
+    } else {
+      pick =
+        workspaceSync.activeJobs.find((j) => j.status === 'running' || j.status === 'queued') ??
+        workspaceSync.activeJob;
+    }
+  }
+  if (!pick || !pick.id) return false;
+  const isLocal = Boolean(lb && lb.id === pick.id) || String(pick.kind || '').startsWith('local_');
+  setCancellingId(pick.id, true);
+  try {
+    if (isLocal) {
+      if (pick.status !== 'running') {
+        setCancellingId(pick.id, false);
+        return false;
+      }
       const res = await api.cancelLocalBatch();
       if (res.cancelled) {
         toast('已发出停止指令，将在当前批结束后保存已完成批次');
       } else {
+        setCancellingId(pick.id, false);
         toast('当前没有正在运行的本地批处理任务');
       }
       void pollWorkspaceOnce();
       return Boolean(res.cancelled);
     }
-    if (job && (job.status === 'running' || job.status === 'queued')) {
-      const res = await api.cancelJob(job.id);
+    if (pick.status === 'running' || pick.status === 'queued') {
+      const res = await api.cancelJob(pick.id);
       if (res.cancelled) {
         toast('已发出取消指令，正在安全收尾');
       } else {
+        setCancellingId(pick.id, false);
         toast('任务已结束或不可取消');
       }
       void pollWorkspaceOnce();
       return Boolean(res.cancelled);
     }
+    setCancellingId(pick.id, false);
     return false;
   } catch (err) {
     toast(`中断失败：${(err as Error).message}`, 'error');
-    workspaceSync.cancelling = false;
+    setCancellingId(pick.id, false);
     return false;
   }
 }
@@ -764,6 +823,13 @@ export function applyDevAgentCockpit(seed: {
   workspaceSync.activeScope = seed.activeScope ?? null;
   workspaceSync.activeLocalBatch = seed.activeLocalBatch ?? null;
   workspaceSync.activeJob = seed.activeJob ?? seed.activeLocalBatch ?? null;
+  workspaceSync.activeJobs = seed.activeJob
+    ? [seed.activeJob]
+    : seed.activeLocalBatch
+      ? [seed.activeLocalBatch]
+      : [];
+  workspaceSync.cancellingIds = {};
+  workspaceSync.cancelling = false;
   workspaceSync.timeline = Array.isArray(seed.timeline) ? [...seed.timeline] : [];
   workspaceSync.activity = workspaceSync.timeline.length
     ? workspaceSync.timeline[workspaceSync.timeline.length - 1]
@@ -891,6 +957,7 @@ export function resetWorkspaceSync(): void {
   workspaceSync.activityVisible = false;
   workspaceSync.activeScope = null;
   workspaceSync.activeJob = null;
+  workspaceSync.activeJobs = [];
   workspaceSync.activeLocalBatch = null;
   workspaceSync.timeline = [];
   workspaceSync.globalTimeline = [];
@@ -898,6 +965,7 @@ export function resetWorkspaceSync(): void {
   workspaceSync.otherProjectsActivityCount = 0;
   workspaceSync.drawerOpen = false;
   workspaceSync.latestTraceHtml = '';
+  workspaceSync.cancellingIds = {};
   workspaceSync.cancelling = false;
   workspaceSync.deferredRefresh = false;
   workspaceSync.deferredDomains = [];

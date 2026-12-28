@@ -11,7 +11,10 @@
  */
 import { api } from './api';
 import type { JobSnapshot } from './api';
+import { handleBackgroundJobEvent } from './backgroundJobs.svelte';
 import type { ScriptCleanPayload, ScriptParseResult } from './opsApi';
+import { getActiveProjectId } from './projectApi';
+import { registerProjectHydrateHook, registerProjectResetHook } from './state/kernel.svelte';
 import {
   app,
   downloadVadAsset,
@@ -70,6 +73,8 @@ export const scriptAlign = $state({
 });
 
 let unsubscribe: (() => void) | null = null;
+let streamJobId = '';
+let streamProjectId = '';
 
 /** 当前对齐模型资产（`settings.data.vad_assets` 里 key=qwen3_aligner 的那一项）。 */
 export function alignerAsset() {
@@ -162,6 +167,18 @@ export function resetScriptAlign(): void {
   scriptAlign.stage = '';
 }
 
+registerProjectResetHook(() => {
+  resetScriptAlign();
+  scriptAlign.running = false;
+  scriptAlign.jobId = '';
+});
+registerProjectHydrateHook(() => {
+  if (streamJobId && streamProjectId && streamProjectId === getActiveProjectId()) {
+    scriptAlign.running = true;
+    scriptAlign.jobId = streamJobId;
+  }
+});
+
 /** 当前预览文本的非空行（保留 1 基原始行号，供服务端精确定位 QA）。 */
 export function scriptAlignLineItems(): Array<{ line_no: number; text: string }> {
   const out: Array<{ line_no: number; text: string }> = [];
@@ -179,7 +196,7 @@ export function scriptAlignLines(): string[] {
 }
 
 export function cancelScriptAlign(): void {
-  const id = scriptAlign.jobId || app.job?.id || '';
+  const id = scriptAlign.jobId || '';
   if (!id) return;
   void api.cancelJob(id).catch((err) => {
     toast((err as Error).message || '取消失败', 'error');
@@ -187,6 +204,8 @@ export function cancelScriptAlign(): void {
 }
 
 async function onScriptAlignDone(job: JobSnapshot): Promise<void> {
+  const jobProjectId = job.project_id || '';
+  if (jobProjectId && getActiveProjectId() && getActiveProjectId() !== jobProjectId) return;
   scriptAlign.running = false;
   scriptAlign.percent = 100;
   scriptAlign.percentFloat = 100;
@@ -209,6 +228,7 @@ async function onScriptAlignDone(job: JobSnapshot): Promise<void> {
   } catch {
     /* 刷新失败不挡结果提示：用户可手动切到核对台 */
   }
+  if (jobProjectId && getActiveProjectId() && getActiveProjectId() !== jobProjectId) return;
   const anomalies = summary.unmatched + summary.extra_speech;
   const extra = anomalies > 0 ? `，${anomalies} 项异常已进入质检队列` : '';
   toast(`台本强制对齐完成：${summary.cue_count} 条字幕${extra}`);
@@ -217,35 +237,81 @@ async function onScriptAlignDone(job: JobSnapshot): Promise<void> {
 
 function subscribeScriptAlign(job: JobSnapshot): void {
   unsubscribe?.();
-  unsubscribe = api.streamJob(job.id, (ev) => {
-    if (ev.job) app.job = ev.job;
-    if (ev.type === 'snapshot' && ev.job) {
-      scriptAlign.percent = ev.job.percent;
-      if (ev.job.stage) scriptAlign.stage = ev.job.stage;
+  unsubscribe = null;
+  const jobId = job.id;
+  const jobProjectId = job.project_id || getActiveProjectId();
+  let unsub: () => void = () => {};
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    unsub();
+    if (streamJobId === jobId) {
+      unsubscribe = null;
+      streamJobId = '';
+      streamProjectId = '';
     }
-    if (ev.type === 'progress') {
-      scriptAlign.percent = ev.percent ?? Math.round((ev.ratio ?? 0) * 100);
-      scriptAlign.percentFloat = ev.progress_pct ?? ev.percent ?? scriptAlign.percent;
-      scriptAlign.etaS = typeof ev.eta_s === 'number' ? ev.eta_s : null;
-      if (ev.stage) scriptAlign.stage = ev.stage;
-    }
-    if (ev.type === 'done' && ev.job) {
-      void onScriptAlignDone(ev.job);
-    }
-    if (ev.type === 'error') {
-      scriptAlign.running = false;
-      scriptAlign.etaS = null;
-      scriptAlign.error = ev.message || '台本对齐失败';
-      scriptAlign.stage = '';
-      toast(scriptAlign.error, 'error');
-    }
-    if (ev.type === 'cancelled') {
-      scriptAlign.running = false;
-      scriptAlign.etaS = null;
-      scriptAlign.stage = '';
-      toast('台本对齐已取消', 'warn');
-    }
-  });
+  };
+  streamJobId = jobId;
+  streamProjectId = jobProjectId;
+  unsub = api.streamJob(
+    jobId,
+    (ev) => {
+      const isActive = !jobProjectId || getActiveProjectId() === jobProjectId;
+      if (!isActive) {
+        handleBackgroundJobEvent(ev, {
+          id: jobId,
+          projectId: jobProjectId,
+          kind: 'script-align',
+          kindLabel: '台本对齐',
+          mediaName: job.media_name || '',
+          mediaPath: job.media_path || '',
+          slot: 'compute',
+          onTerminal: close,
+        });
+        return;
+      }
+      if (ev.job) app.job = ev.job;
+      if (ev.type === 'snapshot' && ev.job) {
+        scriptAlign.percent = ev.job.percent;
+        if (ev.job.stage) scriptAlign.stage = ev.job.stage;
+      }
+      if (ev.type === 'progress') {
+        scriptAlign.percent = ev.percent ?? Math.round((ev.ratio ?? 0) * 100);
+        scriptAlign.percentFloat = ev.progress_pct ?? ev.percent ?? scriptAlign.percent;
+        scriptAlign.etaS = typeof ev.eta_s === 'number' ? ev.eta_s : null;
+        if (ev.stage) scriptAlign.stage = ev.stage;
+      }
+      if (ev.type === 'done' && ev.job) {
+        close();
+        void onScriptAlignDone(ev.job);
+        return;
+      }
+      if (ev.type === 'error') {
+        scriptAlign.running = false;
+        scriptAlign.etaS = null;
+        scriptAlign.error = ev.message || '台本对齐失败';
+        scriptAlign.stage = '';
+        toast(scriptAlign.error, 'error');
+        close();
+      }
+      if (ev.type === 'cancelled') {
+        scriptAlign.running = false;
+        scriptAlign.etaS = null;
+        scriptAlign.stage = '';
+        toast('台本对齐已取消', 'warn');
+        close();
+      }
+    },
+    () => {
+      if (streamJobId === jobId) {
+        unsubscribe = null;
+        streamJobId = '';
+        streamProjectId = '';
+      }
+    },
+  );
+  unsubscribe = unsub;
 }
 
 /** 提交台本强制对齐任务。 */
@@ -272,6 +338,7 @@ export async function submitScriptAlign(): Promise<void> {
   scriptAlign.percentFloat = 0;
   scriptAlign.etaS = null;
   scriptAlign.stage = '正在提交台本对齐…';
+  const submitPid = getActiveProjectId();
   try {
     const job = await api.startScriptAlign({
       media_id: app.media.id,
@@ -282,10 +349,15 @@ export async function submitScriptAlign(): Promise<void> {
       reuse_existing_cues: scriptAlign.reuseExistingCues,
       separate_vocals: scriptAlign.separateVocals,
     });
+    if (submitPid && getActiveProjectId() !== submitPid) {
+      subscribeScriptAlign(job);
+      return;
+    }
     scriptAlign.jobId = job.id;
     app.job = job;
     subscribeScriptAlign(job);
   } catch (err) {
+    if (submitPid && getActiveProjectId() !== submitPid) return;
     scriptAlign.running = false;
     scriptAlign.stage = '';
     scriptAlign.error = (err as Error).message || '提交台本对齐失败';

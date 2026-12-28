@@ -34,16 +34,19 @@ def run_export(
     manager._emit(job, {"type": "start", "job": job.snapshot()})
     try:
         def on_progress(ratio: float, stage: str, extra: dict) -> None:
-            ratio = max(job.ratio, max(0.0, min(1.0, float(ratio))))
-            job.ratio = ratio
-            job.percent = int(ratio * 100)
-            job.stage = str(stage or job.stage)
-            # 字段白名单在 `payloads.export_progress_payload`（唯一实现）：
-            # 这里不再逐个 if，新增读数只改那一处。
-            manager._emit(
-                job,
-                payloads.export_progress_payload(ratio, job.percent, job.stage, extra),
-            )
+            with manager._lock:
+                if job.finished_at:
+                    return
+                ratio = max(job.ratio, max(0.0, min(1.0, float(ratio))))
+                job.ratio = ratio
+                job.percent = int(ratio * 100)
+                job.stage = str(stage or job.stage)
+                # 字段白名单在 `payloads.export_progress_payload`（唯一实现）：
+                # 这里不再逐个 if，新增读数只改那一处。
+                manager._emit(
+                    job,
+                    payloads.export_progress_payload(ratio, job.percent, job.stage, extra),
+                )
 
         result = video_export.run_export(
             media_path,

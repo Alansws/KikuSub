@@ -772,3 +772,88 @@ def test_dual_slot_launch_tts_hook_and_api_jobs_slots(tmp_path: Path) -> None:
     assert i_rec.token is not None and i_rec.token.is_set()
     mgr._finish(c_rec, "cancelled")
     mgr._finish(i_rec, "cancelled")
+
+
+def test_cancel_finished_job_returns_false_and_keeps_status(tmp_path: Path):
+    mgr = JobManager(tmp_path)
+    job = mgr._launch("custom", "x", "sess", None)
+    mgr._finish(job, "done")
+    assert mgr.cancel(job.id) is False
+    assert job.status == "done"
+    assert job.token is not None and not job.token.is_set()
+
+
+def test_cancel_is_idempotent_and_emits_cancelling_once(tmp_path: Path):
+    mgr = JobManager(tmp_path)
+    job = mgr._launch("custom", "x", "sess", None)
+    q = mgr.subscribe(job.id, None)
+    assert mgr.cancel(job.id) is True
+    assert mgr.cancel(job.id) is True
+    events = []
+    while not q.empty():
+        events.append(q.get_nowait())
+    assert [e["type"] for e in events] == ["snapshot", "cancelling"]
+    assert job.status == "cancelling"
+    mgr._finish(job, "cancelled", error="任务已取消")
+
+
+def test_subscribe_after_finish_gets_snapshot_and_single_terminal(tmp_path: Path):
+    mgr = JobManager(tmp_path)
+    job = mgr._launch("custom", "x", "sess", None)
+    mgr._finish(job, "done")
+    q = mgr.subscribe(job.id, None)
+    events = []
+    while not q.empty():
+        events.append(q.get_nowait())
+    assert [e["type"] for e in events] == ["snapshot", "done"]
+    assert job.subscribers == []
+
+
+def test_subscribe_in_finish_gap_still_receives_terminal(tmp_path: Path):
+    mgr = JobManager(tmp_path)
+    job = mgr._launch("custom", "x", "sess", None)
+    with mgr._lock:
+        job.status = "done"
+        job.finished_at = time.time()
+    q = mgr.subscribe(job.id, None)
+    first = q.get_nowait()
+    assert first["type"] == "snapshot"
+    assert len(job.subscribers) == 1
+    mgr._emit(job, {"type": "done", "job": job.snapshot()})
+    second = q.get_nowait()
+    assert second["type"] == "done"
+    assert q.empty()
+
+
+def test_start_custom_job_carries_project_and_media_metadata(tmp_path: Path):
+    import types
+
+    mgr = JobManager(tmp_path)
+    sess = types.SimpleNamespace(project_id="prj_abc123", media_path="")
+    media = tmp_path / "ep01.mkv"
+    job = mgr.start_custom_job(
+        "script-align",
+        "台本",
+        lambda j, p: {},
+        session=sess,
+        media_path=media,
+        session_id="sess-1",
+    )
+    deadline = time.time() + 5.0
+    while not job.finished_at and time.time() < deadline:
+        time.sleep(0.01)
+    snap = mgr.get_snapshot(job.id)
+    assert snap["project_id"] == "prj_abc123"
+    assert snap["media_name"] == "ep01.mkv"
+    assert snap["media_path"] == str(media)
+
+    legacy = mgr.start_custom_job(
+        "script-align",
+        "台本旧",
+        lambda j, p: {},
+        session_id="prj_legacy0001",
+    )
+    deadline = time.time() + 5.0
+    while not legacy.finished_at and time.time() < deadline:
+        time.sleep(0.01)
+    assert mgr.get_snapshot(legacy.id)["project_id"] == "prj_legacy0001"

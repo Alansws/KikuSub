@@ -1,13 +1,11 @@
 """重任务互斥与取消令牌。
 
-背景：Gradio 的队列默认允许 4 个事件并发，而模型引擎是进程内单例。
-如果沿用「模块级 threading.Event」，两个浏览器会话会互相打断，统计字段也会
-互相覆盖。这里把「谁能取消谁」收敛到一个显式注册表：
+进程内双槽（``compute`` / ``io``）并发与 ``JobRegistry`` 注册表：
 
-* 同一时刻只允许一个重任务（转写/局部转写）持有令牌；
-* 令牌归属于发起它的 Gradio session；
-* 只有令牌所属 session 才能取消它，别的会话点「打断」什么也不会发生；
-* 任务结束（包括异常/客户端断开）必须调用 ``finish`` 释放槽位。
+* 同一槽位同一时刻只允许一个重任务持有令牌；
+* ``compute`` 与 ``io`` 槽位相互独立，可并行运行；
+* 任务结束（包括异常/客户端断开）必须调用 ``finish`` 释放槽位；
+* 取消状态、事件广播与订阅管理由服务层 ``server.job_registry`` 负责。
 
 本模块只依赖标准库，便于在轻量 CI 中直接测试。
 """
@@ -143,37 +141,6 @@ class JobRegistry:
             token.finished_at = token.finished_at or time.time()
         return owned
 
-    def cancel_for_session(
-        self,
-        session_hash: str | None,
-        *,
-        slot: str | None = None,
-    ) -> tuple[bool, str]:
-        """取消该会话自己的任务。
-
-        返回 ``(是否真的发出了取消, 给用户的说明)``。别的会话的任务永远不会被取消。
-        """
-        slots_to_check = (slot,) if slot is not None else VALID_SLOTS
-        with self._lock:
-            active_tokens = [
-                tok
-                for s in slots_to_check
-                if (tok := self._slots.get(s)) is not None and not tok.finished
-            ]
-        if not active_tokens:
-            return False, "当前会话没有正在运行的任务。"
-        owner = self._session(session_hash)
-        owned_tokens = [tok for tok in active_tokens if tok.session_hash == owner]
-        if not owned_tokens:
-            return False, (
-                "另一个会话正在运行任务，本会话没有可打断的任务；"
-                "为避免误伤，已忽略本次打断请求。"
-            )
-        for tok in owned_tokens:
-            tok.cancel()
-        ids = ", ".join(tok.short_id() for tok in owned_tokens)
-        return True, f"已向任务 {ids} 发送打断指令。"
-
     def active(self, slot: str | None = None) -> CancelToken | None:
         with self._lock:
             if slot is not None:
@@ -191,16 +158,6 @@ class JobRegistry:
                 s: (tok if tok is not None and not tok.finished else None)
                 for s, tok in self._slots.items()
             }
-
-    def busy_reason(self, slot: str = SLOT_COMPUTE) -> str:
-        token = self.active(slot)
-        if token is None or token.finished:
-            return ""
-        slot_label = SLOT_LABELS.get(slot, slot)
-        return (
-            f"{slot_label}已有任务在运行（{token.label or token.short_id()}）。"
-            "同一槽位只允许一个任务；请等它结束，或由发起它的窗口点「中断打断」。"
-        )
 
     def reset(self) -> None:
         """主要给测试用：强制清空所有槽位。"""

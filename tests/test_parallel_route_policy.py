@@ -45,7 +45,8 @@ def test_all_non_get_api_routes_are_explicitly_classified(tmp_path):
         for method in item
         if method.upper() not in ("GET", "HEAD", "OPTIONS", "PARAMETERS")
     }
-    assert len(discovered) >= 230, f"枚举到的非 GET 路由数异常偏少：{len(discovered)}"
+    # 删除批量队列 12 条写路由后实测 221 条
+    assert len(discovered) >= 220, f"枚举到的非 GET 路由数异常偏少：{len(discovered)}"
 
     allow = cp.ALLOW_WITHOUT_LEASE
     leased = cp.LEASE_REQUIRED

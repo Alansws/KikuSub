@@ -150,8 +150,7 @@ def workspace_status(
     )
     active_jobs: list[dict] = []
     background_jobs: list[dict] = []
-    for active in request.app.state.jobs.active_jobs():
-        snap = active.snapshot()
+    for snap in request.app.state.jobs.active_snapshots():
         job_payload = {
             "id": snap["id"],
             "job_id": snap["id"],
@@ -173,13 +172,12 @@ def workspace_status(
             "media_path": snap.get("media_path", ""),
         }
         job_pid = str(snap.get("project_id") or "")
-        job_sid = str(snap.get("session_id") or getattr(active, "session_id", "") or "")
+        job_sid = str(snap.get("session_id") or "")
         same_target = (job_pid == current_pid) if job_pid else (not job_sid or job_sid == session.id)
         if same_target:
             active_jobs.append(job_payload)
         else:
             background_jobs.append({**job_payload, "session_id": job_sid})
-    active_job = active_jobs[0] if active_jobs else None
     raw_local_batch = active_local_batch(request.app)
     local_batch = None
     if raw_local_batch is not None:
@@ -188,25 +186,28 @@ def workspace_status(
         same_lb = (lb_pid == current_pid) if lb_pid else (not lb_sid or lb_sid == session.id)
         if same_lb:
             local_batch = raw_local_batch
-            if active_job is None:
-                active_job = {
-                    "id": local_batch.get("id", ""),
-                    "job_id": local_batch.get("id", ""),
-                    "kind": local_batch.get("kind", "local_batch"),
-                    "status": local_batch.get("status", "running"),
-                    "percent": local_batch.get("percent", 0),
-                    "stage": local_batch.get("stage", ""),
-                    "elapsed_s": local_batch.get("elapsed_s", 0.0),
-                    "eta_s": local_batch.get("eta_s"),
-                    "rate_label": local_batch.get("rate_label", ""),
-                    "scope_label": local_batch.get("scope_label", ""),
-                    "model": local_batch.get("model", ""),
-                    "context_length": local_batch.get("context_length"),
-                    "cancelable": bool(local_batch.get("cancelable", True)),
-                    "project_id": lb_pid,
-                    "media_name": raw_local_batch.get("media_name", ""),
-                    "media_path": raw_local_batch.get("media_path", ""),
-                }
+            lb_id = local_batch.get("id", "")
+            lb_payload = {
+                **raw_local_batch,
+                "id": lb_id,
+                "job_id": lb_id,
+                "kind": raw_local_batch.get("kind", "local_batch"),
+                "status": raw_local_batch.get("status", "running"),
+                "percent": raw_local_batch.get("percent", 0),
+                "stage": raw_local_batch.get("stage", ""),
+                "elapsed_s": raw_local_batch.get("elapsed_s", 0.0),
+                "eta_s": raw_local_batch.get("eta_s"),
+                "rate_label": raw_local_batch.get("rate_label", ""),
+                "scope_label": raw_local_batch.get("scope_label", ""),
+                "model": raw_local_batch.get("model", ""),
+                "context_length": raw_local_batch.get("context_length"),
+                "cancelable": bool(raw_local_batch.get("cancelable", True)),
+                "project_id": lb_pid,
+                "media_name": raw_local_batch.get("media_name", ""),
+                "media_path": raw_local_batch.get("media_path", ""),
+            }
+            if not any(item.get("id") == lb_id for item in active_jobs):
+                active_jobs.append(lb_payload)
         else:
             background_jobs.append(
                 {
@@ -222,6 +223,7 @@ def workspace_status(
                     "media_path": raw_local_batch.get("media_path", ""),
                 }
             )
+    active_job = active_jobs[0] if active_jobs else None
     background_job = background_jobs[0] if background_jobs else None
     concurrent_session_warning = False
     revs = session.revisions()

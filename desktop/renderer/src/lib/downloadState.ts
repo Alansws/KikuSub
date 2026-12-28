@@ -13,7 +13,7 @@ export interface DownloadProgress {
   label: string;
   percent: number;
   stage: string;
-  status: 'running' | 'done' | 'error';
+  status: 'running' | 'done' | 'error' | 'cancelled';
   /** 后端估算的剩余秒数（未知为 null）。 */
   etaS?: number | null;
 }
@@ -58,6 +58,9 @@ export function reduceDownload(
   }
   if (event.type === 'error') {
     return { ...current, stage: event.message || '下载失败', status: 'error', etaS: null };
+  }
+  if (event.type === 'cancelled') {
+    return { ...current, stage: event.message || '下载已取消', status: 'cancelled', etaS: null };
   }
   return current;
 }

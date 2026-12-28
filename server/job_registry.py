@@ -84,7 +84,18 @@ class JobRecord:
         """按阶段内段/条数滑动窗口推算吞吐与 ETA（实现搬在 `payloads.py`，纯计算）。"""
         payloads.update_job_telemetry(self, ratio, stage, now)
 
+    def effective_status(self) -> str:
+        if (
+            self.token is not None
+            and self.token.is_set()
+            and not self.finished_at
+            and self.status in {"queued", "running"}
+        ):
+            return "cancelling"
+        return self.status
+
     def snapshot(self) -> dict:
+        status = self.effective_status()
         elapsed_s = (
             round(max(0.0, (self.finished_at or time.time()) - self.started_at), 2)
             if self.started_at
@@ -94,7 +105,7 @@ class JobRecord:
             "id": self.id,
             "kind": self.kind,
             "slot": self.slot,
-            "status": self.status,
+            "status": status,
             "ratio": self.ratio,
             "percent": self.percent,
             "stage": self.stage,
@@ -111,7 +122,7 @@ class JobRecord:
             "cancelable": bool(
                 self.cancelable
                 and not self.finished_at
-                and self.status in {"queued", "running"}
+                and status in {"queued", "running"}
             ),
             "silent_finish": bool(self.silent_finish),
             "session_id": self.session_id,
@@ -240,49 +251,54 @@ class JobManagerBase:
         ).start()
 
     def _progress(self, job: JobRecord, ratio: float, stage: str) -> None:
-        # 引擎可能先报 2%（抽音频）再报 1%（载模型）；保持单调，避免进度倒退。
-        ratio = max(job.ratio, max(0.0, min(1.0, float(ratio))))
-        job.ratio = ratio
-        job.percent = int(ratio * 100)
-        job.stage = stage
-        job.update_telemetry(ratio, stage)
-        elapsed_s = (
-            round(max(0.0, time.time() - job.started_at), 2) if job.started_at else 0.0
-        )
-        self._emit(
-            job,
-            {
-                "type": "progress",
-                "ratio": round(ratio, 4),
-                "percent": job.percent,
-                "stage": stage,
-                "elapsed_s": elapsed_s,
-                "eta_s": job.eta_s,
-                "rate_label": job.rate_label,
-            },
-        )
+        with self._lock:
+            if job.finished_at:
+                return
+            # 引擎可能先报 2%（抽音频）再报 1%（载模型）；保持单调，避免进度倒退。
+            ratio = max(job.ratio, max(0.0, min(1.0, float(ratio))))
+            job.ratio = ratio
+            job.percent = int(ratio * 100)
+            job.stage = stage
+            job.update_telemetry(ratio, stage)
+            elapsed_s = (
+                round(max(0.0, time.time() - job.started_at), 2) if job.started_at else 0.0
+            )
+            self._emit(
+                job,
+                {
+                    "type": "progress",
+                    "ratio": round(ratio, 4),
+                    "percent": job.percent,
+                    "stage": stage,
+                    "elapsed_s": elapsed_s,
+                    "eta_s": job.eta_s,
+                    "rate_label": job.rate_label,
+                },
+            )
 
     def cancel(self, job_id: str) -> bool:
         job = self.get(job_id)
-        if job.token is None or job.finished_at:
-            return False
-        job.token.cancel()
-        job.status = "cancelling"
-        self._emit(job, {"type": "cancelling", "message": "已发送取消指令"})
+        with self._lock:
+            if job.token is None or job.finished_at:
+                return False
+            if job.token.is_set():
+                return True
+            job.token.cancel()
+            job.status = "cancelling"
+            self._emit(job, {"type": "cancelling", "message": "已发送取消指令"})
         return True
 
     def cancel_all(self, reason: str = "应用正在退出") -> int:
         """退出/父进程消失时向所有在跑的任务发取消信号。"""
         count = 0
         with self._lock:
-            jobs = list(self._jobs.values())
-        for job in jobs:
-            if job.token is None or job.finished_at:
-                continue
-            job.token.cancel()
-            job.status = "cancelling"
-            count += 1
-            self._emit(job, {"type": "cancelling", "message": reason})
+            for job in self._jobs.values():
+                if job.token is None or job.finished_at or job.token.is_set():
+                    continue
+                job.token.cancel()
+                job.status = "cancelling"
+                count += 1
+                self._emit(job, {"type": "cancelling", "message": reason})
         return count
 
     # -- 查询 / 订阅 --------------------------------------------------------
@@ -349,6 +365,10 @@ class JobManagerBase:
                     result.append(job)
             return result
 
+    def active_snapshots(self) -> list[dict]:
+        with self._lock:
+            return [job.snapshot() for job in self._jobs.values() if not job.finished_at]
+
     def active_slots(self) -> dict[str, dict | None]:
         with self._lock:
             out: dict[str, dict | None] = {}
@@ -365,13 +385,17 @@ class JobManagerBase:
         job = self.get(job_id)
         queue: asyncio.Queue = asyncio.Queue(maxsize=EVENT_HISTORY)
         with self._lock:
-            job.subscribers.append((queue, loop or job.loop))
-        queue.put_nowait({"type": "snapshot", "job": job.snapshot()})
-        if job.finished_at:
-            for event in reversed(job.events):
-                if event.get("type") in TERMINAL_EVENTS:
-                    queue.put_nowait(event)
-                    break
+            terminal = None
+            if job.finished_at:
+                for event in reversed(job.events):
+                    if event.get("type") in TERMINAL_EVENTS:
+                        terminal = event
+                        break
+            if terminal is None:
+                job.subscribers.append((queue, loop or job.loop))
+            queue.put_nowait({"type": "snapshot", "job": job.snapshot()})
+            if terminal is not None:
+                queue.put_nowait(terminal)
         return queue
 
     def unsubscribe(self, job_id: str, queue: asyncio.Queue) -> None:
@@ -408,7 +432,7 @@ class JobManagerBase:
                     "job_id": job.id,
                     "kind": job.kind,
                     "slot": job.slot,
-                    "status": job.status,
+                    "status": job.effective_status(),
                     "percent": job.percent,
                     "stage": job.stage,
                     "event": etype,
@@ -427,7 +451,7 @@ class JobManagerBase:
         event_type: str | None = None,
         message: str | None = None,
     ) -> None:
-        """原子释放单槽并发布终态：先 finish token，同锁写终态与快照，锁外广播。"""
+        """原子释放单槽并发布终态：同锁完成 finish token、写终态、快照与事件广播。"""
         with self._lock:
             self._registry.finish(job.token)
             job.status = status
@@ -435,27 +459,27 @@ class JobManagerBase:
                 job.error = error
             job.finished_at = time.time()
             snap = job.snapshot()
-        etype = event_type or status
-        payload: dict = {"type": etype, "job": snap}
-        msg = message if message is not None else (error or ("" if etype in ("error", "cancelled") else None))
-        if msg is not None:
-            payload["message"] = msg
-        self._emit(job, payload)
+            etype = event_type or status
+            payload: dict = {"type": etype, "job": snap}
+            msg = message if message is not None else (error or ("" if etype in ("error", "cancelled") else None))
+            if msg is not None:
+                payload["message"] = msg
+            self._emit(job, payload)
 
     def _emit(self, job: JobRecord, event: dict) -> None:
-        job.events.append(event)
         with self._lock:
+            job.events.append(event)
             subscribers = list(job.subscribers)
-        for queue, loop in subscribers:
-            if loop is not None and loop.is_running():
-                try:
-                    loop.call_soon_threadsafe(payloads.offer_queue, queue, event)
-                except RuntimeError:
-                    # 事件循环已关闭（进程收尾），静默丢弃即可
-                    pass
-            else:
-                payloads.offer_queue(queue, event)
-        self._emit_workspace_job_event(job, event)
+            for queue, loop in subscribers:
+                if loop is not None and loop.is_running():
+                    try:
+                        loop.call_soon_threadsafe(payloads.offer_queue, queue, event)
+                    except RuntimeError:
+                        # 事件循环已关闭（进程收尾），静默丢弃即可
+                        pass
+                else:
+                    payloads.offer_queue(queue, event)
+            self._emit_workspace_job_event(job, event)
 
     def _prune_locked(self) -> None:
         prune_jobs(self._jobs, JOB_RETENTION)

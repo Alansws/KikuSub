@@ -16,26 +16,29 @@ log = logging.getLogger("kikusub.server.jobs")
 
 
 def proxy_progress(job: JobRecord, event: dict, manager: JobManagerBase) -> None:
-    if (percent := event.get("percent")) is not None:
-        # 与转写一致：只取单调最大值，进度条绝不倒走
-        job.ratio = max(job.ratio, max(0.0, min(1.0, percent / 100.0)))
-        job.percent = int(job.ratio * 100)
-    job.stage = str(event.get("stage") or job.stage)
-    if (eta := event.get("eta_s")) is not None:
-        job.eta_s = round(max(0.0, float(eta)), 2)
-    elif job.ratio > 0:
-        job.update_telemetry(job.ratio, job.stage)
-    manager._emit(
-        job,
-        {
-            "type": "progress",
-            **event,
-            "job_percent": job.percent,
-            "eta_s": job.eta_s,
-            "progress_pct": event.get("progress_pct", job.percent),
-            "elapsed_s": job.snapshot()["elapsed_s"],
-        },
-    )
+    with manager._lock:
+        if job.finished_at:
+            return
+        if (percent := event.get("percent")) is not None:
+            # 与转写一致：只取单调最大值，进度条绝不倒走
+            job.ratio = max(job.ratio, max(0.0, min(1.0, percent / 100.0)))
+            job.percent = int(job.ratio * 100)
+        job.stage = str(event.get("stage") or job.stage)
+        if (eta := event.get("eta_s")) is not None:
+            job.eta_s = round(max(0.0, float(eta)), 2)
+        elif job.ratio > 0:
+            job.update_telemetry(job.ratio, job.stage)
+        manager._emit(
+            job,
+            {
+                "type": "progress",
+                **event,
+                "job_percent": job.percent,
+                "eta_s": job.eta_s,
+                "progress_pct": event.get("progress_pct", job.percent),
+                "elapsed_s": job.snapshot()["elapsed_s"],
+            },
+        )
 
 
 def run_proxy(manager: JobManagerBase, job: JobRecord, media_path: Path, media_id: str = "") -> None:
@@ -176,16 +179,19 @@ def run_fetch(
             def on_progress(ratio: float, stage: str) -> None:
                 # 下载器只在开始时给一帧「正在连接镜像」，不要用它覆盖磁盘估算
                 if stage:
-                    job.stage = stage
-                    manager._emit(
-                        job,
-                        {
-                            "type": "progress",
-                            "ratio": round(job.ratio, 4),
-                            "percent": job.percent,
-                            "stage": stage,
-                        },
-                    )
+                    with manager._lock:
+                        if job.finished_at:
+                            return
+                        job.stage = stage
+                        manager._emit(
+                            job,
+                            {
+                                "type": "progress",
+                                "ratio": round(job.ratio, 4),
+                                "percent": job.percent,
+                                "stage": stage,
+                            },
+                        )
 
             ensure(on_progress)
 

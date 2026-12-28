@@ -561,9 +561,6 @@ test('三个红框与核心页面禁止回流：灰字按钮覆写 / 页头摘�
 
   const qaItem = fs.readFileSync(path.join(SRC, 'components/qa/QaListenItem.svelte'), 'utf8');
   assert.doesNotMatch(qaItem, /🎧/, 'QaListenItem 禁止用 Emoji 充当复核图标');
-
-  const bq = fs.readFileSync(path.join(SRC, 'components/BatchQueueModal.svelte'), 'utf8');
-  assert.doesNotMatch(bq, />\s*[↑↓]\s*<\/IconButton>/, 'BatchQueueModal 禁止在 IconButton 里手打 ↑/↓');
 });
 
 // ---------------------------------------------------------------- 基线维护

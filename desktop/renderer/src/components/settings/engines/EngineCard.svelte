@@ -23,7 +23,7 @@
   }: {
     engine: EngineInfo;
     active?: boolean;
-    download?: { percent: number; stage: string; status: 'running' | 'done' | 'error' } | null;
+    download?: { percent: number; stage: string; status: 'running' | 'done' | 'error' | 'cancelled' } | null;
     busy?: boolean;
     onToggle: () => void;
     onDownload: () => void;

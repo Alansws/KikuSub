@@ -21,7 +21,7 @@ import {
   resetExportProgress,
   syncClientState,
 } from './exportStore.svelte';
-import { cancelExportStream } from './jobWatcher.svelte';
+import { cancelAllJobStreams } from './jobWatcher.svelte';
 import { isSubtitlePath, pickSubtitleStartDir, pickVideoExportDir } from './mediaPath';
 import {
   readLastMedia,
@@ -135,6 +135,7 @@ export function markSidecarDown() {
   app.undoLabel = '';
   app.redoLabel = '';
   runProjectResetHooks();
+  aiBridge.reset();
   findState.open = false;
   findState.query = '';
   findState.replacement = '';
@@ -147,7 +148,7 @@ export function markSidecarDown() {
   app.jobKind = '';
   app.qaFillId = '';
   markExportDisconnected();
-  cancelExportStream();
+  cancelAllJobStreams();
   resetExportProgress();
   play.time = 0;
   play.playing = false;

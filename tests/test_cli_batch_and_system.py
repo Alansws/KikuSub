@@ -1,4 +1,4 @@
-"""Phase 2 CLI 测试：批量队列 (`batch`)、系统控制 (`system` / `report`)。"""
+"""Phase 2 CLI 测试：系统控制 (`system` / `report`)。"""
 
 from __future__ import annotations
 
@@ -6,71 +6,6 @@ import json
 
 from tools.kikusub import kikusub
 from tests.cli_test_helpers import _Handler, _runtime
-
-
-def test_batch_enqueue_default_steps_and_list(server, tmp_path, capsys):
-    seen_enq = []
-
-    def handle_enqueue(h, b):
-        seen_enq.append(b)
-        return (
-            200,
-            {
-                "added": [{"id": "b1", "title": "ep01.mkv", "steps": ["transcribe"], "status": "queued"}],
-                "snapshot": {
-                    "paused": False,
-                    "running_id": "",
-                    "counts": {"total": 1, "queued": 1, "running": 0, "done": 0, "failed": 0},
-                    "items": [{"id": "b1", "title": "ep01.mkv", "steps": ["transcribe"], "status": "queued", "percent": 0}],
-                },
-            },
-        )
-
-    _Handler.routes = {
-        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
-        ("POST", "/api/batch/enqueue"): handle_enqueue,
-        ("GET", "/api/batch"): lambda h, b: (
-            200,
-            {
-                "paused": False,
-                "running_id": "",
-                "counts": {"total": 1, "queued": 0, "running": 0, "done": 1, "failed": 0},
-                "items": [{"id": "b1", "title": "ep01.mkv", "steps": ["transcribe"], "status": "done", "percent": 100}],
-            },
-        ),
-    }
-    rt = _runtime(tmp_path, server)
-    assert kikusub.main(["batch", "enqueue", str(tmp_path / "ep01.mkv"), "--json", "--runtime", str(rt)]) == 0
-    out = json.loads(capsys.readouterr().out)
-    assert len(out["added"]) == 1
-    assert "steps" not in seen_enq[0]  # 默认不传 --steps 时不覆盖后端默认 ["transcribe"]
-
-    assert kikusub.main(["batch", "wait", "--quiet", "--json", "--runtime", str(rt)]) == 0
-    wait_out = json.loads(capsys.readouterr().out)
-    assert wait_out["counts"]["done"] == 1
-
-
-def test_batch_pause_resume_config_retry_clear(server, tmp_path, capsys):
-    calls = []
-    _Handler.routes = {
-        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
-        ("POST", "/api/batch/pause"): lambda h, b: (calls.append("pause"), (200, {"paused": True, "counts": {}, "items": []}))[1],
-        ("POST", "/api/batch/resume"): lambda h, b: (calls.append("resume"), (200, {"paused": False, "counts": {}, "items": []}))[1],
-        ("POST", "/api/batch/apply-config"): lambda h, b: (calls.append(("config", b)), (200, {"paused": False, "counts": {}, "items": []}))[1],
-        ("POST", "/api/batch/retry-failed"): lambda h, b: (calls.append("retry-failed"), (200, {"paused": False, "counts": {}, "items": []}))[1],
-        ("POST", "/api/batch/clear-failed"): lambda h, b: (calls.append("clear-failed"), (200, {"paused": False, "counts": {}, "items": []}))[1],
-    }
-    rt = _runtime(tmp_path, server)
-    assert kikusub.main(["batch", "pause", "--json", "--runtime", str(rt)]) == 0
-    assert kikusub.main(["batch", "resume", "--json", "--runtime", str(rt)]) == 0
-    assert kikusub.main(["batch", "config", "--steps", "transcribe,translate", "--lang", "zh-Hans", "--json", "--runtime", str(rt)]) == 0
-    assert kikusub.main(["batch", "retry-failed", "--json", "--runtime", str(rt)]) == 0
-    assert kikusub.main(["batch", "clear", "--failed", "--json", "--runtime", str(rt)]) == 0
-    capsys.readouterr()
-    assert calls[0] == "pause"
-    assert calls[1] == "resume"
-    assert calls[2][1]["steps"] == ["transcribe", "translate"]
-    assert calls[2][1]["target_lang"] == "zh-Hans"
 
 
 def test_system_memory_release_unload_storage_report(server, tmp_path, capsys):

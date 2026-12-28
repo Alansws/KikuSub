@@ -10,7 +10,6 @@ try:
     from tools.kikusub import cmd_ai as _cmd_ai_mod
     from tools.kikusub import cmd_ai_cloud as _cmd_ai_cloud_mod
     from tools.kikusub import cmd_backup as _cmd_backup_mod
-    from tools.kikusub import cmd_batch as _cmd_batch_mod
     from tools.kikusub import cmd_collection as _cmd_collection_mod
     from tools.kikusub import cmd_cues as _cmd_cues_mod
     from tools.kikusub import cmd_diag as _cmd_diag_mod
@@ -27,7 +26,6 @@ except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻�
     import cmd_ai as _cmd_ai_mod  # type: ignore[no-redef]
     import cmd_ai_cloud as _cmd_ai_cloud_mod  # type: ignore[no-redef]
     import cmd_backup as _cmd_backup_mod  # type: ignore[no-redef]
-    import cmd_batch as _cmd_batch_mod  # type: ignore[no-redef]
     import cmd_collection as _cmd_collection_mod  # type: ignore[no-redef]
     import cmd_cues as _cmd_cues_mod  # type: ignore[no-redef]
     import cmd_diag as _cmd_diag_mod  # type: ignore[no-redef]
@@ -49,7 +47,6 @@ CMD_MODULES = (
     _cmd_export_mod,
     _cmd_diag_mod,
     _cmd_ui_mod,
-    _cmd_batch_mod,
     _cmd_system_mod,
     _cmd_style_mod,
     _cmd_prompts_mod,
@@ -71,7 +68,6 @@ SUB_ATTRS = (
     "fillers_action",
     "export_action",
     "ui_action",
-    "batch_action",
     "system_action",
     "style_action",
     "prompts_action",

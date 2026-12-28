@@ -27,28 +27,6 @@ def test_second_start_is_rejected_while_active():
     with pytest.raises(JobBusy) as info:
         registry.start("session-b", "转写 B")
     assert info.value.active is first
-    assert "转写 A" in registry.busy_reason()
-
-
-def test_only_owner_session_can_cancel():
-    registry = JobRegistry()
-    token = registry.start("session-a", "转写 A")
-
-    ok, _ = registry.cancel_for_session("session-b")
-    assert ok is False
-    assert token.is_set() is False
-
-    ok, message = registry.cancel_for_session("session-a")
-    assert ok is True
-    assert token.is_set() is True
-    assert token.short_id() in message
-
-
-def test_cancel_without_active_job_is_harmless():
-    registry = JobRegistry()
-    ok, message = registry.cancel_for_session("session-a")
-    assert ok is False
-    assert "没有正在运行" in message
 
 
 def test_stale_finish_cannot_release_new_job():
@@ -59,17 +37,6 @@ def test_stale_finish_cannot_release_new_job():
 
     assert registry.finish(first) is False
     assert registry.active() is second
-
-
-def test_anonymous_sessions_still_isolated():
-    registry = JobRegistry()
-    token = registry.start(None, "匿名任务")
-    # None 会被规范化为 anonymous；未知会话不能取消它
-    ok, _ = registry.cancel_for_session("someone-else")
-    assert ok is False
-    ok, _ = registry.cancel_for_session(None)
-    assert ok is True
-    assert token.is_set()
 
 
 def test_cancel_event_can_wake_waiters():
@@ -130,22 +97,6 @@ def test_same_slot_conflict_reports_slot_and_active_token():
     assert exc.value.slot == SLOT_IO
     assert exc.value.active is io_tok
     assert "网络 I/O 槽" in str(exc.value)
-    assert "网络 I/O 槽" in registry.busy_reason(SLOT_IO)
-
-
-def test_cancel_for_session_with_slot_filter():
-    registry = JobRegistry()
-    c_tok = registry.start("s1", "转写", slot=SLOT_COMPUTE)
-    i_tok = registry.start("s1", "润色", slot=SLOT_IO)
-
-    ok, _ = registry.cancel_for_session("s1", slot=SLOT_IO)
-    assert ok is True
-    assert i_tok.is_set() is True
-    assert c_tok.is_set() is False
-
-    ok_all, _ = registry.cancel_for_session("s1")
-    assert ok_all is True
-    assert c_tok.is_set() is True
 
 
 def test_invalid_slot_raises_value_error():

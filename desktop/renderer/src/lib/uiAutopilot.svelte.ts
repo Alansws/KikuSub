@@ -8,7 +8,6 @@
 import { tick } from 'svelte';
 
 import { req } from './api';
-import { closeBatchModal, openBatchModal } from './batchStore.svelte';
 import { commandPalette } from './commandPalette.svelte';
 import { dual } from './dualReview.svelte';
 import {
@@ -60,8 +59,6 @@ const VALID_ACTIONS = [
   'review.toggle_glossary',
   'review.toggle_fullscreen',
   'review.seek',
-  'batch.open',
-  'batch.close',
   'style.open_drawer',
   'style.close_drawer',
   'glossary.open_drawer',
@@ -96,7 +93,7 @@ function currentModal(): string {
 }
 
 function availableActionsForView(view: View): string[] {
-  const base = ['sidebar.toggle', 'batch.open', 'batch.close', 'modal.open_shortcuts', 'modal.open_palette', 'modal.close'];
+  const base = ['sidebar.toggle', 'modal.open_shortcuts', 'modal.open_palette', 'modal.close'];
   if (view === 'review') {
     return [
       ...base,
@@ -204,12 +201,6 @@ async function runAct(params: Record<string, unknown>): Promise<Record<string, u
       await toggleStageFullscreen(frame);
       break;
     }
-    case 'batch.open':
-      openBatchModal();
-      break;
-    case 'batch.close':
-      closeBatchModal();
-      break;
     case 'style.open_drawer': {
       const id = String(args.id ?? '').trim();
       const row = styleMemory.examples.find((item) => item.id === id);
@@ -278,7 +269,6 @@ async function runAct(params: Record<string, unknown>): Promise<Record<string, u
       break;
     case 'modal.close':
       closeSettings();
-      closeBatchModal();
       shortcuts.open = false;
       commandPalette.open = false;
       break;

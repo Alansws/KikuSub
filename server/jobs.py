@@ -321,9 +321,10 @@ class JobManager(JobManagerBase):
         loop: asyncio.AbstractEventLoop | None = None,
         model: str = "",
         scope_label: str = "",
+        session=None, media_path: Path | str | None = None,
     ) -> JobRecord:
         """通用单槽任务：`fn(job, progress)` 在 worker 线程里执行并返回 result dict。"""
-        job = self._launch(kind, label, session_id, loop, scope_label=scope_label, model=model, **self._pmeta(None, None, session_id))
+        job = self._launch(kind, label, session_id, loop, scope_label=scope_label, model=model, **self._pmeta(session, media_path, session_id))
         self._spawn(self._run_custom_job, job, fn)
         return job
 

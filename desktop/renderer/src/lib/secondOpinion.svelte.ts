@@ -14,6 +14,8 @@
 
 import { api, type JobEvent } from './api';
 import { errorText } from './errorText';
+import { getActiveProjectId } from './projectApi';
+import { registerProjectResetHook } from './state/kernel.svelte';
 import { app, toast, updateCue } from './store.svelte';
 import {
   MAX_BATCH,
@@ -198,7 +200,16 @@ export function resultEngineLabel(): string {
   return secondOpinion.engine ? engineLabel(secondOpinion.engine) : '';
 }
 
+let streamUnsub: (() => void) | null = null;
+let runSeq = 0;
+
+function closeStream(): void {
+  streamUnsub?.();
+  streamUnsub = null;
+}
+
 function reset(): void {
+  runSeq += 1;
   secondOpinion.status = 'idle';
   secondOpinion.engine = '';
   secondOpinion.jobId = '';
@@ -209,6 +220,7 @@ function reset(): void {
   secondOpinion.requested = [];
   secondOpinion.error = '';
   secondOpinion.index = -1;
+  closeStream();
   // 注意：不重置 reviewEngine.preferred——那是用户跨这次复核记住的选择。
 }
 
@@ -231,7 +243,12 @@ export function alternativeText(index: number): string {
   return matchingRecord(index)?.text ?? '';
 }
 
-function onEvent(event: JobEvent): void {
+function onEvent(event: JobEvent, expectedJobId = '', expectedPid = ''): void {
+  if (expectedJobId && secondOpinion.jobId !== expectedJobId) return;
+  if (expectedPid && getActiveProjectId() && getActiveProjectId() !== expectedPid) {
+    closeStream();
+    return;
+  }
   if (event.type === 'progress') {
     secondOpinion.ratio = Math.max(secondOpinion.ratio, event.ratio ?? 0);
     secondOpinion.etaS = typeof event.eta_s === 'number' ? event.eta_s : null;
@@ -256,16 +273,45 @@ function onEvent(event: JobEvent): void {
     secondOpinion.ratio = 1;
     secondOpinion.etaS = null;
     secondOpinion.stage = '';
+    closeStream();
     return;
   }
   if (event.type === 'error') {
     secondOpinion.status = 'error';
     secondOpinion.etaS = null;
     secondOpinion.error = event.message || '复核失败';
+    closeStream();
     return;
   }
   if (event.type === 'cancelled') {
     reset();
+  }
+}
+
+async function handleClose(expectedJobId: string, expectedPid: string, attempt = 0): Promise<void> {
+  if (secondOpinion.status !== 'running' || secondOpinion.jobId !== expectedJobId) return;
+  try {
+    const snapshot = await api.getJob(expectedJobId);
+    if (secondOpinion.status !== 'running' || secondOpinion.jobId !== expectedJobId) return;
+    if (snapshot.status === 'cancelled') {
+      onEvent({ type: 'cancelled' }, expectedJobId, expectedPid);
+      return;
+    }
+    if (snapshot.status === 'done') {
+      onEvent({ type: 'done', job: snapshot }, expectedJobId, expectedPid);
+      return;
+    }
+    if (snapshot.status === 'error') {
+      onEvent({ type: 'error', message: snapshot.error || '复核失败' }, expectedJobId, expectedPid);
+      return;
+    }
+    if (attempt < 5) {
+      window.setTimeout(() => void handleClose(expectedJobId, expectedPid, attempt + 1), 800);
+      return;
+    }
+    onEvent({ type: 'error', message: '复核任务连接已断开' }, expectedJobId, expectedPid);
+  } catch {
+    onEvent({ type: 'error', message: '复核任务中断（连接已断开）' }, expectedJobId, expectedPid);
   }
 }
 
@@ -304,6 +350,8 @@ export async function runSecondOpinion(indices: number[]): Promise<void> {
   // 先清上一次的结果，避免「点了新的，卡片还显示旧的」。
   const first = ranges[0].index;
   reset();
+  const seq = ++runSeq;
+  const expectedPid = getActiveProjectId();
   secondOpinion.engine = engine;
   secondOpinion.requested = ranges.map((range) => range.index);
   secondOpinion.index = first;
@@ -315,30 +363,24 @@ export async function runSecondOpinion(indices: number[]): Promise<void> {
       engine,
       ranges,
     });
+    if (seq !== runSeq || (expectedPid && getActiveProjectId() !== expectedPid)) {
+      return;
+    }
     secondOpinion.jobId = job.id;
-    api.streamJob(
+    const jobPid = job.project_id || expectedPid;
+    let unsub: () => void = () => {};
+    unsub = api.streamJob(
       job.id,
-      onEvent,
+      (ev) => onEvent(ev, job.id, jobPid),
       () => {
-        // WS 关了但没收到终态事件：拉一次快照兜底，避免卡片永远停在「正在复核」。
-        if (secondOpinion.status === 'running' && secondOpinion.jobId) {
-          void api
-            .getJob(secondOpinion.jobId)
-            .then((snapshot) => {
-              if (snapshot.result) {
-                onEvent({ type: 'done', job: snapshot });
-              } else if (snapshot.error) {
-                onEvent({ type: 'error', message: snapshot.error });
-              }
-            })
-            .catch(() => {
-              secondOpinion.status = 'error';
-              secondOpinion.error = '复核任务中断（连接已断开）';
-            });
-        }
+        void handleClose(job.id, jobPid);
       },
     );
+    streamUnsub = unsub;
   } catch (err) {
+    if (seq !== runSeq || (expectedPid && getActiveProjectId() !== expectedPid)) {
+      return;
+    }
     secondOpinion.status = 'error';
     // 按错误码判断，不再匹配中文/状态码文本：`JOB_BUSY` 才是「等当前任务结束」的
     // 唯一可靠信号，文案改了也不会失效。
@@ -427,3 +469,5 @@ export function applyDevSecondOpinion(seed: {
   secondOpinion.ratio = 1;
   secondOpinion.stage = '';
 }
+
+registerProjectResetHook(reset);

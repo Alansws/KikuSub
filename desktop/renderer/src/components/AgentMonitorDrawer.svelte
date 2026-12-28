@@ -12,7 +12,7 @@
    */
   import Icon from './Icon.svelte';
   import { MacButton, SegmentedControl } from './ui';
-  import type { AgentCategory, AgentTimelineEntry } from '../lib/api';
+  import type { ActiveJobTelemetry, AgentCategory, AgentTimelineEntry } from '../lib/api';
   import { backgroundJobs } from '../lib/backgroundJobs.svelte';
   import { handoff, openHandoffPanel, refreshHandoff } from '../lib/handoff.svelte';
   import { getActiveProjectId } from '../lib/projectApi';
@@ -45,7 +45,7 @@
     { key: 'export', label: '导出' },
   ] as const;
 
-  let confirmCancel = $state(false);
+  let confirmCancelId = $state('');
 
   const running = $derived(isAgentTaskRunning());
   const activeBatch = $derived(
@@ -55,11 +55,27 @@
       ? workspaceSync.activeLocalBatch
       : null,
   );
-  const activeTask = $derived(activeBatch ?? (running ? workspaceSync.activeJob : null));
+  const activeTasks = $derived.by(() => {
+    const out: ActiveJobTelemetry[] = [];
+    const seen = new Set<string>();
+    const push = (t: ActiveJobTelemetry | null | undefined) => {
+      if (!t || !t.id || seen.has(t.id)) return;
+      if (!['running', 'queued', 'cancelling'].includes(String(t.status || ''))) return;
+      seen.add(t.id);
+      out.push(t);
+    };
+    push(activeBatch as any);
+    for (const j of workspaceSync.activeJobs) push(j);
+    push(workspaceSync.activeJob);
+    return out;
+  });
+  const activeTask = $derived(activeTasks[0] ?? null);
 
   $effect(() => {
     if (!running || !workspaceSync.drawerOpen) {
-      confirmCancel = false;
+      confirmCancelId = '';
+    } else if (confirmCancelId && !activeTasks.some((t) => t.id === confirmCancelId)) {
+      confirmCancelId = '';
     }
   });
 
@@ -134,10 +150,10 @@
     if (!isAllScope) return [];
     const merged = new Map<string, Record<string, any>>();
     const activePid = getActiveProjectId();
-    if (activeTask) {
-      const id = String(activeTask.id || `${activePid}:${activeTask.kind}`);
+    for (const task of activeTasks) {
+      const id = String(task.id || `${activePid}:${task.kind}`);
       merged.set(id, {
-        ...activeTask,
+        ...task,
         id,
         project_id: activePid,
         media_name: app.media?.name || activePid || '当前工程',
@@ -222,20 +238,18 @@
     return parts.join(' · ');
   });
 
-  const timingText = $derived.by(() => {
-    const t = activeTask;
-    if (!t) return '';
+  function timingTextFor(t: ActiveJobTelemetry): string {
     const parts: string[] = [];
     const elapsed = formatDurationShort(t.elapsed_s);
     if (elapsed) parts.push(`已用 ${elapsed}`);
     const eta = formatDurationShort(t.eta_s);
     if (eta) parts.push(`剩 ~${eta}`);
     if (t.rate_label) parts.push(t.rate_label);
-    if (activeBatch?.last_batch_s != null && activeBatch.last_batch_s > 0) {
+    if (activeBatch && t.id === activeBatch.id && activeBatch.last_batch_s != null && activeBatch.last_batch_s > 0) {
       parts.push(`上批 ${activeBatch.last_batch_s.toFixed(1)}s`);
     }
     return parts.join(' · ');
-  });
+  }
 
   function handleKeydown(e: KeyboardEvent): void {
     if (e.key === 'Escape' && workspaceSync.drawerOpen) {
@@ -243,13 +257,13 @@
     }
   }
 
-  async function handleConfirmStop(): Promise<void> {
-    if (!confirmCancel) {
-      confirmCancel = true;
+  async function handleConfirmStop(id: string): Promise<void> {
+    if (confirmCancelId !== id) {
+      confirmCancelId = id;
       return;
     }
-    confirmCancel = false;
-    await cancelActiveAgentTask();
+    confirmCancelId = '';
+    await cancelActiveAgentTask(id);
   }
 
   function handleJumpHandoff(): void {
@@ -373,75 +387,82 @@
       </section>
     {/if}
 
-    {#if !isAllScope && activeTask}
-      <section class="ad-task" aria-label="运行中任务">
-        <div class="ad-task-top">
-          <span class="ad-task-name">
-            {agentTaskLabel(activeTask.kind)}
-            {#if activeTask.status === 'cancelling'}
-              <em class="ad-task-cancelling">正在停止…</em>
-            {/if}
-          </span>
-          <span class="ad-task-pct">{activeTask.percent}%</span>
-        </div>
-
-        <div class="ad-bar" role="progressbar" aria-valuenow={activeTask.percent} aria-valuemin={0} aria-valuemax={100}>
-          <div class="ad-bar-fill" style:width={`${Math.max(2, Math.min(100, activeTask.percent))}%`}></div>
-        </div>
-
-        <div class="ad-task-stage" title={activeTask.stage}>
-          {activeTask.stage || '执行中…'}
-        </div>
-
-        {#if batchCounters}
-          <div class="ad-task-meta strong">{batchCounters}</div>
-        {/if}
-
-        {#if timingText}
-          <div class="ad-task-meta">{timingText}</div>
-        {/if}
-
-        {#if activeTask.model || activeTask.context_length || activeTask.scope_label}
-          <div class="ad-task-tags">
-            {#if activeTask.scope_label}
-              <span class="ad-tag">{activeTask.scope_label}</span>
-            {/if}
-            {#if activeTask.model}
-              <span class="ad-tag mono">{activeTask.model}</span>
-            {/if}
-            {#if activeTask.context_length}
-              <span class="ad-tag mono">{activeTask.context_length} tok</span>
-            {/if}
+    {#if !isAllScope && activeTasks.length > 0}
+      {#each activeTasks as task (task.id)}
+        {@const isLocalTask = Boolean(activeBatch && task.id === activeBatch.id)}
+        {@const taskTiming = timingTextFor(task)}
+        <section class="ad-task" aria-label="运行中任务">
+          <div class="ad-task-top">
+            <span class="ad-task-name">
+              {agentTaskLabel(task.kind)}
+              {#if task.status === 'cancelling'}
+                <em class="ad-task-cancelling">正在停止…</em>
+              {/if}
+            </span>
+            <span class="ad-task-pct">{task.percent}%</span>
           </div>
-        {/if}
 
-        {#if activeTask.cancelable !== false && activeTask.status === 'running'}
-          <div class="ad-task-actions">
-            {#if confirmCancel}
-              <button
-                class="ad-stop confirm"
-                onclick={() => void handleConfirmStop()}
-                disabled={workspaceSync.cancelling}
-              >
-                <Icon name="stop" size={10} />
-                再点一次确认安全停止
-              </button>
-              <button class="ad-cancel-confirm" onclick={() => (confirmCancel = false)}>
-                取消
-              </button>
-            {:else}
-              <button
-                class="ad-stop"
-                onclick={() => void handleConfirmStop()}
-                disabled={workspaceSync.cancelling}
-              >
-                <Icon name="stop" size={10} />
-                {activeBatch ? '安全停止并保留已完成批次' : '安全停止当前任务'}
-              </button>
-            {/if}
+          <div class="ad-bar" role="progressbar" aria-valuenow={task.percent} aria-valuemin={0} aria-valuemax={100}>
+            <div class="ad-bar-fill" style:width={`${Math.max(2, Math.min(100, task.percent))}%`}></div>
           </div>
-        {/if}
-      </section>
+
+          <div class="ad-task-stage" title={task.stage}>
+            {task.stage || '执行中…'}
+          </div>
+
+          {#if isLocalTask && batchCounters}
+            <div class="ad-task-meta strong">{batchCounters}</div>
+          {/if}
+
+          {#if taskTiming}
+            <div class="ad-task-meta">{taskTiming}</div>
+          {/if}
+
+          {#if task.slot || task.model || task.context_length || task.scope_label}
+            <div class="ad-task-tags">
+              {#if task.slot}
+                <span class="ad-tag">{task.slot === 'io' ? 'I/O' : '计算'}</span>
+              {/if}
+              {#if task.scope_label}
+                <span class="ad-tag">{task.scope_label}</span>
+              {/if}
+              {#if task.model}
+                <span class="ad-tag mono">{task.model}</span>
+              {/if}
+              {#if task.context_length}
+                <span class="ad-tag mono">{task.context_length} tok</span>
+              {/if}
+            </div>
+          {/if}
+
+          {#if task.cancelable !== false && task.status === 'running'}
+            <div class="ad-task-actions">
+              {#if confirmCancelId === task.id}
+                <button
+                  class="ad-stop confirm"
+                  onclick={() => void handleConfirmStop(task.id)}
+                  disabled={Boolean(workspaceSync.cancellingIds[task.id])}
+                >
+                  <Icon name="stop" size={10} />
+                  再点一次确认安全停止
+                </button>
+                <button class="ad-cancel-confirm" onclick={() => (confirmCancelId = '')}>
+                  取消
+                </button>
+              {:else}
+                <button
+                  class="ad-stop"
+                  onclick={() => void handleConfirmStop(task.id)}
+                  disabled={Boolean(workspaceSync.cancellingIds[task.id])}
+                >
+                  <Icon name="stop" size={10} />
+                  {isLocalTask ? '安全停止并保留已完成批次' : '安全停止当前任务'}
+                </button>
+              {/if}
+            </div>
+          {/if}
+        </section>
+      {/each}
     {/if}
 
     <section class="ad-timeline-wrap" aria-label="实时操作时间线">
