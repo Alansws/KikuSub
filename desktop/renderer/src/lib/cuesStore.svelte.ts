@@ -16,6 +16,7 @@ import {
 import { aiBridge } from './aiBridge';
 import { applyServerExportUi, exporter, resetExportCoalesce } from './exportStore.svelte';
 import { escapeRe } from './findMatches';
+import { getActiveProjectId } from './projectState';
 import { refreshQa } from './qaStore.svelte';
 import { cuesWithIds, type ReplaceAllCue } from './replaceAllCues';
 import { clampSelectedIndex } from './selection';
@@ -25,6 +26,7 @@ import {
   findState,
   notifyHistoryDirty,
   play,
+  refreshHistoryChapters,
   scheduleDraftSave,
   setView,
   toast,
@@ -243,7 +245,7 @@ const UNDO_DEDUPE_SECONDS = 0.06;
 /** 撤回/重做按调用顺序串行执行：连按不并发乱序，也不丢步。 */
 let historyChain: Promise<void> = Promise.resolve();
 
-function enqueueHistory(task: () => Promise<void>): Promise<void> {
+export function enqueueHistory(task: () => Promise<void>): Promise<void> {
   const run = historyChain.then(task, task);
   historyChain = run.catch(() => {});
   return run;
@@ -254,17 +256,20 @@ export function undo(): Promise<void> {
   if (now - lastUndoInvoke < UNDO_DEDUPE_SECONDS) return Promise.resolve();
   lastUndoInvoke = now;
   return enqueueHistory(async () => {
+    const pid = getActiveProjectId();
     try {
       resetExportCoalesce();
       const data = await api.undo();
+      if (pid !== getActiveProjectId()) return;
       applyCueSnapshot(data, { applyClientState: true });
-      await loadTranslations();
-      await refreshQa();
+      await Promise.all([loadTranslations(), refreshQa(), refreshHistoryChapters()]);
+      if (pid !== getActiveProjectId()) return;
       play.selected = clampSelectedIndex(play.selected, app.cues.length);
       play.selectNonce += 1;
       scheduleDraftSave();
       toast(data.undone ? `已撤回：${data.undone}` : '已撤回');
     } catch (err) {
+      if (pid !== getActiveProjectId()) return;
       toast((err as Error).message, 'warn');
     }
   });
@@ -275,17 +280,20 @@ export function redo(): Promise<void> {
   if (now - lastRedoInvoke < UNDO_DEDUPE_SECONDS) return Promise.resolve();
   lastRedoInvoke = now;
   return enqueueHistory(async () => {
+    const pid = getActiveProjectId();
     try {
       resetExportCoalesce();
       const data = await api.redo();
+      if (pid !== getActiveProjectId()) return;
       applyCueSnapshot(data, { applyClientState: true });
-      await loadTranslations();
-      await refreshQa();
+      await Promise.all([loadTranslations(), refreshQa(), refreshHistoryChapters()]);
+      if (pid !== getActiveProjectId()) return;
       play.selected = clampSelectedIndex(play.selected, app.cues.length);
       play.selectNonce += 1;
       scheduleDraftSave();
       toast(data.redone ? `已重做：${data.redone}` : '已重做');
     } catch (err) {
+      if (pid !== getActiveProjectId()) return;
       toast((err as Error).message, 'warn');
     }
   });

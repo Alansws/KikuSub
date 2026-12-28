@@ -440,3 +440,11 @@ export async function saveDraft(opts: { silent?: boolean } = {}) {
 export function persistTrackPref(path: string, pref: { track: TrackMode; lang: string }): void {
   writeMediaTrackPref(path, pref);
 }
+
+let historyChaptersListener: (() => Promise<unknown>) | null = null;
+export function registerHistoryChaptersSync(fn: () => Promise<unknown>): void {
+  historyChaptersListener = fn;
+}
+export async function refreshHistoryChapters(): Promise<void> {
+  if (historyChaptersListener) await historyChaptersListener();
+}

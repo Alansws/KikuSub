@@ -9,7 +9,7 @@
  * - 每次提交后同步刷新 `exporter.clip`（若当前处理范围命中改名/重排的章节，不额外记历史）。
  */
 
-import { registerHistoryChaptersCallback } from './historyStore.svelte';
+import { registerHistoryChaptersSync } from './state/kernel.svelte';
 import { registerProjectResetHook } from './projectLifecycle.svelte';
 import {
   api,
@@ -696,4 +696,4 @@ export function cancelChapterDraft(): boolean {
 }
 
 registerProjectResetHook(clearChaptersState);
-registerHistoryChaptersCallback(() => loadChapters(true));
+registerHistoryChaptersSync(() => loadChapters(true));
