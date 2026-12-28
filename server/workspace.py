@@ -48,7 +48,7 @@ DEBOUNCE_SECONDS = 0.5
 class WorkspacePersister:
     """一个 `Session` 的自动保存器：防抖写、同步 Flush、退场停写。"""
 
-    __slots__ = ("_session", "_output_dir", "_registry", "_timer", "_lock", "_dirty", "_stopped", "_last_error")
+    __slots__ = ("_session", "_output_dir", "_registry", "_timer", "_lock", "_io_lock", "_dirty", "_stopped", "_last_error")
 
     def __init__(self, session: "Session", output_dir: str | Path, *, registry: Any = None) -> None:
         self._session = session
@@ -56,6 +56,7 @@ class WorkspacePersister:
         self._registry = registry
         self._timer: threading.Timer | None = None
         self._lock = threading.RLock()
+        self._io_lock = threading.Lock()
         self._dirty = False
         self._stopped = False
         self._last_error: str = ""
@@ -136,66 +137,70 @@ class WorkspacePersister:
 
     def flush(self) -> bool:
         """立刻落盘。返回是否真的写了文件。**永不抛**：保存失败不能炸掉请求。"""
-        with self._lock:
-            if self._stopped:
-                return False
-            target = self.path()
-            if target is None:
+        with self._io_lock:
+            with self._lock:
+                if self._stopped:
+                    return False
+                target = self.path()
+                if target is None:
+                    self._dirty = False
+                    return False
                 self._dirty = False
-                return False
-            self._dirty = False
-        started = time.perf_counter()
-        try:
-            payload = self.snapshot()
-            pid = str(getattr(self._session, "project_id", "") or "")
-            if payload is None:
-                timeline_saved = False
-                try:
-                    timeline_saved = save_persisted_agent_timeline(self._session, self._output_dir)
-                except Exception:  # noqa: BLE001
-                    timeline_saved = False
-                if timeline_saved and self._registry is not None and pid:
-                    try:
-                        self._registry.update_meta(pid)
-                    except Exception:  # noqa: BLE001
-                        pass
-                return timeline_saved
-            save_workspace(target, payload)
+            started = time.perf_counter()
             try:
-                save_persisted_agent_timeline(self._session, self._output_dir)
-            except Exception:  # noqa: BLE001
-                pass
-            self._last_error = ""
-            if self._registry is not None and pid:
+                payload = self.snapshot()
+                pid = str(getattr(self._session, "project_id", "") or "")
+                if payload is None:
+                    timeline_saved = False
+                    try:
+                        timeline_saved = save_persisted_agent_timeline(self._session, self._output_dir)
+                    except Exception:  # noqa: BLE001
+                        timeline_saved = False
+                    if timeline_saved and self._registry is not None and pid:
+                        try:
+                            self._registry.update_meta(pid)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return timeline_saved
+                save_workspace(target, payload)
                 try:
-                    self._registry.update_meta(
-                        pid,
-                        cue_count=len(payload.get("cues") or []),
-                        translation_langs=sorted((payload.get("translations") or {}).keys()),
-                        chapter_count=len(payload.get("chapters") or []),
-                        mode=str(payload.get("mode") or "standard"),
-                    )
+                    save_persisted_agent_timeline(self._session, self._output_dir)
                 except Exception:  # noqa: BLE001
                     pass
-        except Exception as exc:  # noqa: BLE001 - 见 docstring
-            self._last_error = str(exc)
-            log.warning("工作区快照落盘失败 | %s", exc)
+                with self._lock:
+                    self._last_error = ""
+                if self._registry is not None and pid:
+                    try:
+                        self._registry.update_meta(
+                            pid,
+                            cue_count=len(payload.get("cues") or []),
+                            translation_langs=sorted((payload.get("translations") or {}).keys()),
+                            chapter_count=len(payload.get("chapters") or []),
+                            mode=str(payload.get("mode") or "standard"),
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+            except Exception as exc:  # noqa: BLE001 - 见 docstring
+                with self._lock:
+                    self._dirty = True
+                    self._last_error = str(exc)
+                log.warning("工作区快照落盘失败 | %s", exc)
+                obs.emit(
+                    "workspace.flush",
+                    ok=False,
+                    duration_ms=int((time.perf_counter() - started) * 1000),
+                    error_code=obs.error_code_for(exc),
+                    session=getattr(self._session, "id", "?"),
+                )
+                return False
             obs.emit(
                 "workspace.flush",
-                ok=False,
+                ok=True,
                 duration_ms=int((time.perf_counter() - started) * 1000),
-                error_code=obs.error_code_for(exc),
                 session=getattr(self._session, "id", "?"),
+                cues=len(payload.get("cues") or []),
             )
-            return False
-        obs.emit(
-            "workspace.flush",
-            ok=True,
-            duration_ms=int((time.perf_counter() - started) * 1000),
-            session=getattr(self._session, "id", "?"),
-            cues=len(payload.get("cues") or []),
-        )
-        return True
+            return True
 
     def stop(self, *, flush: bool = True) -> None:
         """停机：先取消排队的计时器，再（默认）同步刷一次盘。"""

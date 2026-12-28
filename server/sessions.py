@@ -479,22 +479,26 @@ class Session:
     def undo(self) -> str | None:
         """退回上一步，返回被撤回操作的标签；没有历史时返回 None。"""
         with self.lock:
+            assert_session_writable(self, "history")
             self._ensure_baseline()
             if self.history_cursor <= 0:
                 return None
             label = self.history[self.history_cursor].label
-            self.history_cursor -= 1
-            self._apply_state(self.history[self.history_cursor])
+            target_idx = self.history_cursor - 1
+            self._apply_state(self.history[target_idx])
+            self.history_cursor = target_idx
             return label
 
     def redo(self) -> str | None:
         with self.lock:
+            assert_session_writable(self, "history")
             self._ensure_baseline()
             if self.history_cursor >= len(self.history) - 1:
                 return None
-            self.history_cursor += 1
-            state = self.history[self.history_cursor]
+            target_idx = self.history_cursor + 1
+            state = self.history[target_idx]
             self._apply_state(state)
+            self.history_cursor = target_idx
             return state.label
 
     def jump_history(self, index: int | None = None, *, seq: int | None = None) -> str | None:
