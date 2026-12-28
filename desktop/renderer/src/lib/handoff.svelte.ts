@@ -145,6 +145,8 @@ let inflight = false;
 let queued = false;
 
 export async function refreshHandoff(): Promise<void> {
+  const { getActiveProjectId } = await import('./projectState');
+  const pid = getActiveProjectId();
   if (!app.connected || !app.media) {
     queued = false;
     resetHandoff();
@@ -158,8 +160,10 @@ export async function refreshHandoff(): Promise<void> {
   handoff.loading = true;
   try {
     const res = await api.getHandoffs('all');
+    if (pid !== getActiveProjectId()) return;
     applyPayload(res);
   } catch (err: any) {
+    if (pid !== getActiveProjectId()) return;
     // 尚未绑定媒体或 409 时静默置空，不打断核对流
     if (err?.status === 409 || err?.status === 404) {
       resetHandoff();
@@ -167,7 +171,7 @@ export async function refreshHandoff(): Promise<void> {
       handoff.error = err?.message || '读取人耳交接队列失败';
     }
   } finally {
-    handoff.loading = false;
+    if (pid === getActiveProjectId()) handoff.loading = false;
     inflight = false;
     if (queued) {
       queued = false;

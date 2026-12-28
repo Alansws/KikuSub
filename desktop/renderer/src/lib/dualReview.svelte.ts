@@ -11,8 +11,9 @@
 import { api, type Cue, type DualRow, type DualScope, type DualStats } from './api';
 import { confirmSheet } from './confirmSheet.svelte';
 import { findInsertIndex } from './dualScope';
+import { getActiveProjectId } from './projectState';
 import { registerProjectResetHook } from './projectLifecycle.svelte';
-import { app, applyCueSnapshot, loadTranslations, scheduleDraftSave, toast, updateCue } from './store.svelte';
+import { app, applyCueSnapshot, loadTranslations, toast, updateCue } from './store.svelte';
 
 export const dual = $state({
   exists: false,
@@ -138,10 +139,12 @@ function applyScope(data: { scope?: DualScope | null; total_a?: number; total_b?
 /** 拉摘要 + 统计（徽标只需要这个）。 */
 export async function refreshAltReview() {
   if (!app.connected) return;
+  const pid = getActiveProjectId();
   dual.loading = true;
   dual.error = '';
   try {
     const data = await api.getAltReview(false, dual.ignorePunct, dual.scopeKey);
+    if (pid !== getActiveProjectId()) return;
     dual.exists = data.exists;
     dual.engine = data.engine;
     dual.count = data.count;
@@ -153,24 +156,27 @@ export async function refreshAltReview() {
     applyScope(data);
     if (!data.exists) dual.rows = [];
   } catch (err) {
+    if (pid !== getActiveProjectId()) return;
     dual.error = (err as Error).message;
   } finally {
-    dual.loading = false;
+    if (pid === getActiveProjectId()) dual.loading = false;
   }
 }
 
 /** 拉对齐行（进入双引擎复核页时调用）。 */
 export async function loadAltDiff() {
   if (!app.connected) return;
+  const pid = getActiveProjectId();
   if (!dual.exists && dual.mediaId === (app.media?.id ?? '')) {
     // 还没拉过摘要：先拉一次；有第二版再继续拉 diff
     await refreshAltReview();
-    if (!dual.exists) return;
+    if (pid !== getActiveProjectId() || !dual.exists) return;
   }
   dual.loading = true;
   dual.error = '';
   try {
     const data = await api.getAltReview(true, dual.ignorePunct, dual.scopeKey);
+    if (pid !== getActiveProjectId()) return;
     dual.exists = data.exists;
     dual.engine = data.engine;
     dual.count = data.count;
@@ -182,9 +188,10 @@ export async function loadAltDiff() {
     adoptAltIdentity(data.created_at ?? 0);
     applyScope(data);
   } catch (err) {
+    if (pid !== getActiveProjectId()) return;
     dual.error = (err as Error).message;
   } finally {
-    dual.loading = false;
+    if (pid === getActiveProjectId()) dual.loading = false;
   }
 }
 
@@ -275,7 +282,6 @@ export async function replacePrimaryWithAlt(
       confirmTrim: opts.confirmTrim,
     });
     applyCueSnapshot(res);
-    scheduleDraftSave();
     if (mode === 'all' && clearAlt) resetAltReview();
     else await refreshAltReview();
     if (mode === 'range') {
@@ -382,7 +388,6 @@ export async function insertAltCue(row: DualRow): Promise<boolean> {
     });
     applyCueSnapshot(res);
     await loadTranslations();
-    scheduleDraftSave();
     await loadAltDiff();
     toast(`已从第二版补入第 ${index + 1} 条（⌘Z 可撤回）`);
     return true;

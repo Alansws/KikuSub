@@ -372,7 +372,7 @@ def record_history_state(
         and session.history_cursor == len(session.history) - 1
     ):
         top = session.history[-1]
-        if top.coalesce == coalesce and now - top.at <= window:
+        if top.coalesce == coalesce and now - top.at <= window and (top.actor or "user") == eff_actor:
             eff_focus_index = focus_index if focus_index is not None else top.focus_index
             eff_focus_time = focus_time if focus_time is not None else top.focus_time
             merged = session._state(
@@ -458,9 +458,9 @@ def jump_history_state(
     else:
         return None
 
-    session.history_cursor = target_idx
     state = session.history[target_idx]
     session._apply_state(state)
+    session.history_cursor = target_idx
     return state.label
 
 

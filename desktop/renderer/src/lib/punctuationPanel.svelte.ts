@@ -27,7 +27,6 @@ import {
   applyCueSnapshot,
   loadCueHistory,
   loadTranslations,
-  scheduleDraftSave,
   setView,
   toast,
 } from './store.svelte';
@@ -364,7 +363,6 @@ export async function applyPunctClean(): Promise<number> {
     const data = await api.replaceAll(body);
     applyCueSnapshot(data);
     if (plans.target && targetTotal) await loadTranslations();
-    scheduleDraftSave();
     void loadCueHistory();
     punctPanel.open = false;
     toast(

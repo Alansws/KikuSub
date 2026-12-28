@@ -20,7 +20,6 @@ export {
   reviewDraft,
   runToastAction,
   saveDraft,
-  scheduleDraftSave,
   seekTo,
   setView,
   settings,
@@ -120,7 +119,6 @@ export {
   splitCueAt,
   translationTextAt,
   undo,
-  undoTranslation,
   updateCue,
   updateTranslation,
 } from './cuesStore.svelte';

@@ -384,17 +384,18 @@ def save_chapters(
             duration=duration,
         )
     label = payload.label or "编辑章节标记"
-    prev_scope = session.get_active_scope()
-    incoming = [chapter_store.ChapterMark.from_mapping(mark.model_dump()) for mark in payload.marks]
-    if payload.auto_renumber:
-        template = _chapter_template(request)
-        incoming = chapter_store.renumber_marks_by_time(incoming, template, only_auto=True)
-    session.set_chapters(
-        incoming,
-        label=label,
-        duration=duration,
-    )
-    scope_refreshed = session.get_active_scope() != prev_scope
+    template = _chapter_template(request) if payload.auto_renumber else ""
+    with session.lock:
+        prev_scope = session.get_active_scope()
+        incoming = [chapter_store.ChapterMark.from_mapping(mark.model_dump()) for mark in payload.marks]
+        if payload.auto_renumber:
+            incoming = chapter_store.renumber_marks_by_time(incoming, template, only_auto=True)
+        session.set_chapters(
+            incoming,
+            label=label,
+            duration=duration,
+        )
+        scope_refreshed = session.get_active_scope() != prev_scope
     note_actor_activity(request, session, label)
     data = _payload(session, request)
     data.update(
@@ -440,31 +441,32 @@ def add_chapter(
 
     template, default_auto = _chapter_settings(request)
     eff_auto = default_auto if payload.auto_renumber is None else bool(payload.auto_renumber)
-    existing = list(session.chapters)
-    existing_ids = {m.id for m in existing}
-    new_id = f"ch-{uuid.uuid4().hex[:8]}"
-    while new_id in existing_ids:
+    with session.lock:
+        existing = list(session.chapters)
+        existing_ids = {m.id for m in existing}
         new_id = f"ch-{uuid.uuid4().hex[:8]}"
+        while new_id in existing_ids:
+            new_id = f"ch-{uuid.uuid4().hex[:8]}"
 
-    candidate = chapter_store.ChapterMark(id=new_id, start=start, end=end, title="")
-    raw_title = (payload.title or "").strip()[: chapter_store.MAX_TITLE]
-    if raw_title:
-        candidate.title = raw_title
-    elif end is not None:
-        candidate.title = chapter_store.auto_chapter_name(template, existing, candidate)
-    else:
-        candidate.title = f"时刻点 {format_clock(start)}"
+        candidate = chapter_store.ChapterMark(id=new_id, start=start, end=end, title="")
+        raw_title = (payload.title or "").strip()[: chapter_store.MAX_TITLE]
+        if raw_title:
+            candidate.title = raw_title
+        elif end is not None:
+            candidate.title = chapter_store.auto_chapter_name(template, existing, candidate)
+        else:
+            candidate.title = f"时刻点 {format_clock(start)}"
 
-    next_marks = chapter_store.normalize_marks(existing + [candidate], duration)
-    if eff_auto and end is not None:
-        next_marks = chapter_store.renumber_marks_by_time(next_marks, template, only_auto=True)
+        next_marks = chapter_store.normalize_marks(existing + [candidate], duration)
+        if eff_auto and end is not None:
+            next_marks = chapter_store.renumber_marks_by_time(next_marks, template, only_auto=True)
 
-    added_mark = next((m for m in next_marks if m.id == new_id), candidate)
-    kind_label = "新建章节" if end is not None else "添加时刻点"
-    label = f"{kind_label} {added_mark.title}"
-    prev_scope = session.get_active_scope()
-    session.set_chapters(next_marks, label=label, duration=duration)
-    scope_refreshed = session.get_active_scope() != prev_scope
+        added_mark = next((m for m in next_marks if m.id == new_id), candidate)
+        kind_label = "新建章节" if end is not None else "添加时刻点"
+        label = f"{kind_label} {added_mark.title}"
+        prev_scope = session.get_active_scope()
+        session.set_chapters(next_marks, label=label, duration=duration)
+        scope_refreshed = session.get_active_scope() != prev_scope
     note_actor_activity(request, session, label)
     data = _payload(session, request)
     data.update(
@@ -497,29 +499,30 @@ def split_chapter(
             restore=False,
             duration=duration,
         )
-    try:
-        found = chapter_store.find_chapter(session.chapters, payload.target, duration)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
     template, default_auto = _chapter_settings(request)
     eff_auto = default_auto if payload.auto_renumber is None else bool(payload.auto_renumber)
-    try:
-        next_marks = chapter_store.split_mark(
-            session.chapters,
-            found["id"],
-            payload.at,
-            duration=duration,
-            template=template,
-            auto_renumber=eff_auto,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    with session.lock:
+        try:
+            found = chapter_store.find_chapter(session.chapters, payload.target, duration)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    label = f"拆分章节 {found['title']}"
-    prev_scope = session.get_active_scope()
-    session.set_chapters(next_marks, label=label, duration=duration)
-    scope_refreshed = session.get_active_scope() != prev_scope
+        try:
+            next_marks = chapter_store.split_mark(
+                session.chapters,
+                found["id"],
+                payload.at,
+                duration=duration,
+                template=template,
+                auto_renumber=eff_auto,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        label = f"拆分章节 {found['title']}"
+        prev_scope = session.get_active_scope()
+        session.set_chapters(next_marks, label=label, duration=duration)
+        scope_refreshed = session.get_active_scope() != prev_scope
     note_actor_activity(request, session, label)
     data = _payload(session, request)
     data.update(
@@ -555,19 +558,22 @@ def renumber_chapters(
     template = settings_store.normalize_chapter_template(
         payload.template if payload.template is not None else _chapter_template(request)
     )
-    before = list(session.chapters)
-    before_titles = {m.id: m.title for m in before}
-    renumbered = chapter_store.renumber_marks_by_time(
-        before, template, only_auto=bool(payload.only_auto)
-    )
-    changed = sum(1 for m in renumbered if before_titles.get(m.id) != m.title)
-    prev_scope = session.get_active_scope()
-    if changed > 0:
-        range_count = sum(1 for m in renumbered if m.end is not None)
-        label = f"按时间重排章节编号（共 {range_count} 章）"
-        session.set_chapters(renumbered, label=label, duration=duration)
+    label = ""
+    with session.lock:
+        before = list(session.chapters)
+        before_titles = {m.id: m.title for m in before}
+        renumbered = chapter_store.renumber_marks_by_time(
+            before, template, only_auto=bool(payload.only_auto)
+        )
+        changed = sum(1 for m in renumbered if before_titles.get(m.id) != m.title)
+        prev_scope = session.get_active_scope()
+        if changed > 0:
+            range_count = sum(1 for m in renumbered if m.end is not None)
+            label = f"按时间重排章节编号（共 {range_count} 章）"
+            session.set_chapters(renumbered, label=label, duration=duration)
+        scope_refreshed = session.get_active_scope() != prev_scope
+    if label:
         note_actor_activity(request, session, label)
-    scope_refreshed = session.get_active_scope() != prev_scope
     data = _payload(session, request)
     data.update(
         {
@@ -690,21 +696,36 @@ def auto_split_chapter_route(
 ) -> dict:
     """按条数均衡 + 最大静音空档自动切分章节（并行期被守卫拦截）。"""
     duration = _duration(request, session)
-    if not session.review_cues:
-        raise HTTPException(status_code=409, detail="当前没有字幕，无法自动分章")
-    try:
-        marks, meta = chapter_store.auto_split_chapters(
-            session.review_cues,
-            duration,
-            start_s=payload.start,
-            end_s=payload.end,
-            parts=payload.parts,
-            chunk_min=payload.chunk_min,
-            prefix=payload.prefix,
-            existing_marks=list(session.chapters or []),
+    if not payload.dry_run and session.media_path and not session.chapters_dir:
+        session.sync_chapters(
+            media_path=session.media_path,
+            output_dir=_output_dir(request),
+            restore=False,
+            duration=duration,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    label = ""
+    with session.lock:
+        if not session.review_cues:
+            raise HTTPException(status_code=409, detail="当前没有字幕，无法自动分章")
+        try:
+            marks, meta = chapter_store.auto_split_chapters(
+                session.review_cues,
+                duration,
+                start_s=payload.start,
+                end_s=payload.end,
+                parts=payload.parts,
+                chunk_min=payload.chunk_min,
+                prefix=payload.prefix,
+                existing_marks=list(session.chapters or []),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not payload.dry_run:
+            label = f"自动分章（{payload.prefix}1–{payload.prefix}{meta['parts']}）"
+            session.set_chapters(marks, label=label, duration=duration)
+
+    if label:
+        note_actor_activity(request, session, label)
 
     prompts = [
         (
@@ -715,17 +736,6 @@ def auto_split_chapter_route(
         )
         for ch in meta["chapters"]
     ]
-    if not payload.dry_run:
-        if session.media_path and not session.chapters_dir:
-            session.sync_chapters(
-                media_path=session.media_path,
-                output_dir=_output_dir(request),
-                restore=False,
-                duration=duration,
-            )
-        label = f"自动分章（{payload.prefix}1–{payload.prefix}{meta['parts']}）"
-        session.set_chapters(marks, label=label, duration=duration)
-        note_actor_activity(request, session, label)
 
     return {
         "dry_run": bool(payload.dry_run),

@@ -6,16 +6,21 @@
  */
 
 import { api } from './api';
+import { getActiveProjectId } from './projectState';
 import { app, qa, setView } from './state/kernel.svelte';
 
 export async function refreshQa() {
+  const pid = getActiveProjectId();
   qa.loading = true;
   try {
-    qa.payload = await api.getQa();
+    const payload = await api.getQa();
+    if (pid !== getActiveProjectId()) return;
+    qa.payload = payload;
   } catch {
+    if (pid !== getActiveProjectId()) return;
     qa.payload = null;
   } finally {
-    qa.loading = false;
+    if (pid === getActiveProjectId()) qa.loading = false;
   }
 }
 

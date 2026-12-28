@@ -437,10 +437,11 @@ def import_relay(
     session: Session = Depends(get_session),
 ) -> dict:
     """导入人工填回的中转包，校验条数/序号/源指纹，落标准提案并按需打检查点一步应用。"""
-    cues = session.review_cues
-    if not cues:
-        raise HTTPException(status_code=409, detail="当前没有字幕，无法导入中转包")
-    alt_cues = list(session.alt_review.cues) if session.alt_review else None
+    with session.lock:
+        cues = list(session.review_cues)
+        if not cues:
+            raise HTTPException(status_code=409, detail="当前没有字幕，无法导入中转包")
+        alt_cues = list(session.alt_review.cues) if session.alt_review else None
     try:
         proposal, warnings, meta = relay_store.import_relay_bundle(
             payload.dir,
@@ -454,9 +455,6 @@ def import_relay(
     lang = meta["lang"]
     first = int(meta["range"]["from"])
     last = int(meta["range"]["to"])
-    total = len(cues)
-    cue_span = None if (first, last) == (1, total) else (first, last)
-
     proposal_path_str: str | None = None
     if payload.save_proposal:
         dest = _path_for(request, session, kind, lang if kind == "translate" else "")
@@ -467,79 +465,79 @@ def import_relay(
 
     applied = False
     applied_changed = 0
-    if payload.apply:
-        if kind == "polish":
-            new_cues, applied_changed = proposals.apply_polish_range(
-                cues,
-                list(proposal.get("items") or []),
-                cue_span,
-            )
-            if applied_changed > 0:
-                apply_label = (
+    activity_label = ""
+    focus_time = None
+    with session.lock:
+        if payload.apply:
+            cur_cues = list(session.review_cues)
+            total = len(cur_cues)
+            if not total:
+                raise HTTPException(status_code=409, detail="当前没有字幕，无法导入中转包")
+            cue_span = None if (first, last) == (1, total) else (first, last)
+            if kind == "polish":
+                new_cues, applied_changed = proposals.apply_polish_range(
+                    cur_cues,
+                    list(proposal.get("items") or []),
+                    cue_span,
+                )
+                if applied_changed > 0:
+                    activity_label = (
+                        (payload.checkpoint_label or "").strip()[:120]
+                        or (
+                            f"导入人工中转润色（第 {first}–{last} 条，{applied_changed} 处）"
+                            if cue_span is not None
+                            else f"导入人工中转润色（{applied_changed} 处）"
+                        )
+                    )
+                    session.replace_review(new_cues, label=activity_label)
+                    focus_time = cur_cues[first - 1].start if 0 <= first - 1 < total else None
+                    applied = True
+            else:
+                updates = {
+                    int(item["i"]) - 1: str(item.get("after") or "")
+                    for item in proposal.get("items") or []
+                }
+                track = session.translations.get(lang)
+                if track is not None and len(track.texts) != total:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"{lang} 译文轨与原文条数不一致（{len(track.texts)} / {total}），无法应用",
+                    )
+                all_texts = [c.text for c in cur_cues]
+                merged_texts, merged_base, changed_pos, _kept = merge_translation_texts(
+                    all_texts,
+                    track.texts if track is not None else None,
+                    track.base if track is not None else None,
+                    updates,
+                    skip_empty=True,
+                    sync_unchanged_base=True,
+                )
+                applied_changed = len(changed_pos)
+                activity_label = (
                     (payload.checkpoint_label or "").strip()[:120]
                     or (
-                        f"导入人工中转润色（第 {first}–{last} 条，{applied_changed} 处）"
+                        f"导入人工中转翻译 {lang}（第 {first}–{last} 条，{len(updates)} 条）"
                         if cue_span is not None
-                        else f"导入人工中转润色（{applied_changed} 处）"
+                        else f"导入人工中转翻译 {lang}（{len(updates)} 条）"
                     )
                 )
-                session.replace_review(new_cues, label=apply_label)
-                note_actor_activity(
-                    request,
-                    session,
-                    apply_label,
-                    focus_index=first - 1,
-                    focus_time=cues[first - 1].start,
+                session.set_translation(
+                    TranslationTrack(
+                        lang=lang,
+                        texts=merged_texts,
+                        base=merged_base,
+                        created_at=track.created_at if track is not None else time.time(),
+                        entry="relay",
+                    ),
+                    label=activity_label,
+                    ai_indices=set(updates.keys()),
                 )
+                focus_time = cur_cues[first - 1].start if 0 <= first - 1 < total else None
                 applied = True
-        else:
-            updates = {
-                int(item["i"]) - 1: str(item.get("after") or "")
-                for item in proposal.get("items") or []
-            }
-            track = session.translations.get(lang)
-            if track is not None and len(track.texts) != total:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"{lang} 译文轨与原文条数不一致（{len(track.texts)} / {total}），无法应用",
-                )
-            all_texts = [c.text for c in cues]
-            merged_texts, merged_base, changed_pos, _kept = merge_translation_texts(
-                all_texts,
-                track.texts if track is not None else None,
-                track.base if track is not None else None,
-                updates,
-                skip_empty=True,
-                sync_unchanged_base=True,
-            )
-            applied_changed = len(changed_pos)
-            apply_label = (
-                (payload.checkpoint_label or "").strip()[:120]
-                or (
-                    f"导入人工中转翻译 {lang}（第 {first}–{last} 条，{len(updates)} 条）"
-                    if cue_span is not None
-                    else f"导入人工中转翻译 {lang}（{len(updates)} 条）"
-                )
-            )
-            session.set_translation(
-                TranslationTrack(
-                    lang=lang,
-                    texts=merged_texts,
-                    base=merged_base,
-                    created_at=track.created_at if track is not None else time.time(),
-                    entry="relay",
-                ),
-                label=apply_label,
-                ai_indices=set(updates.keys()),
-            )
-            note_actor_activity(
-                request,
-                session,
-                apply_label,
-                focus_index=first - 1,
-                focus_time=cues[first - 1].start,
-            )
-            applied = True
+        is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
+
+    if applied:
+        note_actor_activity(request, session, activity_label, focus_index=first - 1, focus_time=focus_time)
     elif proposal_path_str:
         note_actor_activity(
             request,
@@ -547,8 +545,6 @@ def import_relay(
             f"导入人工中转提案（{kind} · {meta['total_items']} 条）",
             focus_index=first - 1,
         )
-
-    is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
     return {
         **meta,
         "proposal_path": proposal_path_str,
@@ -1166,41 +1162,34 @@ def apply_proposal(
         with allow_chapter_lease_write(session, lid):
             return apply_chapter_polish_locked(session, request, chapter=win["chapter_id"], kind=kind, lang=lang, accept=payload.accept, edits=payload.edits, proposal=payload.proposal)
 
-    cues = session.review_cues
-    if not cues:
-        raise HTTPException(status_code=409, detail="当前没有可应用的字幕")
-
     data = payload.proposal
     if data is None:
         data = proposals.load_proposal(_path_for(request, session, kind, lang))
         if data is None:
             raise HTTPException(status_code=409, detail="找不到提案文件，请先生成或导入一份")
 
-    alt_texts = [cue.text for cue in session.alt_review.cues] if session.alt_review else None
-    check, span = _validate_scoped(data, _current_texts(session), alt_texts)
-    if not check.ok:
-        return _rejected(check)
-
     accept = None if payload.accept is None else {int(i) for i in payload.accept}
-    # 片段提案只替换对应索引区间；写回仍然只走 apply_polish（这里只换索引口径）。
-    scoped = span != (1, len(cues))
-    new_cues, changed = proposals.apply_polish_range(
-        cues,
-        list(data.get("items") or []),
-        span if scoped else None,
-        accept=accept,
-        edits={int(k): v for k, v in (payload.edits or {}).items()},
-    )
-
-    # 空应用 / 无实际改动：不压历史，让 can_undo 保持原样（文档 §4.2.2 第 5 步）
-    if changed:
-        label = (
-            f"应用 AI 提案（片段 {span[0]}–{span[1]}，{changed} 处）"
-            if scoped
-            else f"应用 AI 提案（{changed} 处）"
+    edits = {int(k): v for k, v in (payload.edits or {}).items()}
+    edited_ids: list[str] = []
+    label = ""
+    with session.lock:
+        cues = session.review_cues
+        if not cues:
+            raise HTTPException(status_code=409, detail="当前没有可应用的字幕")
+        alt_texts = [cue.text for cue in session.alt_review.cues] if session.alt_review else None
+        check, span = _validate_scoped(data, _current_texts(session), alt_texts)
+        if not check.ok:
+            return _rejected(check)
+        scoped = span != (1, len(cues))
+        new_cues, changed = proposals.apply_polish_range(
+            cues, list(data.get("items") or []), span if scoped else None, accept=accept, edits=edits,
         )
-        session.replace_review(new_cues, label=label)
-        mark_garble_edited(request, session, [old.id for old, new in zip(cues, new_cues) if old.text != new.text])
+        if changed:
+            label = f"应用 AI 提案（片段 {span[0]}–{span[1]}，{changed} 处）" if scoped else f"应用 AI 提案（{changed} 处）"
+            edited_ids = [old.id for old, new in zip(cues, new_cues) if old.text != new.text]
+            session.replace_review(new_cues, label=label)
+    if changed:
+        mark_garble_edited(request, session, edited_ids)
         note_actor_activity(request, session, label, focus_index=span[0] - 1)
 
     return {

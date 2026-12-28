@@ -10,7 +10,6 @@ import {
   loadTranslations,
   play,
   refreshQa,
-  scheduleDraftSave,
   seekTo,
   setTrackMode,
   toast,
@@ -44,7 +43,6 @@ export async function clearOriginalTrack() {
     play.focus = null;
     seekTo(0);
     await refreshQa();
-    scheduleDraftSave();
     toast(`已删除 ${count} 条原文字幕（可按 ⌘Z 撤回）`);
   } catch (err) {
     toast(`删除原文字幕失败：${(err as Error).message}`, 'error');

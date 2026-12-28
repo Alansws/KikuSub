@@ -124,7 +124,7 @@ def register_cues_extra_parser(
     dsub.add_parser("save", parents=[child], help="立即保存草稿").set_defaults(func=cmds["cmd_draft"])
     dsub.add_parser("restore", parents=[child], help="从草稿恢复字幕").set_defaults(func=cmds["cmd_draft"])
 
-    tr_p = sub.add_parser("translate", parents=[child], help="管理译文轨（列表、单句修改、导入、替换、撤回）")
+    tr_p = sub.add_parser("translate", parents=[child], help="管理译文轨（列表、单句修改、导入、替换）")
     tsub = tr_p.add_subparsers(dest="translate_action", required=True)
     tr_ls = tsub.add_parser("list", parents=[child], help="列出已加载译文轨")
     tr_ls.add_argument("--from", dest="start", type=int, default=None, help="起始 1-based 条号")
@@ -150,9 +150,6 @@ def register_cues_extra_parser(
     tr_rep.add_argument("--regex", action="store_true", help="按正则表达式匹配")
     tr_rep.add_argument("--apply", action="store_true", help="实际提交写回")
     tr_rep.set_defaults(func=cmds["cmd_translate"])
-    tr_un = tsub.add_parser("undo", parents=[child], help="撤回译文轨上一步修改")
-    tr_un.add_argument("--lang", required=True, help="译文语种")
-    tr_un.set_defaults(func=cmds["cmd_translate"])
     tr_del = tsub.add_parser("delete", parents=[child], help="删除指定语种译文轨")
     tr_del.add_argument("--lang", required=True, help="译文语种")
     tr_del.set_defaults(func=cmds["cmd_translate"])

@@ -61,7 +61,6 @@ import {
   loadCueHistory,
   loadTranslations,
   refreshCues,
-  scheduleDraftSave,
   setTrackLang,
   setTrackMode,
   toast,
@@ -1040,7 +1039,6 @@ async function applyPolishWith(accept: number[] | null, label: string) {
     });
     applyCueSnapshot(res);
     if (res.changed) {
-      scheduleDraftSave();
       if (chunk) {
         // Q4：逐批闭环。写入成功后记账进当前上下文生命周期并清掉旧提案。
         const ctxKey = currentLifecycleCtxKey();
@@ -1380,13 +1378,12 @@ export async function applyAiTranslation() {
       proposal: { ...ai.proposal, items },
       accept,
     });
-    await loadTranslations();
+    await loadTranslations({ markDirty: true });
     await loadCueHistory();
     const chunk = aiBatchActive() ? aiCurrentChunk() : null;
     const totalChunks = Math.max(1, ai.chunkPlan.chunks.length);
     setTrackLang(lang);
     setTrackMode('both');
-    scheduleDraftSave();
     const keptNote = res.kept_empty ? ` · ${res.kept_empty} 个空槽位保留原译文` : '';
     if (chunk) {
       // Q4：翻译页与润色页同一条闭环 —— 记账进当前上下文生命周期、清旧提案、进下一批。

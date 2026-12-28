@@ -13,7 +13,7 @@ import {
   type StructureSummary,
 } from './api';
 import { dual } from './dualReview.svelte';
-import { applyCueSnapshot, app, scheduleDraftSave, toast } from './store.svelte';
+import { applyCueSnapshot, app, toast } from './store.svelte';
 
 export const structure = $state({
   open: false,
@@ -211,7 +211,6 @@ export async function applyStructureOps(): Promise<boolean> {
   try {
     const res = await api.applyStructure({ accept: ids, revision: structure.revision });
     applyCueSnapshot(res);
-    scheduleDraftSave();
     const applied = Number(res.applied ?? 0);
     toast(
       applied

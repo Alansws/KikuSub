@@ -39,53 +39,56 @@ def resplit_cues(
     if ordered != list(range(ordered[0], ordered[-1] + 1)):
         raise HTTPException(status_code=422, detail="选中的字幕不连续")
     first, last = ordered[0], ordered[-1]
-    if first < 0 or last >= len(session.review_cues):
-        raise HTTPException(status_code=422, detail="选区字幕下标越界")
-    if not payload.left_text.strip() and not payload.right_text.strip():
-        raise HTTPException(status_code=422, detail="两侧字幕不能同时为空")
+    with session.lock:
+        if first < 0 or last >= len(session.review_cues):
+            raise HTTPException(status_code=422, detail="选区字幕下标越界")
+        if not payload.left_text.strip() and not payload.right_text.strip():
+            raise HTTPException(status_code=422, detail="两侧字幕不能同时为空")
 
-    span = session.review_cues[first : last + 1]
-    range_counts = Counter((c.start, c.end) for c in session.review_cues)
-    if any(range_counts[(c.start, c.end)] > 1 for c in span):
-        raise HTTPException(status_code=422, detail="同一时间区间有多条字幕，无法重断为两句")
-    span_start = min(c.start for c in span)
-    span_end = max(c.end for c in span)
-    point = round(float(payload.at), 3)
-    if point - span_start < MIN_RESPLIT_GAP or span_end - point < MIN_RESPLIT_GAP:
-        raise HTTPException(
-            status_code=422,
-            detail=f"播放头必须落在选区内部（距两端至少 {MIN_RESPLIT_GAP} 秒）",
+        span = session.review_cues[first : last + 1]
+        range_counts = Counter((c.start, c.end) for c in session.review_cues)
+        if any(range_counts[(c.start, c.end)] > 1 for c in span):
+            raise HTTPException(status_code=422, detail="同一时间区间有多条字幕，无法重断为两句")
+        span_start = min(c.start for c in span)
+        span_end = max(c.end for c in span)
+        point = round(float(payload.at), 3)
+        if point - span_start < MIN_RESPLIT_GAP or span_end - point < MIN_RESPLIT_GAP:
+            raise HTTPException(
+                status_code=422,
+                detail=f"播放头必须落在选区内部（距两端至少 {MIN_RESPLIT_GAP} 秒）",
+            )
+
+        parsed_tr: dict[str, tuple[str, str]] | None = None
+        if payload.translations is not None:
+            parsed_tr = {}
+            for lang, pair in payload.translations.items():
+                if not isinstance(pair, list) or len(pair) != 2:
+                    raise HTTPException(status_code=422, detail="译文重断参数必须为两条文本")
+                parsed_tr[lang] = (str(pair[0]), str(pair[1]))
+
+        index = resplit_session_cues(
+            session,
+            indices=ordered,
+            at=payload.at,
+            left_text=payload.left_text,
+            right_text=payload.right_text,
+            translations=parsed_tr,
+            min_duration=MIN_RESPLIT_GAP,
         )
+        if index < 0:
+            raise HTTPException(status_code=422, detail="重断字幕失败")
 
-    parsed_tr: dict[str, tuple[str, str]] | None = None
-    if payload.translations is not None:
-        parsed_tr = {}
-        for lang, pair in payload.translations.items():
-            if not isinstance(pair, list) or len(pair) != 2:
-                raise HTTPException(status_code=422, detail="译文重断参数必须为两条文本")
-            parsed_tr[lang] = (str(pair[0]), str(pair[1]))
+        focus_time = (
+            session.review_cues[index].start
+            if 0 <= index < len(session.review_cues)
+            else None
+        )
+        undo_lbl = session.undo_label() or f"重断第 {index + 1} 条附近字幕"
 
-    index = resplit_session_cues(
-        session,
-        indices=ordered,
-        at=payload.at,
-        left_text=payload.left_text,
-        right_text=payload.right_text,
-        translations=parsed_tr,
-        min_duration=MIN_RESPLIT_GAP,
-    )
-    if index < 0:
-        raise HTTPException(status_code=422, detail="重断字幕失败")
-
-    focus_time = (
-        session.review_cues[index].start
-        if 0 <= index < len(session.review_cues)
-        else None
-    )
     note_actor_activity(
         request,
         session,
-        session.undo_label() or f"重断第 {index + 1} 条附近字幕",
+        undo_lbl,
         focus_index=index,
         focus_time=focus_time,
     )

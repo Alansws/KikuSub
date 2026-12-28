@@ -21,7 +21,6 @@ import {
   applyCueSnapshot,
   loadTranslations,
   play,
-  scheduleDraftSave,
   toast,
 } from './store.svelte';
 import { comboOf, formatCombo } from './shortcuts.svelte';
@@ -140,7 +139,6 @@ export async function pasteCueAt(at = play.time): Promise<number> {
     });
     applyCueSnapshot(data);
     await loadTranslations();
-    scheduleDraftSave();
 
     // 选中新句并强制表格滚过去；不 seek、不改缩放，也不抢文本框焦点
     //（抢了焦点后下一次 ⌘⇧V 会被「输入框内让位」规则挡掉）。

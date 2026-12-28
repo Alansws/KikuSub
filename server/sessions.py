@@ -100,10 +100,8 @@ class Session:
     # 转写任务在 worker 线程里回写结果，请求线程同时在读；一把会话锁避免
     # 「列表一半是旧结果一半是新结果」这种撕裂。
     # 译文平行轨：lang -> track。**绝不写进 review_cues.text**（D-3）。
+    # 译文修改统一进入 `history` 快照，不再单独维护副栈。
     translations: dict[str, TranslationTrack] = field(default_factory=dict)
-    # 每个语种自己的撤回栈：只服务检查器里的「撤销译文」按钮（一次退回上一版），
-    # 不再是全局 ⌘Z 的存储；全局撤销统一走 history 快照。
-    translation_undo: dict[str, list[TranslationTrack]] = field(default_factory=dict)
     # 第二引擎整片稿（参考文档，不进 history）。切换媒体时按边车文件恢复。
     alt_review: AltReview | None = None
     # 当前 alt_review 属于哪个媒体身份（media_cache_key）。空串表示没有同步过。
@@ -479,22 +477,26 @@ class Session:
     def undo(self) -> str | None:
         """退回上一步，返回被撤回操作的标签；没有历史时返回 None。"""
         with self.lock:
+            assert_session_writable(self, "history")
             self._ensure_baseline()
             if self.history_cursor <= 0:
                 return None
             label = self.history[self.history_cursor].label
-            self.history_cursor -= 1
-            self._apply_state(self.history[self.history_cursor])
+            target_idx = self.history_cursor - 1
+            self._apply_state(self.history[target_idx])
+            self.history_cursor = target_idx
             return label
 
     def redo(self) -> str | None:
         with self.lock:
+            assert_session_writable(self, "history")
             self._ensure_baseline()
             if self.history_cursor >= len(self.history) - 1:
                 return None
-            self.history_cursor += 1
-            state = self.history[self.history_cursor]
+            target_idx = self.history_cursor + 1
+            state = self.history[target_idx]
             self._apply_state(state)
+            self.history_cursor = target_idx
             return state.label
 
     def jump_history(self, index: int | None = None, *, seq: int | None = None) -> str | None:
@@ -540,10 +542,6 @@ class Session:
 
     def _drop_misaligned_translations(self) -> None:
         return session_cues._drop_misaligned_translations(self)
-
-
-    def _drop_translation_undo(self) -> None:
-        return session_cues._drop_translation_undo(self)
 
 
     def _remove_translation_at(self, index: int) -> None:
@@ -680,12 +678,8 @@ class Session:
 
     # -- 译文轨 -------------------------------------------------------------
 
-    def set_translation(self, track: TranslationTrack, label: str='应用译文', *, record: bool=True, remember: bool=True, ai_initial: list[str] | None=None, ai_indices: set[int] | None=None) -> None:
-        return session_cues.set_translation(self, track, label, record=record, remember=remember, ai_initial=ai_initial, ai_indices=ai_indices)
-
-
-    def undo_translation(self, lang: str) -> bool:
-        return session_cues.undo_translation(self, lang)
+    def set_translation(self, track: TranslationTrack, label: str='应用译文', *, record: bool=True, ai_initial: list[str] | None=None, ai_indices: set[int] | None=None) -> None:
+        return session_cues.set_translation(self, track, label, record=record, ai_initial=ai_initial, ai_indices=ai_indices)
 
 
     def patch_translation(self, lang: str, index: int, text: str, label: str='') -> bool:

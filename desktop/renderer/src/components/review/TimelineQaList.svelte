@@ -32,7 +32,6 @@
     loadCueHistory,
     loadTranslations,
     play,
-    scheduleDraftSave,
     splitCueAt,
     toast,
     updateCue,
@@ -262,7 +261,6 @@
       });
       applyCueSnapshot(data);
       if (nextTexts) await loadTranslations({ keepPref: true });
-      scheduleDraftSave();
       void loadCueHistory();
       toast('已合为单行（⌘Z 可撤回）');
       if (nextAfter) locate(nextAfter);
@@ -323,7 +321,6 @@
       });
       applyCueSnapshot(data);
       if (nextTexts) await loadTranslations({ keepPref: true });
-      scheduleDraftSave();
       void loadCueHistory();
       toast(`已清理句内换行：${parts.join('、')}（⌘Z 可一步撤回）`);
     } catch (err) {
@@ -373,7 +370,6 @@
       });
       applyCueSnapshot(data);
       if (nextTexts) await loadTranslations({ keepPref: true });
-      scheduleDraftSave();
       void loadCueHistory();
       toast('已净化特殊字符 / 残留标签（⌘Z 可撤回）');
       if (nextAfter) locate(nextAfter);
@@ -468,7 +464,6 @@
         });
         applyCueSnapshot(data);
         await loadTranslations({ keepPref: true });
-        scheduleDraftSave();
         void loadCueHistory();
       } else {
         await updateCue(

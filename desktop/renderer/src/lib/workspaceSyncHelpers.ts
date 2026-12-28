@@ -1,7 +1,14 @@
 /**
  * 底栏与工作区同步相关的纯逻辑工具（零 runes / 零 Svelte 依赖，`node --test` 可直接加载）。
  */
-import type { AgentTimelineEntry, TranslationTrack } from './api';
+import type {
+  AgentTimelineEntry,
+  Cue,
+  ReviewBookmark,
+  ReviewSource,
+  TranslationTrack,
+  UncertainFlag,
+} from './api';
 
 export interface DraftSnapshotLike {
   saving: boolean;
@@ -25,6 +32,108 @@ function stringArraysEqual(a: readonly string[] | undefined, b: readonly string[
     if (lhs[i] !== rhs[i]) return false;
   }
   return true;
+}
+
+export function cuesEqual(a: readonly Cue[], b: readonly Cue[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      (a[i].id ?? '') !== (b[i].id ?? '') ||
+      a[i].start !== b[i].start ||
+      a[i].end !== b[i].end ||
+      a[i].text !== b[i].text
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export interface CueMetaSnapshot {
+  uncertain: readonly UncertainFlag[];
+  bookmark: ReviewBookmark | null;
+  reviewSource: ReviewSource | null;
+}
+
+function uncertainDiffEqual(
+  a: UncertainFlag['diff'],
+  b: UncertainFlag['diff'],
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    (a.ja_before ?? '') === (b.ja_before ?? '') &&
+    (a.ja_after ?? '') === (b.ja_after ?? '') &&
+    (a.zh_before ?? '') === (b.zh_before ?? '') &&
+    (a.zh_after ?? '') === (b.zh_after ?? '') &&
+    (a.time_before ?? '') === (b.time_before ?? '') &&
+    (a.time_after ?? '') === (b.time_after ?? '')
+  );
+}
+
+function uncertainEqual(
+  a: readonly UncertainFlag[],
+  b: readonly UncertainFlag[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id ||
+      x.start !== y.start ||
+      x.end !== y.end ||
+      x.text !== y.text ||
+      x.at !== y.at ||
+      (x.note ?? '') !== (y.note ?? '') ||
+      (x.status ?? '') !== (y.status ?? '') ||
+      (x.agent_note ?? '') !== (y.agent_note ?? '') ||
+      !uncertainDiffEqual(x.diff, y.diff)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function bookmarkEqual(
+  a: ReviewBookmark | null | undefined,
+  b: ReviewBookmark | null | undefined,
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    a.time === b.time &&
+    a.cue_index === b.cue_index &&
+    a.cue_start === b.cue_start &&
+    a.cue_end === b.cue_end &&
+    a.text === b.text &&
+    a.at === b.at
+  );
+}
+
+function reviewSourceEqual(
+  a: ReviewSource | null | undefined,
+  b: ReviewSource | null | undefined,
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    (a.kind ?? '') === (b.kind ?? '') &&
+    (a.engine ?? '') === (b.engine ?? '') &&
+    (a.name ?? '') === (b.name ?? '') &&
+    (a.path ?? '') === (b.path ?? '') &&
+    (a.job_id ?? '') === (b.job_id ?? '') &&
+    (a.apply ?? '') === (b.apply ?? '')
+  );
+}
+
+export function cueMetaEqual(prev: CueMetaSnapshot, next: CueMetaSnapshot): boolean {
+  return (
+    uncertainEqual(prev.uncertain, next.uncertain) &&
+    bookmarkEqual(prev.bookmark, next.bookmark) &&
+    reviewSourceEqual(prev.reviewSource, next.reviewSource)
+  );
 }
 
 /**

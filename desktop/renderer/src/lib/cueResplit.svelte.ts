@@ -2,7 +2,7 @@
  * 单句或连续多句选区按播放头重断为两句（1..N → 2）的状态与动作层。
  *
  * 形态与 `audioRescue.svelte.ts` / `cueInsert.svelte.ts` 一致：
- * 直接对接 `app` / `play` / `applyCueSnapshot` / `loadTranslations` / `scheduleDraftSave`，
+ * 直接对接 `app` / `play` / `applyCueSnapshot` / `loadTranslations`，
  * 避免 props 透传膨胀 `ReviewView.svelte` / `store.svelte.ts`。
  */
 
@@ -28,7 +28,6 @@ import {
   applyCueSnapshot,
   loadTranslations,
   play,
-  scheduleDraftSave,
   toast,
 } from './store.svelte';
 import { isTypingTarget } from './typing';
@@ -122,7 +121,6 @@ export async function resplitCuesAt(body: ResplitCuesBody): Promise<number> {
     const res = await api.resplitCues(body);
     applyCueSnapshot(res);
     await loadTranslations();
-    scheduleDraftSave();
     play.selected = res.index;
     play.selectNonce += 1;
     return res.index;

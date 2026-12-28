@@ -22,7 +22,6 @@ import {
   jumpToCue,
   loadCueHistory,
   loadTranslations,
-  scheduleDraftSave,
   setTrackLang,
   setTrackMode,
   setView,
@@ -309,9 +308,8 @@ export async function applyGapFill(opts: { stay?: boolean } = {}): Promise<numbe
       lang,
       items: accepted.map((item) => ({ i: item.i, before: item.before, after: item.after })),
     });
-    await loadTranslations();
+    await loadTranslations({ markDirty: true });
     await loadCueHistory();
-    scheduleDraftSave();
     setTrackLang(lang);
     setTrackMode('both');
     const first = accepted[0].i;

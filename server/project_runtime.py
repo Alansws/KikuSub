@@ -320,6 +320,10 @@ class ProjectStore:
         with self._lock:
             if self.active_project_id:
                 busy.add(self.active_project_id)
+            for pid, sess in self._projects.items():
+                leases = getattr(sess, "chapter_leases", None)
+                if leases is not None and leases.has_active_leases():
+                    busy.add(pid)
             if len(self._projects) <= self._max_loaded:
                 return []
             candidates = [
@@ -348,10 +352,13 @@ class ProjectStore:
                     log.warning("LRU 淘汰前刷盘失败 | project=%s | %s", pid, exc)
             should_stop = False
             with self._lock:
+                leases = getattr(sess, "chapter_leases", None)
+                has_leases = leases is not None and leases.has_active_leases()
                 if (
                     self._projects.get(pid) is sess
                     and pid not in busy
                     and pid != self.active_project_id
+                    and not has_leases
                     and sess.workspace_revision == before_rev
                     and sess.updated_at == before_updated
                 ):

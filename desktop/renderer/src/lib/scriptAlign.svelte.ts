@@ -20,7 +20,6 @@ import {
   loadTranslations,
   refreshCues,
   refreshQa,
-  scheduleDraftSave,
   setView,
   settings,
   toast,
@@ -206,7 +205,6 @@ async function onScriptAlignDone(job: JobSnapshot): Promise<void> {
     await refreshCues();
     await loadTranslations({ keepPref: true });
     await refreshQa();
-    scheduleDraftSave();
     void loadCueHistory();
   } catch {
     /* 刷新失败不挡结果提示：用户可手动切到核对台 */

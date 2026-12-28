@@ -192,6 +192,7 @@ function keyOf(mediaPath: string, scope: string): string {
  * 以及**同刻只发一条请求**（真并发也只打一次网络）。
  */
 let inFlight: Promise<void> | null = null;
+let inFlightPid = '';
 
 /**
  * 读取词表（`force=true` 绕过缓存键判断）。
@@ -202,18 +203,21 @@ let inFlight: Promise<void> | null = null;
  * `untrack(() => void loadGlossary())`。
  */
 export async function loadGlossary(force = false): Promise<void> {
+  const { getActiveProjectId } = await import('./projectState');
+  const pid = getActiveProjectId();
   const mediaPath = untrack(() => app.media?.path ?? '');
   const key = keyOf(mediaPath, untrack(() => glossary.scope));
   if (!force && untrack(() => glossary.loadedKey) === key) return;
   if (inFlight) {
-    // 不强制刷新时直接搭车；强制刷新则等这一条收尾后再发自己的（结果要更新）。
-    if (!force) return inFlight;
+    // 仅在同一工程内允许非强制刷新搭车；跨工程切换时必须发新请求，避免旧工程响应被丢弃导致词表永远为空。
+    if (!force && inFlightPid === pid) return inFlight;
     await inFlight.catch(() => {});
   }
   glossary.loading = true;
   const run = (async () => {
     try {
       const res = await glossaryApi.list();
+      if (pid !== getActiveProjectId()) return;
       glossary.entries = res.entities ?? [];
       glossary.scope = res.scope === 'media' ? 'media' : 'series';
       glossary.group = res.group || '';
@@ -224,16 +228,21 @@ export async function loadGlossary(force = false): Promise<void> {
         glossary.globalMatches = [];
       }
     } catch (err) {
+      if (pid !== getActiveProjectId()) return;
       toast(err instanceof Error ? err.message : '读取专名词表失败', 'error');
     } finally {
-      glossary.loading = false;
+      if (pid === getActiveProjectId()) glossary.loading = false;
     }
   })();
   inFlight = run;
+  inFlightPid = pid;
   try {
     await run;
   } finally {
-    if (inFlight === run) inFlight = null;
+    if (inFlight === run) {
+      inFlight = null;
+      inFlightPid = '';
+    }
   }
 }
 
@@ -504,8 +513,11 @@ export async function promoteEntityToGlobal(entity: GlossaryEntityPayload): Prom
 }
 
 export async function matchGlobalForCurrentProject(): Promise<void> {
+  const { getActiveProjectId } = await import('./projectState');
+  const pid = getActiveProjectId();
   try {
     const res = await glossaryApi.matchGlobal();
+    if (pid !== getActiveProjectId()) return;
     glossary.globalMatches = res.matches ?? [];
   } catch {
     // 静默失败，不打断主流程

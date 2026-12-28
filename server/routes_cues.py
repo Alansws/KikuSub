@@ -394,52 +394,44 @@ def import_cues(
         )
 
     label = f"导入字幕（{len(cues)} 条）"
-    _cache_disk_qa(session)
-    rebased = session.replace_review(
-        cues,
-        label=label,
-        source={
-            "kind": "import",
-            # 文件名里带引擎标签时（.AnimeWhisper / .Qwen3-ASR / 旧 .whisper / .qwen）
-            # 记下来：转写页的结果去向默认值与交付稿命名都靠它判断版本。
-            "engine": export_naming.engine_from_filename(
-                path.name, _media_stem(request, session)
-            ),
-            "name": path.name,
-            "path": str(path),
-            "job_id": "",
-            "at": time.time(),
-        },
-        record=False,
-    )
-    # 导入会整表替换：双语文件自带的译文轨就是新的对齐结果，旧轨（哪怕条数恰好相同）
-    # 也已与这份原文无关，全部丢弃；非双语原位重导时只丢条数对不上的错位轨。
-    # 先清理再压历史，保证快照一致。
-    for lang in list(session.translations):
-        if bilingual_imported or len(session.translations[lang].texts) != len(cues):
-            session.drop_translation(lang, record=False)
-            log.info("导入字幕时丢弃错位的译文轨 | lang=%s", lang)
-
-    if bilingual_imported:
-        session.set_translation(
-            TranslationTrack(
-                lang=target_lang,
-                texts=bilingual_targets,
-                base=[cue.text for cue in cues],
-                entry="import",
-            ),
-            record=False, remember=False,
-            # 双语导入的译文就是这一轮初译：缺 ai_initial 时核对台永远看不到差异。
-            ai_initial=list(bilingual_targets),
-        )
-        imported_langs.append(target_lang)
-    elif path.name.endswith(".autosave_draft.srt"):
+    companion_tracks: list[TranslationTrack] = []
+    if not bilingual_imported and path.name.endswith(".autosave_draft.srt"):
         companion_i18n = path.with_name(f"{path.stem}.i18n.json")
-        for track in _load_companion_i18n(companion_i18n, len(cues)):
-            session.set_translation(track, record=False, remember=False)
-            imported_langs.append(track.lang)
-
-    session.record(label)
+        companion_tracks = _load_companion_i18n(companion_i18n, len(cues))
+    _cache_disk_qa(session)
+    source_meta = {
+        "kind": "import",
+        "engine": export_naming.engine_from_filename(
+            path.name, _media_stem(request, session)
+        ),
+        "name": path.name,
+        "path": str(path),
+        "job_id": "",
+        "at": time.time(),
+    }
+    with session.lock:
+        rebased = session.replace_review(cues, label=label, source=source_meta, record=False)
+        for lang in list(session.translations):
+            if bilingual_imported or len(session.translations[lang].texts) != len(cues):
+                session.drop_translation(lang, record=False)
+                log.info("导入字幕时丢弃错位的译文轨 | lang=%s", lang)
+        if bilingual_imported:
+            session.set_translation(
+                TranslationTrack(
+                    lang=target_lang,
+                    texts=bilingual_targets,
+                    base=[cue.text for cue in cues],
+                    entry="import",
+                ),
+                record=False,
+                ai_initial=list(bilingual_targets),
+            )
+            imported_langs.append(target_lang)
+        elif companion_tracks:
+            for track in companion_tracks:
+                session.set_translation(track, record=False)
+                imported_langs.append(track.lang)
+        session.record(label)
     extra: dict = {"source": str(path)}
     if imported_langs:
         extra["translations"] = sorted(imported_langs)
@@ -517,27 +509,29 @@ def restore_draft(request: Request, session: Session = Depends(get_session)) -> 
     """
     output_dir = request.app.state.config.output_dir
     target = _draft_path(request, session)
-    report = workspace_store.load_for_session(session, output_dir)
-    if not report.get("restored"):
-        raise HTTPException(status_code=404, detail="还没有可恢复的暂存草稿")
-    cues = list(session.review_cues)
-    # 来源口径：这张表现在来自「暂存草稿」，检查器据此与上一版转写报告解耦
-    # （否则会拿另一版字幕的质检数字来删句）。
-    session.review_source = {
-        "kind": "draft",
-        "name": target.name,
-        "path": str(target),
-        "job_id": "",
-        "at": time.time(),
-    }
-    # 换了整张表，任何条数对不上的旧轨都已经无法对齐，先丢掉（不留一份错位的轨）
-    for lang in list(session.translations):
-        if len(session.translations[lang].texts) != len(cues):
-            session.drop_translation(lang, record=False)
-            log.info("恢复草稿时丢弃错位的译文轨 | lang=%s", lang)
-    # 上一版留下的「只动了标点」的 base 在这里一次清掉。
-    rebased = session.rebase_translation_base()
-    session.record("恢复暂存草稿")
+    with session.lock:
+        was_empty = not session.history
+        session.ensure_baseline()
+        report = workspace_store.load_for_session(session, output_dir)
+        if not report.get("restored"):
+            if was_empty:
+                session.history.clear()
+                session.history_cursor = -1
+            raise HTTPException(status_code=404, detail="还没有可恢复的暂存草稿")
+        cues = list(session.review_cues)
+        session.review_source = {
+            "kind": "draft",
+            "name": target.name,
+            "path": str(target),
+            "job_id": "",
+            "at": time.time(),
+        }
+        for lang in list(session.translations):
+            if len(session.translations[lang].texts) != len(cues):
+                session.drop_translation(lang, record=False)
+                log.info("恢复草稿时丢弃错位的译文轨 | lang=%s", lang)
+        rebased = session.rebase_translation_base()
+        session.record("恢复暂存草稿")
     return {
         **_snapshot(session, rebased=rebased),
         "source": str(target),
@@ -595,64 +589,61 @@ def replace_all(
             _validate(item.start, item.end)
             new_cues.append(_cue_from(item))
 
-    lang = ""
-    track = None
-    texts: list[str] | None = None
-    if payload.texts is not None:
-        lang = (payload.lang or "").strip()
-        track = session.translations.get(lang)
-        if track is None:
-            raise HTTPException(status_code=404, detail=f"没有 {lang} 译文轨")
-        texts = [str(t or "") for t in payload.texts]
-        expected = len(new_cues) if new_cues is not None else len(track.texts)
-        if len(texts) != expected:
-            raise HTTPException(
-                status_code=422,
-                detail=f"译文条数不符：{len(texts)} 条译文 / 轨道 {expected} 条",
-            )
+    with session.lock:
+        lang = ""
+        track = None
+        texts: list[str] | None = None
+        if payload.texts is not None:
+            lang = (payload.lang or "").strip()
+            track = session.translations.get(lang)
+            if track is None:
+                raise HTTPException(status_code=404, detail=f"没有 {lang} 译文轨")
+            texts = [str(t or "") for t in payload.texts]
+            expected = len(new_cues) if new_cues is not None else len(track.texts)
+            if len(texts) != expected:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"译文条数不符：{len(texts)} 条译文 / 轨道 {expected} 条",
+                )
+            source_len = len(new_cues) if new_cues is not None else len(session.review_cues)
+            if len(track.texts) != source_len:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"{lang} 译文轨与原文条数不一致（{len(track.texts)} / {source_len}）；"
+                        "不能在同一步里改条数并写译文"
+                    ),
+                )
 
-    if texts is not None and track is not None:
-        source_len = len(new_cues) if new_cues is not None else len(session.review_cues)
-        if len(track.texts) != source_len:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"{lang} 译文轨与原文条数不一致（{len(track.texts)} / {source_len}）；"
-                    "不能在同一步里改条数并写译文"
+        cues_changed, texts_changed = _replace_all_changes(session, new_cues, texts, track)
+        if not cues_changed and not texts_changed:
+            return _snapshot(session)
+
+        session.ensure_baseline()
+        rebased: dict[str, list[int]] = {}
+        if cues_changed and new_cues is not None:
+            rebased = session.replace_review(new_cues, label=label, record=False)
+        if texts_changed and texts is not None and track is not None:
+            merged_texts, merged_base, _changed, _kept = merge_translation_texts(
+                [cue.text for cue in session.review_cues],
+                track.texts,
+                track.base,
+                {index: text for index, text in enumerate(texts)},
+                skip_empty=False,
+                sync_unchanged_base=False,
+            )
+            session.set_translation(
+                TranslationTrack(
+                    lang=lang,
+                    texts=merged_texts,
+                    base=merged_base,
+                    created_at=track.created_at,
+                    entry=track.entry,
                 ),
+                label=label,
+                record=False,
             )
-
-    cues_changed, texts_changed = _replace_all_changes(session, new_cues, texts, track)
-    if not cues_changed and not texts_changed:
-        return _snapshot(session)
-
-    session.ensure_baseline()
-    rebased: dict[str, list[int]] = {}
-    if cues_changed and new_cues is not None:
-        rebased = session.replace_review(new_cues, label=label, record=False)
-    if texts_changed and texts is not None and track is not None:
-        # 整轨替换的每一格都是最终值（允许清空），但 base 只对真正改过的条目重设。
-        merged_texts, merged_base, _changed, _kept = merge_translation_texts(
-            [cue.text for cue in session.review_cues],
-            track.texts,
-            track.base,
-            {index: text for index, text in enumerate(texts)},
-            skip_empty=False,
-            sync_unchanged_base=False,
-        )
-        session.set_translation(
-            TranslationTrack(
-                lang=lang,
-                texts=merged_texts,
-                base=merged_base,
-                created_at=track.created_at,
-                entry=track.entry,
-            ),
-            label=label,
-            record=False,
-            remember=False,
-        )
-    session.record(label)
+        session.record(label)
     return _snapshot(session, rebased=rebased)
 
 
@@ -776,211 +767,173 @@ def clean_punct(
             )
     t_pause = normalize_pause_style(payload.target_pause)
 
-    total = len(session.review_cues)
-    if total == 0:
-        raise HTTPException(status_code=409, detail="当前没有可清理的字幕")
+    with session.lock:
+        total = len(session.review_cues)
+        if total == 0:
+            raise HTTPException(status_code=409, detail="当前没有可清理的字幕")
 
-    resolved_scope = resolve_scope(
-        session,
-        request=request,
-        chapter=payload.chapter or None,
-        from_time=payload.start,
-        to_time=payload.end,
-        from_index=payload.from_index,
-        to_index=payload.to_index,
-        all_scopes=payload.all_scopes,
-        use_active_scope=True,
-    )
-    if resolved_scope is not None:
-        if resolved_scope.get("cue_count", 0) == 0 or resolved_scope.get("cue_from") is None:
-            raise HTTPException(
-                status_code=409,
-                detail=f"作用域「{resolved_scope.get('label') or resolved_scope.get('range_tc')}」内暂无字幕",
-            )
-        lo = int(resolved_scope["cue_from"]) - 1
-        hi = int(resolved_scope["cue_to"]) - 1
-    else:
-        lo = 0
-        hi = total - 1
+        resolved_scope = resolve_scope(
+            session,
+            request=request,
+            chapter=payload.chapter or None,
+            from_time=payload.start,
+            to_time=payload.end,
+            from_index=payload.from_index,
+            to_index=payload.to_index,
+            all_scopes=payload.all_scopes,
+            use_active_scope=True,
+        )
+        if resolved_scope is not None:
+            if resolved_scope.get("cue_count", 0) == 0 or resolved_scope.get("cue_from") is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"作用域「{resolved_scope.get('label') or resolved_scope.get('range_tc')}」内暂无字幕",
+                )
+            lo = int(resolved_scope["cue_from"]) - 1
+            hi = int(resolved_scope["cue_to"]) - 1
+        else:
+            lo = 0
+            hi = total - 1
 
-    req_lang = str(payload.lang or "").strip()
-    if req_lang:
-        active_lang = req_lang
-    elif "zh-Hans" in session.translations:
-        active_lang = "zh-Hans"
-    elif session.translations:
-        active_lang = sorted(session.translations.keys())[0]
-    else:
-        active_lang = "zh-Hans"
+        req_lang = str(payload.lang or "").strip()
+        if req_lang:
+            active_lang = req_lang
+        elif "zh-Hans" in session.translations:
+            active_lang = "zh-Hans"
+        elif session.translations:
+            active_lang = sorted(session.translations.keys())[0]
+        else:
+            active_lang = "zh-Hans"
 
-    track = session.translations.get(active_lang)
-    track_usable = track is not None and len(track.texts) == total
-    if tracks_req == "target":
-        if track is None:
-            raise HTTPException(status_code=404, detail=f"没有 {active_lang} 译文轨")
-        if not track_usable:
-            raise HTTPException(
-                status_code=409,
-                detail=f"{active_lang} 译文轨与原文条数不一致（{len(track.texts)} / {total}）",
-            )
-
-    want_source = tracks_req in {"source", "both"}
-    want_target = tracks_req in {"target", "both"} and track_usable
-    effective_tracks = (
-        "both" if (want_source and want_target) else ("target" if want_target else "source")
-    )
-
-    is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
-
-    # id 必须原样带过去：清理标点改的是文本，不是这一句的身份（疑难标记按 id 跟随）。
-    new_cues = [SubtitleCue(c.start, c.end, c.text, id=c.id) for c in session.review_cues]
-    changed_source: list[int] = []
-    skipped_source: list[int] = []
-    source_end_marks = 0
-    source_mid_marks = 0
-    source_newlines = 0
-    samples: list[dict] = []
-
-    if want_source:
-        for idx in range(lo, hi + 1):
-            old_text = new_cues[idx].text
-            do_flatten = bool(payload.flatten_newlines) and not (
-                payload.skip_long_cards
-                and (float(new_cues[idx].end) - float(new_cues[idx].start)) > LONG_CARD_DURATION
-            )
-            cleaned = clean_cue_text(
-                old_text,
-                flavor="ja",
-                mid=mid_style,  # type: ignore[arg-type]
-                ellipsis=ell_mode,  # type: ignore[arg-type]
-                flatten_newlines_opt=do_flatten,
-            )
-            source_end_marks += cleaned.end
-            source_mid_marks += cleaned.mid
-            source_newlines += cleaned.newlines
-            if cleaned.reverted:
-                skipped_source.append(idx)
-            elif cleaned.text != old_text:
-                changed_source.append(idx)
-                if not is_sensitive and len(samples) < 5:
-                    samples.append(
-                        {
-                            "index": idx + 1,
-                            "track": "source",
-                            "before": old_text,
-                            "after": cleaned.text,
-                        }
-                    )
-                new_cues[idx] = SubtitleCue(
-                    start=new_cues[idx].start,
-                    end=new_cues[idx].end,
-                    text=cleaned.text,
-                    id=new_cues[idx].id,
+        track = session.translations.get(active_lang)
+        track_usable = track is not None and len(track.texts) == total
+        if tracks_req == "target":
+            if track is None:
+                raise HTTPException(status_code=404, detail=f"没有 {active_lang} 译文轨")
+            if not track_usable:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"{active_lang} 译文轨与原文条数不一致（{len(track.texts)} / {total}）",
                 )
 
-    new_target_texts: list[str] = list(track.texts) if (want_target and track is not None) else []
-    changed_target: list[int] = []
-    skipped_target: list[int] = []
-    target_end_marks = 0
-    target_mid_marks = 0
-    target_newlines = 0
-    target_samples = 0
-
-    if want_target and track is not None:
-        for idx in range(lo, hi + 1):
-            old_t = new_target_texts[idx]
-            if not old_t.strip():
-                continue
-            do_flatten = bool(payload.flatten_newlines) and not (
-                payload.skip_long_cards
-                and (float(new_cues[idx].end) - float(new_cues[idx].start)) > LONG_CARD_DURATION
-            )
-            cleaned = clean_cue_text(
-                old_t,
-                flavor="target",
-                lang=active_lang,
-                target_ellipsis=t_ell,
-                target_collapse=bool(payload.target_collapse),
-                target_pause=t_pause,
-                flatten_newlines_opt=do_flatten,
-            )
-            target_end_marks += cleaned.end
-            target_mid_marks += cleaned.mid
-            target_newlines += cleaned.newlines
-            if cleaned.reverted:
-                skipped_target.append(idx)
-            elif cleaned.text != old_t:
-                changed_target.append(idx)
-                if not is_sensitive and target_samples < 5:
-                    samples.append(
-                        {
-                            "index": idx + 1,
-                            "track": "target",
-                            "before": old_t,
-                            "after": cleaned.text,
-                        }
-                    )
-                    target_samples += 1
-                new_target_texts[idx] = cleaned.text
-
-    applied = False
-    rebased: dict[str, list[int]] = {}
-    label = ""
-
-    if not payload.dry_run and (changed_source or changed_target):
-        parts: list[str] = []
-        if changed_source:
-            parts.append(f"原文 {len(changed_source)} 条")
-        if changed_target:
-            parts.append(f"译文 {len(changed_target)} 条")
-        scope_label = str((resolved_scope or {}).get("label") or "").strip()
-        scope_prefix = f"{scope_label}：" if scope_label else ""
-        default_label = f"清理标点（{scope_prefix}{' · '.join(parts)}）"
-        label = (payload.label or "").strip()[:120] or default_label
-
-        session.ensure_baseline()
-        if changed_source:
-            rebased = session.replace_review(new_cues, label=label, record=False)
-        if changed_target and track is not None:
-            # 沿用 replace_review 已 rebase 过的 base，既不把刚译好的标成 stale，
-            # 也不抹掉此前真正改字引起的 stale 标记。
-            cur_track = session.translations.get(active_lang) or track
-            session.set_translation(
-                TranslationTrack(
-                    lang=active_lang,
-                    texts=new_target_texts,
-                    base=list(cur_track.base),
-                    created_at=cur_track.created_at,
-                    entry=cur_track.entry,
-                ),
-                label=label,
-                record=False,
-                remember=False,
-            )
-        session.record(label)
-        applied = True
-        note_actor_activity(
-            request,
-            session,
-            label,
-            category="edit",
-            stage="qa",
-            scope_label=scope_label,
-            delta=" · ".join(parts),
+        want_source = tracks_req in {"source", "both"}
+        want_target = tracks_req in {"target", "both"} and track_usable
+        effective_tracks = (
+            "both" if (want_source and want_target) else ("target" if want_target else "source")
         )
+        is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
+        new_cues = [SubtitleCue(c.start, c.end, c.text, id=c.id) for c in session.review_cues]
+        changed_source: list[int] = []
+        skipped_source: list[int] = []
+        source_end_marks = source_mid_marks = source_newlines = 0
+        samples: list[dict] = []
 
-    stale_after = (
-        len(session.stale_translation(active_lang))
-        if active_lang in session.translations
-        else 0
-    )
+        if want_source:
+            for idx in range(lo, hi + 1):
+                old_text = new_cues[idx].text
+                do_flatten = bool(payload.flatten_newlines) and not (
+                    payload.skip_long_cards
+                    and (float(new_cues[idx].end) - float(new_cues[idx].start)) > LONG_CARD_DURATION
+                )
+                cleaned = clean_cue_text(
+                    old_text,
+                    flavor="ja",
+                    mid=mid_style,  # type: ignore[arg-type]
+                    ellipsis=ell_mode,  # type: ignore[arg-type]
+                    flatten_newlines_opt=do_flatten,
+                )
+                source_end_marks += cleaned.end
+                source_mid_marks += cleaned.mid
+                source_newlines += cleaned.newlines
+                if cleaned.reverted:
+                    skipped_source.append(idx)
+                elif cleaned.text != old_text:
+                    changed_source.append(idx)
+                    if not is_sensitive and len(samples) < 5:
+                        samples.append({"index": idx + 1, "track": "source", "before": old_text, "after": cleaned.text})
+                    new_cues[idx] = SubtitleCue(start=new_cues[idx].start, end=new_cues[idx].end, text=cleaned.text, id=new_cues[idx].id)
+
+        new_target_texts: list[str] = list(track.texts) if (want_target and track is not None) else []
+        changed_target: list[int] = []
+        skipped_target: list[int] = []
+        target_end_marks = target_mid_marks = target_newlines = target_samples = 0
+
+        if want_target and track is not None:
+            for idx in range(lo, hi + 1):
+                old_t = new_target_texts[idx]
+                if not old_t.strip():
+                    continue
+                do_flatten = bool(payload.flatten_newlines) and not (
+                    payload.skip_long_cards
+                    and (float(new_cues[idx].end) - float(new_cues[idx].start)) > LONG_CARD_DURATION
+                )
+                cleaned = clean_cue_text(
+                    old_t,
+                    flavor="target",
+                    lang=active_lang,
+                    target_ellipsis=t_ell,
+                    target_collapse=bool(payload.target_collapse),
+                    target_pause=t_pause,
+                    flatten_newlines_opt=do_flatten,
+                )
+                target_end_marks += cleaned.end
+                target_mid_marks += cleaned.mid
+                target_newlines += cleaned.newlines
+                if cleaned.reverted:
+                    skipped_target.append(idx)
+                elif cleaned.text != old_t:
+                    changed_target.append(idx)
+                    if not is_sensitive and target_samples < 5:
+                        samples.append({"index": idx + 1, "track": "target", "before": old_t, "after": cleaned.text})
+                        target_samples += 1
+                    new_target_texts[idx] = cleaned.text
+
+        applied = False
+        rebased: dict[str, list[int]] = {}
+        label = ""
+        scope_label = ""
+        parts: list[str] = []
+
+        if not payload.dry_run and (changed_source or changed_target):
+            if changed_source:
+                parts.append(f"原文 {len(changed_source)} 条")
+            if changed_target:
+                parts.append(f"译文 {len(changed_target)} 条")
+            scope_label = str((resolved_scope or {}).get("label") or "").strip()
+            scope_prefix = f"{scope_label}：" if scope_label else ""
+            default_label = f"清理标点（{scope_prefix}{' · '.join(parts)}）"
+            label = (payload.label or "").strip()[:120] or default_label
+            session.ensure_baseline()
+            if changed_source:
+                rebased = session.replace_review(new_cues, label=label, record=False)
+            if changed_target and track is not None:
+                cur_track = session.translations.get(active_lang) or track
+                session.set_translation(
+                    TranslationTrack(lang=active_lang, texts=new_target_texts, base=list(cur_track.base), created_at=cur_track.created_at, entry=cur_track.entry),
+                    label=label,
+                    record=False,
+                )
+            session.record(label)
+            applied = True
+
+        has_lang = active_lang in session.translations
+        stale_after = len(session.stale_translation(active_lang)) if has_lang else 0
+        can_undo = session.can_undo
+        undo_label = session.undo_label()
+
+    if applied:
+        note_actor_activity(
+            request, session, label,
+            category="edit", stage="qa",
+            scope_label=scope_label, delta=" · ".join(parts),
+        )
 
     resp: dict = {
         "applied": applied,
         "dry_run": bool(payload.dry_run),
         "tracks": effective_tracks,
         "requested_tracks": tracks_req,
-        "lang": active_lang if (want_target or active_lang in session.translations) else "",
+        "lang": active_lang if (want_target or has_lang) else "",
         "options": {
             "mid": mid_style,
             "ellipsis": ell_mode,
@@ -1007,8 +960,8 @@ def clean_punct(
         "skipped_target": len(skipped_target),
         "rebased_count": sum(len(v) for v in rebased.values()),
         "stale_count": stale_after,
-        "can_undo": session.can_undo,
-        "undo_label": session.undo_label(),
+        "can_undo": can_undo,
+        "undo_label": undo_label,
         "label": label,
         "sensitive": is_sensitive,
         "redacted": is_sensitive,
@@ -1139,14 +1092,15 @@ def split_cue(
     session: Session = Depends(get_session),
 ) -> dict:
     """在音频时间轴的当前位置把一条字幕切成两条；两段都保留完整原文。"""
-    left = session.review_cues[index] if 0 <= index < len(session.review_cues) else None
-    if left is None:
-        raise HTTPException(status_code=404, detail=f"第 {index + 1} 条不存在")
-    if not (left.start < payload.at < left.end):
-        raise HTTPException(status_code=422, detail="切割点不在这条字幕的时间范围内")
-    new_index = session.split_cue(index, payload.at)
-    if new_index < 0:
-        raise HTTPException(status_code=422, detail="切割点太靠近字幕边缘，至少各留 0.05 秒")
+    with session.lock:
+        left = session.review_cues[index] if 0 <= index < len(session.review_cues) else None
+        if left is None:
+            raise HTTPException(status_code=404, detail=f"第 {index + 1} 条不存在")
+        if not (left.start < payload.at < left.end):
+            raise HTTPException(status_code=422, detail="切割点不在这条字幕的时间范围内")
+        new_index = session.split_cue(index, payload.at)
+        if new_index < 0:
+            raise HTTPException(status_code=422, detail="切割点太靠近字幕边缘，至少各留 0.05 秒")
     note_actor_activity(
         request,
         session,
@@ -1164,27 +1118,28 @@ def patch_cue(
     request: Request,
     session: Session = Depends(get_session),
 ) -> dict:
-    if not 0 <= index < len(session.review_cues):
-        raise HTTPException(status_code=404, detail=f"第 {index + 1} 条不存在")
-    current = session.review_cues[index]
-    start = current.start if payload.start is None else payload.start
-    end = current.end if payload.end is None else payload.end
-    text = current.text if payload.text is None else payload.text
-    _validate(start, end)
-    # 没有实际变化就不压历史：否则历史列表里会出现一串「点了但没改」的空操作
-    if start == current.start and end == current.end and text == current.text:
-        return _snapshot(session)
-    parts = []
-    if text != current.text:
-        parts.append("文本")
-    if start != current.start or end != current.end:
-        parts.append("时间")
-    label = (payload.label or "").strip()[:120] or f"修改第 {index + 1} 条{'与'.join(parts)}"
-    rebased = session.update_cue(index, start, end, text, label=label) or {}
-    if text != current.text:
+    with session.lock:
+        if not 0 <= index < len(session.review_cues):
+            raise HTTPException(status_code=404, detail=f"第 {index + 1} 条不存在")
+        current = session.review_cues[index]
+        start = current.start if payload.start is None else payload.start
+        end = current.end if payload.end is None else payload.end
+        text = current.text if payload.text is None else payload.text
+        _validate(start, end)
+        if start == current.start and end == current.end and text == current.text:
+            return _snapshot(session)
+        parts = []
+        if text != current.text:
+            parts.append("文本")
+        if start != current.start or end != current.end:
+            parts.append("时间")
+        label = (payload.label or "").strip()[:120] or f"修改第 {index + 1} 条{'与'.join(parts)}"
+        rebased = session.update_cue(index, start, end, text, label=label) or {}
+        text_changed = text != current.text
+        stale_langs = stale_langs_for_cue(session, index) if text_changed else []
+    if text_changed:
         mark_garble_edited(request, session, [current.id])
     note_actor_activity(request, session, label, focus_index=index, focus_time=start)
-    stale_langs = stale_langs_for_cue(session, index) if text != current.text else []
     return {**_snapshot(session, rebased=rebased), **({"stale_translations": stale_langs} if stale_langs else {})}
 
 

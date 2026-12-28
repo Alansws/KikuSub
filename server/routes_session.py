@@ -662,20 +662,22 @@ def set_track_pref(
     但下一次工作区落盘会带上它们，所以重开能原样恢复。
     """
     pref = payload.get("track_pref")
-    if isinstance(pref, dict):
-        session.track_pref = {
-            "track": str(pref.get("track") or ""),
-            "lang": str(pref.get("lang") or ""),
-        }
     try:
         playhead = float(payload.get("playhead"))
     except (TypeError, ValueError):
         playhead = None
-    if playhead is not None:
-        session.playhead = max(0.0, playhead)
+    with session.lock:
+        if isinstance(pref, dict):
+            session.track_pref = {
+                "track": str(pref.get("track") or ""),
+                "lang": str(pref.get("lang") or ""),
+            }
+        if playhead is not None:
+            session.playhead = max(0.0, playhead)
+        result = {"track_pref": dict(session.track_pref), "playhead": session.playhead}
     persister = getattr(session, "persister", None)
     if persister is not None:
-        persister.flush()
-    return {"track_pref": dict(session.track_pref), "playhead": session.playhead}
+        persister.schedule()
+    return result
 
 

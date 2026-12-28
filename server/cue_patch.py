@@ -330,7 +330,6 @@ def patch_session_cues(
 
         # 第三步：持久化与单步历史记录。
         session._persist_uncertain()
-        session._drop_translation_undo()
         base_label = (label or "").strip()[:120] or (
             f"批量结构修订（合并 {merged_count} · 删除 {deleted_count} · 插入 {inserted_count}）"
         )

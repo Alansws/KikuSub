@@ -21,7 +21,6 @@ import {
   applyCueSnapshot,
   loadCueHistory,
   play,
-  scheduleDraftSave,
   setView,
   toast,
 } from './store.svelte';
@@ -300,7 +299,6 @@ export async function applyFillerClean(): Promise<number> {
       indices,
     });
     applyCueSnapshot(data as never);
-    scheduleDraftSave();
     void loadCueHistory();
     fillerPanel.open = false;
     const count = Number(data.applied_indices?.length ?? indices.length);

@@ -115,6 +115,9 @@ def set_uncertain(
 ) -> list[dict]:
     """按 id 列表整组替换疑难标记，保留已有条目的 v2 元数据。"""
     with session.lock:
+        from .chapter_leases import assert_session_writable
+
+        assert_session_writable(session, "uncertain")
         wanted = {str(cue_id or "") for cue_id in cue_ids}
         wanted.discard("")
         by_id = {cue.id: cue for cue in session.review_cues}
@@ -173,6 +176,9 @@ def toggle_uncertain(
 ) -> list[dict] | None:
     """切换某一句的疑难标记；越界返回 ``None``。"""
     with session.lock:
+        from .chapter_leases import assert_session_writable
+
+        assert_session_writable(session, "uncertain")
         if not 0 <= index < len(session.review_cues):
             return None
         cue = session.review_cues[index]
@@ -961,8 +967,6 @@ def apply_uncertain_batch(
 
         session.uncertain = normalize_flags(flags)
         tracks_mutated = zh_touched or (did_split and bool(session.translations))
-        if tracks_mutated:
-            session._drop_translation_undo()
         session._record((label or f"Agent 复核疑难句：{len(resolved)} 条").strip()[:120])
         session._persist_uncertain()
         if tracks_mutated:

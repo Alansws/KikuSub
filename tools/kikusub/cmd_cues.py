@@ -2312,14 +2312,6 @@ def cmd_translate(client: Client, args) -> dict:
             print(f"已替换 {matched} 条译文（{lang_raw}）")
         return payload
 
-    if action == "undo":
-        payload = client.post("/api/translations/undo", {"lang": str(args.lang)})
-        if args.json:
-            _json_out(payload)
-        else:
-            print(f"已撤回译文轨 {args.lang} 修改")
-        return payload
-
     if action == "delete":
         lang_q = urllib.parse.quote(str(args.lang), safe="")
         payload = client.delete(f"/api/translations/{lang_q}")

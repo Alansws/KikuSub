@@ -18,7 +18,7 @@ from core.review_flags import (
 )
 from core.subtitles import SubtitleCue, join_cue_texts
 from .chapter_leases import assert_session_writable
-from .translation_track import TRACK_UNDO_LIMIT, TranslationTrack, _align_ai_initial_pair
+from .translation_track import TranslationTrack, _align_ai_initial_pair
 
 log = logging.getLogger("kikusub.workspace")
 
@@ -115,8 +115,6 @@ def replace_review(
             self.review_source = dict(source)
         if keep_translations and self.translations:
             self._remap_translations(previous)
-            # 平移之后的旧版整轨已经对不上新表，撤销栈只能清掉。
-            self._drop_translation_undo()
         else:
             self._drop_misaligned_translations()
         rebased = self.rebase_translation_base()
@@ -175,8 +173,6 @@ def replace_range(
         dropped = sorted(self.translations)
         self._drop_misaligned_translations()
         dropped = [lang for lang in dropped if lang not in self.translations]
-        if changed and (shifted or dropped):
-            self._drop_translation_undo()
         if record and changed:
             self._record(label)
         if changed:
@@ -290,7 +286,6 @@ def _shift_translations_for_range(
             ai_initial=ai_initial,
             ai_initial_base=ai_initial_base,
         )
-        self.translation_undo.pop(lang, None)
         shifted.append(lang)
     return shifted
 
@@ -322,11 +317,6 @@ def _drop_misaligned_translations(self) -> None:
     for lang in list(self.translations):
         if len(self.translations[lang].texts) != count:
             self.translations.pop(lang, None)
-            self.translation_undo.pop(lang, None)
-
-def _drop_translation_undo(self) -> None:
-    """结构性编辑后旧版整轨已无法对齐，清掉该语种的整轨撤销栈。"""
-    self.translation_undo.clear()
 
 def _remove_translation_at(self, index: int) -> None:
     for track in self.translations.values():
@@ -396,7 +386,6 @@ def delete_cue(self, index: int, label: str = "") -> bool:
         deleted_start = self.review_cues[index].start
         del self.review_cues[index]
         self._remove_translation_at(index)
-        self._drop_translation_undo()
         # 删掉的那句话没了：指向它的疑难标记一并消失（不留悬空 id）。
         self.uncertain = drop_flags(self.uncertain, [gone])
         self._persist_uncertain()
@@ -426,7 +415,6 @@ def delete_cues(self, indices: list[int], label: str = "") -> int:
         for index in valid:
             del self.review_cues[index]
             self._remove_translation_at(index)
-        self._drop_translation_undo()
         self.uncertain = drop_flags(self.uncertain, gone)
         self._persist_uncertain()
         text = label or f"删除选中的 {len(valid)} 条字幕"
@@ -478,7 +466,6 @@ def insert_cue(
                 track.ai_initial_base.append("")
             if 0 <= index < len(track.base):
                 track.base[index] = str(item.get("base", track.texts[index]))
-        self._drop_translation_undo()
         self._record(
             label or f"插入第 {index + 1} 条",
             focus_index=index,
@@ -538,7 +525,6 @@ def split_cue(self, index: int, at: float, min_duration: float = 0.05) -> int:
             if 0 <= index < len(track.ai_initial_base):
                 track.ai_initial_base[index] = ""
             track.ai_initial_base.insert(index + 1, "")
-        self._drop_translation_undo()
         self._record(
             f"切割第 {index + 1} 条字幕",
             focus_index=index,
@@ -592,7 +578,6 @@ def merge_cues(self, indices: list[int]) -> int:
                 track.ai_initial_base.append("")
             track.ai_initial[first:last + 1] = [""]
             track.ai_initial_base[first:last + 1] = [""]
-        self._drop_translation_undo()
         self._record(
             f"合并 {count} 条字幕",
             focus_index=first,
@@ -614,7 +599,6 @@ def clear_review(self, label: str = "清空全部字幕") -> None:
         # 检查器不该继续展示那份报告或参数。
         self.review_source = {}
         self.translations.clear()
-        self.translation_undo.clear()
         # 疑难标记指向的句子已经没了，一起清空（边车同步，重启后不会诈尸）。
         self.uncertain = []
         self._persist_uncertain()
@@ -635,7 +619,6 @@ def reset_for_media(self) -> None:
         self.review_cues = []
         self.latest_cues = []
         self.translations.clear()
-        self.translation_undo.clear()
         self.review_source = {}
         self.qa_payload = ""
         self.active_scope = None
@@ -670,14 +653,12 @@ def set_translation(
     label: str = "应用译文",
     *,
     record: bool = True,
-    remember: bool = True,
     ai_initial: list[str] | None = None,
     ai_indices: set[int] | None = None,
 ) -> None:
     """整轨替换；默认压一步统一历史。
 
-    ``record=False`` 只用于「恢复草稿」这类已经在别处记过一步的批处理；
-    ``remember=False`` 避免草稿恢复把旧版本塞进「撤销译文」按钮的栈。
+    ``record=False`` 只用于「恢复草稿」这类已经在别处记过一步的批处理。
 
     ``ai_initial`` / ``ai_indices``：本次写入的是不是「AI 初译」。
     - 显式给 ``ai_initial``：整段覆盖（新一轮整轨 AI 重译 / 粘贴外部译稿）；
@@ -690,11 +671,6 @@ def set_translation(
         if record:
             self._ensure_baseline()
         previous = self.translations.get(track.lang)
-        if previous is not None and remember:
-            stack = self.translation_undo.setdefault(track.lang, [])
-            stack.append(previous.copy())
-            if len(stack) > TRACK_UNDO_LIMIT:
-                stack.pop(0)
         track.ai_initial, track.ai_initial_base = _align_ai_initial_pair(
             previous,
             track,
@@ -706,21 +682,6 @@ def set_translation(
         if record:
             self._record(label)
         self.bump("translations")
-
-def undo_translation(self, lang: str) -> bool:
-    """把该语种退回到上一版译文；这次退回本身也记一步，⌘Z 可再回来。"""
-    assert_session_writable(self, "undo_translation")
-    with self.lock:
-        stack = self.translation_undo.get(lang) or []
-        if not stack:
-            return False
-        self._ensure_baseline()
-        self.translations[lang] = stack.pop()
-        if not stack:
-            self.translation_undo.pop(lang, None)
-        self._record(f"撤回上一版 {lang} 译文")
-        self.bump("translations")
-        return True
 
 def patch_translation(self, lang: str, index: int, text: str, label: str = "") -> bool:
     """改某一条译文（不动原文、不动时间轴），并压一步统一历史。
@@ -739,10 +700,6 @@ def patch_translation(self, lang: str, index: int, text: str, label: str = "") -
         if track.texts[index] == text and cur_base == cur_src:
             return True
         self._ensure_baseline()
-        stack = self.translation_undo.setdefault(lang, [])
-        stack.append(track.copy())
-        if len(stack) > TRACK_UNDO_LIMIT:
-            stack.pop(0)
         track.texts[index] = text
         while len(track.base) < len(track.texts):
             track.base.append("")
@@ -770,7 +727,6 @@ def drop_translation(self, lang: str, label: str = "", *, record: bool = True) -
         if record:
             self._ensure_baseline()
         self.translations.pop(lang, None)
-        self.translation_undo.pop(lang, None)
         if record:
             self._record(label or f"删除 {lang} 译文")
         self.bump("translations")

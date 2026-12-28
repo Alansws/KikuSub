@@ -15,7 +15,6 @@
   import { openSettings } from '../lib/settings/nav.svelte';
   import { comboOf, formatCombo, shortcuts } from '../lib/shortcuts.svelte';
   import { toggleSidebar } from '../lib/sidebarPrefs.svelte';
-  import { loadChapters } from '../lib/chapters.svelte';
   import { app, exporter, redo, setView, startExport, undo } from '../lib/store.svelte';
   import { redoStyleMemory, styleMemory, undoStyleMemory } from '../lib/styleMemory.svelte';
 
@@ -37,7 +36,7 @@
       void undoLexicon();
       return;
     }
-    void undo().then(() => loadChapters(true));
+    void undo();
   }
 
   function runRedo() {
@@ -49,7 +48,7 @@
       void redoLexicon();
       return;
     }
-    void redo().then(() => loadChapters(true));
+    void redo();
   }
 
   function sc(id: string): string {
