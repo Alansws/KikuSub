@@ -1344,3 +1344,37 @@ def test_max_pinned_zero_roundtrip_and_select_for_batch_respects_profile_cap(sto
         )
     selection = style_prompt.select_for_batch(["まったく別のセリフ"], profile=two_pid, path=store)
     assert len([e for e in selection["examples"] if e.get("pinned")]) == 2
+
+
+def test_read_payload_falls_back_to_bak_and_does_not_resurrect_missing(store: Path):
+    style.upsert_example_with_item(_example(jp="甲", good_zh="一"), path=store)
+    style.upsert_example_with_item(_example(jp="乙", good_zh="二"), path=store)
+    bak = store.with_name(f"{store.name}.bak")
+    assert bak.is_file()
+
+    # 主文件损坏 → 回退 .bak
+    store.write_text("{broken json", encoding="utf-8")
+    loaded = style.load_store(store)
+    assert [row["jp"] for row in loaded["examples"]] == ["甲"]
+
+    # 主文件删除 → 不得从 .bak 复活
+    store.unlink()
+    assert style.load_store(store)["examples"] == []
+
+
+def test_sanitize_and_delete_profile_clean_orphan_profiles(store: Path):
+    raw = {
+        "profiles": [{"id": "default", "name": "默认"}, {"id": "p1", "name": "分组1"}],
+        "term_prefs": [{"profile": "ghost", "jp": "先輩", "prefer": "前辈"}],
+        "film_metrics": [
+            {"media_key": "m1", "profile": "ghost", "total_cues": 10, "ai_accepted_as_is": 8},
+            {"media_key": "m2", "profile": "p1", "total_cues": 20, "ai_accepted_as_is": 15},
+        ],
+    }
+    sanitized = style.sanitize_store(raw)
+    assert sanitized["term_prefs"][0]["profile"] == "default"
+    assert [m["profile"] for m in sanitized["film_metrics"]] == ["default", "p1"]
+
+    style.save_store(sanitized, path=store)
+    after = style.delete_profile("p1", path=store)
+    assert [m["profile"] for m in after["film_metrics"]] == ["default", "default"]
