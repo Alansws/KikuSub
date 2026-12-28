@@ -44,8 +44,6 @@ UI_ACTIONS: list[str] = [
     "review.toggle_glossary",
     "review.toggle_fullscreen",
     "review.seek",
-    "batch.open",
-    "batch.close",
     "style.open_drawer",
     "style.close_drawer",
     "glossary.open_drawer",
@@ -190,7 +188,6 @@ def get_ui_capabilities() -> dict[str, Any]:
         "cli_domains": [
             {"group": "status", "summary": "服务与会话状态、媒体绑定"},
             {"group": "system", "summary": "内存生命周期、存储盘点清理、引擎参数与任务详报"},
-            {"group": "batch", "summary": "多文件批量处理队列管理与等待"},
             {"group": "script", "summary": "台本清洗解析与强制时间轴对齐"},
             {"group": "cues", "summary": "字幕读取、局部/批量编辑、疑难标记、草稿、书签与撤销重做"},
             {"group": "translate", "summary": "译文轨单句编辑、导入、整轨替换与撤回"},
