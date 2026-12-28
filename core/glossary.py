@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
-from . import asset_snapshots
+from . import asset_io, asset_snapshots
 from .textio import write_text_atomic
 from . import sidecar
 
@@ -600,14 +600,19 @@ def load_global_glossary(
     *,
     seed_if_missing: bool = False,
 ) -> list[dict]:
-    """读取唯一全局总库；不存在时按 ``seed_if_missing`` 决定返回空表或写入内置种子。"""
+    """读取唯一全局总库；主文件损坏时只读回退 `.bak`，不存在时按 ``seed_if_missing`` 处理。"""
     path = global_store_path(output_dir)
-    data = _read_payload(path)
-    if data and isinstance(data.get("entities"), list):
-        return [entity.to_dict() for entity in normalize_entities(data["entities"])]
-    if seed_if_missing:
-        return save_global_glossary(output_dir, STARTER_GLOBAL_ENTITIES)
-    return []
+    with _LOCK:
+        data, _ = asset_io.read_json_with_bak(
+            path,
+            validator=lambda d: isinstance(d, dict) and isinstance(d.get("entities"), list),
+            label="全局专名词表",
+        )
+        if data is not None:
+            return [entity.to_dict() for entity in normalize_entities(data["entities"])]
+        if seed_if_missing:
+            return save_global_glossary(output_dir, STARTER_GLOBAL_ENTITIES)
+        return []
 
 
 def _backup_global_glossary(path: Path) -> None:
@@ -633,6 +638,7 @@ def save_global_glossary(
     entities: Iterable[dict | GlossaryEntity],
     *,
     record_snapshot: bool = True,
+    snapshot_root: Path | None = None,
 ) -> list[dict]:
     """原子落盘全局总库；空列表也写回可读 JSON 以便显式清空。"""
     path = global_store_path(output_dir)
@@ -646,7 +652,12 @@ def save_global_glossary(
     with _LOCK:
         _backup_global_glossary(path)
         if record_snapshot:
-            asset_snapshots.capture_before_write("glossary_global", path, label="修改全局专名词表")
+            asset_snapshots.capture_before_write(
+                "glossary_global",
+                path,
+                label="修改全局专名词表",
+                root=snapshot_root,
+            )
         path.parent.mkdir(parents=True, exist_ok=True)
         write_text_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
         asset_snapshots.chmod_private(path)
@@ -656,49 +667,74 @@ def save_global_glossary(
 def promote_to_global(
     output_dir: str | Path,
     entities: Iterable[dict | GlossaryEntity],
+    *,
+    snapshot_root: Path | None = None,
 ) -> dict:
     """将当前工程词条单向沉淀到全局总库，按 ``canonical`` 去重并合并别名与非空字段。"""
-    current = [GlossaryEntity.from_mapping(item) for item in load_global_glossary(output_dir)]
-    by_canonical = {entity.canonical.strip(): entity for entity in current if entity.canonical.strip()}
-    added = 0
-    updated = 0
+    with _LOCK:
+        current = [GlossaryEntity.from_mapping(item) for item in load_global_glossary(output_dir)]
+        by_canonical = {entity.canonical.strip(): entity for entity in current if entity.canonical.strip()}
+        added = 0
+        updated = 0
 
-    for raw in entities or ():
-        incoming = GlossaryEntity.from_mapping(raw)
-        key = incoming.canonical.strip()
-        if not key:
-            continue
-        existing = by_canonical.get(key)
-        if existing is None:
-            current.append(incoming)
-            by_canonical[key] = incoming
-            added += 1
-            continue
+        for raw in entities or ():
+            incoming = GlossaryEntity.from_mapping(raw)
+            key = incoming.canonical.strip()
+            if not key:
+                continue
+            existing = by_canonical.get(key)
+            if existing is None:
+                current.append(incoming)
+                by_canonical[key] = incoming
+                added += 1
+                continue
 
-        changed = False
-        merged_aliases = list(dict.fromkeys([*existing.aliases, *incoming.aliases]))[:MAX_ALIASES]
-        if merged_aliases != existing.aliases:
-            existing.aliases = merged_aliases
-            changed = True
-        if not existing.target and incoming.target:
-            existing.target = incoming.target
-            changed = True
-        if not existing.reading and incoming.reading:
-            existing.reading = incoming.reading
-            changed = True
-        if not existing.note and incoming.note:
-            existing.note = incoming.note
-            changed = True
-        if changed:
-            updated += 1
+            changed = False
+            merged_aliases = list(dict.fromkeys([*existing.aliases, *incoming.aliases]))[:MAX_ALIASES]
+            if merged_aliases != existing.aliases:
+                existing.aliases = merged_aliases
+                changed = True
+            if not existing.target and incoming.target:
+                existing.target = incoming.target
+                changed = True
+            if not existing.reading and incoming.reading:
+                existing.reading = incoming.reading
+                changed = True
+            if not existing.note and incoming.note:
+                existing.note = incoming.note
+                changed = True
+            if changed:
+                updated += 1
 
-    saved = save_global_glossary(output_dir, current)
+        saved = save_global_glossary(output_dir, current, snapshot_root=snapshot_root)
     return {
         "added": added,
         "updated": updated,
         "total": len(saved),
         "entities": saved,
     }
+
+
+def delete_collection_glossary(output_dir: str | Path, collection_id: str) -> bool:
+    """删除指定合集的专名词表主文件与 `.bak`；拒绝非法/越界 `collection_id`。"""
+    cid = str(collection_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cid):
+        return False
+    base = (Path(output_dir) / "glossary").resolve()
+    target = base / f"collection.{cid}.glossary.json"
+    if target.resolve().parent != base:
+        return False
+    backup = target.with_name(f"{target.name}.bak")
+    deleted = False
+    with _LOCK:
+        for candidate in (target, backup):
+            try:
+                if candidate.is_file():
+                    candidate.unlink(missing_ok=True)
+                    deleted = True
+            except OSError as exc:
+                log.warning("删除合集专名词表失败 | %s | %s", candidate, exc)
+    return deleted
 
 
 def match_global_entities(

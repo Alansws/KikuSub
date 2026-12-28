@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from .payloads import _output_dir
 from .security import require_token
 from .ws_workspace import emit_workspace_event
 
+log = logging.getLogger("kikusub.server")
 router = APIRouter(tags=["collections"], dependencies=[Depends(require_token)])
 
 
@@ -514,6 +516,10 @@ def delete_collection_route(collection_id: str, request: Request) -> dict[str, A
     if removed is None:
         raise HTTPException(status_code=404, detail=f"作品集不存在：{collection_id}")
     _sync_member_collection_id(request, removed.project_ids, "")
+    try:
+        glossary_store.delete_collection_glossary(_output_dir(request), collection_id)
+    except Exception as exc:  # noqa: BLE001 - 清理失败不阻断解散响应
+        log.warning("解散作品集时清理专名词表失败 | collection=%s | %s", collection_id, exc)
     emit_workspace_event(
         request.app,
         {

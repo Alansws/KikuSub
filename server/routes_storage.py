@@ -28,6 +28,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 
 from core import (
+    glossary as glossary_store,
     media_library,
     project_purge,
     sensitive as sensitive_store,
@@ -321,6 +322,11 @@ def purge_project_route(payload: ProjectPurgeRequest, request: Request) -> dict:
         if creg is not None:
             before_col = creg.find_by_project(target_pid)
             pruned_collections = creg.remove_project_prune_empty(target_pid)
+            for pruned_cid in pruned_collections:
+                try:
+                    glossary_store.delete_collection_glossary(output_dir, pruned_cid)
+                except Exception as exc:  # noqa: BLE001 - 清理失败不阻断工程删除
+                    log.warning("自动裁剪空作品集时清理专名词表失败 | collection=%s | %s", pruned_cid, exc)
             notify_cids = list(pruned_collections)
             if before_col is not None and before_col.collection_id not in notify_cids:
                 notify_cids.append(before_col.collection_id)

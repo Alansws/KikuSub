@@ -36,7 +36,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import asset_snapshots
+from . import asset_io, asset_snapshots
 from .paths import SETTINGS_PATH
 from .textio import write_text_atomic
 
@@ -382,14 +382,13 @@ def _normalize_library(raw: object) -> dict:
 
 def load_library(path: str | Path | None = None, settings_path: str | Path | None = None) -> dict:
     target = Path(path) if path is not None else default_prompts_path(settings_path)
-    if not target.exists():
-        return _normalize_library({})
-    try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        log.warning("提示词库读取失败，使用内置模板 | %s", target)
-        return _normalize_library({})
-    return _normalize_library(raw)
+    with _LOCK:
+        data, _ = asset_io.read_json_with_bak(
+            target,
+            validator=lambda d: isinstance(d, dict) and isinstance(d.get("templates"), list),
+            label="提示词模板库",
+        )
+    return _normalize_library(data if data is not None else {})
 
 
 def _backup_library(target: Path) -> None:
