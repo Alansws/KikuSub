@@ -20,7 +20,6 @@ export {
   reviewDraft,
   runToastAction,
   saveDraft,
-  scheduleDraftSave,
   seekTo,
   setView,
   settings,

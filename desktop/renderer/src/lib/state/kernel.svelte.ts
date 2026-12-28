@@ -370,10 +370,6 @@ export function clearDraftTimer(): void {
   draftAgain = false;
 }
 
-export function hasPendingDraft(): boolean {
-  return Boolean(draftTimer || draftInFlight || draftAgain);
-}
-
 function applyDraftInfo(info: DraftInfo) {
   reviewDraft.exists = info.exists;
   reviewDraft.path = info.path;
@@ -393,7 +389,8 @@ export async function refreshDraftInfo() {
 }
 
 export function scheduleDraftSave(delay = 1500) {
-  if (!app.connected || !app.cues.length) return;
+  // 绑定媒体会话由服务端 WorkspacePersister 统一 500ms 防抖落盘；此处仅兜底未绑定媒体的纯字幕会话。
+  if (!app.connected || !app.cues.length || app.media) return;
   clearTimeout(draftTimer);
   draftTimer = window.setTimeout(() => {
     void saveDraft({ silent: true });
@@ -433,7 +430,7 @@ export async function saveDraft(opts: { silent?: boolean } = {}) {
   await draftInFlight;
   if (draftAgain) {
     draftAgain = false;
-    scheduleDraftSave(0);
+    void saveDraft({ silent: true });
   }
 }
 

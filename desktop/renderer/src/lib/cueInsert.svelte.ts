@@ -17,7 +17,6 @@ import {
   applyCueSnapshot,
   loadTranslations,
   play,
-  scheduleDraftSave,
   seekTo,
   setTrackMode,
   toast,
@@ -57,7 +56,6 @@ export async function insertCueAt(
     });
     applyCueSnapshot(data);
     await loadTranslations();
-    scheduleDraftSave();
     // 空字幕一定是日文原文，但**不改用户当前的显示模式**（2026-12-11 报障：
     // 双语模式下加一条空字幕会被踢回原文，而且偏好被写死——`setTrackMode()` 会同时
     // 写 `localStorage['kikusub.track']` 与该片的 `mediaTrackPrefs`，用户下次打开

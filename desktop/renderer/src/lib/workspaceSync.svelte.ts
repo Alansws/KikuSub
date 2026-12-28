@@ -251,7 +251,7 @@ async function syncCuesIfChanged(editing: boolean, epoch: number): Promise<CueSy
     markDeferred('cues');
     return 'deferred';
   }
-  applyCueSnapshot(snap);
+  applyCueSnapshot(snap, { skipDraft: true });
   return 'applied';
 }
 
@@ -293,7 +293,7 @@ async function syncMediaSwitch(mediaId: string, epoch: number): Promise<void> {
   seenActivityAt = 0;
   const snap = await api.getCues();
   if (epoch !== pollEpoch) return;
-  applyCueSnapshot(snap);
+  applyCueSnapshot(snap, { skipDraft: true });
   await Promise.allSettled([
     loadTranslations({ keepPref: true }),
     refreshQa(),
@@ -630,7 +630,7 @@ export async function flushDeferredSync(opts: { silent?: boolean } = {}): Promis
     if (domains.includes('cues') || domains.length === 0) {
       const snap = await api.getCues();
       if (epoch !== pollEpoch) return;
-      applyCueSnapshot(snap);
+      applyCueSnapshot(snap, { skipDraft: true });
       void refreshDraftInfo();
     }
     if (domains.includes('translations')) {

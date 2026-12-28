@@ -60,7 +60,6 @@ import {
   app,
   exporter,
   loadTranslations,
-  scheduleDraftSave,
   toast,
 } from './store.svelte';
 
@@ -962,7 +961,6 @@ export async function applyReshapeDraft(): Promise<boolean> {
     const droppedOthers = Object.keys(nextDrafts).length;
     reshape.drafts = nextDrafts;
     expectedRevision = app.cuesRevision;
-    scheduleDraftSave();
     // 条数变了：范围外译文会跟着平移（服务端保证），第二版对齐也要刷新。
     void loadTranslations();
     void refreshAltReview();

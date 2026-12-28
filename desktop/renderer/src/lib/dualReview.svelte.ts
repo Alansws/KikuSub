@@ -13,7 +13,7 @@ import { confirmSheet } from './confirmSheet.svelte';
 import { findInsertIndex } from './dualScope';
 import { getActiveProjectId } from './projectState';
 import { registerProjectResetHook } from './projectLifecycle.svelte';
-import { app, applyCueSnapshot, loadTranslations, scheduleDraftSave, toast, updateCue } from './store.svelte';
+import { app, applyCueSnapshot, loadTranslations, toast, updateCue } from './store.svelte';
 
 export const dual = $state({
   exists: false,
@@ -282,7 +282,6 @@ export async function replacePrimaryWithAlt(
       confirmTrim: opts.confirmTrim,
     });
     applyCueSnapshot(res);
-    scheduleDraftSave();
     if (mode === 'all' && clearAlt) resetAltReview();
     else await refreshAltReview();
     if (mode === 'range') {
@@ -389,7 +388,6 @@ export async function insertAltCue(row: DualRow): Promise<boolean> {
     });
     applyCueSnapshot(res);
     await loadTranslations();
-    scheduleDraftSave();
     await loadAltDiff();
     toast(`已从第二版补入第 ${index + 1} 条（⌘Z 可撤回）`);
     return true;

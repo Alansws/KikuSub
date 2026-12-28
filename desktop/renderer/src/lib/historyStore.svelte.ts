@@ -24,7 +24,6 @@ import {
   play,
   refreshHistoryChapters,
   registerProjectResetHook,
-  scheduleDraftSave,
   setView,
   toast,
 } from './state/kernel.svelte';
@@ -136,7 +135,6 @@ async function afterWorkspaceJump(label: string, toastPrefix = '已回到'): Pro
     refreshQa(),
     refreshHistoryChapters(),
   ]);
-  scheduleDraftSave();
   play.selected = clampSelectedIndex(play.selected, app.cues.length);
   play.selectNonce += 1;
   if (syncWorkspaceCallback) {

@@ -34,7 +34,10 @@ import {
 import { applyRebasedBases } from './translationBase';
 import { loadTranslations } from './translations.svelte';
 
-export function applyCueSnapshot(data: CueSnapshot, opts: { applyClientState?: boolean } = {}) {
+export function applyCueSnapshot(
+  data: CueSnapshot,
+  opts: { applyClientState?: boolean; skipDraft?: boolean } = {},
+) {
   app.cues = data.cues;
   app.cuesRevision += 1;
   applyRebasedBases(app.translations, app.cues, data.rebased);
@@ -52,11 +55,12 @@ export function applyCueSnapshot(data: CueSnapshot, opts: { applyClientState?: b
     if (data.ai_draft) aiBridge.applyDraft(data.ai_draft);
   }
   notifyHistoryDirty(false);
+  if (!opts.skipDraft) scheduleDraftSave();
 }
 
 export async function refreshCues() {
   try {
-    applyCueSnapshot(await api.getCues());
+    applyCueSnapshot(await api.getCues(), { skipDraft: true });
   } catch {
     /* 会话未绑定媒体时忽略 */
   }
@@ -100,7 +104,6 @@ export async function replaceInCue(
   try {
     const data = await api.patchCue(index, { text });
     applyCueSnapshot(data);
-    scheduleDraftSave();
     return 'replaced';
   } catch (err) {
     toast((err as Error).message, 'error');
@@ -113,6 +116,7 @@ function applyTranslationTrack(track: TranslationTrack) {
   app.translationsRevision += 1;
   // patchTranslation 不返回 CueSnapshot（不含 can_undo/undo_label），强制通知历史刷新工具栏 ⌘Z 状态
   notifyHistoryDirty(true);
+  scheduleDraftSave();
 }
 
 export function translationTextAt(index: number): string {
@@ -145,7 +149,6 @@ export async function replaceInTranslation(
   if (nextText === text) return 'noop';
   try {
     applyTranslationTrack(await api.patchTranslation(lang, index, nextText));
-    scheduleDraftSave();
     return 'replaced';
   } catch (err) {
     toast((err as Error).message, 'error');
@@ -204,7 +207,6 @@ export async function replaceAllInTracks(
     applyCueSnapshot(data);
     await loadTranslations();
     notifyHistoryDirty(true);
-    scheduleDraftSave();
     return { source: sourceCount, target: targetCount };
   } catch (err) {
     toast((err as Error).message, 'error');
@@ -216,9 +218,8 @@ export async function replaceAllInTracks(
 export async function deleteTranslation(lang = app.trackLang) {
   try {
     await api.deleteTranslation(lang);
-    await loadTranslations();
+    await loadTranslations({ markDirty: true });
     await refreshCues();
-    scheduleDraftSave();
     toast(`已删除 ${lang} 译文`);
   } catch (err) {
     toast((err as Error).message, 'error');
@@ -230,9 +231,8 @@ export async function updateTranslation(index: number, text: string) {
   if (!lang) return;
   try {
     await api.patchTranslation(lang, index, text);
-    await loadTranslations();
+    await loadTranslations({ markDirty: true });
     notifyHistoryDirty(true);
-    scheduleDraftSave();
   } catch (err) {
     toast((err as Error).message, 'error');
   }
@@ -266,7 +266,6 @@ export function undo(): Promise<void> {
       if (pid !== getActiveProjectId()) return;
       play.selected = clampSelectedIndex(play.selected, app.cues.length);
       play.selectNonce += 1;
-      scheduleDraftSave();
       toast(data.undone ? `已撤回：${data.undone}` : '已撤回');
     } catch (err) {
       if (pid !== getActiveProjectId()) return;
@@ -290,7 +289,6 @@ export function redo(): Promise<void> {
       if (pid !== getActiveProjectId()) return;
       play.selected = clampSelectedIndex(play.selected, app.cues.length);
       play.selectNonce += 1;
-      scheduleDraftSave();
       toast(data.redone ? `已重做：${data.redone}` : '已重做');
     } catch (err) {
       if (pid !== getActiveProjectId()) return;
@@ -303,7 +301,6 @@ export async function updateCue(index: number, patch: Partial<Cue>, label = '') 
   const previousText = typeof patch.text === 'string' ? app.cues[index]?.text ?? '' : '';
   try {
     applyCueSnapshot(await api.patchCue(index, patch, label));
-    scheduleDraftSave();
     if (typeof patch.text === 'string' && previousText && patch.text !== previousText) {
       void styleBridge.notifyStyleSourceChanged(previousText, patch.text);
     }
@@ -317,7 +314,6 @@ export async function deleteCue(index: number): Promise<boolean> {
   try {
     applyCueSnapshot(await api.deleteCue(index));
     await loadTranslations();
-    scheduleDraftSave();
     return true;
   } catch (err) {
     toast((err as Error).message, 'error');
@@ -332,7 +328,6 @@ export async function deleteCues(indices: number[]) {
     const res = await api.deleteCues(unique);
     applyCueSnapshot(res);
     await loadTranslations();
-    scheduleDraftSave();
     toast(`已删除 ${res.removed} 条字幕（⌘Z 可撤销）`);
     return res.removed;
   } catch (err) {
@@ -346,7 +341,6 @@ export async function splitCueAt(index: number, at: number) {
     const res = await api.splitCue(index, at);
     applyCueSnapshot(res);
     await loadTranslations();
-    scheduleDraftSave();
     play.selected = res.index;
     play.selectNonce += 1;
     toast('已切成两句，两段都保留了原句；分别改掉多余部分即可（⌘Z 可撤销）');
@@ -362,7 +356,6 @@ export async function mergeCuesAt(indices: number[]) {
     const res = await api.mergeCues(indices);
     applyCueSnapshot(res);
     await loadTranslations();
-    scheduleDraftSave();
     play.selected = res.index;
     play.selectNonce += 1;
     toast(`已合并 ${indices.length} 句字幕（⌘Z 可撤销）`);
@@ -392,7 +385,6 @@ export async function applyCueTimes(
       label || `调整 ${changes.length} 条字幕时间`,
     );
     applyCueSnapshot(data);
-    scheduleDraftSave();
   } catch (err) {
     toast((err as Error).message, 'error');
     await refreshCues();
@@ -434,7 +426,6 @@ export async function qaAction(cmd: {
     if (res.warning) toast(res.warning, 'warn');
     else if (res.message) toast(res.message);
     applyCueSnapshot({ ...res, count: res.cues.length });
-    if (res.cues_changed) scheduleDraftSave();
     if (res.focus) {
       play.selected = Math.max(0, res.focus.index - 1);
       setView('review');

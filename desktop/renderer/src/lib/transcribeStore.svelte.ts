@@ -10,7 +10,6 @@ import {
   app,
   engineEnabled,
   jumpToCue,
-  scheduleDraftSave,
   seekTo,
   setView,
   toast,
@@ -57,7 +56,6 @@ async function onTranscribeOrProxyDone(job: JobSnapshot, kind: 'transcribe' | 'p
   await refreshCues();
   await refreshQa();
   await loadTranslations();
-  scheduleDraftSave(0);
 
   if (job.result?.dual) {
     const { refreshAltReview: refreshAlt } = await import('./dualReview.svelte');

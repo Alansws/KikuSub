@@ -39,7 +39,6 @@ import {
   app,
   clearDraftTimer,
   findState,
-  hasPendingDraft,
   markPlayheadSynced,
   play,
   qa,
@@ -51,8 +50,6 @@ import {
   reviewDraft,
   runProjectHydrateHooks,
   runProjectResetHooks,
-  saveDraft,
-  scheduleDraftSave,
   schedulePlayheadSync,
   settings,
   setView,
@@ -193,9 +190,6 @@ export async function prepareBeforeProjectSwitch(nextPath = ''): Promise<void> {
     } catch {
       // 忽略网络错误，不阻塞工程切换或退出
     }
-    if (app.cues.length > 0 && hasPendingDraft()) {
-      await saveDraft({ silent: true });
-    }
   }
   clearDraftTimer();
 }
@@ -244,7 +238,7 @@ export async function restoreDraft(opts: { auto?: boolean } = {}) {
   reviewDraft.restoring = true;
   try {
     const res = await api.restoreDraft();
-    applyCueSnapshot(res);
+    applyCueSnapshot(res, { skipDraft: true });
     await loadTranslations({ keepPref: true });
     const langs = Object.keys(app.translations).sort();
     const resolved = resolveRestoredTrack(readMediaTrackPref(app.media?.path || ''), langs, app.trackLang);
@@ -375,7 +369,6 @@ export async function openSubtitle(
       const lang = res.translation_lang || res.translations?.[0] || app.trackLang;
       setTrackLang(lang);
       setTrackMode('both');
-      scheduleDraftSave();
     }
     await refreshDraftInfo();
     await refreshQa();
@@ -416,11 +409,10 @@ export async function importTranslationFromExport(lang = app.trackLang) {
   try {
     logEvent('info', 'translation-import', `${lang} | ${file}`);
     const res = await api.importTranslation(file, lang);
-    await loadTranslations();
+    await loadTranslations({ markDirty: true });
     setTrackLang(res.lang || lang);
     setTrackMode('both');
     await refreshCues();
-    scheduleDraftSave();
     toast(`已导入 ${res.count} 条译文（${res.lang || lang}）`);
   } catch (err) {
     toast(`导入译文失败：${(err as Error).message}`, 'error');
