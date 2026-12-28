@@ -391,6 +391,15 @@ const BLOCKED_OPEN_EXTS = new Set([
   '.vbs',
   '.ps1',
   '.action',
+  '.terminal',
+  '.tool',
+  '.osa',
+  '.applescript',
+  '.zsh',
+  '.bash',
+  '.jar',
+  '.webloc',
+  '.inetloc',
 ]);
 
 function classifyShellOpenTarget(target) {
@@ -404,9 +413,20 @@ function classifyShellOpenTarget(target) {
   if (BLOCKED_OPEN_EXTS.has(ext)) {
     return { kind: 'reject', reason: '出于安全原因，禁止直接打开可执行文件' };
   }
-  if (/\.html?$/i.test(s)) return { kind: 'html', target: s };
-  if (!fs.existsSync(s)) return { kind: 'reject', reason: '文件或目录不存在' };
-  return { kind: 'path', target: s };
+  if (!path.isAbsolute(s) || !fs.existsSync(s)) {
+    return { kind: 'reject', reason: '文件或目录不存在或不是绝对路径' };
+  }
+  let realPath;
+  try {
+    realPath = fs.realpathSync(s);
+  } catch {
+    return { kind: 'reject', reason: '无法解析文件路径' };
+  }
+  if (BLOCKED_OPEN_EXTS.has(path.extname(realPath).toLowerCase())) {
+    return { kind: 'reject', reason: '出于安全原因，禁止直接打开可执行文件' };
+  }
+  if (/\.html?$/i.test(realPath)) return { kind: 'html', target: realPath };
+  return { kind: 'path', target: realPath };
 }
 
 function isPermissionError(err) {

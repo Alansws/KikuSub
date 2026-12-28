@@ -290,6 +290,28 @@ test('classifyShellOpenTarget blocks executables and allows safe paths/urls/html
   assert.equal(classifyShellOpenTarget(dir).kind, 'path');
 });
 
+test('classifyShellOpenTarget rejects missing/relative html and symlink to blocked executable', () => {
+  const dir = tmpdir();
+  const target = path.join(dir, 'target.command');
+  fs.writeFileSync(target, '#!/bin/sh\necho hi\n');
+  const link = path.join(dir, 'innocent.txt');
+  fs.symlinkSync(target, link);
+
+  assert.equal(classifyShellOpenTarget(path.join(dir, 'missing.html')).kind, 'reject');
+  assert.equal(classifyShellOpenTarget('relative.html').kind, 'reject');
+  const linkRes = classifyShellOpenTarget(link);
+  assert.equal(linkRes.kind, 'reject');
+  assert.match(linkRes.reason, /可执行文件/);
+  // 必须在磁盘真实建文件并校验 reason，避免文件不存在触发 existsSync 导致黑名单测试假绿
+  for (const ext of ['.terminal', '.webloc', '.zsh', '.jar']) {
+    const p = path.join(dir, `x${ext}`);
+    fs.writeFileSync(p, 'stub');
+    const res = classifyShellOpenTarget(p);
+    assert.equal(res.kind, 'reject');
+    assert.match(res.reason, /可执行文件/);
+  }
+});
+
 test('孤儿 .part.mp4 口径对齐：>=1h 纳入候选并标记 orphanPart，<1h 跳过', () => {
   const dir = tmpdir();
   const proxies = path.join(dir, 'web_proxies');

@@ -44,6 +44,15 @@ test('parseLatestRelease detects newer release and sanitizes external URL', () =
   assert.equal(isSafeReleaseUrl('https://evil.example.com/fake'), false);
 });
 
+test('isSafeReleaseUrl enforces exact origin and path boundary', () => {
+  assert.equal(isSafeReleaseUrl(RELEASES_PAGE), true);
+  assert.equal(isSafeReleaseUrl(`${RELEASES_PAGE}/tag/v1.2.0`), true);
+  assert.equal(isSafeReleaseUrl(`${RELEASES_PAGE}-other`), false);
+  assert.equal(isSafeReleaseUrl(RELEASES_PAGE.replace('https://', 'http://')), false);
+  assert.equal(isSafeReleaseUrl(`${RELEASES_PAGE}/../evil`), false);
+  assert.equal(isSafeReleaseUrl('javascript:alert(1)'), false);
+});
+
 test('parseLatestRelease ignores draft and prerelease', () => {
   const pre = parseLatestRelease({ tag_name: 'v2.0.0-rc.1', prerelease: true }, '1.1.0');
   assert.equal(pre.status, 'latest');
